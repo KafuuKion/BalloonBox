@@ -31,11 +31,27 @@ final class PhotoBackground {
         let depth: Float
     }
 
+    struct LoadedPhoto {
+        let photo: FixedCameraPhoto
+        let filename: String
+        let lighting: PhotoLighting?
+        let resource: SceneDocument.Resource?
+    }
+
+    enum DocumentRestore {
+        case none
+        case available(SceneDocument.Photography, LoadedPhoto, Reference?)
+        case unavailable(SceneDocument.Photography)
+    }
+
     private(set) var photo: FixedCameraPhoto?
     private(set) var filename = ""
     private(set) var camera = WorkspaceCamera()
     private(set) var reference: Reference?
     private(set) var registeredScale: Float?
+    private(set) var photoSourceRevision = UUID()
+    private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
+    private var photoResource: SceneDocument.Resource?
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
@@ -52,6 +68,11 @@ final class PhotoBackground {
     var depthScale: Float? {
         if photo?.depth?.accuracy == .absolute { return 1 }
         return registeredScale
+    }
+
+    var alignedReferenceMetres: Double? {
+        guard let reference, let registeredScale else { return nil }
+        return Double(reference.depth) * Double(registeredScale)
     }
 
     var modeLabel: String {
@@ -76,6 +97,88 @@ final class PhotoBackground {
     }
 
     func load(from url: URL, camera: WorkspaceCamera) async throws {
+        let loaded = try await Self.readPhoto(from: url)
+        try Task.checkCancellation()
+        install(loaded, camera: camera)
+        showsPreview = true
+        refresh()
+    }
+
+    func remove() {
+        install(nil, camera: camera)
+        showsPreview = false
+        refresh()
+    }
+
+    func makeDocumentPhotography() throws -> SceneDocument.Photography? {
+        if let unavailableDocumentPhotography { return unavailableDocumentPhotography }
+        guard photo != nil else { return nil }
+        guard let photoResource else {
+            throw PhotoCheckError("无法保存「\(filename)」的原文件引用，请重新导入照片背景。")
+        }
+        return SceneDocument.Photography(resource: photoResource, camera: SceneDocument.Camera(camera),
+                                         referencePoint: reference?.point, registeredScale: registeredScale,
+                                         showsPreview: showsPreview, isPhotorealistic: isPhotorealistic)
+    }
+
+    static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
+        guard let saved else { return .none }
+        do {
+            let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
+            let reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
+            if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
+            return .available(saved, loaded, reference)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .unavailable(saved)
+        }
+    }
+
+    func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera) {
+        usesPhotoLighting = false
+        switch restored {
+        case .none:
+            install(nil, camera: workspaceCamera)
+        case .available(let saved, let loaded, let reference):
+            install(loaded, camera: saved.camera.value)
+            self.reference = reference
+            registeredScale = saved.registeredScale
+            showsPreview = saved.showsPreview
+            isPhotorealistic = saved.isPhotorealistic
+        case .unavailable(let saved):
+            install(nil, camera: saved.camera.value)
+            unavailableDocumentPhotography = saved
+            showsPreview = saved.showsPreview
+            isPhotorealistic = saved.isPhotorealistic
+        }
+        refresh()
+    }
+
+    private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
+        photo = loaded?.photo
+        filename = loaded?.filename ?? ""
+        self.camera = camera
+        photoResource = loaded?.resource
+        unavailableDocumentPhotography = nil
+        reference = nil
+        registeredScale = nil
+        initialPhotoLighting = loaded?.lighting
+        photoLighting = loaded?.lighting
+        usesPhotoLighting = usesPhotoLighting && photoLighting != nil
+        photoSourceRevision = UUID()
+    }
+
+    private static func readPhoto(from url: URL, savedResource: SceneDocument.Resource? = nil) async throws -> LoadedPhoto {
+        guard url.isFileURL else { throw SceneDocument.DocumentError.fileURLRequired }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if savedResource?.requiresSecurityScope == true && !scoped { throw SceneDocument.DocumentError.scopeUnavailable }
+
+        if let expected = savedResource?.sha256 {
+            let digest = try await SceneDocument.Resource.fingerprint(of: url)
+            guard digest == expected.lowercased() else { throw SceneDocument.DocumentError.identityMismatch }
+        }
         let worker = Task.detached(priority: .userInitiated) {
             let photo = try FixedCameraPhoto.load(from: url)
             try Task.checkCancellation()
@@ -83,44 +186,34 @@ final class PhotoBackground {
         }
         let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()
-        self.photo = photo
-        filename = url.lastPathComponent
-        self.camera = camera
-        reference = nil
-        registeredScale = nil
-        initialPhotoLighting = lighting
-        photoLighting = lighting
-        usesPhotoLighting = usesPhotoLighting && lighting != nil
-        showsPreview = true
-        refresh()
-    }
-
-    func remove() {
-        photo = nil
-        filename = ""
-        reference = nil
-        registeredScale = nil
-        initialPhotoLighting = nil
-        photoLighting = nil
-        usesPhotoLighting = false
-        showsPreview = false
-        refresh()
+        var reference = savedResource
+        if reference == nil {
+            let digest = try? await SceneDocument.Resource.fingerprint(of: url)
+            try Task.checkCancellation()
+            reference = try? SceneDocument.Resource.capture(url, sha256: digest)
+        }
+        return LoadedPhoto(photo: photo, filename: url.lastPathComponent, lighting: lighting, resource: reference)
     }
 
     @discardableResult
     func selectReference(at point: SIMD2<Float>) -> Bool {
-        guard needsDepthScale, let photo, let depth = photo.depth,
-              point.x >= 0, point.x < 1, point.y >= 0, point.y < 1 else { return false }
-        let x = Int(point.x * Float(photo.color.width))
-        let y = Int(point.y * Float(photo.color.height))
-        guard x < photo.color.width, y < photo.color.height,
-              let sample = depth.value(x: x, y: y, colorWidth: photo.color.width, colorHeight: photo.color.height) else { return false }
-        reference = Reference(point: point, depth: sample)
+        guard let photo, let reference = Self.depthReference(in: photo, at: point) else { return false }
+        self.reference = reference
         if registeredScale != nil {
             registeredScale = nil
             refresh()
         }
         return true
+    }
+
+    private static func depthReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>) -> Reference? {
+        guard let depth = photo.depth, depth.accuracy == .relative,
+              point.x >= 0, point.x < 1, point.y >= 0, point.y < 1 else { return nil }
+        let x = Int(point.x * Float(photo.color.width))
+        let y = Int(point.y * Float(photo.color.height))
+        guard x < photo.color.width, y < photo.color.height,
+              let sample = depth.value(x: x, y: y, colorWidth: photo.color.width, colorHeight: photo.color.height) else { return nil }
+        return Reference(point: point, depth: sample)
     }
 
     @discardableResult

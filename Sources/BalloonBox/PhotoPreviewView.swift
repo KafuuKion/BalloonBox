@@ -138,12 +138,14 @@ private struct PhotoPreviewView: View {
                 .font(.callout)
                 .padding(12)
             }
+            .onChange(of: photography.photoSourceRevision, initial: true) {
+                referenceMetres = photography.alignedReferenceMetres
+            }
             .task(id: revision) {
                 if rendered?.revision != revision { rendered = nil }
                 renderingError = nil
                 rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
-                if photography.reference == nil { referenceMetres = nil }
                 do {
                     let still = photography.isPhotorealistic
                     let mode = photography.renderMode

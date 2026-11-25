@@ -115,7 +115,7 @@ struct BalloonWorkspaceView: View {
                         }
                         .help("用于有内外壁的网格，仅影响写实静帧。")
                     }
-                    if photography.photo != nil {
+                    if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
                             photography.remove()
@@ -223,7 +223,7 @@ struct BalloonWorkspaceView: View {
         sceneFileBusy = true
         defer { sceneFileBusy = false }
         do {
-            let document = try state.makeDocument()
+            let document = try state.makeDocument(photography: photography.makeDocumentPhotography())
             guard let url = await SceneDocumentPanels.chooseSave() else { return }
             try document.write(to: url)
         } catch {
@@ -237,12 +237,21 @@ struct BalloonWorkspaceView: View {
         defer { sceneFileBusy = false }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            try await state.open(SceneDocument.read(from: url))
-            if photography.showsPreview { photography.presentScene(camera: state.editorCamera) }
+            let document = try SceneDocument.read(from: url)
+            let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
+            try await state.open(document)
+            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera)
+            var notices: [String] = []
             if !state.unavailableResources.isEmpty {
                 let names = state.unavailableResources.map(\.name).joined(separator: "、")
-                sceneFileMessage = "暂时无法读取以下USDZ。\n\(names)\n其余对象已打开。可在场景层级中重新关联资源。"
+                notices.append("暂时无法读取以下USDZ。\n\(names)\n其余对象已打开。可在场景层级中重新关联资源。")
             }
+            if let saved = photography.unavailableDocumentPhotography {
+                notices.append("暂时无法恢复照片背景「\(saved.resource.filename)」。场景对象已打开，原照片引用会随场景保留。")
+            }
+            if !notices.isEmpty { sceneFileMessage = notices.joined(separator: "\n\n") }
+        } catch is CancellationError {
+            return
         } catch {
             sceneFileMessage = "无法打开场景布置。\n\(error.localizedDescription)"
         }

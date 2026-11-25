@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct SceneDocument: Codable, Equatable, Sendable {
@@ -25,7 +26,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         fileprivate var isValid: Bool {
             position.allFinite && rotationDegrees.allFinite && size.allFinite &&
             size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
-            (kind.isImported ? resource?.isValid == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
+            (kind.isImported ? resource?.isUSDZReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
             (kind.isBalloon || fixed) && (!isPhotographySet || kind == .usdProp)
         }
     }
@@ -54,6 +55,24 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
     }
 
+    struct Photography: Codable, Equatable, Sendable {
+        let resource: Resource
+        let camera: Camera
+        let referencePoint: SIMD2<Float>?
+        let registeredScale: Float?
+        let showsPreview: Bool
+        let isPhotorealistic: Bool
+
+        fileprivate var isValid: Bool {
+            guard resource.isValid, camera.isValid else { return false }
+            if let referencePoint {
+                guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }
+            }
+            guard let registeredScale else { return true }
+            return referencePoint != nil && registeredScale.isFinite && registeredScale > 0
+        }
+    }
+
     struct Resource: Codable, Equatable, Sendable {
         let filename: String
         private let bookmark: Data
@@ -69,8 +88,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
             return !filename.isEmpty && filename == (filename as NSString).lastPathComponent && !bookmark.isEmpty && validDigest
         }
 
+        fileprivate var isUSDZReference: Bool {
+            isValid && (filename as NSString).pathExtension.lowercased() == "usdz"
+        }
+
         static func capture(_ url: URL, sha256: String? = nil) throws -> Self {
-            guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw DocumentError.fileURLRequired }
+            guard url.isFileURL else { throw DocumentError.fileURLRequired }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let options: URL.BookmarkCreationOptions = scoped
@@ -86,8 +109,26 @@ struct SceneDocument: Codable, Equatable, Sendable {
             if requiresSecurityScope { options.insert(.withSecurityScope) }
             var stale = false
             let url = try URL(resolvingBookmarkData: bookmark, options: options, bookmarkDataIsStale: &stale)
-            guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw DocumentError.fileURLRequired }
+            guard url.isFileURL else { throw DocumentError.fileURLRequired }
             return url
+        }
+
+        /// The caller must hold any required security scope until hashing finishes.
+        static func fingerprint(of url: URL) async throws -> String {
+            guard url.isFileURL else { throw DocumentError.fileURLRequired }
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+
+                var digest = SHA256()
+                while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
+                    try Task.checkCancellation()
+                    digest.update(data: data)
+                }
+                return digest.finalize().map { String(format: "%02x", $0) }.joined()
+            }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
     }
 
@@ -106,7 +147,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             case .fileURLRequired: "请选择本地文件。"
             case .wrongFormat: "此文件不是BalloonBox场景。"
             case .unsupportedVersion(let version): "当前应用无法打开版本\(version)的场景。"
-            case .invalidContents: "场景文件包含无效的对象或机位。"
+            case .invalidContents: "场景文件包含无效的对象、机位或摄影设置。"
             case .scopeUnavailable: "无法取得此资产的读取权限。"
             case .identityMismatch: "所选文件与原资源的内容指纹不同。请选择原资源或它的逐字节副本。"
             case .identityUnverified: "这个场景的原资源缺少内容指纹。请明确确认后重新关联。"
@@ -121,14 +162,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let selectedID: UUID?
     let isPaused: Bool
     let camera: Camera
+    let photography: Photography?
 
-    init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera) {
+    init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera, photography: Photography? = nil) {
         format = Self.identifier
         version = Self.currentVersion
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
         self.camera = camera
+        self.photography = photography
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +185,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         selectedID = try values.decodeIfPresent(UUID.self, forKey: .selectedID)
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
+        photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
         try validate()
     }
 
@@ -164,7 +208,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     func validate() throws {
         var ids: Set<UUID> = []
-        guard camera.isValid, objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }),
+        guard camera.isValid, photography?.isValid ?? true,
+              objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }),
               selectedID.map({ ids.contains($0) }) ?? true else { throw DocumentError.invalidContents }
     }
 }

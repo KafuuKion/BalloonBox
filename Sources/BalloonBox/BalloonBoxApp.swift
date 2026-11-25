@@ -161,6 +161,22 @@ struct BalloonBoxEntry {
                 try await SceneDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                     outputDirectory: URL(fileURLWithPath: arguments[3]),
                                                     expectMissing: arguments.count == 5)
+            case "--offscreen-scene-photo-save":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-photo-save <depth.heic> <scene.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await ScenePhotoDocumentCheck.save(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                       sceneFile: URL(fileURLWithPath: arguments[3]),
+                                                       outputDirectory: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-scene-photo-reopen":
+                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-missing") else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-photo-reopen <scene.json> <output-directory> [--expect-missing]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await ScenePhotoDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                         outputDirectory: URL(fileURLWithPath: arguments[3]),
+                                                         expectMissing: arguments.count == 5)
             case "--offscreen-scene-resource-relink":
                 guard arguments.count == 6 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-resource-relink <scene.json> <wrong.usdz> <replacement.usdz> <output-directory>\n".utf8))

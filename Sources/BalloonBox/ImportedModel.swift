@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 import RealityKit
 import simd
@@ -59,7 +58,7 @@ struct ImportedModel: Equatable {
         let hasSecurityAccess = url.startAccessingSecurityScopedResource()
         defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
 
-        let digest = try? await fingerprint(of: url)
+        let digest = try? await SceneDocument.Resource.fingerprint(of: url)
         try Task.checkCancellation()
         if let expectedSHA256 {
             guard let digest else { throw SceneDocument.DocumentError.identityUnavailable }
@@ -70,7 +69,7 @@ struct ImportedModel: Equatable {
         let model = try await loadAccessible(from: url, sceneResource: resource)
         if let digest {
             // Verify the file still matches the captured identity after RealityKit has read it.
-            let loadedDigest = try? await fingerprint(of: url)
+            let loadedDigest = try? await SceneDocument.Resource.fingerprint(of: url)
             try Task.checkCancellation()
             guard let loadedDigest else { throw SceneDocument.DocumentError.identityUnavailable }
             guard loadedDigest == digest else { throw SceneDocument.DocumentError.identityMismatch }
@@ -101,28 +100,12 @@ struct ImportedModel: Equatable {
         let name = url.deletingPathExtension().lastPathComponent
         var resource = sceneResource
         if resource == nil {
-            let digest = try? await fingerprint(of: url)
+            let digest = try? await SceneDocument.Resource.fingerprint(of: url)
             try Task.checkCancellation()
             resource = try? SceneDocument.Resource.capture(url, sha256: digest)
         }
         return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
                     content: centered, photoPartsCache: PhotoPartsCache())
-    }
-
-    private static func fingerprint(of url: URL) async throws -> String {
-        let worker = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-
-            var digest = SHA256()
-            while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
-                try Task.checkCancellation()
-                digest.update(data: data)
-            }
-            return digest.finalize().map { String(format: "%02x", $0) }.joined()
-        }
-        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
     @MainActor

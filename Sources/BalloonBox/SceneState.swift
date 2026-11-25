@@ -348,7 +348,7 @@ final class SceneState {
 }
 
 extension SceneState {
-    func makeDocument() throws -> SceneDocument {
+    func makeDocument(photography: SceneDocument.Photography? = nil) throws -> SceneDocument {
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
@@ -373,7 +373,7 @@ extension SceneState {
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
         let selectedID = (selection ?? unavailableSelection).flatMap { id in records.first { $0.id == id }?.id }
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
-                             camera: SceneDocument.Camera(editorCamera))
+                             camera: SceneDocument.Camera(editorCamera), photography: photography)
     }
 
     func open(_ document: SceneDocument) async throws {

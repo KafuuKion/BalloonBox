@@ -76,6 +76,8 @@ python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fi
 
 另一份5,536字节的自制VRM使用同一张2×2内嵌RGBA纹理。无窗口的RealityKit、轻量预览和写实静帧均实测`OPAQUE`保留alpha为0的RGB，`MASK`在低于阈值处透出后板、保留区按不透明表面绘制，`BLEND`混合前方纹素和后板。两种摄影模式还核对了普通glTF顶点色与材质倍乘。验收输出`twist-realitykit.png`、`twist-balloon-still.png`、三张夹具图和`vrm-material-check.json`。
 
+合流后，默认签名构建和SwiftPM发布配置均通过同一无窗口入口。额外用调试配置显式传入`-O`时，遮罩验收的独立写实后板对照触发断言。该配置生成的夹具轻量预览和写实合成PNG与发布配置逐字节一致。
+
 从仓库根目录用本机签名应用复跑。Twist使用下文固定哈希的原件。一次生成的5,536字节夹具覆盖三个透明模式和普通glTF顶点色。原件、夹具和截图只留临时目录。
 
 ```sh

@@ -5,11 +5,12 @@
 ## 版本1范围
 
 - 保存内置气球、球体、方块、外部USDZ道具和USDZ气球。记录对象身份、标签、位置、旋转、固定、摄影布景标记、选中对象、暂停和工作区机位。
-- 场景文件是版本化JSON。每个外部USDZ使用导入时取得的macOS文件书签。带安全范围的引用在实际读取时持有只读授权，普通引用仍须通过本机文件权限。
+- 场景文件是版本化JSON。外部USDZ及已导入的背景照片使用导入时取得的macOS文件书签。带安全范围的引用在实际读取时持有只读授权，普通引用仍须通过本机文件权限。
 - 打开时按文件恢复当前窗口的场景布置。无法读取的资源按名称提示，其他对象可以编辑。再次保存会保留暂不可用的对象记录和原引用，资源恢复可读后可重开。
 - 「资源未找到」留在场景层级的原对象行。通过「重新关联…」选择本机USDZ后，更新该对象的书签，保留对象ID、顺序、位置、旋转和固定状态。
 - 新导入有可读取的内容时会记录可选SHA-256。手动重新关联已记录指纹的对象时核对整个文件，因此可以选择另一路径下通过原配方重建的逐字节副本。旧场景缺少指纹时，选择面板说明无法核对身份，由用户点「确认关联」来采用所选文件。
-- 版本1覆盖几何布置和基础工作区机位。VRM姿态、照片背景、专用材质和瞬时动力学状态属于后续切片。
+- 背景照片的固定机位独立于工作区机位保存。相对深度记录定向后照片上的归一化参考点和对齐比例，重开重新读取辅助深度并恢复比例。照片查看状态与写实开关一并恢复。没有摄影字段的旧文档仍可打开。
+- 照片暂不可读或内容指纹不匹配时提示原文件名，场景对象仍可编辑。原照片引用和对齐参数可以随场景另存。VRM姿态、估光设置、专用材质和瞬时动力学状态属于后续切片。
 
 ## 签名应用复跑
 
@@ -58,3 +59,34 @@ trap 'chmod 644 "$asset"' EXIT
 cmp "$run/output/scene-before.png" "$run/output/scene-relink-reopened.png"
 chmod 644 "$asset"
 ```
+
+## 恢复照片固定机位和深度对齐
+
+用[固定机位夹具](../Experiments/FixedCameraDepth/README.md)生成的`depth.heic`，从签名应用保存后再启动独立进程重开。文件存放于临时目录，场景只记录背景引用与摄影参数。
+
+```sh
+app="/path/to/BalloonBox.app"
+exe="$app/Contents/MacOS/BalloonBox"
+run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-scene-photo.XXXXXXXX")"
+photo="$run/depth.heic"
+document="$run/heif-scene.balloonbox.json"
+cp "/path/to/depth.heic" "$photo"
+"$exe" --offscreen-scene-photo-save "$photo" "$document" "$run/output"
+"$exe" --offscreen-scene-photo-reopen "$document" "$run/output"
+cmp "$run/output/photo-scene-before-preview.png" "$run/output/photo-scene-reopened-preview.png"
+cmp "$run/output/photo-scene-before-still.png" "$run/output/photo-scene-reopened-still.png"
+```
+
+2026-11-26无窗口使用现有2,427字节的EXIF 6深度HEIF夹具，SHA-256为`290ad5d98f2a1cd5c0e472b110765ebd0a2238402c84a6fd2d66268dc8dae18c`。从产品导入入口绑定照片机位，在`[0.5,0.24]`以1.25米对齐，再移动工作区机位。场景只保存书签、指纹和摄影参数。另一签名进程重开后，恢复独立的两个机位、气球位置、参考点与深度比例。128×192两张摄影PNG均逐字节一致，轻量预览中近区遮住4,635个气球投影像素，远区保留1,558个。
+
+可将这份测试副本暂时设为不可读，再验证保存时保留该照片记录。权限改动仅作用于测试副本。
+
+```sh
+chmod 000 "$photo"
+trap 'chmod 644 "$photo"' EXIT
+"$exe" --offscreen-scene-photo-reopen "$document" "$run/output" --expect-missing
+cmp "$document" "$run/output/photo-scene-missing.balloonbox.json"
+chmod 644 "$photo"
+```
+
+`photo-scene-save.json`、`photo-scene-reopened.json`和`photo-scene-missing.json`记录进程、机位、遮挡和原文件引用的验收结果。
