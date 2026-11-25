@@ -98,9 +98,7 @@ struct VRMAvatar: Sendable {
         if document.version == .modern {
             do {
                 let rig = try VRMSpringBone.Rig(file: file, document: document)
-                if rig.hasColliderReferences {
-                    springNotice = "此人物的发束使用碰撞器，当前保留发束原姿态。"
-                } else if rig.segmentCount > 0 {
+                if rig.segmentCount > 0 {
                     springRig = rig
                 }
             } catch {

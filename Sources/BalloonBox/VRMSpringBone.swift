@@ -3,13 +3,14 @@ import simd
 
 enum VRMSpringBone {
     enum Failure: LocalizedError {
-        case invalidContainer, unsupportedVersion, invalidChain, invalidPose
+        case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose
 
         var errorDescription: String? {
             switch self {
             case .invalidContainer: "无法读取VRM弹簧骨描述。"
             case .unsupportedVersion: "弹簧骨试验支持VRM 1.0。"
             case .invalidChain: "VRM弹簧骨链的节点、骨长或参数无效。"
+            case .invalidCollider: "VRM弹簧骨引用的碰撞器或分组无效。"
             case .invalidPose: "VRM弹簧骨无法使用当前姿势矩阵。"
             }
         }
@@ -22,15 +23,24 @@ enum VRMSpringBone {
             let stiffness: Float
             let gravity: SIMD3<Float>
             let drag: Float
+            let hitRadius: Float
             let subtree: Range<Int>
+        }
+
+        fileprivate struct Collider: Sendable {
+            let node: Int
+            let start: SIMD3<Float>
+            let end: SIMD3<Float>
+            let radius: Float
         }
 
         fileprivate struct Chain: Sendable {
             let center: Int?
             let segments: [Segment]
+            let colliders: [Collider]
         }
 
-        let hasColliderReferences: Bool
+        var hasColliderReferences: Bool { chains.contains { !$0.colliders.isEmpty } }
         var segmentCount: Int { chains.reduce(0) { $0 + $1.segments.count } }
         fileprivate let chains: [Chain]
         fileprivate let order: [Int]
@@ -72,16 +82,21 @@ enum VRMSpringBone {
                     let power = head.gravityPower ?? 0
                     let direction = head.gravityDir ?? [0, -1, 0]
                     let drag = head.dragForce ?? 0.5
+                    let hitRadius = head.hitRadius ?? 0
                     guard unit(tailInHead) != nil, stiffness.isFinite, stiffness >= 0, power.isFinite,
-                          direction.count == 3, direction.allSatisfy(\.isFinite), (0...1).contains(drag) else { throw Failure.invalidChain }
+                          direction.count == 3, direction.allSatisfy(\.isFinite), (0...1).contains(drag),
+                          hitRadius.isFinite, hitRadius >= 0 else { throw Failure.invalidChain }
                     let gravity = power * SIMD3(direction[0], direction[1], direction[2])
                     guard finite(gravity) else { throw Failure.invalidChain }
                     segments.append(Segment(head: head.node, tailInHead: tailInHead, stiffness: stiffness,
-                                            gravity: gravity, drag: drag, subtree: subtree))
+                                            gravity: gravity, drag: drag, hitRadius: hitRadius, subtree: subtree))
                 }
                 guard assigned.isDisjoint(with: occupied) else { throw Failure.invalidChain }
                 assigned.formUnion(occupied)
-                if !segments.isEmpty { valid.append(Chain(center: spring.center, segments: segments)) }
+                if !segments.isEmpty {
+                    let colliders = try Self.groupedColliders(spring.colliderGroups ?? [], source: raw, indices: topology.indices)
+                    valid.append(Chain(center: spring.center, segments: segments, colliders: colliders))
+                }
             }
             // Ancestor chain roots precede chains attached to their descendants.
             valid.sort { $0.segments[0].subtree.lowerBound < $1.segments[0].subtree.lowerBound }
@@ -95,7 +110,43 @@ enum VRMSpringBone {
             order = topology.order
             nodes = document.nodes
             parents = topology.parents
-            hasColliderReferences = springs.contains { !($0.colliderGroups ?? []).isEmpty }
+        }
+
+        private static func groupedColliders(_ requested: [Int], source: Source.Extension?, indices: [Int?]) throws -> [Collider] {
+            let groups = source?.colliderGroups ?? []
+            let shapes = source?.colliders ?? []
+            var seen = Set<Int>()
+            var resolved: [Collider] = []
+            for group in requested {
+                guard groups.indices.contains(group) else { throw Failure.invalidCollider }
+                for index in groups[group].colliders where seen.insert(index).inserted {
+                    guard shapes.indices.contains(index) else { throw Failure.invalidCollider }
+                    let collider = shapes[index]
+                    guard indices.indices.contains(collider.node), indices[collider.node] != nil else { throw Failure.invalidCollider }
+                    switch (collider.shape.sphere, collider.shape.capsule) {
+                    case (let sphere?, nil):
+                        let offset = try colliderVector(sphere.offset)
+                        resolved.append(try colliderShape(node: collider.node, start: offset, end: offset, radius: sphere.radius))
+                    case (nil, let capsule?):
+                        resolved.append(try colliderShape(node: collider.node, start: colliderVector(capsule.offset),
+                                                          end: colliderVector(capsule.tail), radius: capsule.radius))
+                    default: throw Failure.invalidCollider
+                    }
+                }
+            }
+            return resolved
+        }
+
+        private static func colliderVector(_ values: [Float]?) throws -> SIMD3<Float> {
+            guard let values else { return .zero }
+            guard values.count == 3, values.allSatisfy(\.isFinite) else { throw Failure.invalidCollider }
+            return SIMD3(values[0], values[1], values[2])
+        }
+
+        private static func colliderShape(node: Int, start: SIMD3<Float>, end: SIMD3<Float>, radius: Float?) throws -> Collider {
+            let radius = radius ?? 0
+            guard radius.isFinite, radius >= 0 else { throw Failure.invalidCollider }
+            return Collider(node: node, start: start, end: end, radius: radius)
         }
 
         func authoredPose(localEdits: [Int: simd_float4x4] = [:],
@@ -152,6 +203,19 @@ enum VRMSpringBone {
     }
 
     struct Simulation: Sendable {
+        private struct Contact {
+            let start: SIMD3<Float>
+            let end: SIMD3<Float>
+            let radius: Float
+
+            func nearest(to point: SIMD3<Float>) -> SIMD3<Float> {
+                let axis = end - start
+                let squared = simd_length_squared(axis)
+                guard squared > 0 else { return start }
+                return start + axis * min(1, max(0, simd_dot(point - start, axis) / squared))
+            }
+        }
+
         private struct TailHistory: Sendable {
             let previous: SIMD3<Float>
             let current: SIMD3<Float>
@@ -222,14 +286,25 @@ enum VRMSpringBone {
                     let neutral = point(head, segment.tailInHead)
                     let length = simd_length(neutral - pivot)
                     guard let neutralAxis = unit(neutral - pivot) else { throw Failure.invalidPose }
-                    let current = saved.map { point(oldSpaceToWorld, $0.tails[i].current) } ?? neutral
+                    let colliders = try chain.colliders.map { collider -> Contact in
+                        let matrix = try transform(pose[collider.node])
+                        let radius = collider.radius + segment.hitRadius
+                        guard radius.isFinite else { throw Failure.invalidCollider }
+                        return Contact(start: point(matrix, collider.start), end: point(matrix, collider.end), radius: radius)
+                    }
+                    let historical = saved.map { point(oldSpaceToWorld, $0.tails[i].current) } ?? neutral
+                    // After a paused manual edit, start integration at the same feasible contact shown by the viewport.
+                    var current = historical
+                    if integrating && rebaseOnResume && !colliders.isEmpty {
+                        current = Self.constrainedTail(historical, pivot: pivot, length: length, fallback: neutralAxis, contacts: colliders)
+                    }
                     var candidate = current
                     if integrating {
                         let previous = saved.map { point(oldSpaceToWorld, $0.tails[i].previous) } ?? neutral
-                        candidate += (current - previous) * (1 - segment.drag)
+                        candidate += (historical - previous) * (1 - segment.drag)
                         candidate += Float(Self.step) * (neutralAxis * segment.stiffness + segment.gravity)
                     }
-                    let tail = pivot + length * (unit(candidate - pivot) ?? neutralAxis)
+                    let tail = Self.constrainedTail(candidate, pivot: pivot, length: length, fallback: neutralAxis, contacts: colliders)
                     if integrating {
                         updated.append(TailHistory(previous: point(spaceFromWorld, current), current: point(spaceFromWorld, tail)))
                     }
@@ -248,6 +323,36 @@ enum VRMSpringBone {
             }
             return pose
         }
+
+        private static func constrainedTail(_ candidate: SIMD3<Float>, pivot: SIMD3<Float>, length: Float,
+                                            fallback: SIMD3<Float>, contacts: [Contact]) -> SIMD3<Float> {
+            var tail = pivot + length * (unit(candidate - pivot) ?? fallback)
+            guard !contacts.isEmpty else { return tail }
+            // Closest points on capsules can shift after correction. Repeat for mixtures of author-defined shapes.
+            for _ in 0..<8 {
+                let previous = tail
+                for contact in contacts {
+                    let center = contact.nearest(to: tail)
+                    let scale = max(contact.radius, simd_reduce_max(simd_abs(tail)), simd_reduce_max(simd_abs(center)))
+                    guard simd_distance(tail, center) < contact.radius - 4 * scale.ulp,
+                          let axis = unit(center - pivot) else { continue }
+                    let distance = Double(simd_distance(center, pivot))
+                    let bone = Double(length)
+                    let radius = Double(contact.radius)
+                    // The intersection with the bone-length sphere is an angular cap. Move to its rim
+                    // instead of pushing then normalizing back into the collider near tangencies.
+                    let limit = Float(max(-1, min(1, (bone * bone + distance * distance - radius * radius) / (2 * bone * distance))))
+                    let forbidden = unit(tail - pivot) ?? fallback
+                    let tangent = unit(forbidden - axis * simd_dot(forbidden, axis))
+                        ?? unit(fallback - axis * simd_dot(fallback, axis))
+                    let basis: SIMD3<Float> = abs(axis.x) < abs(axis.y) ? [1, 0, 0] : [0, 1, 0]
+                    let around = tangent ?? simd_normalize(simd_cross(axis, basis))
+                    tail = pivot + length * (limit * axis + sqrt(max(0, 1 - limit * limit)) * around)
+                }
+                if tail == previous { break }
+            }
+            return tail
+        }
     }
 
     private struct Source: Decodable {
@@ -260,13 +365,27 @@ enum VRMSpringBone {
                     let gravityPower: Float?
                     let gravityDir: [Float]?
                     let dragForce: Float?
+                    let hitRadius: Float?
                 }
                 let joints: [Joint]
                 let center: Int?
                 let colliderGroups: [Int]?
             }
+            struct Collider: Decodable {
+                struct Shape: Decodable {
+                    struct Sphere: Decodable { let offset: [Float]?; let radius: Float? }
+                    struct Capsule: Decodable { let offset: [Float]?; let tail: [Float]?; let radius: Float? }
+                    let sphere: Sphere?
+                    let capsule: Capsule?
+                }
+                let node: Int
+                let shape: Shape
+            }
+            struct ColliderGroup: Decodable { let colliders: [Int] }
             let specVersion: String
             let springs: [Spring]?
+            let colliderGroups: [ColliderGroup]?
+            let colliders: [Collider]?
         }
         let extensions: Extensions?
     }
