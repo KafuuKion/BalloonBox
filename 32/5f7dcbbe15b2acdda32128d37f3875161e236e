@@ -1,0 +1,36 @@
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_182f2d25280302 74,80-83
+  s_a85f78a7818e6e::t_7a41e5e63a105c 53,55,70-73,75-79,84,89
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_c0f6947a4395d6 263,332-334,342,400
+  s_a85f78a7818e6e::t_d367498a25f3fc 11-21,29,236-254,262,264,274,277-286,289-290,298-302,305-325,336-341,343-371,373-398,403-409
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_1e5070b479942e 60-66
+Docs/Progress.md
+  s_a85f78a7818e6e::t_8a2d3e1473e2a9 44-45
+  s_a85f78a7818e6e::t_182f2d25280302 33
+README.md
+  s_a85f78a7818e6e::t_7a41e5e63a105c 21
+Docs/Round-Normal-Static-USDZ.md
+  s_a85f78a7818e6e::t_8a2d3e1473e2a9 1-11
+Sources/BalloonBox/PhotoLighting.swift
+  s_a85f78a7818e6e::t_d367498a25f3fc 98,102
+Sources/BalloonBox/PhotoReflectionCheck.swift
+  s_a85f78a7818e6e::t_660b24d2ca8169 44-192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "325f7dcbbe15b2acdda32128d37f3875161e236e",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
