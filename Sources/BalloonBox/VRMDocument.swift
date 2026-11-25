@@ -39,6 +39,7 @@ struct VRMDocument: Sendable {
 
         let binary: Bool
         let bindings: [Binding]
+        let overrideLookAt: VRMLookAt.Override
     }
 
     let version: Version
@@ -49,6 +50,7 @@ struct VRMDocument: Sendable {
     let skins: [Skin]
     let humanoid: [String: Int]
     let expressions: [String: Expression]
+    let lookAt: VRMLookAt?
 
     init(data: Data) throws {
         try Task.checkCancellation()
@@ -69,6 +71,7 @@ struct VRMDocument: Sendable {
         name = metadata.name
         humanoid = metadata.humanoid
         expressions = metadata.expressions
+        lookAt = metadata.lookAt
         nodes = hierarchy.nodes
         sceneRoots = hierarchy.roots
         let (geometries, bindSkins) = try data.withUnsafeBytes { raw in
@@ -280,6 +283,16 @@ private struct VRMSource: Decodable {
                     struct Binding: Decodable { let node: Int; let index: Int; let weight: Float }
                     let isBinary: Bool?
                     let morphTargetBinds: [Binding]?
+                    let overrideLookAt: VRMLookAt.Override
+
+                    private enum CodingKeys: String, CodingKey { case isBinary, morphTargetBinds, overrideLookAt }
+
+                    init(from decoder: Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        isBinary = try container.decodeIfPresent(Bool.self, forKey: .isBinary)
+                        morphTargetBinds = try container.decodeIfPresent([Binding].self, forKey: .morphTargetBinds)
+                        overrideLookAt = (try? container.decode(VRMLookAt.Override.self, forKey: .overrideLookAt)) ?? .none
+                    }
                 }
                 let preset: [String: Entry]?
                 let custom: [String: Entry]?
@@ -288,6 +301,56 @@ private struct VRMSource: Decodable {
             let meta: Meta?
             let humanoid: Humanoid
             let expressions: Expressions?
+            let lookAt: LookAt?
+
+            struct LookAt: Decodable {
+                struct RangeMap: Decodable {
+                    let inputMaxValue: Float?
+                    let outputScale: Float?
+                }
+                let type: String?
+                let offsetFromHeadBone: [Float]?
+                let rangeMapHorizontalInner: RangeMap?
+                let rangeMapHorizontalOuter: RangeMap?
+                let rangeMapVerticalUp: RangeMap?
+                let rangeMapVerticalDown: RangeMap?
+
+                func model() -> VRMLookAt? {
+                    let kind: VRMLookAt.Kind
+                    switch type ?? "bone" {
+                    case "bone": kind = .bone
+                    case "expression": kind = .expression
+                    default: return nil
+                    }
+                    let offset = offsetFromHeadBone ?? [0, 0.06, 0]
+                    guard offset.count == 3, offset.allSatisfy(\.isFinite) else { return nil }
+                    func range(_ raw: RangeMap?) -> VRMLookAt.Range? {
+                        let input = raw?.inputMaxValue ?? 90
+                        let output = raw?.outputScale ?? 10
+                        guard input.isFinite, (0...180).contains(input), output.isFinite else { return nil }
+                        return .init(input: input, output: output)
+                    }
+                    guard let inner = range(rangeMapHorizontalInner),
+                          let outer = range(rangeMapHorizontalOuter),
+                          let up = range(rangeMapVerticalUp),
+                          let down = range(rangeMapVerticalDown) else { return nil }
+                    return VRMLookAt(kind: kind, offset: SIMD3(offset[0], offset[1], offset[2]),
+                                     inner: inner, outer: outer, up: up, down: down)
+                }
+
+            }
+
+            private enum CodingKeys: String, CodingKey { case specVersion, meta, humanoid, expressions, lookAt }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                specVersion = try c.decode(String.self, forKey: .specVersion)
+                meta = try c.decodeIfPresent(Meta.self, forKey: .meta)
+                humanoid = try c.decode(Humanoid.self, forKey: .humanoid)
+                expressions = try c.decodeIfPresent(Expressions.self, forKey: .expressions)
+                // Optional gaze metadata must not make otherwise valid geometry fail to load.
+                lookAt = try? c.decode(LookAt.self, forKey: .lookAt)
+            }
         }
         struct Legacy: Decodable {
             struct Meta: Decodable { let title: String? }
@@ -305,9 +368,59 @@ private struct VRMSource: Decodable {
                 }
                 let blendShapeGroups: [Group]?
             }
+            struct FirstPerson: Decodable {
+                struct DegreeMap: Decodable {
+                    let curve: [Float]?
+                    let xRange: Float?
+                    let yRange: Float?
+                }
+                let lookAtTypeName: String?
+                let lookAtHorizontalInner: DegreeMap?
+                let lookAtHorizontalOuter: DegreeMap?
+                let lookAtVerticalUp: DegreeMap?
+                let lookAtVerticalDown: DegreeMap?
+
+                func model() -> VRMLookAt? {
+                    let kind: VRMLookAt.Kind
+                    switch lookAtTypeName ?? "Bone" {
+                    case "Bone": kind = .bone
+                    case "BlendShape": kind = .expression
+                    default: return nil
+                    }
+                    func range(_ raw: DegreeMap?) -> VRMLookAt.Range? {
+                        let input = raw?.xRange ?? 90
+                        let output = raw?.yRange ?? 10
+                        guard input.isFinite, input >= 0, output.isFinite else { return nil }
+                        let curve = raw?.curve.flatMap { $0.isEmpty ? nil : $0 }
+                        if let curve {
+                            guard curve.count.isMultiple(of: 4), curve.allSatisfy(\.isFinite),
+                                  stride(from: 4, to: curve.count, by: 4).allSatisfy({ curve[$0] > curve[$0 - 4] }) else { return nil }
+                        }
+                        return .init(input: max(0.001, input), output: output, curve: curve)
+                    }
+                    guard let inner = range(lookAtHorizontalInner),
+                          let outer = range(lookAtHorizontalOuter),
+                          let up = range(lookAtVerticalUp),
+                          let down = range(lookAtVerticalDown) else { return nil }
+                    // UniVRM 0.x looks from the head. Its first-person offset locates the HMD.
+                    return VRMLookAt(kind: kind, offset: .zero, inner: inner,
+                                     outer: outer, up: up, down: down)
+                }
+            }
             let meta: Meta?
             let humanoid: Humanoid
             let blendShapeMaster: BlendShapes?
+            let firstPerson: FirstPerson?
+
+            private enum CodingKeys: String, CodingKey { case meta, humanoid, blendShapeMaster, firstPerson }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                meta = try c.decodeIfPresent(Meta.self, forKey: .meta)
+                humanoid = try c.decode(Humanoid.self, forKey: .humanoid)
+                blendShapeMaster = try c.decodeIfPresent(BlendShapes.self, forKey: .blendShapeMaster)
+                firstPerson = try? c.decode(FirstPerson.self, forKey: .firstPerson)
+            }
         }
         let VRMC_vrm: Modern?
         let VRM: Legacy?
@@ -363,6 +476,7 @@ private struct VRMSource: Decodable {
         let name: String?
         let humanoid: [String: Int]
         let expressions: [String: VRMDocument.Expression]
+        let lookAt: VRMLookAt?
     }
 
     func avatar() throws -> Avatar {
@@ -375,25 +489,27 @@ private struct VRMSource: Decodable {
                     guard (0...1).contains(binding.weight) else { throw VRMDecodeError.malformed("表情权重") }
                     return VRMDocument.Expression.Binding(node: binding.node, mesh: nil, target: binding.index, weight: binding.weight)
                 }
-                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings) }
+                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings, overrideLookAt: group.overrideLookAt) }
             }
             return Avatar(version: .modern, name: modern.meta?.name,
-                          humanoid: modern.humanoid.humanBones.mapValues(\.node), expressions: expressions)
+                          humanoid: modern.humanoid.humanBones.mapValues(\.node), expressions: expressions,
+                          lookAt: modern.lookAt?.model())
         }
         if let legacy = extensions?.VRM {
             for group in legacy.blendShapeMaster?.blendShapeGroups ?? [] {
                 let preset = group.presetName
-                guard let name = preset.flatMap({ !$0.isEmpty && $0 != "unknown" ? $0 : nil }) ?? group.name,
+                guard let name = preset.flatMap({ !$0.isEmpty && $0.lowercased() != "unknown" ? $0 : nil }) ?? group.name,
                       !name.isEmpty else { continue }
                 let bindings = try (group.binds ?? []).map { binding in
                     guard (0...100).contains(binding.weight) else { throw VRMDecodeError.malformed("表情权重") }
                     return VRMDocument.Expression.Binding(node: nil, mesh: binding.mesh, target: binding.index, weight: binding.weight / 100)
                 }
-                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings) }
+                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings, overrideLookAt: .none) }
             }
             var bones: [String: Int] = [:]
             for bone in legacy.humanoid.humanBones { bones[bone.bone] = bone.node }
-            return Avatar(version: .legacy, name: legacy.meta?.title, humanoid: bones, expressions: expressions)
+            return Avatar(version: .legacy, name: legacy.meta?.title, humanoid: bones, expressions: expressions,
+                          lookAt: legacy.firstPerson?.model())
         }
         throw VRMDecodeError.malformed("VRM扩展")
     }
