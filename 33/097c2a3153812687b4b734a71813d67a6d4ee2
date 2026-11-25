@@ -1,0 +1,26 @@
+Experiments/FixedCameraDepth/FixedCameraPhoto.swift
+  s_5f09ef50969b81::t_5bda50670e85a4 1-188
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_2e325847d04f19 1-2,4-10,12-20,22-27
+  s_5f09ef50969b81::t_6637d46a9c965b 3,11,21
+Docs/Progress.md
+  s_5f09ef50969b81::t_2e325847d04f19 32-33
+Experiments/FixedCameraDepth/main.swift
+  s_5f09ef50969b81::t_70acbd709dd3ee 1-154
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "33097c2a3153812687b4b734a71813d67a6d4ee2",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
