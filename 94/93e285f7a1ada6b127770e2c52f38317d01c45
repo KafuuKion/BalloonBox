@@ -1,0 +1,38 @@
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_68a13af5b6dd4b 36-38,244,250-264,269,272-295
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_7961c30aa5fd7e 156-171
+Sources/BalloonBox/ImportedModel.swift
+  s_5f09ef50969b81::t_bb4a588cf362c4 2,52-60,62-82,102-107,112-125
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_bb4a588cf362c4 61,64-69,72,80,100-102,111-113
+Docs/Progress.md
+  s_5f09ef50969b81::t_90ff762c608dd4 17
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_a2547bc1d8fea9 10-11,36,39-60
+Sources/BalloonBox/SceneDocumentPanels.swift
+  s_5f09ef50969b81::t_68a13af5b6dd4b 7-18,33-40
+Sources/BalloonBox/SceneRelinkCheck.swift
+  s_5f09ef50969b81::t_49b3b4ff2f34dc 1-30,33-62,65-74,88-98,109-139,142-158,160-166,168-172,176-248
+  s_5f09ef50969b81::t_6dc4269cb23706 31-32,63-64,75-87,99-108,140-141,159,167,173-175
+README.md
+  s_5f09ef50969b81::t_a2547bc1d8fea9 9
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_be4f7c3f7f32b2 68-79,102,125-129,373-375,404,411,425-462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "9493e285f7a1ada6b127770e2c52f38317d01c45",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
