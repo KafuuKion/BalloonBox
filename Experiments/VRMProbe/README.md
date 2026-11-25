@@ -2,7 +2,7 @@
 
 ## 产品摄影预览
 
-「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。摄影棚使用基础色的不透明三角面预览。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
 在仓库根目录生成两版同源人形夹具，并用签名应用复跑。可额外传入[固定机位深度实验](../FixedCameraDepth/README.md)生成的`depth.heic`，使用能访问系统HEIF解码服务的本机运行权限。
 
@@ -17,7 +17,7 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 同一入口读取深度HEIF并按参考点对齐深度后，照片近处遮住2,905个人物像素、远处保留3,956个。原有PNG背景、深度和视差的三张应用回归图与加入人物前逐字节一致。像素计数适用于本组夹具和机位。
 
-VRM 1.0发束接入文件自带的球形和胶囊碰撞器。纹理、MToon、扩展碰撞器和0.x弹簧骨待接入。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
+VRM 1.0发束接入文件自带的球形和胶囊碰撞器。完整MToon、扩展碰撞器和0.x弹簧骨为后续范围。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
 
 ### 人物视线
 
@@ -31,7 +31,7 @@ VRM 1.0发束接入文件自带的球形和胶囊碰撞器。纹理、MToon、�
 gaze_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LookAt.XXXXXXXX")"
 python3 Experiments/VRMProbe/make_look_at_fixtures.py "$gaze_run/fixtures"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/modules" \
-  Sources/BalloonBox/FixedCameraPhoto.swift Sources/BalloonBox/PhotoProjection.swift \
+  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
   Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
   Experiments/VRMProbe/check_look_at.swift -o "$gaze_run/check_look_at"
 "$gaze_run/check_look_at" "$gaze_run/fixtures" "$gaze_run/output"
@@ -39,13 +39,13 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/module
 
 ### 写实静帧遮挡
 
-静帧和轻量预览使用同一份完成蒙皮与表情变形的三角面。静帧把人物按基础色不透明表面求交。纹理、MToon和透明裁剪待接入。
+静帧和轻量预览使用同一份完成蒙皮与表情变形的三角面。带材质的VRM使用[真实角色基础材质](#真实角色基础材质)的纹理和覆盖规则。
 
 上述`--offscreen-vrm-photo-check`还会保存`vrm-static-rest-arm.png`和`vrm-static-posed-arm.png`。固定机位、表情和不透明方块，仅将0.x夹具的左上臂绕局部Z轴转90°。2026-11-26以深度HEIF夹具作背景实测，144个像素的中心光线从命中方块改为先命中人物，PNG颜色同步改变。两版原有预览结果仍一致。同一签名包也通过[Round P有限壁厚透射检查](../FixedCameraDepth/README.md#透明膜测试材质)。
 
 ## 3D工作区构图
 
-场景层级、视口点选和摄影共用人物ID与世界坐标。移动、旋转及「人物设置」均直接更新同一姿势。摄影和视口从同一不可变快照读取CPU蒙皮网格。RealityKit沿用原工作区相机、光照和变换手柄，重复姿势更新复用原网格资源。视口点选使用分部件包围盒，基础色用于构图预览。[RealityKit低层网格](https://developer.apple.com/documentation/realitykit/creating-a-plane-with-low-level-mesh)
+场景层级、视口点选和摄影共用人物ID与世界坐标。移动、旋转及「人物设置」均直接更新同一姿势。摄影和视口从同一不可变快照读取CPU蒙皮网格。RealityKit沿用原工作区相机、光照和变换手柄，重复姿势更新复用原网格资源。视口点选使用分部件包围盒。[RealityKit低层网格](https://developer.apple.com/documentation/realitykit/creating-a-plane-with-low-level-mesh)
 
 选用共享蒙皮网格，沿用现有工作区和摄影计算。引入独立加载器或保留双份状态都会增加姿势和发束历史的同步路径。VRoid Studio摄影参数继续作为控制能力参考。[摄影参数原文](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth)
 
@@ -62,6 +62,29 @@ workspace_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMWorkspace.XXXXXXXX")"
 python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fixtures"
 "$app/Contents/MacOS/BalloonBox" --offscreen-vrm-workspace-check \
   "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
+```
+
+## 真实角色基础材质
+
+读取GLB内嵌PNG／JPEG、底色倍乘、纹理坐标及采样边界。摄影在线性空间应用普通glTF的`COLOR_0`，MToon材质按规范忽略顶点色。摄影的MToon基础着色用文件的`shadeColorFactor`、`shadeMultiplyTexture`、明暗转折和过渡宽度。两种摄影模式按实际交点采样。`OPAQUE`忽略纹理透明度，`MASK`丢弃低于阈值的覆盖，`BLEND`按深度混合人物、近物和照片。[glTF材质规范](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials) · [MToon 1.0照明规范](https://github.com/vrm-c/vrm-specification/tree/master/specification/VRMC_materials_mtoon-1.0#lighting)
+
+工作区把共享网格、底色纹理、采样设置和透明模式送到RealityKit基础PBR材质。上传的UV适配其纹理原点。`BLEND`使用独立线性透明度纹理。`MASK`按文件阈值把透明度纹理转换成二值覆盖，保留区域按不透明表面绘制。裁切覆盖采用源纹素的最近邻，线性过滤下的边缘为近似。普通glTF顶点色在两种摄影模式生效，工作区保留其顶点数据。[RealityKit透明输入](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacity) · [RealityKit透明裁切](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacitythreshold)
+
+采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。本切片限于基础材质。轮廓、法线贴图、MatCap、完整MToon光照与扩展透明队列另行验证。
+
+2026-11-26签名应用无窗口复跑官方Twist。13个部件都使用原件的内嵌底色纹理，并均声明`OPAQUE`。摄影与RealityKit的网格相同。RealityKit同机位移除纹理后，14,712个像素发生变化。恢复原纹理后，发色、眼睛、鞋和服装可见，人物和气球都留在同场。更改表情后复用同一网格资源和已绑定纹理。
+
+另一份5,536字节的自制VRM使用同一张2×2内嵌RGBA纹理。无窗口的RealityKit、轻量预览和写实静帧均实测`OPAQUE`保留alpha为0的RGB，`MASK`在低于阈值处透出后板、保留区按不透明表面绘制，`BLEND`混合前方纹素和后板。两种摄影模式还核对了普通glTF顶点色与材质倍乘。验收输出`twist-realitykit.png`、`twist-balloon-still.png`、三张夹具图和`vrm-material-check.json`。
+
+从仓库根目录用本机签名应用复跑。Twist使用下文固定哈希的原件。一次生成的5,536字节夹具覆盖三个透明模式和普通glTF顶点色。原件、夹具和截图只留临时目录。
+
+```sh
+app="/path/to/BalloonBox.app"
+twist="/path/to/Twist.vrm"
+material_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMMaterial.XXXXXXXX")"
+python3 Experiments/VRMProbe/make_material_fixture.py "$material_run/fixtures"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-material-check \
+  "$twist" "$material_run/fixtures/material-1.vrm" "$material_run/output"
 ```
 
 ## 公开样本

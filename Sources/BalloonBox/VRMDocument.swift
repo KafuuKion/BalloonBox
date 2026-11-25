@@ -17,6 +17,10 @@ struct VRMDocument: Sendable {
         let morphs: [[SIMD3<Float>]?]
         let jointSets: [JointSet]
         let color: SIMD4<UInt8>
+        let material: PhotoMaterial?
+        let texcoords: [Int: [SIMD2<Float>]]
+        let vertexColors: [SIMD4<Float>]?
+        let normals: [SIMD3<Float>]?
     }
 
     struct JointSet: Sendable {
@@ -138,7 +142,7 @@ private enum VRMDecodeError: LocalizedError {
         switch self {
         case .malformed(let part): "VRM文件中的\(part)无效。"
         case .unsupported(let part): "当前摄影预览暂不支持VRM的\(part)。"
-        case .expansionTooLarge: "此VRM解码后的几何数据过大，无法生成预览。"
+        case .expansionTooLarge: "此VRM解码后的数据过大，无法生成预览。"
         }
     }
 }
@@ -266,9 +270,46 @@ private struct VRMSource: Decodable {
         let extensions: Extensions?
     }
     struct Skin: Decodable { let joints: [Int]; let inverseBindMatrices: Int? }
+    struct TextureReference: Decodable {
+        let index: Int
+        let texCoord: Int?
+    }
+
     struct Material: Decodable {
-        struct PBR: Decodable { let baseColorFactor: [Float]? }
+        struct PBR: Decodable {
+            let baseColorFactor: [Float]?
+            let baseColorTexture: TextureReference?
+        }
+
+        struct Extensions: Decodable {
+            struct Toon: Decodable {
+                let shadeColorFactor: [Float]?
+                let shadeMultiplyTexture: TextureReference?
+                let shadingShiftFactor: Float?
+                let shadingToonyFactor: Float?
+            }
+            let VRMC_materials_mtoon: Toon?
+        }
         let pbrMetallicRoughness: PBR?
+        let alphaMode: String?
+        let alphaCutoff: Float?
+        let doubleSided: Bool?
+        let extensions: Extensions?
+    }
+
+    struct Texture: Decodable { let source: Int?; let sampler: Int? }
+
+    struct TextureImage: Decodable {
+        let bufferView: Int?
+        let mimeType: String?
+        let uri: String?
+    }
+
+    struct Sampler: Decodable {
+        let magFilter: Int?
+        let minFilter: Int?
+        let wrapS: Int?
+        let wrapT: Int?
     }
 
     struct Extensions: Decodable {
@@ -436,6 +477,9 @@ private struct VRMSource: Decodable {
     let meshes: [Mesh]?
     let skins: [Skin]?
     let materials: [Material]?
+    let textures: [Texture]?
+    let images: [TextureImage]?
+    let samplers: [Sampler]?
     let extensions: Extensions?
 
     func hierarchy() throws -> (nodes: [VRMDocument.Node], roots: [Int]) {
@@ -568,6 +612,8 @@ private struct VRMGeometryReader {
     let source: VRMSource
     let binary: UnsafeRawBufferPointer
     private var expandedBytes = 0
+    private var materials: [Int: PhotoMaterial] = [:]
+    private var images: [Int: PhotoTextureImage] = [:]
 
     init(source: VRMSource, binary: UnsafeRawBufferPointer) throws {
         self.source = source
@@ -605,8 +651,14 @@ private struct VRMGeometryReader {
             return delta
         }
         let jointSets = try influences(primitive.attributes, vertexCount: positions.count)
-        return try VRMDocument.Primitive(positions: positions, indices: indices, morphs: morphs,
-                                         jointSets: jointSets, color: color(primitive.material))
+        let material = try material(primitive.material)
+        let texcoords = try textureCoordinates(primitive.attributes, vertexCount: positions.count)
+        let colors = try primitive.attributes["COLOR_0"].map { try vertexColors($0, vertexCount: positions.count) }
+        let normals = try primitive.attributes["NORMAL"].map { try vector3($0) }
+        guard normals.map({ $0.count == positions.count }) != false else { throw VRMDecodeError.malformed("顶点法线数量") }
+        return VRMDocument.Primitive(positions: positions, indices: indices, morphs: morphs,
+                                     jointSets: jointSets, color: color(material?.baseColorFactor), material: material,
+                                     texcoords: texcoords, vertexColors: colors, normals: normals)
     }
 
     mutating func skin(_ skin: VRMSource.Skin) throws -> VRMDocument.Skin {
@@ -666,22 +718,169 @@ private struct VRMGeometryReader {
         }
     }
 
-    private func color(_ index: Int?) throws -> SIMD4<UInt8> {
-        guard let index else { return SIMD4(162, 169, 185, 255) }
-        guard let materials = source.materials, materials.indices.contains(index) else { throw VRMDecodeError.malformed("网格材质索引") }
-        let factor = materials[index].pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1]
-        guard factor.count == 4, factor.allSatisfy({ (0...1).contains($0) }) else { throw VRMDecodeError.malformed("材质基础颜色") }
+    private mutating func textureCoordinates(_ attributes: [String: Int], vertexCount: Int) throws -> [Int: [SIMD2<Float>]] {
+        var result: [Int: [SIMD2<Float>]] = [:]
+        for key in attributes.keys.filter({ $0.hasPrefix("TEXCOORD_") }).sorted() {
+            guard let set = Int(key.dropFirst("TEXCOORD_".count)), set >= 0, result[set] == nil,
+                  let index = attributes[key] else { throw VRMDecodeError.malformed("纹理坐标编号") }
+            let coordinates = try values(index, type: "VEC2", width: 2, allowed: [.byte, .short, .float],
+                                         zero: SIMD2<Float>.zero, normalizeIntegers: true) { data, row in
+                SIMD2(data.floating(row, 0), data.floating(row, 1))
+            }
+            guard coordinates.count == vertexCount, coordinates.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+                throw VRMDecodeError.malformed("顶点纹理坐标")
+            }
+            result[set] = coordinates
+        }
+        return result
+    }
+
+    private mutating func vertexColors(_ index: Int, vertexCount: Int) throws -> [SIMD4<Float>] {
+        guard let accessors = source.accessors, accessors.indices.contains(index) else {
+            throw VRMDecodeError.malformed("顶点颜色索引")
+        }
+        let type = accessors[index].type
+        guard type == "VEC3" || type == "VEC4" else { throw VRMDecodeError.malformed("顶点颜色格式") }
+        let width = type == "VEC3" ? 3 : 4
+        let defaultAlpha: Float = width == 3 ? 1 : 0
+        let colors = try values(index, type: type, width: width, allowed: [.byte, .short, .float],
+                                zero: SIMD4<Float>(0, 0, 0, defaultAlpha), normalizeIntegers: true) { data, row in
+            SIMD4(data.floating(row, 0), data.floating(row, 1), data.floating(row, 2),
+                  width == 3 ? 1 : data.floating(row, 3))
+        }
+        guard colors.count == vertexCount, colors.allSatisfy({ color in
+            color.indices.allSatisfy { (0...1).contains(color[$0]) }
+        }) else { throw VRMDecodeError.malformed("顶点颜色数据") }
+        return colors
+    }
+
+    private mutating func material(_ index: Int?) throws -> PhotoMaterial? {
+        guard let index else { return nil }
+        if let cached = materials[index] { return cached }
+        guard let definitions = source.materials, definitions.indices.contains(index) else {
+            throw VRMDecodeError.malformed("网格材质索引")
+        }
+        let definition = definitions[index]
+        let components = definition.pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1]
+        guard components.count == 4, components.allSatisfy({ (0...1).contains($0) }) else {
+            throw VRMDecodeError.malformed("材质基础颜色")
+        }
+        let mode: PhotoMaterial.AlphaMode
+        switch definition.alphaMode ?? "OPAQUE" {
+        case "OPAQUE": mode = .opaque
+        case "MASK": mode = .mask
+        case "BLEND": mode = .blend
+        default: throw VRMDecodeError.malformed("材质透明模式")
+        }
+        let cutoff = definition.alphaCutoff ?? 0.5
+        guard cutoff.isFinite, cutoff >= 0 else { throw VRMDecodeError.malformed("透明裁切阈值") }
+        let baseColorTexture = try texture(definition.pbrMetallicRoughness?.baseColorTexture)
+        let toon = try definition.extensions?.VRMC_materials_mtoon.map { properties -> PhotoMaterial.Toon in
+            let shade = properties.shadeColorFactor ?? [0, 0, 0]
+            let shift = properties.shadingShiftFactor ?? 0
+            let toony = properties.shadingToonyFactor ?? 0.9
+            guard shade.count == 3, shade.allSatisfy({ (0...1).contains($0) }),
+                  (-1...1).contains(shift), (0...1).contains(toony) else {
+                throw VRMDecodeError.malformed("MToon明暗颜色或参数")
+            }
+            return try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
+                                          shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
+        }
+        let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
+                                   baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
+                                   doubleSided: definition.doubleSided ?? false, toon: toon)
+        materials[index] = result
+        return result
+    }
+
+    private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {
+        guard let reference else { return nil }
+        guard let textures = source.textures, textures.indices.contains(reference.index), (reference.texCoord ?? 0) >= 0 else {
+            throw VRMDecodeError.malformed("材质纹理引用")
+        }
+        let definition = textures[reference.index]
+        let sampler: VRMSource.Sampler?
+        if let index = definition.sampler {
+            guard let samplers = source.samplers, samplers.indices.contains(index) else {
+                throw VRMDecodeError.malformed("纹理采样器索引")
+            }
+            sampler = samplers[index]
+        } else {
+            sampler = nil
+        }
+        // The shared texture uses a single base-level filter. Keep the authored
+        // magnification filter, or the per-level minification filter if absent.
+        let magnification = sampler?.magFilter
+        let minification = sampler?.minFilter
+        guard magnification.map({ [9728, 9729].contains($0) }) != false,
+              minification.map({ [9728, 9729, 9984, 9985, 9986, 9987].contains($0) }) != false else {
+            throw VRMDecodeError.malformed("纹理采样滤镜")
+        }
+        let filter: PhotoTexture.Filter = switch magnification ?? minification ?? 9729 {
+        case 9728, 9984, 9986: .nearest
+        default: .linear
+        }
+        let wrapS = try wrap(sampler?.wrapS)
+        let wrapT = try wrap(sampler?.wrapT)
+        guard let index = definition.source, let image = try image(index) else { return nil }
+        return PhotoTexture(image: image, texCoord: reference.texCoord ?? 0, wrapS: wrapS, wrapT: wrapT, filter: filter)
+    }
+
+    private func wrap(_ value: Int?) throws -> PhotoTexture.Wrap {
+        switch value ?? 10497 {
+        case 33071: .clamped
+        case 33648: .mirrored
+        case 10497: .repeated
+        default: throw VRMDecodeError.malformed("纹理坐标边界模式")
+        }
+    }
+
+    private mutating func image(_ index: Int) throws -> PhotoTextureImage? {
+        if let cached = images[index] { return cached }
+        guard let definitions = source.images, definitions.indices.contains(index) else {
+            throw VRMDecodeError.malformed("纹理图像索引")
+        }
+        let definition = definitions[index]
+        let data: Data
+        if let view = definition.bufferView {
+            guard definition.uri == nil else { throw VRMDecodeError.malformed("纹理图像有多个来源") }
+            guard let mimeType = definition.mimeType else { throw VRMDecodeError.malformed("纹理图像类型") }
+            guard ["image/png", "image/jpeg"].contains(mimeType) else { return nil }
+            let buffer = try embeddedView(view)
+            guard buffer.description.byteStride == nil else { throw VRMDecodeError.malformed("纹理图像缓冲区") }
+            data = Data(binary[buffer.start..<(buffer.start + buffer.description.byteLength)])
+        } else if let uri = definition.uri, uri.hasPrefix("data:") {
+            let segments = uri.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+            guard segments.count == 2 else { throw VRMDecodeError.malformed("内嵌纹理图像") }
+            guard ["data:image/png;base64", "data:image/jpeg;base64"].contains(segments[0].lowercased()) else { return nil }
+            guard let decoded = Data(base64Encoded: String(segments[1])), !decoded.isEmpty else {
+                throw VRMDecodeError.malformed("内嵌纹理图像")
+            }
+            data = decoded
+        } else {
+            return nil
+        }
+        try Task.checkCancellation()
+        let decoded = try PhotoTextureImage(data: data) { byteCount in
+            try charge(count: byteCount, byteStride: 1)
+        }
+        images[index] = decoded
+        return decoded
+    }
+
+    private func color(_ factor: SIMD4<Float>?) -> SIMD4<UInt8> {
+        guard let factor else { return SIMD4(162, 169, 185, 255) }
         func srgb(_ x: Double) -> UInt8 {
             let display = x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055
             return UInt8((display * 255).rounded())
         }
-        // The photo projector uses a flat opaque proxy for imported geometry.
-        return SIMD4(srgb(Double(factor[0])), srgb(Double(factor[1])), srgb(Double(factor[2])), 255)
+        // Existing consumers of the flat proxy still receive its opaque sRGB tint.
+        return SIMD4(srgb(Double(factor.x)), srgb(Double(factor.y)), srgb(Double(factor.z)), 255)
     }
 
     private mutating func charge(count: Int, byteStride: Int) throws {
-        // Declared counts in sparse data need no dense input bytes. Bound the
-        // combined allocations before using any decoded count as an array size.
+        // Bound the combined geometry and texture allocations, including sparse
+        // accessors whose declared counts need no dense input bytes.
         let maximum = 512 * 1024 * 1024
         guard count <= (maximum - expandedBytes) / byteStride else { throw VRMDecodeError.expansionTooLarge }
         expandedBytes += count * byteStride
@@ -733,17 +932,24 @@ private struct VRMGeometryReader {
         return decoded
     }
 
-    private func storage(_ index: Int, offset: Int, count: Int, width: Int, component: Component, packed: Bool) throws -> Storage {
+    private func embeddedView(_ index: Int) throws -> (description: VRMSource.BufferView, start: Int) {
         guard let views = source.bufferViews, views.indices.contains(index) else { throw VRMDecodeError.malformed("缓冲区视图索引") }
         let view = views[index]
         guard let buffers = source.buffers, buffers.indices.contains(view.buffer) else { throw VRMDecodeError.malformed("缓冲区索引") }
-        guard view.buffer == 0, buffers[0].uri == nil else { throw VRMDecodeError.unsupported("外部几何缓冲区") }
+        guard view.buffer == 0, buffers[0].uri == nil else { throw VRMDecodeError.unsupported("外部缓冲区") }
         guard view.extensions?.EXT_meshopt_compression == nil else { throw VRMDecodeError.unsupported("Meshopt压缩缓冲区") }
         let start = view.byteOffset ?? 0
+        guard start >= 0, start <= binary.count, view.byteLength > 0, view.byteLength <= binary.count - start else {
+            throw VRMDecodeError.malformed("缓冲区字节范围")
+        }
+        return (view, start)
+    }
+
+    private func storage(_ index: Int, offset: Int, count: Int, width: Int, component: Component, packed: Bool) throws -> Storage {
+        let (view, start) = try embeddedView(index)
         let rowBytes = width * component.size
         let stride = view.byteStride ?? rowBytes
-        guard start >= 0, start <= binary.count, view.byteLength > 0, view.byteLength <= binary.count - start,
-              offset >= 0, offset <= view.byteLength, rowBytes <= view.byteLength - offset, stride >= rowBytes,
+        guard offset >= 0, offset <= view.byteLength, rowBytes <= view.byteLength - offset, stride >= rowBytes,
               count - 1 <= (view.byteLength - offset - rowBytes) / stride,
               view.byteStride.map({ !packed && (4...252).contains($0) && $0.isMultiple(of: 4) }) != false else {
             throw VRMDecodeError.malformed("访问器字节范围")

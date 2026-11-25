@@ -108,7 +108,7 @@ struct PhotoLighting: Equatable, Sendable {
     }
 
     struct Shading: Sendable {
-        private let direction: SIMD3<Double>
+        let direction: SIMD3<Double>
         private let key: SIMD3<Double>
         private let fill: SIMD3<Double>
         private static let byteToLinear = (0...255).map { PhotoLighting.linear(Double($0) / 255) }

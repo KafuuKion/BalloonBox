@@ -189,6 +189,13 @@ struct ProjectedSurface: Sendable {
     let color: RGBAImage
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
+    let fragments: [Int: [ProjectedFragment]]
+
+    init(color: RGBAImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
+        self.color = color
+        self.cameraDepth = cameraDepth
+        self.fragments = fragments
+    }
 }
 
 func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> RGBAImage {
@@ -197,21 +204,63 @@ func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthSca
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")
     }
+    let hasBlendedFragments = surfaces.contains { !$0.fragments.isEmpty }
+    if !hasBlendedFragments {
+        for y in 0..<height {
+            try Task.checkCancellation()
+            for x in 0..<width {
+                let pixel = y * width + x
+                let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
+                var nearest = if let photoDepth, let depthScale { photoDepth * depthScale } else { Float.infinity }
+                for surface in surfaces {
+                    let objectColor = surface.color[pixel]
+                    let objectDepth = surface.cameraDepth[pixel]
+                    // Preserve the legacy opaque projection path exactly.
+                    if objectColor.w == UInt8.max, objectDepth > 0, objectDepth < nearest {
+                        color[pixel] = objectColor
+                        nearest = objectDepth
+                    }
+                }
+            }
+        }
+        return color
+    }
+
     for y in 0..<height {
         try Task.checkCancellation()
         for x in 0..<width {
             let pixel = y * width + x
             let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
             var nearest = if let photoDepth, let depthScale { photoDepth * depthScale } else { Float.infinity }
+            var destination = color[pixel]
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
-                // The first pass supports opaque projected pixels. Missing photo depth does not occlude.
+                // Resolve the nearest opaque surface first. Missing photo depth does not occlude.
                 if objectColor.w == UInt8.max, objectDepth > 0, objectDepth < nearest {
-                    color[pixel] = objectColor
+                    destination = objectColor
                     nearest = objectDepth
                 }
             }
+            let fragments = surfaces.flatMap { $0.fragments[pixel] ?? [] }
+                .filter { $0.depth > 0 && $0.depth < nearest }
+                .sorted {
+                    if $0.depth != $1.depth { return $0.depth > $1.depth }
+                    let leftID = $0.objectID?.uuidString ?? ""
+                    let rightID = $1.objectID?.uuidString ?? ""
+                    if leftID != rightID { return leftID < rightID }
+                    return $0.surfaceIndex < $1.surfaceIndex
+                }
+            guard !fragments.isEmpty else {
+                color[pixel] = destination
+                continue
+            }
+            var linear = PhotoMaterial.linearPixel(destination)
+            for fragment in fragments {
+                let source = PhotoMaterial.premultiplied(fragment.color)
+                linear = source + linear * (1 - source.w)
+            }
+            color[pixel] = PhotoMaterial.displayPremultiplied(linear)
         }
     }
     return color

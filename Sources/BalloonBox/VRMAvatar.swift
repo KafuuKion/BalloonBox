@@ -12,6 +12,7 @@ struct VRMAvatar: Sendable {
     private struct Part: Sendable {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
+        let material: PhotoMaterial?
     }
 
     fileprivate struct Pose: Sendable {
@@ -125,9 +126,12 @@ struct VRMAvatar: Sendable {
         }
         return try parts.map { part in
             try Task.checkCancellation()
-            let mesh = PhotoMesh(positions: part.mesh.positions.map { $0 - center }, indices: part.mesh.indices)
+            var mesh = PhotoMesh(positions: part.mesh.positions.map { $0 - center }, indices: part.mesh.indices)
+            mesh.normals = part.mesh.normals
+            mesh.texcoords = part.mesh.texcoords
+            mesh.vertexColors = part.mesh.vertexColors
             return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation,
-                               color: part.color, objectID: objectID)
+                               color: part.color, objectID: objectID, material: part.material)
         }
     }
 
@@ -211,9 +215,15 @@ struct VRMAvatar: Sendable {
             }
             let weights = morphWeights(document, expressions: expressions, node: index, mesh: mesh)
             for primitive in document.meshes[mesh] {
-                let positions = try deform(primitive, weights: weights, joints: joints, transform: transform)
-                let tint = SIMD4(primitive.color.x, primitive.color.y, primitive.color.z, UInt8.max)
-                parts.append(Part(mesh: PhotoMesh(positions: positions, indices: primitive.indices), color: tint))
+                var material = primitive.material ?? (primitive.vertexColors == nil ? nil : PhotoMaterial())
+                if let source = material, source.baseColorTexture == nil, source.toon == nil, source.alphaMode == .opaque,
+                   source.doubleSided, primitive.vertexColors == nil { material = nil }
+                let posed = try deform(primitive, weights: weights, joints: joints, transform: transform, normals: material != nil)
+                var mesh = PhotoMesh(positions: posed.positions, indices: primitive.indices)
+                mesh.normals = posed.normals
+                mesh.texcoords = primitive.texcoords
+                mesh.vertexColors = primitive.vertexColors
+                parts.append(Part(mesh: mesh, color: primitive.color, material: material))
             }
         }
         return parts
@@ -270,8 +280,12 @@ struct VRMAvatar: Sendable {
     }
 
     private static func deform(_ primitive: VRMDocument.Primitive, weights: [Int: Float], joints: [simd_float4x4]?,
-                               transform: simd_float4x4) throws -> [SIMD3<Float>] {
+                               transform: simd_float4x4, normals useNormals: Bool) throws
+        -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>]?) {
         var positions = primitive.positions
+        var normals = useNormals ? primitive.normals : nil
+        let normalTransform = normals == nil ? nil : normalMatrix(transform)
+        let jointNormals = normals == nil ? nil : joints?.map(normalMatrix)
         for index in weights.keys.sorted() {
             guard primitive.morphs.indices.contains(index), let offset = primitive.morphs[index], let weight = weights[index] else { continue }
             for vertex in positions.indices {
@@ -282,6 +296,8 @@ struct VRMAvatar: Sendable {
         for index in positions.indices {
             if index.isMultiple(of: 2048) { try Task.checkCancellation() }
             let local = SIMD4(positions[index].x, positions[index].y, positions[index].z, 1)
+            let localNormal = normals?[index]
+            var direction = SIMD3<Float>.zero
             let point: SIMD4<Float>
             if let joints {
                 var sum = SIMD4<Float>.zero
@@ -292,6 +308,7 @@ struct VRMAvatar: Sendable {
                         guard joints.indices.contains(joint) else { throw LoadError.invalidSkin }
                         let weight = set.weights[index][lane]
                         sum += weight * (joints[joint] * local)
+                        if let localNormal, let jointNormals { direction += weight * (jointNormals[joint] * localNormal) }
                         total += weight
                     }
                 }
@@ -299,11 +316,21 @@ struct VRMAvatar: Sendable {
                 point = sum / total
             } else {
                 point = transform * local
+                if let localNormal, let normalTransform { direction = normalTransform * localNormal }
             }
             guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { throw LoadError.invalidGeometry }
             positions[index] = xyz(point)
+            if normals != nil {
+                let length = simd_length(direction)
+                normals?[index] = length.isFinite && length > 0 ? direction / length : .zero
+            }
         }
-        return positions
+        return (positions, normals)
+    }
+
+    private static func normalMatrix(_ transform: simd_float4x4) -> simd_float3x3 {
+        let linear = simd_float3x3(columns: (xyz(transform.columns.0), xyz(transform.columns.1), xyz(transform.columns.2)))
+        return simd_determinant(linear) == 0 ? linear : linear.inverse.transpose
     }
 
     private static func xyz(_ value: SIMD4<Float>) -> SIMD3<Float> { [value.x, value.y, value.z] }

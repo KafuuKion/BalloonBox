@@ -29,6 +29,14 @@ struct BalloonBoxEntry {
                 try await VRMWorkspaceCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                 springURL: URL(fileURLWithPath: arguments[3]),
                                                 outputDirectory: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-material-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-material-check <Twist.vrm> <material-1.vrm> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await VRMMaterialCheck.run(twistURL: URL(fileURLWithPath: arguments[2]),
+                                               fixtureURL: URL(fileURLWithPath: arguments[3]),
+                                               outputDirectory: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-vrm-spring-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-spring-check <model.vrm> <output-directory>\n".utf8))
