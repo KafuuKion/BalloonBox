@@ -39,6 +39,12 @@ struct PhotoRayReflectionEvidence: Equatable, Sendable {
     let terminalPoint: SIMD3<Double>?
 }
 
+struct PhotoReceiverShadowEvidence: Equatable, Sendable {
+    let point: SIMD3<Double>
+    let blocker: UUID?
+    let linearMultiplier: SIMD3<Double>
+}
+
 struct PhotoRayEvidence: Equatable, Sendable {
     let interfaces: [PhotoRayInterface]
     let terminalObject: UUID?
@@ -48,6 +54,7 @@ struct PhotoRayEvidence: Equatable, Sendable {
     let membraneDistance: Double
     let reflections: [PhotoRayReflectionEvidence]
     let keyShadowBlocker: UUID?
+    let receiverShadow: PhotoReceiverShadowEvidence?
 }
 
 struct PhotoTransmissionEvidence: Equatable, Sendable {
@@ -301,8 +308,10 @@ private struct PhotoRayTracer: Sendable {
     let camera: PhotoCameraGeometry
     let lighting: PhotoLighting.Shading?
     private let towardKey: Point?
+    private let receiver: PhotoShadowReceiver?
+    private let receiverMultiplier: Point
 
-    init(scene: PhotoRayScene, camera: PhotoCameraGeometry, lighting: PhotoLighting.Shading?) {
+    init(scene: PhotoRayScene, camera: PhotoCameraGeometry, lighting: PhotoLighting.Shading?, receiver: PhotoShadowReceiver?) {
         self.scene = scene
         self.camera = camera
         self.lighting = lighting
@@ -312,6 +321,8 @@ private struct PhotoRayTracer: Sendable {
         } else {
             towardKey = nil
         }
+        self.receiver = receiver
+        receiverMultiplier = receiver == nil ? .one : lighting?.shadowMultiplier(facing: camera.viewPoint([0, 1, 0])) ?? .one
     }
 
     // Clear dielectric starting value. The asset supplies geometry, not an optical measurement.
@@ -325,9 +336,27 @@ private struct PhotoRayTracer: Sendable {
         guard let towardKey, simd_dot(normal, towardKey) > 0 else { return nil }
         // Offset away from the visible surface without masking genuine occluders on the same object.
         let scale = max(1, simd_reduce_max(simd_abs(point)), simd_reduce_max(simd_abs(incoming.origin)), hit.intersection.distance)
+        return keyOccluder(at: point, facing: normal, toward: towardKey, scale: scale, excluding: hit.triangle)
+    }
+
+    private func keyOccluder(at point: Point, facing normal: Point, toward key: Point,
+                             scale: Double, excluding triangle: Int?) -> PhotoRayScene.Hit? {
         let roundoff = 64 * scale.ulp
-        return scene.nearest(Ray(origin: point + roundoff * normal, direction: towardKey), after: roundoff,
-                             before: .infinity, excluding: hit.triangle, opaqueShadow: true)
+        return scene.nearest(Ray(origin: point + roundoff * normal, direction: key), after: roundoff,
+                             before: .infinity, excluding: triangle, opaqueShadow: true)
+    }
+
+    private func photoShadow(at sample: SIMD2<Double>, along direction: Point, depth: Double) -> PhotoReceiverShadowEvidence? {
+        guard let receiver, let towardKey, towardKey.y > 0, receiverMultiplier != .one,
+              receiver.contains(sample / camera.dimensions),
+              let distance = receiver.distance(from: camera.eye, along: direction) else { return nil }
+        let receiverDepth = distance * simd_dot(direction, camera.forward)
+        guard receiverDepth > PhotoCameraGeometry.nearDepth, receiverDepth <= depth else { return nil }
+        let point = camera.eye + distance * direction
+        let scale = max(1, simd_reduce_max(simd_abs(point)), simd_reduce_max(simd_abs(camera.eye)), distance)
+        guard let hit = keyOccluder(at: point, facing: [0, 1, 0], toward: towardKey, scale: scale, excluding: nil) else { return nil }
+        return PhotoReceiverShadowEvidence(point: point, blocker: scene.surfaces[scene.triangles[hit.triangle].surface].owner,
+                                           linearMultiplier: receiverMultiplier)
     }
 
     private func shade(_ surface: SIMD4<UInt8>, facing normal: Point, shadowed: Bool) -> SIMD4<UInt8> {
@@ -438,6 +467,7 @@ private struct PhotoRayTracer: Sendable {
         var terminalPoint: Point?
         var terminalThroughput: Point?
         var keyShadowBlocker: UUID?
+        var receiverShadow: PhotoReceiverShadowEvidence?
         var membraneDistance = 0.0
         let base = Self.linearPixel(background)
         var lightChange = SIMD4<Double>.zero
@@ -449,6 +479,11 @@ private struct PhotoRayTracer: Sendable {
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
                 let ray = path.ray
                 guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum, excluding: path.previous) else {
+                    // Only a camera ray that actually reaches the original plate can composite a receiver shadow.
+                    if primary, path.interfaces == 0, let shadow = photoShadow(at: sample, along: direction, depth: depth) {
+                        lightChange += path.weight * SIMD4(shadow.linearMultiplier - 1, 0) * base
+                        if capture { receiverShadow = shadow }
+                    }
                     // An off-camera studio light is visible only if no actual object stopped this first specular ray.
                     if path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
                        scene.surfaces[scene.triangles[previous].surface].membrane == .roundPink {
@@ -573,12 +608,12 @@ private struct PhotoRayTracer: Sendable {
             next = pending.popLast()
         }
 
-        let hasEvidence = capture && (!interfaces.isEmpty || terminalPoint != nil)
+        let hasEvidence = capture && (!interfaces.isEmpty || terminalPoint != nil || receiverShadow != nil)
         let evidence = hasEvidence ? PhotoRayEvidence(interfaces: interfaces, terminalObject: terminalOwner,
             terminalPoint: terminalPoint,
             terminalProjection: terminalPoint.map { camera.project(camera.viewPoint($0 - camera.eye)) / camera.dimensions },
             terminalThroughput: terminalThroughput, membraneDistance: membraneDistance,
-            reflections: reflections, keyShadowBlocker: keyShadowBlocker) : nil
+            reflections: reflections, keyShadowBlocker: keyShadowBlocker, receiverShadow: receiverShadow) : nil
         // On a miss there is no off-axis photo geometry. Leave that energy at the original plate color.
         return (lightChange == .zero ? background : Self.displayPixel(base + lightChange), evidence)
     }
@@ -592,11 +627,11 @@ private struct PhotoRayRows: Sendable {
 
 func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
-    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?
+    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?, receiver: PhotoShadowReceiver? = nil
 ) async throws -> (RGBAImage, PhotoTransmissionEvidence?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics, width: width, height: height)
     let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry,
-                                lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) })
+                                lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver)
     let background = try RGBAImage(photo.color, width: width, height: height)
     let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
     let workers = ProcessInfo.processInfo.activeProcessorCount

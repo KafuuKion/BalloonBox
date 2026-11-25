@@ -134,6 +134,21 @@ shadow_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-KeyShadow.XXXXXXXX")"
 "$app/Contents/MacOS/BalloonBox" --offscreen-photo-shadow-check "$shadow_run" "$depth_run/outputs/depth.heic"
 ```
 
+### 照片局部接收面
+
+导入照片并开启写实静帧，在「局部接收面」框选已知的水平表面，输入它在工作区Y轴的高度（米），再点「应用」。选区和高度都由用户确认。可重复打开编辑或移除。重新导入照片会清空接收面。开启照片估光后，主光照到该面且被同场虚拟不透明几何挡住时，静帧按局部受光差额合成阴影。
+
+矩形绑定照片的固定机位和画幅，高度在工作区坐标中确定水平面。对比模型在主光可达时的主光加补光和主光被遮时的补光，用它们的线性比值调制原照片像素，保留照片纹理。接收面单独设置，场景对象和原片独立保留。现有虚拟前景和已配准的照片深度沿用原有遮挡。接收面外和无挡光的区域保持原像素。当前实现处理相机直接看到的水平表面。[差分合成参考](https://www.pauldebevec.com/Research/IBL/debevec-siggraph98.pdf)
+
+2026-11-26使用签名应用无窗口复跑。同一底图、机位、方块和接收面，仅把主光移到右侧，241×241画幅上的阴影中心从横坐标141.7移至98.3。两次各有89个投影中心采样，40,136个选区外像素和2,159个虚拟前景像素与无接收面对照逐点一致。移除接收面恢复默认输出，场景没有挡光物时逐点保留原片。原输入文件的SHA-256一致。
+
+原有的128×192合成HEIF夹具使用固定机位和明确框选的水平面。对齐深度后，前景挡住104个未对齐时有阴影的像素，逐点保留原片颜色，较远区域仍有25个可见投影中心采样。原有投影验收的10张PNG与`dca707c`签名输出逐字节一致。`photo-receiver.json`记录读数，生成的PNG包含同底图移光及HEIF深度对齐前后对照。
+
+```sh
+receiver_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-PhotoReceiver.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-receiver-check "$receiver_run" "$depth_run/outputs/depth.heic"
+```
+
 ## 3D摄影布景
 
 「用作摄影布景」改变USDZ的放置交互。布景表面拖动用于环绕，从层级选中后可用手柄和检查器编辑。切换角色保留同一对象、位置、角度、网格和组件碰撞代理。新道具和VRM的默认放置不受大型布景包围盒的右边界影响。

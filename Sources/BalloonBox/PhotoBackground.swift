@@ -25,12 +25,14 @@ final class PhotoBackground {
 
     private(set) var photo: FixedCameraPhoto?
     private(set) var filename = ""
+    private(set) var photoID = UUID()
     private(set) var camera = WorkspaceCamera()
     private(set) var reference: Reference?
     private(set) var registeredScale: Float?
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
+    private(set) var shadowReceiver: PhotoShadowReceiver?
     private(set) var revision = UUID()
     private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
     private(set) var isPhotorealistic = false
@@ -77,9 +79,11 @@ final class PhotoBackground {
         try Task.checkCancellation()
         self.photo = photo
         filename = url.lastPathComponent
+        photoID = UUID()
         self.camera = camera
         reference = nil
         registeredScale = nil
+        shadowReceiver = nil
         initialPhotoLighting = lighting
         photoLighting = lighting
         usesPhotoLighting = usesPhotoLighting && lighting != nil
@@ -90,8 +94,10 @@ final class PhotoBackground {
     func remove() {
         photo = nil
         filename = ""
+        photoID = UUID()
         reference = nil
         registeredScale = nil
+        shadowReceiver = nil
         initialPhotoLighting = nil
         photoLighting = nil
         usesPhotoLighting = false
@@ -159,6 +165,19 @@ final class PhotoBackground {
         if let initialPhotoLighting { setPhotoLighting(initialPhotoLighting) }
     }
 
+    @discardableResult
+    func setShadowReceiver(_ receiver: PhotoShadowReceiver?) -> Bool {
+        if let receiver {
+            guard let photo, let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
+                width: photo.color.width, height: photo.color.height), receiver.isVisible(from: geometry) else { return false }
+        }
+        if shadowReceiver != receiver {
+            shadowReceiver = receiver
+            refresh()
+        }
+        return true
+    }
+
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                 workspaceCamera: WorkspaceCamera? = nil) async throws -> Frame {
@@ -167,6 +186,7 @@ final class PhotoBackground {
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
+        let receiver = self.photo != nil ? shadowReceiver : nil
         let sourceEdge = max(photo.color.width, photo.color.height)
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
@@ -183,7 +203,7 @@ final class PhotoBackground {
             case .photorealistic(let membranes):
                 let (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
-                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting
+                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting, receiver: receiver
                 )
                 try Task.checkCancellation()
                 return (try image.cgImage(), evidence)
