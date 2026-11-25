@@ -42,6 +42,14 @@ struct BalloonBoxEntry {
                 }
                 try await VRMPhotoCheck.run(fixtures: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
                                              depthPhoto: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-vrm-workspace-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-workspace-check <Twist.vrm> <spring-colliders.vrm> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await VRMWorkspaceCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
+                                                springURL: URL(fileURLWithPath: arguments[3]),
+                                                outputDirectory: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-vrm-spring-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-spring-check <model.vrm> <output-directory>\n".utf8))

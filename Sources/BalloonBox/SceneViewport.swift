@@ -31,7 +31,8 @@ struct SceneViewport: View {
     private var viewport: some View {
         RealityViewportRepresentable(
             state: state,
-            objects: state.objects,
+            objects: state.workspaceObjects,
+            avatar: state.vrm.subject,
             membranes: state.membraneSurfaces,
             selection: state.selection,
             tool: tool,
@@ -80,6 +81,7 @@ private enum TransformTool: String, CaseIterable, Identifiable {
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     let objects: [SceneObject]
+    let avatar: VRMPhotoSubject?
     let membranes: [UUID: MembraneSnapshot]
     let selection: UUID?
     let tool: TransformTool
@@ -90,18 +92,19 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, selection: selection, tool: tool, framingRequest: framingRequest,
-                    membranes: membranes)
+        view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
+                    framingRequest: framingRequest, membranes: membranes)
     }
 }
 
-private final class WorkspaceARView: ARView {
+final class WorkspaceARView: ARView {
     private let anchor = AnchorEntity(world: .zero)
     private let camera = PerspectiveCamera()
     private let objectRoot = Entity()
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
+    private let avatarFrames = WorkspaceAvatarFrames()
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
     private weak var state: SceneState?
@@ -125,9 +128,10 @@ private final class WorkspaceARView: ARView {
         configureScene()
     }
 
-    func update(
+    fileprivate func update(
         state: SceneState,
         objects: [SceneObject],
+        avatar: VRMPhotoSubject? = nil,
         selection: UUID?,
         tool: TransformTool,
         framingRequest: Int,
@@ -145,7 +149,9 @@ private final class WorkspaceARView: ARView {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
         }
-        for object in objects {
+        avatarFrames.submit(avatar, to: objectRoot)
+        if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
+        for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             entity.position = object.position
             entity.orientation = object.orientation
@@ -297,6 +303,8 @@ private final class WorkspaceARView: ARView {
 
         case .imported(let model):
             root.addChild(model.makeEntity())
+        case .vrm:
+            return root  // The avatar frame bridge manages its entity and picking shapes.
         }
 
         root.generateCollisionShapes(recursive: true)
@@ -466,14 +474,19 @@ private final class WorkspaceARView: ARView {
     }
 
     private func objectHit(at point: CGPoint) -> (object: SceneObject, position: SIMD3<Float>)? {
-        guard let collision = hitTest(point, query: .nearest).first else { return nil }
-        var entity: Entity? = collision.entity
-        while let hit = entity, hit !== objectRoot {
+        guard let collision = hitTest(point, query: .nearest).first,
+              let object = objectOwning(collision.entity) else { return nil }
+        return (object, collision.position)
+    }
+
+    private func objectOwning(_ entity: Entity) -> SceneObject? {
+        var candidate: Entity? = entity
+        while let hit = candidate, hit !== objectRoot {
             if let id = UUID(uuidString: hit.name), entities[id] === hit,
-               let object = state?.objects.first(where: { $0.id == id }) {
-                return (object, collision.position)
+               let object = state?.workspaceObject(id) {
+                return object
             }
-            entity = hit.parent
+            candidate = hit.parent
         }
         return nil
     }
@@ -676,6 +689,86 @@ private final class WorkspaceARView: ARView {
             case .select, .orbit: nil
             }
         }
+    }
+}
+
+@MainActor
+private final class WorkspaceAvatarFrames {
+    private(set) var bridge: VRMWorkspaceEntity?
+    private(set) var appliedPose: UUID?
+    private(set) var error: String?
+    private var requestedPose: UUID?
+    private var queued: VRMPhotoSubject?
+    private var work: Task<Void, Never>?
+
+    func submit(_ snapshot: VRMPhotoSubject?, to parent: Entity) {
+        if bridge?.id != snapshot?.id {
+            work?.cancel()
+            work = nil
+            queued = nil
+            requestedPose = nil
+            appliedPose = nil
+            error = nil
+            bridge?.root.removeFromParent()
+            bridge = snapshot.map { VRMWorkspaceEntity(id: $0.id) }
+            if let bridge { parent.addChild(bridge.root) }
+        }
+        guard let snapshot, let bridge else { return }
+        bridge.root.position = snapshot.position
+        bridge.root.orientation = snapshot.orientation
+        guard requestedPose != snapshot.poseID else { return }
+        requestedPose = snapshot.poseID
+        queued = snapshot
+        error = nil
+        if work == nil {
+            let id = snapshot.id
+            work = Task { [weak self] in await self?.prepareFrames(for: id) }
+        }
+    }
+
+    private func prepareFrames(for id: UUID) async {
+        defer { if bridge?.id == id { work = nil } }
+        while let snapshot = queued, snapshot.id == id {
+            queued = nil
+            let worker = Task.detached(priority: .userInitiated) {
+                try VRMWorkspaceEntity.prepare(parts: snapshot.photoObjects())
+            }
+            do {
+                let frame = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                guard let bridge, bridge.id == id else { return }
+                // New edits can arrive during skinning. Keep their root placement while showing the latest completed mesh.
+                let placement = bridge.root.transform
+                try bridge.apply(frame)
+                bridge.root.transform = placement
+                appliedPose = snapshot.poseID
+                error = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard bridge?.id == id else { return }
+                if requestedPose == snapshot.poseID { self.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
+extension WorkspaceARView {
+    func syncForOffscreenCheck(_ state: SceneState) {
+        update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
+               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces)
+    }
+
+    var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }
+    var offscreenAvatarPoseID: UUID? { avatarFrames.appliedPose }
+    var offscreenAvatarError: String? { avatarFrames.error }
+    func offscreenEntity(_ id: UUID) -> Entity? { entities[id] }
+
+    func offscreenPick(origin: SIMD3<Float>, direction: SIMD3<Float>) -> UUID? {
+        guard let hit = scene.raycast(origin: origin, direction: direction, query: .nearest).first,
+              let object = objectOwning(hit.entity) else { return nil }
+        state?.selection = object.id
+        return object.id
     }
 }
 

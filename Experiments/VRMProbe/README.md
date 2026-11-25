@@ -2,7 +2,7 @@
 
 ## 产品摄影预览
 
-「摄影」可导入`.vrm`和`.vrm.glb`。当前摄影中可替换一个人物，按源尺寸放入场景。人物设置提供位置、朝向、骨骼局部XYZ旋转和网格表情强度。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。摄影棚使用基础色的不透明三角面预览。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。摄影棚使用基础色的不透明三角面预览。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
 在仓库根目录生成两版同源人形夹具，并用签名应用复跑。可额外传入[固定机位深度实验](../FixedCameraDepth/README.md)生成的`depth.heic`，使用能访问系统HEIF解码服务的本机运行权限。
 
@@ -17,7 +17,7 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 同一入口读取深度HEIF并按参考点对齐深度后，照片近处遮住2,905个人物像素、远处保留3,956个。原有PNG背景、深度和视差的三张应用回归图与加入人物前逐字节一致。像素计数适用于本组夹具和机位。
 
-VRM 1.0发束接入文件自带的球形和胶囊碰撞器。公开角色和原生窗口待验收。纹理、MToon、扩展碰撞器和0.x弹簧骨待接入。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
+VRM 1.0发束接入文件自带的球形和胶囊碰撞器。纹理、MToon、扩展碰撞器和0.x弹簧骨待接入。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
 
 ### 人物视线
 
@@ -43,11 +43,26 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/module
 
 上述`--offscreen-vrm-photo-check`还会保存`vrm-static-rest-arm.png`和`vrm-static-posed-arm.png`。固定机位、表情和不透明方块，仅将0.x夹具的左上臂绕局部Z轴转90°。2026-11-26以深度HEIF夹具作背景实测，144个像素的中心光线从命中方块改为先命中人物，PNG颜色同步改变。两版原有预览结果仍一致。同一签名包也通过[Round P有限壁厚透射检查](../FixedCameraDepth/README.md#透明膜测试材质)。
 
-## 原生视口接入
+## 3D工作区构图
 
-- RealityKit实时视口首选VRMRealityKit `0.11.0`，Git提交`67f2398bacfb1b7111c5ed2a8f82837baaa00282`。加载器返回RealityKit实体，后续先验证实体接入现有ARView，沿用气球的相机、光照和场景布置。打包需核对VRMRealityKit的MToon资源随应用携带。2026-11-25本机Git无法解析`github.com`，缓存中没有该依赖。SwiftPM解析和构建待验证。[发布记录](https://github.com/tattn/VRMKit/releases/tag/0.11.0) · [固定版本清单](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Package.swift) · [加载器源码](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Sources/VRMRealityKit/VRMEntityLoader.swift)
-- 独立VRMMetalKit渲染需要Metal并有独立的场景绘制。嵌入WebView可用pixiv的three-vrm，需增加Web渲染及与应用场景的同步。本轮保留现有产品视口，先用CPU核对渲染前的顶点变形。[VRMMetalKit](https://github.com/arkavo-org/VRMMetalKit) · [three-vrm](https://github.com/pixiv/three-vrm)
-- VRoid Studio摄影参考覆盖眨眼与视线、表情、姿势与动画、背景、灯光、风、后期与画幅。[摄影参数原文](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth)
+场景层级、视口点选和摄影共用人物ID与世界坐标。移动、旋转及「人物设置」均直接更新同一姿势。摄影和视口从同一不可变快照读取CPU蒙皮网格。RealityKit沿用原工作区相机、光照和变换手柄，重复姿势更新复用原网格资源。视口点选使用分部件包围盒，基础色用于构图预览。[RealityKit低层网格](https://developer.apple.com/documentation/realitykit/creating-a-plane-with-low-level-mesh)
+
+选用共享蒙皮网格，沿用现有工作区和摄影计算。引入独立加载器或保留双份状态都会增加姿势和发束历史的同步路径。VRoid Studio摄影参数继续作为控制能力参考。[摄影参数原文](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth)
+
+2026-11-26用签名应用在无窗口的RealityKit工作区读取pixiv官方Twist的实际顶点、索引和基础色。13个部件共24,951个顶点、36,470个三角面。改变视线、左上臂姿势、表情和世界XYZ旋转，复用同一个人物ID和RealityKit网格资源。顶点的世界坐标与摄影姿势快照最大相差0.27微米。实际RealityKit射线分别命中人物和气球，并切换层级选中。
+
+暂停期间可移动、旋转和调整人物，未固定的气球保持原位。恢复首步推动Twist原发束顶点最多4.23毫米。自制碰撞夹具单独复跑，暂停保持第8步，零时长恢复保持原姿势，首次推进到第9步。改变当前姿势或恢复后，使用此前冻结快照的摄影合成逐像素相同。原VRM摄影检查的PNG用同一输入复跑，与改动前签名应用逐字节一致。
+
+在可调用本机Metal的终端复跑，命令运行实际工作区的实体和点选查询，生成同景摄影预览及`vrm-workspace-check.json`。验收范围为网格、选中和摄影合成，原生屏幕操作另行验收。
+
+```sh
+app="/path/to/BalloonBox.app"
+twist="/path/to/Twist.vrm"
+workspace_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMWorkspace.XXXXXXXX")"
+python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fixtures"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-workspace-check \
+  "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
+```
 
 ## 公开样本
 
@@ -56,7 +71,7 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/module
 - Twist由pixiv制作，官方清单列出网格表情、骨骼视线、MToon、弹簧骨和约束。项目资料列明VRM Public License 1.0。[Twist原件](https://github.com/vrm-c/vrm-specification/blob/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm) · [Twist官方许可](https://raw.githubusercontent.com/vrm-c/vrm-specification/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/VRM1_Constraint_Twist_Sample/README.md)
 - Seed-san由VirtualCast制作，另覆盖表情式视线，同样采用VRM Public License 1.0。[Seed-san原件](https://github.com/vrm-c/vrm-specification/blob/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/Seed-san/vrm/Seed-san.vrm) · [Seed-san官方许可](https://raw.githubusercontent.com/vrm-c/vrm-specification/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/Seed-san/README.md)
 
-两件样本的来源固定在`c24d76d99a18738dd2c266be1c83f089064a7b5e`。当前本地没有这两份文件，取得后应记录实际SHA-256，并从文件回读作者与许可标记。[官方样本清单](https://github.com/vrm-c/vrm-specification/blob/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/README.md) · [模型许可字段](https://vrm.dev/en/vrm/meta/license/)
+两件样本的来源固定在`c24d76d99a18738dd2c266be1c83f089064a7b5e`。Twist原件用于工作区检查，10,776,032字节，SHA-256为`12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2`。文件标记版本为1.0，作者为pixiv Inc.，许可为VRM Public License 1.0。文件仅存于临时目录。Seed-san作为表情视线候选。[官方样本清单](https://github.com/vrm-c/vrm-specification/blob/c24d76d99a18738dd2c266be1c83f089064a7b5e/samples/README.md) · [模型许可字段](https://vrm.dev/en/vrm/meta/license/)
 
 ## 单顶点测量工具
 

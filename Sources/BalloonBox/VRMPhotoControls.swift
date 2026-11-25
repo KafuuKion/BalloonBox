@@ -4,13 +4,15 @@ struct VRMPhotoControls: View {
     let stage: VRMPhotoStage
     let subject: VRMPhotoSubject
     let camera: WorkspaceCamera?
+    let includesPlacement: Bool
     @State private var bone: String
     @State private var expression: String
 
-    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil) {
+    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
         self.stage = stage
         self.subject = subject
         self.camera = camera
+        self.includesPlacement = includesPlacement
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -25,14 +27,16 @@ struct VRMPhotoControls: View {
                     Text(notice).foregroundStyle(.secondary)
                 }
             }
-            Section("位置（米）") {
-                axisFields(
-                    value: { stage.subject?.position[$0] ?? 0 },
-                    set: { stage.setPosition($1, axis: $0) }
-                )
-                TextField("朝向（度）", value: Binding<Float>(
-                    get: { stage.subject?.heading ?? 0 }, set: { stage.setHeading($0) }
-                ), format: .number.precision(.fractionLength(0...2)))
+            if includesPlacement {
+                Section("位置（米）") {
+                    axisFields(
+                        value: { stage.subject?.position[$0] ?? 0 },
+                        set: { stage.setPosition($1, axis: $0) }
+                    )
+                    TextField("朝向（度）", value: Binding<Float>(
+                        get: { stage.subject?.heading ?? 0 }, set: { stage.setHeading($0) }
+                    ), format: .number.precision(.fractionLength(0...2)))
+                }
             }
             if !subject.avatar.bones.isEmpty {
                 Section("姿势") {
@@ -69,9 +73,8 @@ struct VRMPhotoControls: View {
                         get: { stage.subject?.lookTarget != nil },
                         set: { enabled in
                             if enabled, let subject = stage.subject {
-                                let heading = subject.heading * (.pi / 180)
-                                let forward = SIMD3<Float>(sin(heading), 0, cos(heading))
-                                stage.setLookTarget(subject.position + 2 * forward + [0, subject.avatar.size.y / 3, 0])
+                                let localTarget = SIMD3<Float>(0, subject.avatar.size.y / 3, 2)
+                                stage.setLookTarget(subject.position + subject.orientation.act(localTarget))
                             } else {
                                 stage.setLookTarget(nil)
                             }

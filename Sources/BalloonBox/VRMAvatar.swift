@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import simd
+import Synchronization
 
 struct VRMAvatar: Sendable {
     struct Edit: Equatable, Sendable {
@@ -110,9 +111,8 @@ struct VRMAvatar: Sendable {
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
     }
 
-    fileprivate func photoObjects(edit: Edit, position: SIMD3<Float>, heading: Float, objectID: UUID,
+    fileprivate func photoObjects(edit: Edit, position: SIMD3<Float>, orientation: simd_quatf, objectID: UUID,
                                   lookTarget: SIMD3<Float>?, springPose: SkinPose?) throws -> [PhotoObject] {
-        let orientation = simd_quatf(angle: heading * (.pi / 180), axis: [0, 1, 0])
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
         let parts: [Part]
         if let springPose {
@@ -131,9 +131,8 @@ struct VRMAvatar: Sendable {
         }
     }
 
-    fileprivate func springInput(edit: Edit, position: SIMD3<Float>, heading: Float,
+    fileprivate func springInput(edit: Edit, position: SIMD3<Float>, orientation: simd_quatf,
                                  lookTarget: SIMD3<Float>?) throws -> SpringInput {
-        let orientation = simd_quatf(angle: heading * (.pi / 180), axis: [0, 1, 0])
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
         let authored = try authoredPose(edit: edit, lookTarget: modelTarget)
         var worldFromModel = simd_float4x4(orientation)
@@ -146,10 +145,7 @@ struct VRMAvatar: Sendable {
     private func authoredPose(edit: Edit, lookTarget: SIMD3<Float>?) throws -> SkinPose {
         var rotations = Dictionary(edit.angles.keys.sorted().compactMap { bone -> (Int, simd_quatf)? in
             guard let node = document.humanoid[bone], let angle = edit.angles[bone] else { return nil }
-            let radians = angle * (.pi / 180)
-            return (node, simd_quatf(angle: radians.z, axis: [0, 0, 1])
-                    * simd_quatf(angle: radians.y, axis: [0, 1, 0])
-                    * simd_quatf(angle: radians.x, axis: [1, 0, 0]))
+            return (node, workspaceOrientation(angle))
         }, uniquingKeysWith: { _, last in last })
         var pose = rotations.isEmpty ? restPose : try Self.pose(document, rotations: rotations)
         var expressions = edit.expressions
@@ -314,13 +310,29 @@ struct VRMAvatar: Sendable {
 }
 
 struct VRMPhotoSubject: Sendable {
+    private final class Geometry: Sendable {
+        let parts = Mutex<[PhotoObject]?>(nil)
+    }
+
     let id = UUID()
     let avatar: VRMAvatar
     var position: SIMD3<Float> { didSet { springPose = nil } }
-    var heading: Float = 0 { didSet { springPose = nil } }
+    var rotationDegrees: SIMD3<Float> = .zero { didSet { springPose = nil } }
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
     var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
-    fileprivate var springPose: VRMAvatar.SkinPose?
+    var heading: Float {
+        get { rotationDegrees.y }
+        set { rotationDegrees.y = newValue }
+    }
+    var orientation: simd_quatf { workspaceOrientation(rotationDegrees) }
+    private(set) var poseID = UUID()
+    private var geometry = Geometry()
+    fileprivate var springPose: VRMAvatar.SkinPose? {
+        didSet {
+            poseID = UUID()
+            geometry = Geometry()
+        }
+    }
 
     init(avatar: VRMAvatar, position: SIMD3<Float>) {
         self.avatar = avatar
@@ -328,12 +340,17 @@ struct VRMPhotoSubject: Sendable {
     }
 
     func photoObjects() throws -> [PhotoObject] {
-        try avatar.photoObjects(edit: edit, position: position, heading: heading, objectID: id,
-                                lookTarget: lookTarget, springPose: springPose)
+        try geometry.parts.withLock { parts in
+            if let parts { return parts }
+            let posed = try avatar.photoObjects(edit: edit, position: position, orientation: orientation, objectID: id,
+                                               lookTarget: lookTarget, springPose: springPose)
+            parts = posed
+            return posed
+        }
     }
 
     fileprivate func springInput() throws -> VRMAvatar.SpringInput {
-        try avatar.springInput(edit: edit, position: position, heading: heading, lookTarget: lookTarget)
+        try avatar.springInput(edit: edit, position: position, orientation: orientation, lookTarget: lookTarget)
     }
 }
 
@@ -433,13 +450,25 @@ final class VRMPhotoStage {
     }
 
     func setPosition(_ value: Float, axis: Int) {
-        guard value.isFinite, (0..<3).contains(axis), subject != nil else { return }
-        applyEdit { $0.position[axis] = value }
+        guard (0..<3).contains(axis), var position = subject?.position else { return }
+        position[axis] = value
+        setPosition(position)
+    }
+
+    func setPosition(_ position: SIMD3<Float>) {
+        guard position.indices.allSatisfy({ position[$0].isFinite }), subject?.position != position else { return }
+        applyEdit { $0.position = position }
     }
 
     func setHeading(_ value: Float) {
-        guard value.isFinite, subject != nil else { return }
-        applyEdit { $0.heading = value }
+        guard var rotation = subject?.rotationDegrees else { return }
+        rotation.y = value
+        setRotation(rotation)
+    }
+
+    func setRotation(_ rotation: SIMD3<Float>) {
+        guard rotation.indices.allSatisfy({ rotation[$0].isFinite }), subject?.rotationDegrees != rotation else { return }
+        applyEdit { $0.rotationDegrees = rotation }
     }
 
     func setLookTarget(_ target: SIMD3<Float>?) {
