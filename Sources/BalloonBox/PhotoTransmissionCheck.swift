@@ -137,6 +137,20 @@ enum PhotoTransmissionCheck {
             try writePNG(plain.image, to: outputDirectory.appendingPathComponent("\(pose.name)-direct.png"))
             try writePNG(rendered.image, to: outputDirectory.appendingPathComponent("\(pose.name)-round-p.png"))
             print("\(pose.name): direct=\(result.directBoxRays), unrefracted=\(result.unrefractedBoxRays), transmitted=\(result.transmittedBoxRays), max displacement=\(result.greatestMeasuredDisplacementMetres) m")
+            if pose.name == poses[0].name {
+                photography.setPhotoLightingEnabled(true)
+                try OffscreenCheck.require(photography.usesPhotoLighting, "the fixture supplies a photo light estimate")
+                let relit = try await photography.render(objects: [wall, box], mode: photography.renderMode, captureEvidence: true)
+                photography.setPhotoLightingEnabled(false)
+                try OffscreenCheck.require(relit.transmission == rays, "photo lighting preserves transmission and reflection paths")
+                let relitImage = try RGBAImage(relit.image)
+                try OffscreenCheck.require(rays.rays.contains { pixel, ray in
+                    ray.terminalObject == box.id && !ray.interfaces.isEmpty && relitImage[pixel] != renderedImage[pixel]
+                }, "photo lighting changes the opaque box seen through the wall")
+                let reflected = rays.rays.values.count { $0.interfaces.contains(where: \.reflected) }
+                try writePNG(relit.image, to: outputDirectory.appendingPathComponent("\(pose.name)-round-p-relit.png"))
+                print("Round P photo lighting: \(rays.rays.count) unchanged ray records, \(reflected) with total internal reflection")
+            }
         }
 
         let bytes = try Data(contentsOf: modelURL, options: .mappedIfSafe)

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WorkspaceViewport: View {
@@ -33,6 +34,7 @@ private struct PhotoPreviewView: View {
     @State private var referenceMetres: Double?
     @State private var rendering = false
     @State private var showsVRMControls = false
+    @State private var showsLightingControls = false
 
     var body: some View {
         if let photo = photography.previewPhoto {
@@ -47,6 +49,18 @@ private struct PhotoPreviewView: View {
                         Spacer()
                         Text(photography.modeLabel)
                             .foregroundStyle(.secondary)
+                        if photography.isPhotorealistic && photography.photo != nil {
+                            Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
+                                .popover(isPresented: $showsLightingControls) {
+                                    if let lighting = photography.photoLighting {
+                                        PhotoLightingControls(photography: photography, lighting: lighting)
+                                            .id(photography.revision)
+                                    } else {
+                                        Text("照片中没有明显的主亮区。")
+                                            .padding()
+                                    }
+                                }
+                        }
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
@@ -135,5 +149,52 @@ private struct PhotoPreviewView: View {
         }
         .background(.black)
         .accessibilityLabel("固定机位照片预览")
+    }
+}
+
+private struct PhotoLightingControls: View {
+    let photography: PhotoBackground
+    @State private var draft: PhotoLighting
+
+    init(photography: PhotoBackground, lighting: PhotoLighting) {
+        self.photography = photography
+        _draft = State(initialValue: lighting)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("使用照片估光", isOn: Binding(
+                get: { photography.usesPhotoLighting },
+                set: { photography.setPhotoLightingEnabled($0) }
+            ))
+            Text("按主亮区初估相对方向与色调。")
+                .foregroundStyle(.secondary)
+            Group {
+                Slider(value: $draft.source.x) { Text("主亮区左右") }
+                Slider(value: $draft.source.y) { Text("主亮区上下") }
+                ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
+                ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
+                Slider(value: $draft.fillFraction) { Text("补光比例") }
+                HStack {
+                    Button("还原初估", action: photography.resetPhotoLighting)
+                    Spacer()
+                    Button("应用") { photography.setPhotoLighting(draft) }
+                        .disabled(draft == photography.photoLighting)
+                }
+            }
+            .disabled(!photography.usesPhotoLighting)
+        }
+        .padding(16)
+        .frame(width: 292)
+    }
+
+    private func tint(_ key: WritableKeyPath<PhotoLighting, SIMD3<Double>>) -> Binding<Color> {
+        Binding {
+            let color = draft[keyPath: key]
+            return Color(.sRGB, red: color.x, green: color.y, blue: color.z)
+        } set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            draft[keyPath: key] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
+        }
     }
 }

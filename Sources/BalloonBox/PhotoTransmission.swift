@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-struct PhotoRayInterface: Sendable {
+struct PhotoRayInterface: Equatable, Sendable {
     let point: SIMD3<Double>
     let incident: SIMD3<Double>
     let outgoing: SIMD3<Double>
@@ -10,14 +10,14 @@ struct PhotoRayInterface: Sendable {
     let reflected: Bool
 }
 
-struct PhotoRayEvidence: Sendable {
+struct PhotoRayEvidence: Equatable, Sendable {
     let interfaces: [PhotoRayInterface]
     let terminalObject: UUID?
     let terminalPoint: SIMD3<Double>?
     let terminalProjection: SIMD2<Double>?
 }
 
-struct PhotoTransmissionEvidence: Sendable {
+struct PhotoTransmissionEvidence: Equatable, Sendable {
     let width: Int
     let height: Int
     let rays: [Int: PhotoRayEvidence]
@@ -223,10 +223,19 @@ private struct PhotoRayScene: Sendable {
 private struct PhotoRayTracer: Sendable {
     let scene: PhotoRayScene
     let camera: PhotoCameraGeometry
+    let lighting: PhotoLighting.Shading?
 
     // Clear dielectric starting value. The asset supplies geometry, not an optical measurement.
     private static let membraneIOR = 1.5
     private static let light = simd_normalize(Point(-0.35, 0.65, -0.68))
+
+    private func shade(_ surface: SIMD4<UInt8>, facing normal: Point) -> SIMD4<UInt8> {
+        let viewNormal = camera.viewPoint(normal)
+        if let lighting { return lighting.color(surface, facing: viewNormal) }
+        let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(viewNormal, Self.light)))
+        return [UInt8((Double(surface.x) * brightness).rounded()), UInt8((Double(surface.y) * brightness).rounded()),
+                UInt8((Double(surface.z) * brightness).rounded()), .max]
+    }
 
     private func bend(_ incident: Point, normal: Point, ratio: Double) -> (outgoing: Point, reflected: Bool) {
         let cosine = min(1, max(0, -simd_dot(incident, normal)))
@@ -277,15 +286,9 @@ private struct PhotoRayTracer: Sendable {
             let entering = simd_dot(ray.direction, windingNormal) < 0
             let opposingNormal = entering ? windingNormal : -windingNormal
             if !surface.isMembrane {
-                let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(camera.viewPoint(opposingNormal), Self.light)))
-                let color = SIMD4<UInt8>(
-                    UInt8((Double(surface.color.x) * brightness).rounded()),
-                    UInt8((Double(surface.color.y) * brightness).rounded()),
-                    UInt8((Double(surface.color.z) * brightness).rounded()), .max
-                )
                 let evidence = capture ? PhotoRayEvidence(interfaces: interfaces, terminalObject: surface.owner,
                     terminalPoint: point, terminalProjection: camera.project(camera.viewPoint(point - camera.eye)) / camera.dimensions) : nil
-                return (color, evidence)
+                return (shade(surface.color, facing: opposingNormal), evidence)
             }
 
             let from = entering ? 1 : Self.membraneIOR
@@ -319,10 +322,11 @@ private struct PhotoRayRows: Sendable {
 
 func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: Set<UUID>, camera: WorkspaceCamera, photo: FixedCameraPhoto,
-    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool
+    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?
 ) async throws -> (RGBAImage, PhotoTransmissionEvidence?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics, width: width, height: height)
-    let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry)
+    let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry,
+                                lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) })
     let background = try RGBAImage(photo.color, width: width, height: height)
     let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
     let workers = ProcessInfo.processInfo.activeProcessorCount

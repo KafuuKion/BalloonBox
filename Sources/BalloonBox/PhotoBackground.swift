@@ -28,6 +28,9 @@ final class PhotoBackground {
     private(set) var camera = WorkspaceCamera()
     private(set) var reference: Reference?
     private(set) var registeredScale: Float?
+    private var initialPhotoLighting: PhotoLighting?
+    private(set) var photoLighting: PhotoLighting?
+    private(set) var usesPhotoLighting = false
     private(set) var revision = UUID()
     private(set) var membraneIDs: Set<UUID> = []
     private(set) var isPhotorealistic = false
@@ -61,13 +64,21 @@ final class PhotoBackground {
     }
 
     func load(from url: URL, camera: WorkspaceCamera) async throws {
-        let photo = try await Task.detached(priority: .userInitiated) { try FixedCameraPhoto.load(from: url) }.value
+        let worker = Task.detached(priority: .userInitiated) {
+            let photo = try FixedCameraPhoto.load(from: url)
+            try Task.checkCancellation()
+            return (photo, PhotoLighting.estimate(from: photo.color))
+        }
+        let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()
         self.photo = photo
         filename = url.lastPathComponent
         self.camera = camera
         reference = nil
         registeredScale = nil
+        initialPhotoLighting = lighting
+        photoLighting = lighting
+        usesPhotoLighting = usesPhotoLighting && lighting != nil
         showsPreview = true
         refresh()
     }
@@ -77,6 +88,9 @@ final class PhotoBackground {
         filename = ""
         reference = nil
         registeredScale = nil
+        initialPhotoLighting = nil
+        photoLighting = nil
+        usesPhotoLighting = false
         showsPreview = false
         refresh()
     }
@@ -120,12 +134,30 @@ final class PhotoBackground {
         refresh()
     }
 
+    func setPhotoLightingEnabled(_ enabled: Bool) {
+        let enabled = enabled && photoLighting != nil
+        guard usesPhotoLighting != enabled else { return }
+        usesPhotoLighting = enabled
+        refresh()
+    }
+
+    func setPhotoLighting(_ settings: PhotoLighting) {
+        guard photoLighting != nil, let settings = settings.clamped(), settings != photoLighting else { return }
+        photoLighting = settings
+        refresh()
+    }
+
+    func resetPhotoLighting() {
+        if let initialPhotoLighting { setPhotoLighting(initialPhotoLighting) }
+    }
+
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil) async throws -> Frame {
         guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
         let camera = camera
         let depthScale = depthScale
+        let lighting = usesPhotoLighting ? photoLighting : nil
         let sourceEdge = max(photo.color.width, photo.color.height)
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
@@ -142,7 +174,7 @@ final class PhotoBackground {
             case .photorealistic(let membranes):
                 let (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
-                    width: width, height: height, captureEvidence: captureEvidence
+                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting
                 )
                 try Task.checkCancellation()
                 return (try image.cgImage(), evidence)

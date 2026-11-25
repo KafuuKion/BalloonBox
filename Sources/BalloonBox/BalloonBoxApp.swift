@@ -29,6 +29,13 @@ struct BalloonBoxEntry {
                 try await PhotoBackground.checkWithoutWindow(fixtures: URL(fileURLWithPath: arguments[2]),
                                                              output: URL(fileURLWithPath: arguments[3]),
                                                              models: arguments.dropFirst(4).map { URL(fileURLWithPath: $0) })
+            case "--offscreen-photo-lighting-check":
+                guard (3...4).contains(arguments.count) else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-lighting-check <output-directory> [depth.heic]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoLightingCheck.run(output: URL(fileURLWithPath: arguments[2]),
+                                                  depthPhoto: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-transmission-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-transmission-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))
