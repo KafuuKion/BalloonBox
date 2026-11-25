@@ -1,0 +1,28 @@
+Experiments/VRMProbe/make_spring_bone_fixture.py
+  s_a85f78a7818e6e::t_33426a2b8d0739 1-96
+Experiments/VRMProbe/SpringBone.md
+  s_a85f78a7818e6e::t_901df44e5fe8d3 13
+  s_a85f78a7818e6e::t_b5192badc44d0e 1-12,14-26
+Experiments/VRMProbe/check_spring_bone.swift
+  s_a85f78a7818e6e::t_453a532698e57e 72-76,98-101
+  s_a85f78a7818e6e::t_0982b1f3caa9dd 1-71,77-97,102-194
+Sources/BalloonBox/VRMSpringBone.swift
+  s_a85f78a7818e6e::t_4770a60d5e51f5 1-58,60-64,70-81,84-87,90-303
+  s_a85f78a7818e6e::t_7dd14840bd05e7 59,65-69,82-83,88-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b66e7e56ce31ebf829a6b6f883f028f3db70ab6e",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
