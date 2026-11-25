@@ -23,6 +23,7 @@ private struct PhotoPreviewView: View {
     @State private var rendered: PhotoBackground.Frame?
     @State private var renderingError: String?
     @State private var referenceMetres: Double?
+    @State private var rendering = false
 
     var body: some View {
         if let photo = photography.photo {
@@ -36,7 +37,16 @@ private struct PhotoPreviewView: View {
                         Spacer()
                         Text(photography.modeLabel)
                             .foregroundStyle(.secondary)
-                        Button("更新预览", systemImage: "arrow.clockwise", action: photography.refresh)
+                        Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
+                               systemImage: "arrow.clockwise", action: photography.refresh)
+                    }
+                    if photography.isPhotorealistic && rendering {
+                        ProgressView("正在渲染静帧…")
+                            .controlSize(.small)
+                    }
+                    if photography.isPhotorealistic && scene.objects.contains(where: { photography.membraneIDs.contains($0.id) }) {
+                        Text("透明膜测试材质")
+                            .foregroundStyle(.secondary)
                     }
                     if photography.needsDepthScale {
                         HStack {
@@ -62,9 +72,12 @@ private struct PhotoPreviewView: View {
             .task(id: photography.revision) {
                 rendered = nil
                 renderingError = nil
+                rendering = true
+                defer { if !Task.isCancelled { rendering = false } }
                 if photography.reference == nil { referenceMetres = nil }
                 do {
-                    let frame = try await photography.render(objects: scene.objects, longestEdge: 960)
+                    let frame = try await photography.render(objects: scene.objects,
+                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode)
                     try Task.checkCancellation()
                     rendered = frame
                 } catch is CancellationError {

@@ -88,6 +88,9 @@ struct ImportedModel: Equatable {
                         continue
                     }
                     let transform = nodeTransform * instance.transform
+                    let (x, y, z, _) = transform.columns
+                    let linear = simd_float3x3(SIMD3(x.x, x.y, x.z), SIMD3(y.x, y.y, y.z), SIMD3(z.x, z.y, z.z))
+                    let determinant = simd_determinant(linear)
                     for part in geometry.parts {
                         let sourcePositions = part.positions.elements
                         guard let indices = part.triangleIndices?.elements, !indices.isEmpty, !sourcePositions.isEmpty else {
@@ -98,8 +101,18 @@ struct ImportedModel: Equatable {
                             let point = transform * SIMD4(vertex.x, vertex.y, vertex.z, 1)
                             return SIMD3(point.x, point.y, point.z)
                         }
+                        let normals: [SIMD3<Float>]?
+                        if determinant.isFinite, determinant != 0,
+                           let sourceNormals = part.normals?.elements, sourceNormals.count == sourcePositions.count {
+                            let normalTransform = linear.inverse.transpose
+                            normals = sourceNormals.map { normalTransform * $0 }
+                        } else {
+                            normals = nil
+                        }
                         let material = model.materials.indices.contains(part.materialIndex) ? model.materials[part.materialIndex] : nil
-                        parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices), color: Self.photoColor(material)))
+                        parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices,
+                                                              normals: normals, reversesWinding: determinant < 0),
+                                               color: Self.photoColor(material)))
                     }
                 }
             }

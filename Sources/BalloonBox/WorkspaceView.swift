@@ -66,6 +66,18 @@ struct BalloonWorkspaceView: View {
                         .disabled(importRequest != nil)
                     if photography.photo != nil {
                         Toggle("显示固定机位预览", isOn: $photography.showsPreview)
+                        Toggle("写实静帧", isOn: Binding(
+                            get: { photography.isPhotorealistic },
+                            set: { photography.setPhotorealistic($0) }
+                        ))
+                        if let id = state.selection, let selected = state.objects.first(where: { $0.id == id }),
+                           case .imported = selected.kind {
+                            Toggle("对选中USDZ使用透明膜测试材质", isOn: Binding(
+                                get: { photography.membraneIDs.contains(id) },
+                                set: { photography.setMembrane($0, for: id) }
+                            ))
+                            .help("用于有内外壁的网格，仅影响写实静帧。")
+                        }
                         Button("移除照片背景", systemImage: "xmark") { photography.remove() }
                     }
                 } label: {

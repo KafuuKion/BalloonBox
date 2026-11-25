@@ -22,6 +22,8 @@ struct PhotoIntrinsics: Sendable {
 struct PhotoMesh: Sendable {
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
+    var normals: [SIMD3<Float>]? = nil
+    var reversesWinding = false
 
     static let unitBox = PhotoMesh(
         positions: [
@@ -72,6 +74,7 @@ struct PhotoObject: Sendable {
     let size: SIMD3<Float>
     let orientation: simd_quatf
     let color: SIMD4<UInt8>
+    var objectID: UUID? = nil
 }
 
 private enum PhotoProjectionError: LocalizedError {
@@ -88,50 +91,70 @@ private enum PhotoProjectionError: LocalizedError {
     }
 }
 
+struct PhotoCameraGeometry: Sendable {
+    static let nearDepth = 0.01
+
+    let eye: SIMD3<Double>
+    let right: SIMD3<Double>
+    let forward: SIMD3<Double>
+    let up: SIMD3<Double>
+    let dimensions: SIMD2<Double>
+    let focal: SIMD2<Double>
+    let center: SIMD2<Double>
+
+    init(camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int) throws {
+        let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !overflow, pixelCount <= Int.max / 4 else {
+            throw PhotoProjectionError.dimensions
+        }
+        eye = SIMD3<Double>(camera.eye)
+        guard camera.distance > 0, eye.x.isFinite, eye.y.isFinite, eye.z.isFinite else {
+            throw PhotoProjectionError.camera
+        }
+        right = SIMD3<Double>(Double(cos(camera.yaw)), 0, -Double(sin(camera.yaw)))
+        forward = SIMD3<Double>(
+            -Double(sin(camera.yaw) * cos(camera.tilt)), -Double(sin(camera.tilt)),
+            -Double(cos(camera.yaw) * cos(camera.tilt))
+        )
+        up = simd_cross(right, forward)
+        dimensions = SIMD2(Double(width), Double(height))
+        if let intrinsics {
+            guard intrinsics.focal.x.isFinite, intrinsics.focal.y.isFinite,
+                  intrinsics.focal.x > 0, intrinsics.focal.y > 0,
+                  intrinsics.center.x.isFinite, intrinsics.center.y.isFinite else {
+                throw PhotoProjectionError.intrinsics
+            }
+            focal = SIMD2<Double>(intrinsics.focal) * dimensions
+            center = SIMD2<Double>(intrinsics.center) * dimensions
+        } else {
+            let focalLength = dimensions.y * 0.5 / tan(Double(WorkspaceCamera.fieldOfViewDegrees) * .pi / 360)
+            focal = SIMD2<Double>(repeating: focalLength)
+            center = dimensions * 0.5
+        }
+    }
+
+    func viewPoint(_ offset: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(simd_dot(right, offset), simd_dot(up, offset), simd_dot(forward, offset))
+    }
+
+    func project(_ view: SIMD3<Double>) -> SIMD2<Double> {
+        center + focal * SIMD2(view.x, -view.y) / view.z
+    }
+
+    func direction(for sample: SIMD2<Double>) -> SIMD3<Double> {
+        let offset = (sample - center) / focal
+        return simd_normalize(forward + offset.x * right - offset.y * up)
+    }
+}
+
 func projectPhotoObjects(
     _ objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int
 ) throws -> ProjectedSurface {
-    let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
-    guard width > 0, height > 0, !overflow, pixelCount <= Int.max / 4 else {
-        throw PhotoProjectionError.dimensions
-    }
-
-    let eye = SIMD3<Double>(camera.eye)
-    guard camera.distance > 0, eye.x.isFinite, eye.y.isFinite, eye.z.isFinite else {
-        throw PhotoProjectionError.camera
-    }
-    let right = SIMD3<Double>(Double(cos(camera.yaw)), 0, -Double(sin(camera.yaw)))
-    let forward = SIMD3<Double>(
-        -Double(sin(camera.yaw) * cos(camera.tilt)), -Double(sin(camera.tilt)),
-        -Double(cos(camera.yaw) * cos(camera.tilt))
-    )
-    let up = simd_cross(right, forward)
-
-    let dimensions = SIMD2<Double>(Double(width), Double(height))
-    let focal: SIMD2<Double>
-    let center: SIMD2<Double>
-    if let intrinsics {
-        guard intrinsics.focal.x.isFinite, intrinsics.focal.y.isFinite,
-              intrinsics.focal.x > 0, intrinsics.focal.y > 0,
-              intrinsics.center.x.isFinite, intrinsics.center.y.isFinite else {
-            throw PhotoProjectionError.intrinsics
-        }
-        focal = SIMD2<Double>(intrinsics.focal) * dimensions
-        center = SIMD2<Double>(intrinsics.center) * dimensions
-    } else {
-        let focalLength = dimensions.y * 0.5 / tan(Double(WorkspaceCamera.fieldOfViewDegrees) * .pi / 360)
-        focal = SIMD2<Double>(repeating: focalLength)
-        center = dimensions * 0.5
-    }
-
-    let nearDepth = 0.01
+    let frame = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
+    let nearDepth = PhotoCameraGeometry.nearDepth
     let light = simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
     var color = RGBAImage(width: width, height: height)
-    var cameraDepth = [Float](repeating: .infinity, count: pixelCount)
-
-    func project(_ point: SIMD3<Double>) -> SIMD2<Double> {
-        center + focal * SIMD2<Double>(point.x, -point.y) / point.z
-    }
+    var cameraDepth = [Float](repeating: .infinity, count: width * height)
 
     func edge(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ p: SIMD2<Double>) -> Double {
         let direction = b - a
@@ -144,9 +167,9 @@ func projectPhotoObjects(
     }
 
     func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color faceColor: SIMD4<UInt8>) {
-        let pa = project(a)
-        let pb = project(b)
-        let pc = project(c)
+        let pa = frame.project(a)
+        let pb = frame.project(b)
+        let pc = frame.project(c)
         let area = edge(pa, pb, pc)
         guard area.isFinite, area != 0 else { return }
 
@@ -209,10 +232,10 @@ func projectPhotoObjects(
 
     for object in objects where object.color.w == .max && object.mesh.indices.count >= 3 {
         try Task.checkCancellation()
-        let offset = SIMD3<Double>(object.position) - eye
+        let offset = SIMD3<Double>(object.position) - frame.eye
         let positions = object.mesh.positions.map { vertex -> SIMD3<Double>? in
             let point = offset + SIMD3<Double>(object.orientation.act(vertex * object.size))
-            let view = SIMD3<Double>(simd_dot(right, point), simd_dot(up, point), simd_dot(forward, point))
+            let view = frame.viewPoint(point)
             guard view.x.isFinite, view.y.isFinite, view.z.isFinite else { return nil }
             return view
         }

@@ -7,9 +7,15 @@ import simd
 @MainActor
 @Observable
 final class PhotoBackground {
+    enum RenderMode: Sendable {
+        case preview
+        case photorealistic(membranes: Set<UUID>)
+    }
+
     struct Frame {
         let image: CGImage
         let incompleteModels: [String]
+        let transmission: PhotoTransmissionEvidence?
     }
 
     struct Reference {
@@ -23,7 +29,11 @@ final class PhotoBackground {
     private(set) var reference: Reference?
     private(set) var registeredScale: Float?
     private(set) var revision = UUID()
+    private(set) var membraneIDs: Set<UUID> = []
+    private(set) var isPhotorealistic = false
     var showsPreview = false
+
+    var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneIDs) : .preview }
 
     var needsDepthScale: Bool { photo?.depth?.accuracy == .relative }
 
@@ -91,7 +101,19 @@ final class PhotoBackground {
 
     func refresh() { revision = UUID() }
 
-    func render(objects: [SceneObject], longestEdge: Int? = nil) async throws -> Frame {
+    func setPhotorealistic(_ enabled: Bool) {
+        isPhotorealistic = enabled
+        refresh()
+    }
+
+    func setMembrane(_ enabled: Bool, for object: UUID) {
+        if enabled { membraneIDs.insert(object) }
+        else { membraneIDs.remove(object) }
+        refresh()
+    }
+
+    func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
+                captureEvidence: Bool = false) async throws -> Frame {
         guard let photo else { throw PhotoCheckError("请先导入照片背景。") }
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
         let camera = camera
@@ -100,14 +122,24 @@ final class PhotoBackground {
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
-        let worker = Task.detached(priority: .userInitiated) {
-            let surface = try projectPhotoObjects(photoObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
-                                                  width: width, height: height)
-            try Task.checkCancellation()
-            return try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage()
+        let worker = Task.detached(priority: .userInitiated) { () async throws -> (CGImage, PhotoTransmissionEvidence?) in
+            switch mode {
+            case .preview:
+                let surface = try projectPhotoObjects(photoObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
+                                                      width: width, height: height)
+                try Task.checkCancellation()
+                return (try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage(), nil)
+            case .photorealistic(let membranes):
+                let (image, evidence) = try await renderPhotoTransmission(
+                    photoObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
+                    width: width, height: height, captureEvidence: captureEvidence
+                )
+                try Task.checkCancellation()
+                return (try image.cgImage(), evidence)
+            }
         }
-        let image = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return Frame(image: image, incompleteModels: incompleteModels)
+        let (image, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return Frame(image: image, incompleteModels: incompleteModels, transmission: evidence)
     }
 
     private static let heart = Result<PhotoMesh, Error> {
@@ -139,12 +171,12 @@ final class PhotoBackground {
                 if geometry.isIncomplete { incomplete.append(object.name) }
                 projection.append(contentsOf: geometry.parts.map { part in
                     PhotoObject(mesh: part.mesh, position: object.position, size: [1, 1, 1],
-                                orientation: object.orientation, color: part.color)
+                                orientation: object.orientation, color: part.color, objectID: object.id)
                 })
                 continue
             }
             projection.append(PhotoObject(mesh: mesh, position: object.position, size: object.size,
-                                          orientation: object.orientation, color: color))
+                                          orientation: object.orientation, color: color, objectID: object.id))
         }
         return (projection, incomplete)
     }
