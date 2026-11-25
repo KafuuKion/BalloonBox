@@ -4,6 +4,12 @@ import RealityKit
 
 @MainActor
 enum HeartPreviewMesh {
+    struct Geometry {
+        let positions: [SIMD3<Float>]
+        let normals: [SIMD3<Float>]
+        let indices: [UInt32]
+    }
+
     enum LoadError: LocalizedError {
         case missingResource
         case invalidData
@@ -25,14 +31,19 @@ enum HeartPreviewMesh {
         guard MTLCreateSystemDefaultDevice() != nil else {
             throw LoadError.metalUnavailable
         }
-        return try MeshResource.generate(from: [loadDescriptor()])
+        let geometry = try loadGeometry()
+        var descriptor = MeshDescriptor(name: "Heart P3 Preview")
+        descriptor.positions = MeshBuffers.Positions(geometry.positions)
+        descriptor.normals = MeshBuffers.Normals(geometry.normals)
+        descriptor.primitives = .triangles(geometry.indices)
+        return try MeshResource.generate(from: [descriptor])
     }
 
     static func validateResource() throws {
-        _ = try loadDescriptor()
+        _ = try loadGeometry()
     }
 
-    private static func loadDescriptor() throws -> MeshDescriptor {
+    static func loadGeometry() throws -> Geometry {
         let resources = Bundle.main.bundleURL.pathExtension == "app" ? packagedBundle : Bundle.module
         guard let url = resources?.url(forResource: "HeartP3Preview", withExtension: "mesh") else {
             throw LoadError.missingResource
@@ -50,7 +61,7 @@ enum HeartPreviewMesh {
         return Bundle(url: url)
     }
 
-    private static func decode(_ bytes: UnsafeRawBufferPointer) throws -> MeshDescriptor {
+    private static func decode(_ bytes: UnsafeRawBufferPointer) throws -> Geometry {
         let headerSize = 12
         let vectorSize = 3 * MemoryLayout<Float>.size
         let indexSize = MemoryLayout<UInt16>.size
@@ -90,10 +101,6 @@ enum HeartPreviewMesh {
             throw LoadError.invalidData
         }
 
-        var descriptor = MeshDescriptor(name: "Heart P3 Preview")
-        descriptor.positions = MeshBuffers.Positions(vectors(at: headerSize))
-        descriptor.normals = MeshBuffers.Normals(vectors(at: normalsOffset))
-        descriptor.primitives = .triangles(indices)
-        return descriptor
+        return Geometry(positions: vectors(at: headerSize), normals: vectors(at: normalsOffset), indices: indices)
     }
 }

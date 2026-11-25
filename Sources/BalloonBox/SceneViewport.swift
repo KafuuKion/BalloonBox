@@ -104,10 +104,7 @@ private final class WorkspaceARView: ARView {
     private var selectedObject: SceneObject?
     private var tool: TransformTool = .move
     private var framingRequest = 0
-    private var focus = SIMD3<Float>(0, 1, 0)
-    private var yaw: Float = 0.57
-    private var tilt: Float = 0.31
-    private var distance: Float = 4.7
+    private var pose = WorkspaceCamera()
     private var mouseStart: CGPoint?
     private var lastPoint: CGPoint?
     private var didDrag = false
@@ -131,7 +128,11 @@ private final class WorkspaceARView: ARView {
         tool: TransformTool,
         framingRequest: Int
     ) {
-        self.state = state
+        if self.state !== state {
+            self.state = state
+            pose = state.editorCamera
+            updateCamera()
+        }
         self.tool = tool
 
         let identifiers = Set(objects.map(\.id))
@@ -149,8 +150,8 @@ private final class WorkspaceARView: ARView {
 
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
-            focus = selectedObject?.position ?? SIMD3<Float>(0, 1, 0)
-            distance = max(3.4, handleRadius * 4.7)
+            pose.focus = selectedObject?.position ?? WorkspaceCamera().focus
+            pose.distance = max(3.4, handleRadius * 4.7)
             updateCamera()
         }
     }
@@ -161,7 +162,7 @@ private final class WorkspaceARView: ARView {
         anchor.addChild(camera)
         anchor.addChild(objectRoot)
         anchor.addChild(gizmo)
-        camera.camera.fieldOfViewInDegrees = 38
+        camera.camera.fieldOfViewInDegrees = WorkspaceCamera.fieldOfViewDegrees
         updateCamera()
         addFloor()
 
@@ -316,8 +317,8 @@ private final class WorkspaceARView: ARView {
     }()
 
     private func updateCamera() {
-        let eye = focus + distance * SIMD3<Float>(sin(yaw) * cos(tilt), sin(tilt), cos(yaw) * cos(tilt))
-        camera.look(at: focus, from: eye, relativeTo: nil)
+        camera.look(at: pose.focus, from: pose.eye, relativeTo: nil)
+        state?.editorCamera = pose
     }
 
     private var handleRadius: Float {
@@ -408,9 +409,9 @@ private final class WorkspaceARView: ARView {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
             }
         case .orbit:
-            yaw -= Float(point.x - previous.x) * 0.008
+            pose.yaw -= Float(point.x - previous.x) * 0.008
             let dy = isFlipped ? Float(point.y - previous.y) : Float(previous.y - point.y)
-            tilt = min(1.45, max(-0.45, tilt + dy * 0.008))
+            pose.tilt = min(1.45, max(-0.45, pose.tilt + dy * 0.008))
             updateCamera()
         case .select:
             break
@@ -468,8 +469,8 @@ private final class WorkspaceARView: ARView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
-        yaw -= Float(event.deltaX) * 0.008
-        tilt = min(1.45, max(-0.45, tilt + Float(event.deltaY) * 0.008))
+        pose.yaw -= Float(event.deltaX) * 0.008
+        pose.tilt = min(1.45, max(-0.45, pose.tilt + Float(event.deltaY) * 0.008))
         updateCamera()
     }
 
@@ -483,7 +484,7 @@ private final class WorkspaceARView: ARView {
     }
 
     private func zoom(logarithmicDelta: Float) {
-        distance = min(24, max(0.9, distance * exp(logarithmicDelta)))
+        pose.distance = min(24, max(0.9, pose.distance * exp(logarithmicDelta)))
         updateCamera()
     }
 

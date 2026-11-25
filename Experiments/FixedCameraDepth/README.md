@@ -9,7 +9,7 @@
 ```sh
 depth_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-depth.XXXXXXXX")"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modules" \
-  Experiments/FixedCameraDepth/FixedCameraPhoto.swift \
+  Sources/BalloonBox/FixedCameraPhoto.swift Sources/BalloonBox/PhotoProjection.swift \
   Experiments/FixedCameraDepth/main.swift -o "$depth_run/fixed-camera-depth"
 "$depth_run/fixed-camera-depth" "$depth_run/outputs"
 ```
@@ -20,8 +20,17 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modul
 - 深度为2的橙色物体在红色近区被遮挡，在蓝色远区可见。深度为0.5的绿色物体在两个区域都可见，在重叠处居前。无辅助图的HEIC走普通背景路径，仍能按虚拟物体自身深度处理重叠。
 - 输出`depth-occlusion.png`的SHA-256为`70580d835c2ced3bd96c5b19bf6c92b49ce3745eb6f06e6565b6f82e063391e0`，`disparity-occlusion.png`为`a99a3325160e84fcd0df46548e8b562cfb1af3807c3d787cb6e8bb4a1c21129d`。受管沙盒内编解码调用失败，本机终端权限的离屏执行通过。三种合成图重跑后逐字节一致。
 
-## 最小接入
+## 应用接入
 
-先把HEIF作为固定机位背景传给`FixedCameraPhoto.load(from:)`，保持定向后的构图和画幅。渲染侧提供同一机位、同一画幅的虚拟物体颜色与每像素线性相机深度，交给`composite`。首批使用不透明投影像素和已对齐的深度图。无效深度像素按普通背景处理。
+应用的「摄影」菜单可导入普通照片和含辅助深度的HEIF。读取器和`composite`与实验共用一份源码。CPU投影使用当前场景的Heart P3网格、球体和方块，按导入时的机位及原图画幅求每像素线性深度。相对图先作为平面背景，选一个具有有效深度的参考点并输入相机深度后，才用该比例进行照片遮挡。无效深度像素按普通背景处理。
 
-本次用已知输入验证两种辅助图的遮挡关系。回读的`AVDepthData`均标为相对精度。真实照片进入物体遮挡前，需要建立照片深度与虚拟相机深度的共同尺度，且保留无深度背景的路径。此试验使用RGBA8输出，范围是固定机位深度遮挡。
+构建签名应用后，用上面生成的夹具复跑应用的实际导入、投影和合成。
+
+```sh
+app="/path/to/BalloonBox.app"
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-check "$depth_run/outputs" "$depth_run/app-output"
+```
+
+Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`disparity-photo.png`。普通PNG和普通HEIF各有6,193个像素显示实际气球投影。EXIF 6深度图挡住4,635个近区投影像素，保留1,558个远区像素。EXIF 7视差图对应1,558和4,635个像素。检查同时覆盖机位锁定、无效比例、导入失败保留原背景及移除操作。这些计数只适用于本组夹具。
+
+本次回读的`AVDepthData`均标为相对精度。应用采用单比例对齐；真实iPhone照片的镜头几何与相对深度仍需实测。预览使用RGBA8和不透明几何表面，材质与光学另行开发。

@@ -2,17 +2,31 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
+    private enum ImportKind: Equatable {
+        case model, photo
+
+        var contentType: UTType { self == .model ? .usdz : .image }
+    }
+
+    private struct ImportRequest: Equatable {
+        let kind: ImportKind
+        let url: URL
+    }
+
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions()
+    @State private var photography = PhotoBackground()
     @State private var filePickerVisible = false
-    @State private var importRequest: URL?
+    @State private var importKind: ImportKind = .model
+    @State private var importRequest: ImportRequest?
     @State private var importError: String?
 
     var body: some View {
+        @Bindable var photography = photography
         WorkspacePanels(
             actions: panelActions,
             sceneList: SceneObjectList(state: state),
-            viewport: SceneViewport(state: state)
+            viewport: WorkspaceViewport(scene: state, photography: photography)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
@@ -38,12 +52,24 @@ struct BalloonWorkspaceView: View {
                         Label("方块", systemImage: SceneObject.Kind.box.symbol)
                     }
                     Divider()
-                    Button { filePickerVisible = true } label: {
-                        Label(importRequest == nil ? "导入3D物体…" : "正在导入3D物体…", systemImage: "square.and.arrow.down")
+                    Button { chooseFile(.model) } label: {
+                        Label("导入3D物体…", systemImage: "square.and.arrow.down")
                     }
                     .disabled(importRequest != nil)
                 } label: {
                     Label("添加对象", systemImage: "plus")
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("导入照片背景…", systemImage: "photo.badge.plus") { chooseFile(.photo) }
+                        .disabled(importRequest != nil)
+                    if photography.photo != nil {
+                        Toggle("显示固定机位预览", isOn: $photography.showsPreview)
+                        Button("移除照片背景", systemImage: "xmark") { photography.remove() }
+                    }
+                } label: {
+                    Label("摄影", systemImage: "camera")
                 }
             }
             ToolbarItem(placement: .primaryAction) {
@@ -66,24 +92,27 @@ struct BalloonWorkspaceView: View {
                 .help("显示或隐藏检查器")
             }
         }
-        .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: [.usdz]) { result in
+        .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: [importKind.contentType]) { result in
             switch result {
-            case .success(let url): importRequest = url
+            case .success(let url): importRequest = ImportRequest(kind: importKind, url: url)
             case .failure(let error): importError = error.localizedDescription
             }
         }
         .task(id: importRequest) {
-            guard let url = importRequest else { return }
-            defer { if importRequest == url { importRequest = nil } }
+            guard let request = importRequest else { return }
+            defer { if importRequest == request { importRequest = nil } }
             do {
-                try await state.importModel(from: url)
+                switch request.kind {
+                case .model: try await state.importModel(from: request.url)
+                case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
+                }
             } catch is CancellationError {
                 return
             } catch {
                 if !Task.isCancelled { importError = error.localizedDescription }
             }
         }
-        .alert("无法导入3D物体", isPresented: Binding(
+        .alert("无法导入文件", isPresented: Binding(
             get: { importError != nil },
             set: { if !$0 { importError = nil } }
         )) {
@@ -107,6 +136,11 @@ struct BalloonWorkspaceView: View {
                 lastFrame = frame
             }
         }
+    }
+
+    private func chooseFile(_ kind: ImportKind) {
+        importKind = kind
+        filePickerVisible = true
     }
 }
 

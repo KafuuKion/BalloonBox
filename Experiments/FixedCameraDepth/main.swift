@@ -126,7 +126,7 @@ private func verify(_ photo: FixedCameraPhoto, kind: FixedCameraPhoto.AuxiliaryK
 
     let front = makeSurface(width: width, height: height, columns: 64..<104, color: frontObject, depth: 0.5)
     let middle = makeSurface(width: width, height: height, columns: 36..<88, color: middleObject, depth: 2)
-    let output = try composite(photo, surfaces: [front, middle])
+    let output = try composite(photo, surfaces: [front, middle], depthScale: 1)
     try require(output[nearY * width + 45] == (kind == nil ? middleObject : color[nearY * width + 45]) &&
                 output[farY * width + 45] == middleObject &&
                 output[nearY * width + 74] == frontObject && output[farY * width + 74] == frontObject &&

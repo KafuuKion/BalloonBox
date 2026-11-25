@@ -10,11 +10,12 @@ struct PhotoCheckError: LocalizedError {
     init(_ description: String) { errorDescription = description }
 }
 
-struct ScreenDepth {
+struct ScreenDepth: Sendable {
     let width: Int
     let height: Int
     let values: [Float]
     let accuracy: AVDepthData.Accuracy
+    let intrinsics: PhotoIntrinsics?
 
     init(_ depth: AVDepthData) throws {
         let type = kCVPixelFormatType_DepthFloat32
@@ -25,6 +26,17 @@ struct ScreenDepth {
         width = CVPixelBufferGetWidth(buffer)
         height = CVPixelBufferGetHeight(buffer)
         accuracy = depth.depthDataAccuracy
+        if let calibration = depth.cameraCalibrationData {
+            let matrix = calibration.intrinsicMatrix
+            let dimensions = calibration.intrinsicMatrixReferenceDimensions
+            let size = SIMD2(Float(dimensions.width), Float(dimensions.height))
+            let focal = SIMD2(matrix.columns.0.x, matrix.columns.1.y) / size
+            let center = SIMD2(matrix.columns.2.x, matrix.columns.2.y) / size
+            intrinsics = focal.x.isFinite && focal.y.isFinite && focal.x > 0 && focal.y > 0 &&
+                center.x.isFinite && center.y.isFinite ? PhotoIntrinsics(focal: focal, center: center) : nil
+        } else {
+            intrinsics = nil
+        }
         guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
             throw PhotoCheckError("Cannot lock the depth pixel buffer")
         }
@@ -49,28 +61,32 @@ struct ScreenDepth {
     }
 }
 
-struct FixedCameraPhoto {
+struct FixedCameraPhoto: Sendable {
     enum AuxiliaryKind: String { case depth, disparity }
 
     let color: CGImage
     let depth: ScreenDepth?
     let auxiliaryKind: AuxiliaryKind?
     let orientation: CGImagePropertyOrientation
+    let auxiliaryUnavailable: Bool
 
     static func load(from url: URL) throws -> Self {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+        guard url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let identifier = CGImageSourceGetType(source),
-              let type = UTType(identifier as String), type == .heic || type == .heif else {
-            throw PhotoCheckError("Expected a HEIF image")
+              let type = UTType(identifier as String), type.conforms(to: .image) else {
+            throw PhotoCheckError("无法读取此图片。")
         }
-        let index = CGImageSourceGetPrimaryImageIndex(source)
-        guard let rawImage = CGImageSourceCreateImageAtIndex(source, index, nil) else {
-            throw PhotoCheckError("Missing primary HEIF image")
+        let index = type == .heic || type.conforms(to: .heif) ? CGImageSourceGetPrimaryImageIndex(source) : 0
+        let imageOptions = [kCGImageSourceShouldCacheImmediately as String: true]
+        guard let rawImage = CGImageSourceCreateImageAtIndex(source, index, imageOptions as CFDictionary) else {
+            throw PhotoCheckError("无法解码图片的主画面。")
         }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
         let rawOrientation = (properties?[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 1
         guard let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) else {
-            throw PhotoCheckError("Unsupported image orientation")
+            throw PhotoCheckError("无法识别图片方向。")
         }
 
         let color: CGImage
@@ -81,31 +97,36 @@ struct FixedCameraPhoto {
                 kCGImageSourceCreateThumbnailFromImageAlways as String: true,
                 kCGImageSourceCreateThumbnailWithTransform as String: true,
                 kCGImageSourceThumbnailMaxPixelSize as String: max(rawImage.width, rawImage.height),
+                kCGImageSourceShouldCacheImmediately as String: true,
             ]
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
-                throw PhotoCheckError("Cannot orient primary RGB")
+                throw PhotoCheckError("无法按图片元数据调整方向。")
             }
             color = image
         }
 
         let kinds: [(AuxiliaryKind, CFString)] = [(.depth, kCGImageAuxiliaryDataTypeDepth),
                                                  (.disparity, kCGImageAuxiliaryDataTypeDisparity)]
+        var auxiliaryUnavailable = false
         for (kind, key) in kinds {
             if let data = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, key) as? [AnyHashable: Any] {
-                let original = try AVDepthData(fromDictionaryRepresentation: data)
-                let depth = try ScreenDepth(original.applyingExifOrientation(orientation))
-                let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
-                guard abs(registeredWidth - Double(depth.width)) <= 1 else {
-                    throw PhotoCheckError("RGB and auxiliary map need an explicit registration transform")
+                auxiliaryUnavailable = true
+                if let original = try? AVDepthData(fromDictionaryRepresentation: data),
+                   let depth = try? ScreenDepth(original.applyingExifOrientation(orientation)) {
+                    let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
+                    if abs(registeredWidth - Double(depth.width)) <= 1 {
+                        return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
+                                    auxiliaryUnavailable: false)
+                    }
                 }
-                return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation)
             }
         }
-        return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation)
+        return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation,
+                    auxiliaryUnavailable: auxiliaryUnavailable)
     }
 }
 
-struct RGBAImage {
+struct RGBAImage: Sendable {
     let width: Int
     let height: Int
     private(set) var bytes: [UInt8]
@@ -119,8 +140,10 @@ struct RGBAImage {
         bytes = .init(repeating: 0, count: width * height * 4)
     }
 
-    init(_ image: CGImage) throws {
-        self.init(width: image.width, height: image.height)
+    init(_ image: CGImage, width: Int? = nil, height: Int? = nil) throws {
+        let width = width ?? image.width
+        let height = height ?? image.height
+        self.init(width: width, height: height)
         let converted = bytes.withUnsafeMutableBytes { pixels in
             guard let context = CGContext(data: pixels.baseAddress, width: width, height: height,
                                           bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -157,22 +180,24 @@ struct RGBAImage {
     }
 }
 
-struct ProjectedSurface {
+struct ProjectedSurface: Sendable {
     let color: RGBAImage
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
 }
 
-func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface]) throws -> RGBAImage {
-    var color = try RGBAImage(photo.color)
+func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> RGBAImage {
+    var color = try RGBAImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")
     }
     for y in 0..<height {
+        try Task.checkCancellation()
         for x in 0..<width {
             let pixel = y * width + x
-            var nearest = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) ?? .infinity
+            let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
+            var nearest = if let photoDepth, let depthScale { photoDepth * depthScale } else { Float.infinity }
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]

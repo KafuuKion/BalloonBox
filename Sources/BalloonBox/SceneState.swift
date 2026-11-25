@@ -53,6 +53,7 @@ final class SceneState {
 
     @ObservationIgnored private var simulationRemainder: Float = 0
     @ObservationIgnored private var manipulatedID: UUID?
+    @ObservationIgnored var editorCamera = WorkspaceCamera()
     private static let step: Float = 1 / 120
 
     init() { add(.balloon) }
