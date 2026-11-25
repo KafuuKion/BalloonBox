@@ -53,7 +53,7 @@ extension PhotoBackground {
             let image = try await photography.render(objects: scene.objects, workspaceCamera: scene.editorCamera).image
             let (occluded, visible) = try checkOcclusion(photo: photo, depth: depth, unaligned: unaligned, image: image)
             if kind == .depth {
-                let mode = RenderMode.photorealistic(membranes: [])
+                let mode = RenderMode.photorealistic(membranes: [:])
                 let bound = try await photography.render(objects: scene.objects, mode: mode)
                 let reopened = try await photography.render(objects: scene.objects, mode: mode,
                                                             workspaceCamera: scene.editorCamera)

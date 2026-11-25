@@ -84,10 +84,15 @@ struct BalloonWorkspaceView: View {
                         set: { photography.setPhotorealistic($0) }
                     ))
                     if let selected = state.selectedObject, case .imported = selected.kind {
-                        Toggle("对选中USDZ使用透明膜测试材质", isOn: Binding(
-                            get: { photography.membraneIDs.contains(selected.id) },
-                            set: { photography.setMembrane($0, for: selected.id) }
-                        ))
+                        Picker("选中USDZ的摄影材质", selection: Binding(
+                            get: { photography.membraneMaterials[selected.id] },
+                            set: { photography.setMembraneMaterial($0, for: selected.id) }
+                        )) {
+                            Text("原模型材质").tag(nil as PhotoMembraneMaterial?)
+                            ForEach(PhotoMembraneMaterial.allCases) { material in
+                                Text(material.title).tag(Optional(material))
+                            }
+                        }
                         .help("用于有内外壁的网格，仅影响写实静帧。")
                     }
                     if photography.photo != nil {

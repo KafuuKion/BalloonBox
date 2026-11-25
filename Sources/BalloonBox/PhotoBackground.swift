@@ -9,7 +9,7 @@ import simd
 final class PhotoBackground {
     enum RenderMode: Sendable {
         case preview
-        case photorealistic(membranes: Set<UUID>)
+        case photorealistic(membranes: [UUID: PhotoMembraneMaterial])
     }
 
     struct Frame {
@@ -32,11 +32,11 @@ final class PhotoBackground {
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
     private(set) var revision = UUID()
-    private(set) var membraneIDs: Set<UUID> = []
+    private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
     private(set) var isPhotorealistic = false
     var showsPreview = false
 
-    var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneIDs) : .preview }
+    var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
     var previewPhoto: FixedCameraPhoto? { photo ?? (showsPreview ? Self.studioPhoto : nil) }
 
     var needsDepthScale: Bool { photo?.depth?.accuracy == .relative }
@@ -133,8 +133,12 @@ final class PhotoBackground {
     }
 
     func setMembrane(_ enabled: Bool, for object: UUID) {
-        if enabled { membraneIDs.insert(object) }
-        else { membraneIDs.remove(object) }
+        setMembraneMaterial(enabled ? .clear : nil, for: object)
+    }
+
+    func setMembraneMaterial(_ material: PhotoMembraneMaterial?, for object: UUID) {
+        guard membraneMaterials[object] != material else { return }
+        membraneMaterials[object] = material
         refresh()
     }
 
