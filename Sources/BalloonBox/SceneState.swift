@@ -44,11 +44,13 @@ struct SceneObject: Identifiable, Equatable {
 @MainActor
 @Observable
 final class SceneState {
+    let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
     var selection: UUID?
     var isPaused = false {
         didSet {
             if isPaused { simulationRemainder = 0 }
+            vrm.setPaused(isPaused)
         }
     }
 
@@ -137,6 +139,7 @@ final class SceneState {
 
     func advance(by delta: Float) {
         guard !isPaused, delta.isFinite, delta > 0 else { return }
+        vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
         guard !activeBodies.isEmpty else {
             simulationRemainder = 0

@@ -15,7 +15,7 @@ enum VRMPhotoCheck {
         let camera = WorkspaceCamera(focus: [0, 1.50, 0], yaw: 0, tilt: 0, distance: 5.10)
         scene.editorCamera = camera
         let photography = PhotoBackground()
-        let stage = VRMPhotoStage()
+        let stage = scene.vrm
         var modernCombined: [UInt8]?
         for (file, version, expression) in [("pose-1", VRMDocument.Version.modern, "happy"),
                                              ("pose-0", VRMDocument.Version.legacy, "joy")] {

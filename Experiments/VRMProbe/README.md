@@ -17,7 +17,7 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 同一入口读取深度HEIF并按参考点对齐深度后，照片近处遮住2,905个人物像素、远处保留3,956个。原有PNG背景、深度和视差的三张应用回归图与加入人物前逐字节一致。像素计数适用于本组夹具和机位。
 
-当前尚未验收公开角色和原生窗口操作。纹理、MToon与SpringBone待接入。
+当前尚未验收公开角色和原生窗口操作。纹理、MToon、弹簧骨碰撞器和0.x弹簧骨待接入。[VRM 1.0无碰撞器发束与全局暂停](SpringBone.md)
 
 ### 人物视线
 
@@ -32,7 +32,7 @@ gaze_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LookAt.XXXXXXXX")"
 python3 Experiments/VRMProbe/make_look_at_fixtures.py "$gaze_run/fixtures"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/modules" \
   Sources/BalloonBox/FixedCameraPhoto.swift Sources/BalloonBox/PhotoProjection.swift \
-  Sources/BalloonBox/VRMAvatar.swift Sources/BalloonBox/VRMDocument.swift Sources/BalloonBox/VRMLookAt.swift \
+  Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
   Experiments/VRMProbe/check_look_at.swift -o "$gaze_run/check_look_at"
 "$gaze_run/check_look_at" "$gaze_run/fixtures" "$gaze_run/output"
 ```
@@ -46,7 +46,6 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/module
 ## 原生视口接入
 
 - RealityKit实时视口首选VRMRealityKit `0.11.0`，Git提交`67f2398bacfb1b7111c5ed2a8f82837baaa00282`。加载器返回RealityKit实体，后续先验证实体接入现有ARView，沿用气球的相机、光照和场景布置。打包需核对VRMRealityKit的MToon资源随应用携带。2026-11-25本机Git无法解析`github.com`，缓存中没有该依赖。SwiftPM解析和构建待验证。[发布记录](https://github.com/tattn/VRMKit/releases/tag/0.11.0) · [固定版本清单](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Package.swift) · [加载器源码](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Sources/VRMRealityKit/VRMEntityLoader.swift)
-- 后续将暂停接到VRM更新时钟。分别读取头发弹簧骨更新和姿态刷新，验收暂停后弹簧骨连续帧不变、手动关节与表情依然刷新、恢复后继续推进。当前离屏环境没有Metal设备，产品`--offscreen-check`在设备检查处退出。[固定版本运行接口](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/README.md)
 - 独立VRMMetalKit渲染需要Metal并有独立的场景绘制。嵌入WebView可用pixiv的three-vrm，需增加Web渲染及与应用场景的同步。本轮保留现有产品视口，先用CPU核对渲染前的顶点变形。[VRMMetalKit](https://github.com/arkavo-org/VRMMetalKit) · [three-vrm](https://github.com/pixiv/three-vrm)
 - VRoid Studio摄影参考覆盖眨眼与视线、表情、姿势与动画、背景、灯光、风、后期与画幅。[摄影参数原文](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth)
 

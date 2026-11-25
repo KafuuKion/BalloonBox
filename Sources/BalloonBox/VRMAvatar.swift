@@ -13,9 +13,26 @@ struct VRMAvatar: Sendable {
         let color: SIMD4<UInt8>
     }
 
-    private struct Pose: Sendable {
+    fileprivate struct Pose: Sendable {
         let matrices: [simd_float4x4?]
         let meshNodes: [Int]
+    }
+
+    fileprivate struct SkinPose: Sendable {
+        let pose: Pose
+        let expressions: [String: Float]
+    }
+
+    fileprivate struct SpringInput {
+        let worldMatrices: [simd_float4x4?]
+        let modelFromWorld: simd_float4x4
+        let meshNodes: [Int]
+        let expressions: [String: Float]
+
+        func skinPose(_ world: [simd_float4x4?]) -> SkinPose {
+            let local = world.map { $0.map { modelFromWorld * $0 } }
+            return SkinPose(pose: Pose(matrices: local, meshNodes: meshNodes), expressions: expressions)
+        }
     }
 
     enum LoadError: LocalizedError {
@@ -34,6 +51,8 @@ struct VRMAvatar: Sendable {
     let name: String
     let size: SIMD3<Float>
     let triangleCount: Int
+    fileprivate let springRig: VRMSpringBone.Rig?
+    let springNotice: String?
     var version: VRMDocument.Version { document.version }
     var bones: [String] { document.humanoid.keys.sorted() }
     var expressions: [String] { document.expressions.keys.filter { document.expressions[$0]?.bindings.isEmpty == false }.sorted() }
@@ -57,7 +76,8 @@ struct VRMAvatar: Sendable {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
 
-        let document = try VRMDocument(data: Data(contentsOf: url, options: .mappedIfSafe))
+        let file = try Data(contentsOf: url, options: .mappedIfSafe)
+        let document = try VRMDocument(data: file)
         let restPose = try pose(document, rotations: [:])
         let rest = try meshParts(document, pose: restPose, expressions: [:])
         var low = SIMD3<Float>(repeating: .infinity)
@@ -73,15 +93,38 @@ struct VRMAvatar: Sendable {
         let stem = url.deletingPathExtension()
         let defaultName = filename.hasSuffix(".vrm.glb") ? stem.deletingPathExtension().lastPathComponent : stem.lastPathComponent
         let name = document.name.flatMap { $0.isEmpty ? nil : $0 } ?? defaultName
+        var springRig: VRMSpringBone.Rig?
+        var springNotice: String?
+        if document.version == .modern {
+            do {
+                let rig = try VRMSpringBone.Rig(file: file, document: document)
+                if rig.hasColliderReferences {
+                    springNotice = "此人物的发束使用碰撞器，当前保留发束原姿态。"
+                } else if rig.segmentCount > 0 {
+                    springRig = rig
+                }
+            } catch {
+                springNotice = "无法使用文件中的发束声明，当前保留发束原姿态。"
+            }
+        }
         return Self(name: name, size: size, triangleCount: rest.reduce(0) { $0 + $1.mesh.indices.count / 3 },
+                    springRig: springRig, springNotice: springNotice,
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
     }
 
-    func photoObjects(edit: Edit, position: SIMD3<Float>, heading: Float, objectID: UUID,
-                      lookTarget: SIMD3<Float>? = nil) throws -> [PhotoObject] {
+    fileprivate func photoObjects(edit: Edit, position: SIMD3<Float>, heading: Float, objectID: UUID,
+                                  lookTarget: SIMD3<Float>?, springPose: SkinPose?) throws -> [PhotoObject] {
         let orientation = simd_quatf(angle: heading * (.pi / 180), axis: [0, 1, 0])
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
-        let parts = edit == Edit() && modelTarget == nil ? rest : try deformed(edit: edit, lookTarget: modelTarget)
+        let parts: [Part]
+        if let springPose {
+            parts = try Self.meshParts(document, pose: springPose.pose, expressions: springPose.expressions)
+        } else if edit == Edit() && modelTarget == nil {
+            parts = rest
+        } else {
+            let authored = try authoredPose(edit: edit, lookTarget: modelTarget)
+            parts = try Self.meshParts(document, pose: authored.pose, expressions: authored.expressions)
+        }
         return try parts.map { part in
             try Task.checkCancellation()
             let mesh = PhotoMesh(positions: part.mesh.positions.map { $0 - center }, indices: part.mesh.indices)
@@ -90,7 +133,19 @@ struct VRMAvatar: Sendable {
         }
     }
 
-    private func deformed(edit: Edit, lookTarget: SIMD3<Float>?) throws -> [Part] {
+    fileprivate func springInput(edit: Edit, position: SIMD3<Float>, heading: Float,
+                                 lookTarget: SIMD3<Float>?) throws -> SpringInput {
+        let orientation = simd_quatf(angle: heading * (.pi / 180), axis: [0, 1, 0])
+        let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
+        let authored = try authoredPose(edit: edit, lookTarget: modelTarget)
+        var worldFromModel = simd_float4x4(orientation)
+        worldFromModel.columns.3 = SIMD4(position - orientation.act(center), 1)
+        return SpringInput(worldMatrices: authored.pose.matrices.map { $0.map { worldFromModel * $0 } },
+                           modelFromWorld: worldFromModel.inverse, meshNodes: authored.pose.meshNodes,
+                           expressions: authored.expressions)
+    }
+
+    private func authoredPose(edit: Edit, lookTarget: SIMD3<Float>?) throws -> SkinPose {
         var rotations = Dictionary(edit.angles.keys.sorted().compactMap { bone -> (Int, simd_quatf)? in
             guard let node = document.humanoid[bone], let angle = edit.angles[bone] else { return nil }
             let radians = angle * (.pi / 180)
@@ -115,7 +170,7 @@ struct VRMAvatar: Sendable {
                 expressions = gazeExpressions(lookAt.expressionWeights(angles), manual: expressions)
             }
         }
-        return try Self.meshParts(document, pose: pose, expressions: expressions)
+        return SkinPose(pose: pose, expressions: expressions)
     }
 
     private static func pose(_ document: VRMDocument, rotations: [Int: simd_quatf]) throws -> Pose {
@@ -263,65 +318,147 @@ struct VRMAvatar: Sendable {
 struct VRMPhotoSubject: Sendable {
     let id = UUID()
     let avatar: VRMAvatar
-    var position: SIMD3<Float>
-    var heading: Float = 0
-    var edit = VRMAvatar.Edit()
-    var lookTarget: SIMD3<Float>?
+    var position: SIMD3<Float> { didSet { springPose = nil } }
+    var heading: Float = 0 { didSet { springPose = nil } }
+    var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
+    var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
+    fileprivate var springPose: VRMAvatar.SkinPose?
+
+    init(avatar: VRMAvatar, position: SIMD3<Float>) {
+        self.avatar = avatar
+        self.position = position
+    }
 
     func photoObjects() throws -> [PhotoObject] {
-        try avatar.photoObjects(edit: edit, position: position, heading: heading, objectID: id, lookTarget: lookTarget)
+        try avatar.photoObjects(edit: edit, position: position, heading: heading, objectID: id,
+                                lookTarget: lookTarget, springPose: springPose)
+    }
+
+    fileprivate func springInput() throws -> VRMAvatar.SpringInput {
+        try avatar.springInput(edit: edit, position: position, heading: heading, lookTarget: lookTarget)
     }
 }
 
 @MainActor
 @Observable
 final class VRMPhotoStage {
+    private struct SpringPlayback {
+        var simulation: VRMSpringBone.Simulation
+        var input: VRMAvatar.SpringInput
+
+        mutating func sample(elapsed: Double, paused: Bool, refresh: Bool) throws -> VRMAvatar.SkinPose? {
+            let previous = simulation.stepCount
+            let world = try simulation.update(pose: input.worldMatrices, elapsed: elapsed, isPaused: paused)
+            return refresh || simulation.stepCount != previous ? input.skinPose(world) : nil
+        }
+    }
+
     private(set) var subject: VRMPhotoSubject?
     private(set) var revision = UUID()
+    private(set) var springError: String?
+    @ObservationIgnored private var spring: SpringPlayback?
+    @ObservationIgnored private var isPaused = false
+    var springStepCount: Int? { spring?.simulation.stepCount }
 
     func load(from url: URL, rightEdge: Float) async throws {
         let worker = Task.detached(priority: .userInitiated) { try VRMAvatar.load(from: url) }
         let avatar = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()
-        subject = VRMPhotoSubject(avatar: avatar, position: [rightEdge + 0.20 + avatar.size.x / 2, avatar.size.y / 2, 0])
+        var replacement = VRMPhotoSubject(avatar: avatar, position: [rightEdge + 0.20 + avatar.size.x / 2, avatar.size.y / 2, 0])
+        var playback: SpringPlayback?
+        var errorNotice: String?
+        if let rig = avatar.springRig {
+            do {
+                var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try replacement.springInput())
+                replacement.springPose = try initial.sample(elapsed: 0, paused: isPaused, refresh: true)
+                playback = initial
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                errorNotice = error.localizedDescription
+            }
+        }
+        spring = playback
+        springError = errorNotice
+        subject = replacement
         revision = UUID()
     }
 
     func remove() {
+        spring = nil
+        springError = nil
         subject = nil
+        revision = UUID()
+    }
+
+    func setPaused(_ paused: Bool) {
+        guard paused != isPaused else { return }
+        isPaused = paused
+        // Preserve the exact displayed snapshot until an edit or a fixed simulation step.
+        updateSpring(elapsed: 0)
+    }
+
+    func advance(by elapsed: Double) {
+        guard !isPaused else { return }
+        updateSpring(elapsed: elapsed)
+    }
+
+    private func updateSpring(elapsed: Double) {
+        guard var playback = spring, var snapshot = subject, springError == nil else { return }
+        do {
+            let posed = try playback.sample(elapsed: elapsed, paused: isPaused, refresh: false)
+            spring = playback
+            if let posed {
+                snapshot.springPose = posed
+                subject = snapshot
+            }
+        } catch {
+            springError = error.localizedDescription
+        }
+    }
+
+    private func applyEdit(_ edit: (inout VRMPhotoSubject) -> Void) {
+        guard var snapshot = subject else { return }
+        edit(&snapshot)
+        if var playback = spring {
+            do {
+                playback.input = try snapshot.springInput()
+                snapshot.springPose = try playback.sample(elapsed: 0, paused: isPaused, refresh: true)
+                spring = playback
+                springError = nil
+            } catch {
+                springError = error.localizedDescription
+            }
+        }
+        subject = snapshot
         revision = UUID()
     }
 
     func setPosition(_ value: Float, axis: Int) {
         guard value.isFinite, (0..<3).contains(axis), subject != nil else { return }
-        subject?.position[axis] = value
-        revision = UUID()
+        applyEdit { $0.position[axis] = value }
     }
 
     func setHeading(_ value: Float) {
         guard value.isFinite, subject != nil else { return }
-        subject?.heading = value
-        revision = UUID()
+        applyEdit { $0.heading = value }
     }
 
     func setLookTarget(_ target: SIMD3<Float>?) {
         guard let current = subject, current.avatar.supportsLookAt, current.lookTarget != target,
               target.map({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) != false else { return }
-        subject?.lookTarget = target
-        revision = UUID()
+        applyEdit { $0.lookTarget = target }
     }
 
     func setExpression(_ name: String, weight: Float) {
         guard weight.isFinite, subject?.avatar.expressions.contains(name) == true else { return }
-        subject?.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight))
-        revision = UUID()
+        applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
     }
 
     func setAngle(_ degrees: Float, axis: Int, bone: String) {
         guard degrees.isFinite, (0..<3).contains(axis), subject?.avatar.bones.contains(bone) == true else { return }
         var angles = subject?.edit.angles[bone] ?? .zero
         angles[axis] = degrees
-        subject?.edit.angles[bone] = angles == .zero ? nil : angles
-        revision = UUID()
+        applyEdit { $0.edit.angles[bone] = angles == .zero ? nil : angles }
     }
 }

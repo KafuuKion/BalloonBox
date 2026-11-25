@@ -22,7 +22,7 @@ struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions()
     @State private var photography = PhotoBackground()
-    @State private var vrm = VRMPhotoStage()
+    private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
     @State private var importKind: ImportKind = .model
     @State private var importRequest: ImportRequest?

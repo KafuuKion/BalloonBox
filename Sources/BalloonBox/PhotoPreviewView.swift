@@ -109,12 +109,24 @@ private struct PhotoPreviewView: View {
                 defer { if !Task.isCancelled { rendering = false } }
                 if photography.reference == nil { referenceMetres = nil }
                 do {
-                    let frame = try await photography.render(objects: scene.objects,
-                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode,
-                        vrm: vrm.subject, workspaceCamera: scene.editorCamera)
-                    try Task.checkCancellation()
-                    rendered = frame
-                    renderedBackground = revision.background
+                    let still = photography.isPhotorealistic
+                    let mode = photography.renderMode
+                    repeat {
+                        let step = vrm.springStepCount
+                        let snapshot = vrm.subject
+                        let frame = try await photography.render(objects: scene.objects,
+                            longestEdge: still ? nil : 960, mode: mode,
+                            vrm: snapshot, workspaceCamera: scene.editorCamera)
+                        try Task.checkCancellation()
+                        rendered = frame
+                        renderedBackground = revision.background
+                        if still || step == nil { break }
+                        // Finish one preview before sampling the latest pose. Simulation ticks don't
+                        // cancel renders or resample a requested still.
+                        while vrm.springStepCount == step {
+                            try await Task.sleep(for: .milliseconds(16))
+                        }
+                    } while !Task.isCancelled
                 } catch is CancellationError {
                     return
                 } catch {

@@ -21,6 +21,9 @@ struct VRMPhotoControls: View {
             Section {
                 LabeledContent("人物", value: subject.avatar.name)
                 LabeledContent("格式", value: "VRM \(subject.avatar.version.rawValue)")
+                if let notice = stage.springError ?? subject.avatar.springNotice {
+                    Text(notice).foregroundStyle(.secondary)
+                }
             }
             Section("位置（米）") {
                 axisFields(
