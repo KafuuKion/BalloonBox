@@ -35,6 +35,18 @@ Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`dispa
 
 本次回读的`AVDepthData`均标为相对精度。应用采用单比例对齐；真实iPhone照片的镜头几何与相对深度仍需实测。预览使用RGBA8和不透明几何表面，材质与光学另行开发。
 
+## 保存摄影PNG
+
+摄影界面显示当前完成帧的像素尺寸，并按模式提供保存按钮。点击时锁定完整合成图，随后用macOS保存面板选文件路径。轻量预览保存实际预览尺寸，写实静帧保存定向后的原画幅。ImageIO直接编码合成像素，保留帧的sRGB色彩描述。
+
+用本页生成的`depth.heic`执行同一签名应用，输出只写入临时目录。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-export-check "$depth_run/outputs/depth.heic" "$depth_run/export-output"
+```
+
+2026-11-26无窗口实测生成四张可回读PNG。默认摄影棚的轻量预览与写实静帧均为960×640。深度夹具的输入方向为EXIF 6，写实PNG保留定向后的128×192，轻量检查指定96像素长边并得到64×96。四张重读图的RGBA像素和ICC色彩描述数据与点击保存时所用的帧逐项一致。对齐后的轻量帧保留1,157个近区遮挡与408个可见像素。验收在保存前移动气球并切回轻量模式，导出仍匹配先前捕获的帧。尺寸、证据和SHA-256记录在`photo-export.json`。
+
 ## 导入网格
 
 摄影首次使用导入对象时，读取RealityKit原生网格的顶点与三角索引，把节点和实例变换合成到编辑中心。后续刷新沿用缓存的局部网格以及当前物体的移动和旋转。颜色采用可读取的材质基础色，三角面使用不透明预览着色。缺少可读三角面的部件在预览中标记，场景中其他对象仍可合成。[Apple模型与网格接口](https://developer.apple.com/documentation/realitykit/scene-content-models-and-meshes)

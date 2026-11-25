@@ -10,10 +10,18 @@ final class PhotoBackground {
     enum RenderMode: Sendable {
         case preview
         case photorealistic(membranes: [UUID: PhotoMembraneMaterial])
+
+        var label: String {
+            switch self {
+            case .preview: "轻量预览"
+            case .photorealistic: "写实静帧"
+            }
+        }
     }
 
     struct Frame {
         let image: CGImage
+        let mode: RenderMode
         let incompleteModels: [String]
         let transmission: PhotoTransmissionEvidence?
     }
@@ -191,7 +199,7 @@ final class PhotoBackground {
             }
         }
         let (image, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return Frame(image: image, incompleteModels: incompleteModels, transmission: evidence)
+        return Frame(image: image, mode: mode, incompleteModels: incompleteModels, transmission: evidence)
     }
 
     private static let studioPhoto: FixedCameraPhoto? = {

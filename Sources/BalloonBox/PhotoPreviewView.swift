@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkspaceViewport: View {
     let scene: SceneState
@@ -26,23 +27,34 @@ private struct PhotoPreviewView: View {
         let membraneMembership: UUID
     }
 
+    private struct RenderedFrame {
+        let revision: Revision
+        let frame: PhotoBackground.Frame
+    }
+
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
-    @State private var rendered: PhotoBackground.Frame?
-    @State private var renderedBackground: UUID?
+    @State private var rendered: RenderedFrame?
     @State private var renderingError: String?
+    @State private var exportError: String?
     @State private var referenceMetres: Double?
     @State private var rendering = false
+    @State private var exporting = false
     @State private var showsVRMControls = false
     @State private var showsLightingControls = false
 
+    private var renderRevision: Revision {
+        Revision(background: photography.revision, avatar: vrm.revision,
+                 membraneMembership: scene.membraneMembershipRevision)
+    }
+
     var body: some View {
         if let photo = photography.previewPhoto {
-            let revision = Revision(background: photography.revision, avatar: vrm.revision,
-                                    membraneMembership: scene.membraneMembershipRevision)
+            let revision = renderRevision
+            let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(rendered?.image ?? photo.color)
+                photoFrame(frame?.image ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -75,9 +87,25 @@ private struct PhotoPreviewView: View {
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
                                systemImage: "arrow.clockwise", action: photography.refresh)
                     }
-                    if photography.isPhotorealistic && rendering {
-                        ProgressView("正在渲染静帧…")
-                            .controlSize(.small)
+                    HStack {
+                        if let frame {
+                            Text("\(frame.image.width)×\(frame.image.height)")
+                                .foregroundStyle(.secondary)
+                        } else if rendering {
+                            ProgressView("正在生成\(photography.renderMode.label)…")
+                                .controlSize(.small)
+                        }
+                        Spacer()
+                        if exporting {
+                            ProgressView().controlSize(.small)
+                                .accessibilityLabel("正在保存PNG")
+                        }
+                        Button("保存\((frame?.mode ?? photography.renderMode).label)PNG…",
+                               systemImage: "square.and.arrow.down") {
+                            guard let frame, revision == renderRevision else { return }
+                            savePNG(PhotoExportSnapshot(frame: frame))
+                        }
+                        .disabled(frame == nil || exporting)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -96,19 +124,22 @@ private struct PhotoPreviewView: View {
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                         }
                     }
-                    if let models = rendered?.incompleteModels, !models.isEmpty {
+                    if let models = frame?.incompleteModels, !models.isEmpty {
                         Text("\(models.joined(separator: "、"))的部分几何无法预览。")
                             .foregroundStyle(.secondary)
                     }
                     if let renderingError {
                         Text(renderingError).foregroundStyle(.secondary)
                     }
+                    if let exportError {
+                        Text("保存PNG失败。\(exportError)").foregroundStyle(.secondary)
+                    }
                 }
                 .font(.callout)
                 .padding(12)
             }
             .task(id: revision) {
-                if renderedBackground != revision.background { rendered = nil }
+                if rendered?.revision != revision { rendered = nil }
                 renderingError = nil
                 rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
@@ -124,8 +155,7 @@ private struct PhotoPreviewView: View {
                             longestEdge: still ? nil : 960, mode: mode,
                             vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces)
                         try Task.checkCancellation()
-                        rendered = frame
-                        renderedBackground = revision.background
+                        rendered = RenderedFrame(revision: revision, frame: frame)
                         if still || (step == nil && scene.membraneSurfaces.isEmpty) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
@@ -139,6 +169,38 @@ private struct PhotoPreviewView: View {
                     if !Task.isCancelled { renderingError = error.localizedDescription }
                 }
             }
+        }
+    }
+
+    private func savePNG(_ snapshot: PhotoExportSnapshot) {
+        exportError = nil
+        exporting = true
+        let panel = NSSavePanel()
+        panel.title = "保存\(snapshot.mode.label)PNG"
+        panel.allowedContentTypes = [.png]
+        panel.allowsOtherFileTypes = false
+        panel.isExtensionHidden = false
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).png"
+
+        let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else {
+                exporting = false
+                return
+            }
+            Task { @MainActor in
+                defer { exporting = false }
+                do {
+                    try await Task.detached(priority: .userInitiated) { try snapshot.writePNG(to: url) }.value
+                } catch {
+                    exportError = error.localizedDescription
+                }
+            }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: complete)
+        } else {
+            panel.begin(completionHandler: complete)
         }
     }
 
