@@ -1,0 +1,53 @@
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_90c89518b97d72 4,313-316,329-335,343-349
+  s_a85f78a7818e6e::t_1df062d7daf02a 114,134,148,320,323-328,353,453-460,464-471
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_90c89518b97d72 231-232
+Sources/BalloonBox/WorkspaceView.swift
+  s_a85f78a7818e6e::t_ae52b92ba99c22 6,12,65-66,75,109,149-152,196,216,219,248-257,269,273,298
+Sources/BalloonBox/SceneState.swift
+  s_a85f78a7818e6e::t_93794178369d07 11,19,24,35-43,46,53-64,83-100,110-111,116,125-128,138-154,158-163,169-174,193,236
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_c1acc75be59cf6 5,20,46,48,74
+  s_a85f78a7818e6e::t_d1678730364df6 50-65
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_846d0e5aef5166 24-31
+Sources/BalloonBox/SceneViewport.swift
+  s_a85f78a7818e6e::t_0c0d26d7e07714 659-685,687-713,715-738
+  s_a85f78a7818e6e::t_5faa34e0b92bb7 686,714
+  s_a85f78a7818e6e::t_81a2a87b5017b8 34-35,83,93-94,98,104,128,131,147-149,270-271,441-448,450-451,453
+Sources/BalloonBox/VRMWorkspaceEntity.swift
+  s_a85f78a7818e6e::t_e2355b4ac45f7f 1-49,51-155,157-158,172-227
+  s_a85f78a7818e6e::t_5faa34e0b92bb7 50
+  s_a85f78a7818e6e::t_616aad0e1503de 156,159-171
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_d59e53cbd8e303 7,11,15,30-39,76-77
+README.md
+  s_a85f78a7818e6e::t_c1acc75be59cf6 33
+Sources/BalloonBox/PhotoProjection.swift
+  s_a85f78a7818e6e::t_1df062d7daf02a 4-11
+Sources/BalloonBox/VRMWorkspaceCheck.swift
+  s_a85f78a7818e6e::t_47a21cee3a6700 266,274-277
+  s_a85f78a7818e6e::t_9ad24208d08790 1-15,17-31,33-65,70-75,77-81,88-119,135-151,153-176,178-187,189-193,196-218,220-248,250-258,260-262,264,267-271,273,278-306
+  s_a85f78a7818e6e::t_5faa34e0b92bb7 16,219,249,259
+  s_a85f78a7818e6e::t_508f6fb66997d3 32,120-133,188,194-195
+  s_a85f78a7818e6e::t_ed2fdf1b341812 66-69,76,82-87,134,152,177,263,265,272
+Docs/Progress.md
+  s_a85f78a7818e6e::t_d1678730364df6 53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "2403ead052a6ccddcebe78f6802e46f5a47107ea",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
