@@ -1,0 +1,54 @@
+README.md
+  s_5f09ef50969b81::t_50f4c4e37fe19d 3,7,13,15,17,19-30,32-33
+  s_5f09ef50969b81::t_af556d6d4a8e86 18
+  s_5f09ef50969b81::t_0e59768f455a54 1-2,4-6,8-12,14,16,31
+Scripts/build_app.sh
+  s_5f09ef50969b81::t_0e59768f455a54 1-58
+Sources/BalloonBox/HeartPreviewMesh.swift
+  s_5f09ef50969b81::t_0e59768f455a54 1-99
+Docs/BalloonBox-Requirements.md
+  s_5f09ef50969b81::t_b5f8b642075415 1-21
+AGENTS.md
+  s_5f09ef50969b81::t_0e59768f455a54 1-8
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_0e59768f455a54 1-92,94-103,105-242,244-245,248-275
+  s_5f09ef50969b81::t_849bb72eb7b978 93,104,243,246-247
+Scripts/derive_preview_mesh.py
+  s_5f09ef50969b81::t_0e59768f455a54 1-72
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_1b6672bd6ea09b 7-10,15-22,24-26
+  s_5f09ef50969b81::t_0e59768f455a54 1-6,11-14,23,27-40
+Package.swift
+  s_5f09ef50969b81::t_0e59768f455a54 1-12
+Docs/BalloonBox-Requirements-History.md
+  s_5f09ef50969b81::t_b5f8b642075415 1-9
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_4a4df142112e76 98-99
+  s_5f09ef50969b81::t_0e59768f455a54 1-97,100-154
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_27ca7c299d1c25 447,452-456,631-805,807-810,812-814
+  s_5f09ef50969b81::t_9db3f81b5faca5 114,180,368,373-374,376,378-388,392,397-404,409-410,417-421,432,436-439,443-446,448,450-451,457,461,525-526,529,531-532,534-568,617-618,620-630
+  s_5f09ef50969b81::t_0e59768f455a54 1-113,115-179,181-367,369-371,389-391,393-396,405-408,411-416,425,429-431,433-435,440-442,449,458-460,462-483,487,489-516,522-524,527-528,533,569-616,619,806,811,815-820
+  s_5f09ef50969b81::t_ac0eca7885d5d5 372,375,377,422-424,426-428,484-486,488,517-521,530
+.gitignore
+  s_5f09ef50969b81::t_0e59768f455a54 1-8
+Docs/Progress.md
+  s_5f09ef50969b81::t_460e1cadcaea53 3,5,7,10-11,13,15,17-20,22,24-26
+  s_5f09ef50969b81::t_0e59768f455a54 1-2,4,6,8-9,12,14,16,21,23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "3b1254b1fbd2ff8732cb90fe58af599309c81de9",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
