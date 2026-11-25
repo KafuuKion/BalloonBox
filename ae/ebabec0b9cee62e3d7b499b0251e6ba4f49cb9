@@ -1,0 +1,48 @@
+Sources/BalloonBox/PhotoBackgroundCheck.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 56
+README.md
+  s_a85f78a7818e6e::t_a27f0b99b28e36 21
+Docs/Progress.md
+  s_a85f78a7818e6e::t_368cb557157a75 34
+Sources/BalloonBox/WorkspaceView.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 87-95
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 80-85
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_e47f9bd2eb2643 5-21,47-48,145,167,172-173,176,273,275,277-278,300-305,374-375,403-411,415,424,444,463-466,469,477,491
+  s_a85f78a7818e6e::t_564be2546b1b32 4,259,313,320-321
+  s_a85f78a7818e6e::t_a68534a9e8091a 274,402,454-462
+  s_a85f78a7818e6e::t_c64227ded94a6d 385-395
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_368cb557157a75 100-101,103
+  s_a85f78a7818e6e::t_a27f0b99b28e36 55,85-88,92-99,108
+  s_a85f78a7818e6e::t_ab15ec58b72c4e 89-91
+  s_a85f78a7818e6e::t_2bbb6f7a64eae6 102
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 12,35,39,136-141
+Sources/BalloonBox/PhotoRoundPinkCheck.swift
+  s_a85f78a7818e6e::t_b88dc923aa37c4 42,97,132,141-142,163-164,170
+  s_a85f78a7818e6e::t_3be590fd32e261 1-25,27-41,43-56,58-96,98-113,117-118,121-123,126-131,133-140,143-162,165-169,171-269,275-326
+  s_a85f78a7818e6e::t_aeeda2db5fa2b2 26,57,114-116,119-120,124-125,270-274
+Sources/BalloonBox/PhotoLighting.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 135,139-141
+  s_a85f78a7818e6e::t_c64227ded94a6d 144-151
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_ef501435319af8 75-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "aeebabec0b9cee62e3d7b499b0251e6ba4f49cb9",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
