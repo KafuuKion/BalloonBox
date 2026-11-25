@@ -25,6 +25,8 @@ final class PhotoBackground {
     private(set) var revision = UUID()
     var showsPreview = false
 
+    var previewPhoto: FixedCameraPhoto? { photo ?? (showsPreview ? Self.studioPhoto : nil) }
+
     var needsDepthScale: Bool { photo?.depth?.accuracy == .relative }
 
     var depthScale: Float? {
@@ -33,6 +35,7 @@ final class PhotoBackground {
     }
 
     var modeLabel: String {
+        if photo == nil { return "摄影棚" }
         if photo?.depth != nil {
             if needsDepthScale {
                 return registeredScale == nil ? "相对深度待对齐" : "已按参考点对齐相对深度"
@@ -40,6 +43,12 @@ final class PhotoBackground {
             return "使用照片深度"
         }
         return photo?.auxiliaryUnavailable == true ? "辅助图无法使用，按平面显示" : "平面背景"
+    }
+
+    func presentVRM(camera: WorkspaceCamera) {
+        if photo == nil, !showsPreview { self.camera = camera }
+        showsPreview = true
+        refresh()
     }
 
     func load(from url: URL, camera: WorkspaceCamera) async throws {
@@ -91,8 +100,8 @@ final class PhotoBackground {
 
     func refresh() { revision = UUID() }
 
-    func render(objects: [SceneObject], longestEdge: Int? = nil) async throws -> Frame {
-        guard let photo else { throw PhotoCheckError("请先导入照片背景。") }
+    func render(objects: [SceneObject], longestEdge: Int? = nil, vrm: VRMPhotoSubject? = nil) async throws -> Frame {
+        guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
         let camera = camera
         let depthScale = depthScale
@@ -101,7 +110,8 @@ final class PhotoBackground {
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
         let worker = Task.detached(priority: .userInitiated) {
-            let surface = try projectPhotoObjects(photoObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
+            let avatars = try vrm?.photoObjects() ?? []
+            let surface = try projectPhotoObjects(photoObjects + avatars, camera: camera, intrinsics: photo.depth?.intrinsics,
                                                   width: width, height: height)
             try Task.checkCancellation()
             return try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage()
@@ -109,6 +119,17 @@ final class PhotoBackground {
         let image = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         return Frame(image: image, incompleteModels: incompleteModels)
     }
+
+    private static let studioPhoto: FixedCameraPhoto? = {
+        let color = CGColor(srgbRed: 0.14, green: 0.18, blue: 0.23, alpha: 1)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 960, height: 640, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.setFillColor(color)
+        context.fill(CGRect(x: 0, y: 0, width: 960, height: 640))
+        guard let image = context.makeImage() else { return nil }
+        return FixedCameraPhoto(color: image, depth: nil, auxiliaryKind: nil, orientation: .up, auxiliaryUnavailable: false)
+    }()
 
     private static let heart = Result<PhotoMesh, Error> {
         let geometry = try HeartPreviewMesh.loadGeometry()

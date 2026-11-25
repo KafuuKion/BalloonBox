@@ -1,0 +1,637 @@
+import Foundation
+import simd
+
+struct VRMDocument: Sendable {
+    enum Version: String, Sendable { case legacy = "0.x", modern = "1.0" }
+
+    struct Node: Sendable {
+        let children: [Int]
+        let mesh: Int?
+        let skin: Int?
+        let local: simd_float4x4
+    }
+
+    struct Primitive: Sendable {
+        let positions: [SIMD3<Float>]
+        let indices: [UInt32]
+        let morphs: [[SIMD3<Float>]?]
+        let jointSets: [JointSet]
+        let color: SIMD4<UInt8>
+    }
+
+    struct JointSet: Sendable {
+        let joints: [SIMD4<Int>]
+        let weights: [SIMD4<Float>]
+    }
+
+    struct Skin: Sendable {
+        let joints: [Int]
+        let inverseBind: [simd_float4x4]
+    }
+
+    struct Expression: Sendable {
+        struct Binding: Sendable {
+            let node: Int?
+            let mesh: Int?
+            let target: Int
+            let weight: Float
+        }
+
+        let binary: Bool
+        let bindings: [Binding]
+    }
+
+    let version: Version
+    let name: String?
+    let nodes: [Node]
+    let sceneRoots: [Int]
+    let meshes: [[Primitive]]
+    let skins: [Skin]
+    let humanoid: [String: Int]
+    let expressions: [String: Expression]
+
+    init(data: Data) throws {
+        try Task.checkCancellation()
+        let chunks = try GLBChunks(data)
+        let source: VRMSource
+        do {
+            source = try JSONDecoder().decode(VRMSource.self, from: chunks.json)
+        } catch {
+            throw VRMDecodeError.malformed("模型描述")
+        }
+        try Task.checkCancellation()
+        guard source.asset.version == "2.0", source.asset.minVersion.map({ $0 <= "2.0" }) != false else {
+            throw VRMDecodeError.unsupported("glTF版本")
+        }
+        let metadata = try source.avatar()
+        let hierarchy = try source.hierarchy()
+        version = metadata.version
+        name = metadata.name
+        humanoid = metadata.humanoid
+        expressions = metadata.expressions
+        nodes = hierarchy.nodes
+        sceneRoots = hierarchy.roots
+        let (geometries, bindSkins) = try data.withUnsafeBytes { raw in
+            let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
+                ?? UnsafeRawBufferPointer(start: nil, count: 0)
+            var reader = try VRMGeometryReader(source: source, binary: binary)
+            let meshes = try (source.meshes ?? []).map { mesh in
+                try mesh.primitives.map { try reader.primitive($0) }
+            }
+            let skins = try (source.skins ?? []).map { try reader.skin($0) }
+            return (meshes, skins)
+        }
+        meshes = geometries
+        skins = bindSkins
+        try validateReferences()
+    }
+
+    private func validateReferences() throws {
+        guard humanoid.values.allSatisfy(nodes.indices.contains) else {
+            throw VRMDecodeError.malformed("人形骨骼索引")
+        }
+        for node in nodes {
+            if let mesh = node.mesh, !meshes.indices.contains(mesh) {
+                throw VRMDecodeError.malformed("节点网格索引")
+            }
+            if let skin = node.skin {
+                guard let mesh = node.mesh, skins.indices.contains(skin) else {
+                    throw VRMDecodeError.malformed("节点蒙皮索引")
+                }
+                let jointCount = skins[skin].joints.count
+                for primitive in meshes[mesh] {
+                    guard !primitive.jointSets.isEmpty else { throw VRMDecodeError.malformed("蒙皮缺少顶点权重") }
+                    for set in primitive.jointSets {
+                        guard set.joints.allSatisfy({ simd_reduce_min($0) >= 0 && simd_reduce_max($0) < jointCount }) else {
+                            throw VRMDecodeError.malformed("蒙皮关节索引")
+                        }
+                    }
+                }
+            }
+        }
+        for expression in expressions.values {
+            for binding in expression.bindings {
+                let mesh: Int?
+                if let node = binding.node {
+                    guard nodes.indices.contains(node) else { throw VRMDecodeError.malformed("表情节点索引") }
+                    mesh = nodes[node].mesh
+                } else {
+                    mesh = binding.mesh
+                }
+                guard let mesh, meshes.indices.contains(mesh), meshes[mesh].allSatisfy({ $0.morphs.indices.contains(binding.target) }) else {
+                    throw VRMDecodeError.malformed("表情网格目标索引")
+                }
+            }
+        }
+    }
+}
+
+private enum VRMDecodeError: LocalizedError {
+    case malformed(String)
+    case unsupported(String)
+    case expansionTooLarge
+
+    var errorDescription: String? {
+        switch self {
+        case .malformed(let part): "VRM文件中的\(part)无效。"
+        case .unsupported(let part): "当前摄影预览暂不支持VRM的\(part)。"
+        case .expansionTooLarge: "此VRM解码后的几何数据过大，无法生成预览。"
+        }
+    }
+}
+
+private struct GLBChunks {
+    let json: Data
+    let binary: Range<Int>?
+
+    init(_ data: Data) throws {
+        (json, binary) = try data.withUnsafeBytes { raw in
+            guard raw.count >= 20, raw.u32(0) == 0x46546c67, raw.u32(4) == 2,
+                  Int(raw.u32(8)) == raw.count else { throw VRMDecodeError.malformed("GLB文件头") }
+            var cursor = 12
+            var description: Data?
+            var binaryBlock: Range<Int>?
+            while cursor < raw.count {
+                guard raw.count - cursor >= 8 else { throw VRMDecodeError.malformed("GLB数据块") }
+                let length = Int(raw.u32(cursor))
+                let type = raw.u32(cursor + 4)
+                let begin = cursor + 8
+                guard length % 4 == 0, length <= raw.count - begin else { throw VRMDecodeError.malformed("GLB数据块长度") }
+                let end = begin + length
+                switch type {
+                case 0x4e4f534a: // JSON
+                    guard cursor == 12 else { throw VRMDecodeError.malformed("GLB模型描述块") }
+                    description = Data(raw[begin..<end])
+                case 0x004e4942: // BIN
+                    guard description != nil, binaryBlock == nil else { throw VRMDecodeError.malformed("GLB二进制块") }
+                    binaryBlock = begin..<end
+                default: break
+                }
+                cursor = end
+            }
+            guard let description else { throw VRMDecodeError.malformed("GLB模型描述块") }
+            return (description, binaryBlock)
+        }
+    }
+}
+
+private extension UnsafeRawBufferPointer {
+    func u32(_ byteOffset: Int) -> UInt32 {
+        UInt32(littleEndian: loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self))
+    }
+}
+
+private struct VRMSource: Decodable {
+    struct Asset: Decodable { let version: String; let minVersion: String? }
+    struct Scene: Decodable { let nodes: [Int]? }
+    struct Node: Decodable {
+        let children: [Int]?
+        let mesh: Int?
+        let skin: Int?
+        let matrix: [Float]?
+        let translation: [Float]?
+        let rotation: [Float]?
+        let scale: [Float]?
+
+        func transform() throws -> simd_float4x4 {
+            if let matrix {
+                guard translation == nil, rotation == nil, scale == nil, matrix.count == 16,
+                      matrix.allSatisfy(\.isFinite), matrix[3] == 0, matrix[7] == 0,
+                      matrix[11] == 0, matrix[15] == 1 else { throw VRMDecodeError.malformed("节点变换矩阵") }
+                return simd_float4x4(columns: (
+                    SIMD4(matrix[0], matrix[1], matrix[2], matrix[3]), SIMD4(matrix[4], matrix[5], matrix[6], matrix[7]),
+                    SIMD4(matrix[8], matrix[9], matrix[10], matrix[11]), SIMD4(matrix[12], matrix[13], matrix[14], matrix[15])
+                ))
+            }
+            let t = translation ?? [0, 0, 0]
+            let r = rotation ?? [0, 0, 0, 1]
+            let s = scale ?? [1, 1, 1]
+            guard t.count == 3, r.count == 4, s.count == 3,
+                  t.allSatisfy(\.isFinite), r.allSatisfy(\.isFinite), s.allSatisfy(\.isFinite) else {
+                throw VRMDecodeError.malformed("节点位移、旋转或缩放")
+            }
+            let quaternion = SIMD4(r[0], r[1], r[2], r[3])
+            let length = simd_length(quaternion)
+            guard length.isFinite, length > 0 else { throw VRMDecodeError.malformed("节点旋转") }
+            let orientation = simd_float4x4(simd_quatf(vector: quaternion / length))
+            return simd_float4x4(columns: (orientation.columns.0 * s[0], orientation.columns.1 * s[1],
+                                           orientation.columns.2 * s[2], SIMD4(t[0], t[1], t[2], 1)))
+        }
+    }
+
+    struct Buffer: Decodable { let uri: String?; let byteLength: Int }
+    struct BufferView: Decodable {
+        struct Extensions: Decodable {
+            struct Marker: Decodable {}
+            let EXT_meshopt_compression: Marker?
+        }
+        let buffer: Int
+        let byteOffset: Int?
+        let byteLength: Int
+        let byteStride: Int?
+        let extensions: Extensions?
+    }
+
+    struct Accessor: Decodable {
+        struct Sparse: Decodable {
+            struct Indices: Decodable { let bufferView: Int; let byteOffset: Int?; let componentType: Int }
+            struct Values: Decodable { let bufferView: Int; let byteOffset: Int? }
+            let count: Int
+            let indices: Indices
+            let values: Values
+        }
+        let bufferView: Int?
+        let byteOffset: Int?
+        let componentType: Int
+        let normalized: Bool?
+        let count: Int
+        let type: String
+        let sparse: Sparse?
+    }
+
+    struct Mesh: Decodable { let primitives: [Primitive] }
+    struct Primitive: Decodable {
+        struct Extensions: Decodable {
+            struct Marker: Decodable {}
+            let KHR_draco_mesh_compression: Marker?
+        }
+        let attributes: [String: Int]
+        let indices: Int?
+        let material: Int?
+        let mode: Int?
+        let targets: [[String: Int]]?
+        let extensions: Extensions?
+    }
+    struct Skin: Decodable { let joints: [Int]; let inverseBindMatrices: Int? }
+    struct Material: Decodable {
+        struct PBR: Decodable { let baseColorFactor: [Float]? }
+        let pbrMetallicRoughness: PBR?
+    }
+
+    struct Extensions: Decodable {
+        struct Modern: Decodable {
+            struct Meta: Decodable { let name: String? }
+            struct Humanoid: Decodable {
+                struct Bone: Decodable { let node: Int }
+                let humanBones: [String: Bone]
+            }
+            struct Expressions: Decodable {
+                struct Entry: Decodable {
+                    struct Binding: Decodable { let node: Int; let index: Int; let weight: Float }
+                    let isBinary: Bool?
+                    let morphTargetBinds: [Binding]?
+                }
+                let preset: [String: Entry]?
+                let custom: [String: Entry]?
+            }
+            let specVersion: String
+            let meta: Meta?
+            let humanoid: Humanoid
+            let expressions: Expressions?
+        }
+        struct Legacy: Decodable {
+            struct Meta: Decodable { let title: String? }
+            struct Humanoid: Decodable {
+                struct Bone: Decodable { let bone: String; let node: Int }
+                let humanBones: [Bone]
+            }
+            struct BlendShapes: Decodable {
+                struct Group: Decodable {
+                    struct Binding: Decodable { let mesh: Int; let index: Int; let weight: Float }
+                    let presetName: String?
+                    let name: String?
+                    let isBinary: Bool?
+                    let binds: [Binding]?
+                }
+                let blendShapeGroups: [Group]?
+            }
+            let meta: Meta?
+            let humanoid: Humanoid
+            let blendShapeMaster: BlendShapes?
+        }
+        let VRMC_vrm: Modern?
+        let VRM: Legacy?
+    }
+
+    let asset: Asset
+    let scene: Int?
+    let scenes: [Scene]?
+    let nodes: [Node]
+    let buffers: [Buffer]?
+    let bufferViews: [BufferView]?
+    let accessors: [Accessor]?
+    let meshes: [Mesh]?
+    let skins: [Skin]?
+    let materials: [Material]?
+    let extensions: Extensions?
+
+    func hierarchy() throws -> (nodes: [VRMDocument.Node], roots: [Int]) {
+        var parents = Array<Int?>(repeating: nil, count: nodes.count)
+        let converted = try nodes.enumerated().map { index, node in
+            let children = node.children ?? []
+            for child in children {
+                guard nodes.indices.contains(child), parents[child] == nil else {
+                    throw VRMDecodeError.malformed("节点层级索引")
+                }
+                parents[child] = index
+            }
+            return try VRMDocument.Node(children: children, mesh: node.mesh, skin: node.skin, local: node.transform())
+        }
+        let parentless = parents.indices.filter { parents[$0] == nil }
+        var traverse = parentless
+        var visited = 0
+        while let node = traverse.popLast() {
+            visited += 1
+            traverse.append(contentsOf: converted[node].children)
+        }
+        guard visited == nodes.count else { throw VRMDecodeError.malformed("节点层级循环") }
+        guard let scenes, !scenes.isEmpty else {
+            guard scene == nil else { throw VRMDecodeError.malformed("场景索引") }
+            return (converted, parentless)
+        }
+        let index = scene ?? 0
+        guard scenes.indices.contains(index) else { throw VRMDecodeError.malformed("场景索引") }
+        let roots = scenes[index].nodes ?? []
+        guard Set(roots).count == roots.count, roots.allSatisfy({ parents.indices.contains($0) && parents[$0] == nil }) else {
+            throw VRMDecodeError.malformed("场景根节点索引")
+        }
+        return (converted, roots)
+    }
+
+    struct Avatar {
+        let version: VRMDocument.Version
+        let name: String?
+        let humanoid: [String: Int]
+        let expressions: [String: VRMDocument.Expression]
+    }
+
+    func avatar() throws -> Avatar {
+        var expressions: [String: VRMDocument.Expression] = [:]
+        if let modern = extensions?.VRMC_vrm {
+            guard modern.specVersion == "1.0" else { throw VRMDecodeError.unsupported("VRM版本\(modern.specVersion)") }
+            let groups = (modern.expressions?.preset ?? [:]).merging(modern.expressions?.custom ?? [:]) { preset, _ in preset }
+            for (name, group) in groups {
+                let bindings = try (group.morphTargetBinds ?? []).map { binding in
+                    guard (0...1).contains(binding.weight) else { throw VRMDecodeError.malformed("表情权重") }
+                    return VRMDocument.Expression.Binding(node: binding.node, mesh: nil, target: binding.index, weight: binding.weight)
+                }
+                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings) }
+            }
+            return Avatar(version: .modern, name: modern.meta?.name,
+                          humanoid: modern.humanoid.humanBones.mapValues(\.node), expressions: expressions)
+        }
+        if let legacy = extensions?.VRM {
+            for group in legacy.blendShapeMaster?.blendShapeGroups ?? [] {
+                let preset = group.presetName
+                guard let name = preset.flatMap({ !$0.isEmpty && $0 != "unknown" ? $0 : nil }) ?? group.name,
+                      !name.isEmpty else { continue }
+                let bindings = try (group.binds ?? []).map { binding in
+                    guard (0...100).contains(binding.weight) else { throw VRMDecodeError.malformed("表情权重") }
+                    return VRMDocument.Expression.Binding(node: nil, mesh: binding.mesh, target: binding.index, weight: binding.weight / 100)
+                }
+                if !bindings.isEmpty { expressions[name] = .init(binary: group.isBinary ?? false, bindings: bindings) }
+            }
+            var bones: [String: Int] = [:]
+            for bone in legacy.humanoid.humanBones { bones[bone.bone] = bone.node }
+            return Avatar(version: .legacy, name: legacy.meta?.title, humanoid: bones, expressions: expressions)
+        }
+        throw VRMDecodeError.malformed("VRM扩展")
+    }
+}
+
+private struct VRMGeometryReader {
+    enum Component: Int {
+        case byte = 5121, short = 5123, word = 5125, float = 5126
+
+        var size: Int {
+            switch self {
+            case .byte: 1
+            case .short: 2
+            case .word, .float: 4
+            }
+        }
+
+        func unsigned(from raw: UnsafeRawBufferPointer, at offset: Int) -> UInt32 {
+            switch self {
+            case .byte: UInt32(raw[offset])
+            case .short: UInt32(UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt16.self)))
+            case .word, .float: raw.u32(offset)
+            }
+        }
+
+        func floating(from raw: UnsafeRawBufferPointer, at offset: Int) -> Float {
+            let bits = unsigned(from: raw, at: offset)
+            switch self {
+            case .float: return Float(bitPattern: bits)
+            case .byte: return Float(bits) / 255
+            case .short: return Float(bits) / 65_535
+            case .word: return Float(bits) / Float(UInt32.max)
+            }
+        }
+    }
+
+    struct Storage {
+        let start: Int
+        let stride: Int
+        let component: Component
+        let raw: UnsafeRawBufferPointer
+
+        func unsigned(_ row: Int, _ column: Int = 0) -> UInt32 {
+            component.unsigned(from: raw, at: start + row * stride + column * component.size)
+        }
+
+        func floating(_ row: Int, _ column: Int) -> Float {
+            component.floating(from: raw, at: start + row * stride + column * component.size)
+        }
+
+        func vector4(_ row: Int, offset: Int = 0) -> SIMD4<Float> {
+            SIMD4(floating(row, offset), floating(row, offset + 1), floating(row, offset + 2), floating(row, offset + 3))
+        }
+    }
+
+    let source: VRMSource
+    let binary: UnsafeRawBufferPointer
+    private var expandedBytes = 0
+
+    init(source: VRMSource, binary: UnsafeRawBufferPointer) throws {
+        self.source = source
+        if let firstBuffer = source.buffers?.first, firstBuffer.uri == nil {
+            let size = firstBuffer.byteLength
+            guard size >= 0, size <= binary.count, binary.count - size <= 3 else {
+                throw VRMDecodeError.malformed("GLB缓冲区长度")
+            }
+            self.binary = UnsafeRawBufferPointer(rebasing: binary[..<size])
+        } else {
+            self.binary = binary
+        }
+    }
+
+    mutating func primitive(_ primitive: VRMSource.Primitive) throws -> VRMDocument.Primitive {
+        guard (primitive.mode ?? 4) == 4 else { throw VRMDecodeError.unsupported("非三角形网格") }
+        guard primitive.extensions?.KHR_draco_mesh_compression == nil else { throw VRMDecodeError.unsupported("Draco压缩网格") }
+        guard let position = primitive.attributes["POSITION"] else { throw VRMDecodeError.malformed("网格顶点") }
+        let positions = try vector3(position)
+        let indices: [UInt32]
+        if let accessor = primitive.indices {
+            indices = try values(accessor, type: "SCALAR", width: 1, allowed: [.byte, .short, .word], zero: UInt32(0)) {
+                $0.unsigned($1)
+            }
+        } else {
+            try charge(count: positions.count, byteStride: MemoryLayout<UInt32>.stride)
+            indices = positions.indices.map(UInt32.init)
+        }
+        guard indices.count >= 3, indices.count.isMultiple(of: 3),
+              indices.allSatisfy({ Int($0) < positions.count }) else { throw VRMDecodeError.malformed("三角形顶点索引") }
+        let morphs = try (primitive.targets ?? []).map { attributes -> [SIMD3<Float>]? in
+            guard let index = attributes["POSITION"] else { return nil }
+            let delta = try vector3(index)
+            guard delta.count == positions.count else { throw VRMDecodeError.malformed("表情变形顶点数量") }
+            return delta
+        }
+        let jointSets = try influences(primitive.attributes, vertexCount: positions.count)
+        return try VRMDocument.Primitive(positions: positions, indices: indices, morphs: morphs,
+                                         jointSets: jointSets, color: color(primitive.material))
+    }
+
+    mutating func skin(_ skin: VRMSource.Skin) throws -> VRMDocument.Skin {
+        guard !skin.joints.isEmpty, Set(skin.joints).count == skin.joints.count,
+              skin.joints.allSatisfy(source.nodes.indices.contains) else { throw VRMDecodeError.malformed("蒙皮关节") }
+        let matrices: [simd_float4x4]
+        if let accessor = skin.inverseBindMatrices {
+            matrices = try values(accessor, type: "MAT4", width: 16, allowed: [.float], zero: simd_float4x4()) { available, row in
+                simd_float4x4(columns: (available.vector4(row), available.vector4(row, offset: 4),
+                                       available.vector4(row, offset: 8), available.vector4(row, offset: 12)))
+            }
+            guard matrices.count == skin.joints.count, matrices.allSatisfy({ matrix in
+                let (a, b, c, d) = matrix.columns
+                return [a, b, c, d].allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && $0.w.isFinite }
+            }) else { throw VRMDecodeError.malformed("逆绑定矩阵") }
+        } else {
+            try charge(count: skin.joints.count, byteStride: MemoryLayout<simd_float4x4>.stride)
+            matrices = Array(repeating: matrix_identity_float4x4, count: skin.joints.count)
+        }
+        return VRMDocument.Skin(joints: skin.joints, inverseBind: matrices)
+    }
+
+    private mutating func vector3(_ index: Int) throws -> [SIMD3<Float>] {
+        let vectors = try values(index, type: "VEC3", width: 3, allowed: [.float], zero: SIMD3<Float>.zero) { available, row in
+            SIMD3(available.floating(row, 0), available.floating(row, 1), available.floating(row, 2))
+        }
+        guard vectors.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
+            throw VRMDecodeError.malformed("顶点坐标")
+        }
+        return vectors
+    }
+
+    private mutating func influences(_ attributes: [String: Int], vertexCount: Int) throws -> [VRMDocument.JointSet] {
+        let joints = attributes.keys.filter { $0.hasPrefix("JOINTS_") }.sorted()
+        guard joints.count == attributes.keys.filter({ $0.hasPrefix("WEIGHTS_") }).count else {
+            throw VRMDecodeError.malformed("关节及权重配对")
+        }
+        return try joints.map { key in
+            let suffix = key.dropFirst("JOINTS_".count)
+            guard let layer = Int(suffix), layer >= 0, let jointAccessor = attributes[key],
+                  let weightAccessor = attributes["WEIGHTS_" + suffix] else {
+                throw VRMDecodeError.malformed("关节及权重配对")
+            }
+            let joints = try values(jointAccessor, type: "VEC4", width: 4, allowed: [.byte, .short], zero: SIMD4<Int>.zero) { available, row in
+                SIMD4(Int(available.unsigned(row, 0)), Int(available.unsigned(row, 1)),
+                      Int(available.unsigned(row, 2)), Int(available.unsigned(row, 3)))
+            }
+            let weights = try values(weightAccessor, type: "VEC4", width: 4, allowed: [.byte, .short, .float],
+                                     zero: SIMD4<Float>.zero, normalizeIntegers: true) { available, row in
+                available.vector4(row)
+            }
+            guard joints.count == vertexCount, weights.count == vertexCount,
+                  weights.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) && (0...1).contains($0.z) && (0...1).contains($0.w) }) else {
+                throw VRMDecodeError.malformed("关节及权重数据")
+            }
+            return VRMDocument.JointSet(joints: joints, weights: weights)
+        }
+    }
+
+    private func color(_ index: Int?) throws -> SIMD4<UInt8> {
+        guard let index else { return SIMD4(162, 169, 185, 255) }
+        guard let materials = source.materials, materials.indices.contains(index) else { throw VRMDecodeError.malformed("网格材质索引") }
+        let factor = materials[index].pbrMetallicRoughness?.baseColorFactor ?? [1, 1, 1, 1]
+        guard factor.count == 4, factor.allSatisfy({ (0...1).contains($0) }) else { throw VRMDecodeError.malformed("材质基础颜色") }
+        func srgb(_ x: Double) -> UInt8 {
+            let display = x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055
+            return UInt8((display * 255).rounded())
+        }
+        // The photo projector uses a flat opaque proxy for imported geometry.
+        return SIMD4(srgb(Double(factor[0])), srgb(Double(factor[1])), srgb(Double(factor[2])), 255)
+    }
+
+    private mutating func charge(count: Int, byteStride: Int) throws {
+        // Declared counts in sparse data need no dense input bytes. Bound the
+        // combined allocations before using any decoded count as an array size.
+        let maximum = 512 * 1024 * 1024
+        guard count <= (maximum - expandedBytes) / byteStride else { throw VRMDecodeError.expansionTooLarge }
+        expandedBytes += count * byteStride
+    }
+
+    private mutating func values<Element>(
+        _ index: Int, type: String, width: Int, allowed: [Component], zero: Element, normalizeIntegers: Bool = false,
+        read: (Storage, Int) -> Element
+    ) throws -> [Element] {
+        try Task.checkCancellation()
+        guard let accessors = source.accessors, accessors.indices.contains(index) else { throw VRMDecodeError.malformed("数据访问器索引") }
+        let accessor = accessors[index]
+        guard accessor.count > 0 else { throw VRMDecodeError.malformed("数据访问器数量") }
+        guard accessor.type == type, let component = Component(rawValue: accessor.componentType), allowed.contains(component),
+              (accessor.normalized ?? false) == (normalizeIntegers && component != .float) else {
+            throw VRMDecodeError.unsupported("网格数据格式")
+        }
+        try charge(count: accessor.count, byteStride: MemoryLayout<Element>.stride)
+        var decoded: [Element]
+        if let view = accessor.bufferView {
+            let storage = try storage(view, offset: accessor.byteOffset ?? 0, count: accessor.count,
+                                      width: width, component: component, packed: false)
+            decoded = try (0..<accessor.count).map { row in
+                if row.isMultiple(of: 2048) { try Task.checkCancellation() }
+                return read(storage, row)
+            }
+        } else {
+            guard (accessor.byteOffset ?? 0) == 0 else { throw VRMDecodeError.malformed("缺少数据视图的访问器偏移") }
+            decoded = Array(repeating: zero, count: accessor.count)
+        }
+        if let sparse = accessor.sparse {
+            guard sparse.count > 0, sparse.count <= accessor.count,
+                  let indexType = Component(rawValue: sparse.indices.componentType), indexType != .float else {
+                throw VRMDecodeError.malformed("稀疏访问器索引")
+            }
+            let rows = try storage(sparse.indices.bufferView, offset: sparse.indices.byteOffset ?? 0, count: sparse.count,
+                                   width: 1, component: indexType, packed: true)
+            let updates = try storage(sparse.values.bufferView, offset: sparse.values.byteOffset ?? 0, count: sparse.count,
+                                      width: width, component: component, packed: true)
+            var previous = -1
+            for record in 0..<sparse.count {
+                if record.isMultiple(of: 2048) { try Task.checkCancellation() }
+                let row = Int(rows.unsigned(record))
+                guard row > previous, row < decoded.count else { throw VRMDecodeError.malformed("稀疏访问器索引顺序或范围") }
+                decoded[row] = read(updates, record)
+                previous = row
+            }
+        }
+        return decoded
+    }
+
+    private func storage(_ index: Int, offset: Int, count: Int, width: Int, component: Component, packed: Bool) throws -> Storage {
+        guard let views = source.bufferViews, views.indices.contains(index) else { throw VRMDecodeError.malformed("缓冲区视图索引") }
+        let view = views[index]
+        guard let buffers = source.buffers, buffers.indices.contains(view.buffer) else { throw VRMDecodeError.malformed("缓冲区索引") }
+        guard view.buffer == 0, buffers[0].uri == nil else { throw VRMDecodeError.unsupported("外部几何缓冲区") }
+        guard view.extensions?.EXT_meshopt_compression == nil else { throw VRMDecodeError.unsupported("Meshopt压缩缓冲区") }
+        let start = view.byteOffset ?? 0
+        let rowBytes = width * component.size
+        let stride = view.byteStride ?? rowBytes
+        guard start >= 0, start <= binary.count, view.byteLength > 0, view.byteLength <= binary.count - start,
+              offset >= 0, offset <= view.byteLength, rowBytes <= view.byteLength - offset, stride >= rowBytes,
+              count - 1 <= (view.byteLength - offset - rowBytes) / stride,
+              view.byteStride.map({ !packed && (4...252).contains($0) && $0.isMultiple(of: 4) }) != false else {
+            throw VRMDecodeError.malformed("访问器字节范围")
+        }
+        return Storage(start: start + offset, stride: stride, component: component, raw: binary)
+    }
+}
