@@ -64,6 +64,13 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoTransmissionCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                      outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-reflection-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-reflection-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoReflectionCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
+                                                   outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))
