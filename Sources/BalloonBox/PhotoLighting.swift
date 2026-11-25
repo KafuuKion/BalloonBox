@@ -95,11 +95,11 @@ struct PhotoLighting: Equatable, Sendable {
         return SIMD3(srgb(relative.x), srgb(relative.y), srgb(relative.z))
     }
 
-    private static func linear(_ value: Double) -> Double {
+    static func linear(_ value: Double) -> Double {
         value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
     }
 
-    private static func srgb(_ value: Double) -> Double {
+    static func srgb(_ value: Double) -> Double {
         value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
     }
 

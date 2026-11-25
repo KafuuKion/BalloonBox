@@ -8,6 +8,17 @@ struct PhotoRayInterface: Equatable, Sendable {
     let fromIOR: Double
     let toIOR: Double
     let reflected: Bool
+    let incidenceCosine: Double
+    let fresnelReflectance: Double
+    let reflectedDirection: SIMD3<Double>
+}
+
+struct PhotoRayReflectionEvidence: Equatable, Sendable {
+    let firstInterface: Int
+    let interfaceCount: Int
+    let weight: Double
+    let terminalObject: UUID?
+    let terminalPoint: SIMD3<Double>?
 }
 
 struct PhotoRayEvidence: Equatable, Sendable {
@@ -15,6 +26,7 @@ struct PhotoRayEvidence: Equatable, Sendable {
     let terminalObject: UUID?
     let terminalPoint: SIMD3<Double>?
     let terminalProjection: SIMD2<Double>?
+    let reflections: [PhotoRayReflectionEvidence]
 }
 
 struct PhotoTransmissionEvidence: Equatable, Sendable {
@@ -221,6 +233,25 @@ private struct PhotoRayScene: Sendable {
 }
 
 private struct PhotoRayTracer: Sendable {
+    private struct DielectricDirections {
+        let transmitted: Point?
+        let reflected: Point
+        let cosine: Double
+        let reflectance: Double
+
+        var continuation: Point { transmitted ?? reflected }
+    }
+
+    private struct Path {
+        var ray: Ray
+        var minimum: Double
+        var maximum: Double
+        var previous: Int?
+        var interfaces = 0
+        var weight = 1.0
+        var firstReflection: Int?
+    }
+
     let scene: PhotoRayScene
     let camera: PhotoCameraGeometry
     let lighting: PhotoLighting.Shading?
@@ -228,6 +259,9 @@ private struct PhotoRayTracer: Sendable {
     // Clear dielectric starting value. The asset supplies geometry, not an optical measurement.
     private static let membraneIOR = 1.5
     private static let light = simd_normalize(Point(-0.35, 0.65, -0.68))
+    private static let linearBytes = (0...255).map { PhotoLighting.linear(Double($0) / 255) }
+    // Skip an isolated branch below half an output code at the darkest end of sRGB.
+    private static let minimumBranchWeight = 0.5 / (255 * 12.92)
 
     private func shade(_ surface: SIMD4<UInt8>, facing normal: Point) -> SIMD4<UInt8> {
         let viewNormal = camera.viewPoint(normal)
@@ -237,18 +271,23 @@ private struct PhotoRayTracer: Sendable {
                 UInt8((Double(surface.z) * brightness).rounded()), .max]
     }
 
-    private func bend(_ incident: Point, normal: Point, ratio: Double) -> (outgoing: Point, reflected: Bool) {
+    private func split(_ incident: Point, normal: Point, ratio: Double) -> DielectricDirections {
         let cosine = min(1, max(0, -simd_dot(incident, normal)))
         let discriminant = 1 - ratio * ratio * (1 - cosine * cosine)
-        let reflected = discriminant < 0
-        let outgoing = reflected ? incident + 2 * cosine * normal
-            : ratio * incident + (ratio * cosine - sqrt(discriminant)) * normal
-        return (simd_normalize(outgoing), reflected)
+        let reflected = simd_normalize(incident + 2 * cosine * normal)
+        guard discriminant >= 0 else {
+            return DielectricDirections(transmitted: nil, reflected: reflected, cosine: cosine, reflectance: 1)
+        }
+        let cosineT = sqrt(discriminant)
+        let perpendicular = (ratio * cosine - cosineT) / (ratio * cosine + cosineT)
+        let parallel = (cosine - ratio * cosineT) / (cosine + ratio * cosineT)
+        let reflectance = min(1, max(0, 0.5 * (parallel * parallel + perpendicular * perpendicular)))
+        let transmitted = simd_normalize(ratio * incident + (ratio * cosine - cosineT) * normal)
+        return DielectricDirections(transmitted: transmitted, reflected: reflected, cosine: cosine, reflectance: reflectance)
     }
 
-    private func refraction(_ incident: Point, triangle: RayTriangle, weights: Point, normals: [Point]?,
-                            outward: Point, entering: Bool, ratio: Double) -> (outgoing: Point, reflected: Bool) {
-        let opposing = entering ? outward : -outward
+    private func dielectricDirections(_ incident: Point, triangle: RayTriangle, weights: Point, normals: [Point]?,
+                                      opposing: Point, ratio: Double) -> DielectricDirections {
         if let normals {
             let vertices = triangle.indices
             let interpolated = normals[Int(vertices.x)] * weights.x + normals[Int(vertices.y)] * weights.y +
@@ -256,61 +295,118 @@ private struct PhotoRayTracer: Sendable {
             let unit = simd_normalize(interpolated)
             let smooth = simd_dot(unit, opposing) < 0 ? -unit : unit
             if simd_dot(incident, smooth) < 0 {
-                let bent = bend(incident, normal: smooth, ratio: ratio)
-                // Near silhouettes a smooth normal can send the ray into the wrong side of the real triangle.
-                let side = simd_dot(bent.outgoing, opposing)
-                if bent.reflected ? side > 0 : side < 0 { return bent }
+                let split = split(incident, normal: smooth, ratio: ratio)
+                // Reject a smooth normal if either branch crosses the wrong side of the actual triangle.
+                let staysInMedium = simd_dot(split.reflected, opposing) > 0
+                let crossesInterface = split.transmitted.map { simd_dot($0, opposing) <= 0 } ?? true
+                if staysInMedium && crossesInterface { return split }
             }
         }
-        return bend(incident, normal: opposing, ratio: ratio)
+        return split(incident, normal: opposing, ratio: ratio)
+    }
+
+    private static func linearPixel(_ color: SIMD4<UInt8>) -> SIMD4<Double> {
+        if color.w == .max {
+            return [linearBytes[Int(color.x)], linearBytes[Int(color.y)], linearBytes[Int(color.z)], 1]
+        }
+        guard color.w > 0 else { return .zero }
+        let coverage = Double(color.w) / 255
+        return [coverage * PhotoLighting.linear(Double(color.x) / Double(color.w)),
+                coverage * PhotoLighting.linear(Double(color.y) / Double(color.w)),
+                coverage * PhotoLighting.linear(Double(color.z) / Double(color.w)), coverage]
+    }
+
+    private static func displayPixel(_ light: SIMD4<Double>) -> SIMD4<UInt8> {
+        let coverage = min(1, max(0, light.w))
+        guard coverage > 0 else { return .zero }
+        func channel(_ value: Double) -> UInt8 {
+            return UInt8((255 * coverage * PhotoLighting.srgb(min(1, max(0, value / coverage)))).rounded())
+        }
+        return [channel(light.x), channel(light.y), channel(light.z), UInt8((255 * coverage).rounded())]
     }
 
     func trace(_ sample: SIMD2<Double>, background: SIMD4<UInt8>, depth: Double,
                capture: Bool = false) -> (SIMD4<UInt8>, PhotoRayEvidence?) {
         let direction = camera.direction(for: sample)
-        var ray = Ray(origin: camera.eye, direction: direction)
         let depthComponent = simd_dot(direction, camera.forward)
-        var minimum = PhotoCameraGeometry.nearDepth / depthComponent
-        var maximum = depth / depthComponent
-        var previous: Int?
+        var next: Path? = Path(ray: Ray(origin: camera.eye, direction: direction),
+                               minimum: PhotoCameraGeometry.nearDepth / depthComponent, maximum: depth / depthComponent)
+        var pending: [Path] = []
         var interfaces: [PhotoRayInterface] = []
+        var reflections: [PhotoRayReflectionEvidence] = []
+        var terminalOwner: UUID?
+        var terminalPoint: Point?
+        let base = Self.linearPixel(background)
+        var lightChange = SIMD4<Double>.zero
 
-        // Four interfaces suffice to cross both walls of an inflated shell. Extra events allow
-        // internal reflections and complex neck paths while bounding trapped rays.
-        for _ in 0..<24 {
-            guard let hit = scene.nearest(ray, after: minimum, before: maximum, excluding: previous) else { break }
-            let triangle = scene.triangles[hit.triangle]
-            let surface = scene.surfaces[triangle.surface]
-            let point = ray.origin + ray.direction * hit.intersection.distance
-            let windingNormal = surface.reversesWinding ? -triangle.normal : triangle.normal
-            let entering = simd_dot(ray.direction, windingNormal) < 0
-            let opposingNormal = entering ? windingNormal : -windingNormal
-            if !surface.isMembrane {
-                let evidence = capture ? PhotoRayEvidence(interfaces: interfaces, terminalObject: surface.owner,
-                    terminalPoint: point, terminalProjection: camera.project(camera.viewPoint(point - camera.eye)) / camera.dimensions) : nil
-                return (shade(surface.color, facing: opposingNormal), evidence)
-            }
+        while var path = next {
+            let primary = path.firstReflection == nil
+            // Keep the legacy transmission-or-total-reflection path for geometry evidence.
+            // Each path retains the original bound on trapped rays inside the shell.
+            while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
+                let ray = path.ray
+                guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum, excluding: path.previous) else { break }
+                let triangle = scene.triangles[hit.triangle]
+                let surface = scene.surfaces[triangle.surface]
+                let point = ray.origin + ray.direction * hit.intersection.distance
+                let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
+                let entering = simd_dot(ray.direction, outward) < 0
+                let opposing = entering ? outward : -outward
+                if !surface.isMembrane {
+                    let pixel = shade(surface.color, facing: opposing)
+                    if path.interfaces == 0 && !capture { return (pixel, nil) }
+                    if path.weight >= Self.minimumBranchWeight {
+                        lightChange += path.weight * (Self.linearPixel(pixel) - base)
+                    }
+                    if capture {
+                        if let first = path.firstReflection {
+                            reflections.append(PhotoRayReflectionEvidence(firstInterface: first, interfaceCount: path.interfaces,
+                                weight: path.weight, terminalObject: surface.owner, terminalPoint: point))
+                        } else {
+                            terminalOwner = surface.owner
+                            terminalPoint = point
+                        }
+                    }
+                    break
+                }
 
-            let from = entering ? 1 : Self.membraneIOR
-            let to = entering ? Self.membraneIOR : 1
-            let (outgoing, reflected) = refraction(ray.direction, triangle: triangle, weights: hit.intersection.barycentric,
-                                                   normals: surface.normals, outward: windingNormal,
-                                                   entering: entering, ratio: from / to)
-            if capture {
-                interfaces.append(PhotoRayInterface(point: point, incident: ray.direction, outgoing: outgoing,
-                                                    fromIOR: from, toIOR: to, reflected: reflected))
+                let from = entering ? 1 : Self.membraneIOR
+                let to = entering ? Self.membraneIOR : 1
+                let scatter = dielectricDirections(ray.direction, triangle: triangle, weights: hit.intersection.barycentric,
+                                                   normals: surface.normals, opposing: opposing, ratio: from / to)
+                if capture && primary {
+                    interfaces.append(PhotoRayInterface(point: point, incident: ray.direction, outgoing: scatter.continuation,
+                        fromIOR: from, toIOR: to, reflected: scatter.transmitted == nil, incidenceCosine: scatter.cosine,
+                        fresnelReflectance: scatter.reflectance, reflectedDirection: scatter.reflected))
+                }
+                // Reject numerical re-hits without shifting either wall's physical intersection.
+                path.minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
+                path.maximum = .infinity
+                path.previous = hit.triangle
+                path.interfaces += 1
+                if scatter.transmitted != nil {
+                    let reflectedWeight = path.weight * scatter.reflectance
+                    if reflectedWeight >= Self.minimumBranchWeight {
+                        var reflected = path
+                        reflected.ray = Ray(origin: point, direction: scatter.reflected)
+                        reflected.weight = reflectedWeight
+                        reflected.firstReflection = path.firstReflection ?? (path.interfaces - 1)
+                        pending.append(reflected)
+                    }
+                    path.weight -= reflectedWeight
+                }
+                path.ray = Ray(origin: point, direction: scatter.continuation)
             }
-            previous = hit.triangle
-            ray = Ray(origin: point, direction: outgoing)
-            // Reject numerical re-hits without shifting either wall's physical intersection.
-            minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
-            maximum = .infinity
+            next = pending.popLast()
         }
 
-        // A photo has no off-axis surfaces. For a 3D miss use the original fixed-camera pixel.
-        let evidence = interfaces.isEmpty ? nil : PhotoRayEvidence(interfaces: interfaces, terminalObject: nil,
-                                                                   terminalPoint: nil, terminalProjection: nil)
-        return (background, evidence)
+        let hasEvidence = capture && (!interfaces.isEmpty || terminalPoint != nil)
+        let evidence = hasEvidence ? PhotoRayEvidence(interfaces: interfaces, terminalObject: terminalOwner,
+            terminalPoint: terminalPoint,
+            terminalProjection: terminalPoint.map { camera.project(camera.viewPoint($0 - camera.eye)) / camera.dimensions },
+            reflections: reflections) : nil
+        // On a miss there is no off-axis photo geometry. Leave that energy at the original plate color.
+        return (lightChange == .zero ? background : Self.displayPixel(base + lightChange), evidence)
     }
 }
 
