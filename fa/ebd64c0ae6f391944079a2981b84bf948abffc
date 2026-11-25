@@ -1,0 +1,52 @@
+README.md
+  s_5f09ef50969b81::t_10f8fd3f0621e0 15-16
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_10f8fd3f0621e0 85-89,91-100
+  s_5f09ef50969b81::t_260d92c7c5e7e4 90,101-104
+Experiments/VRMProbe/SpringBone.md
+  s_5f09ef50969b81::t_10f8fd3f0621e0 28
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_4289cab25374a8 215-216,218-223
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_4289cab25374a8 17-23
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_8d06863d6e82da 49,55,61-63,98,137-185,199,208,215-227
+  s_5f09ef50969b81::t_13edf622306ad9 211
+Docs/Progress.md
+  s_5f09ef50969b81::t_10f8fd3f0621e0 26-27,29,64
+  s_5f09ef50969b81::t_260d92c7c5e7e4 28
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_4289cab25374a8 35,83,93-94,104,133-134,146,152,166-189,247-255,262
+Docs/Round-P-Static-USDZ.md
+  s_5f09ef50969b81::t_10f8fd3f0621e0 29
+Sources/BalloonBox/ExperimentalMembrane.swift
+  s_5f09ef50969b81::t_227c72a3643110 2-291
+  s_5f09ef50969b81::t_8d06863d6e82da 1
+Sources/BalloonBox/MembraneSceneCheck.swift
+  s_5f09ef50969b81::t_5d9faab332c316 3
+  s_5f09ef50969b81::t_d60d5396f78790 76-77,122-125,141-143,145-150,207,340-345
+  s_5f09ef50969b81::t_bec3a71e0db23b 126-127
+  s_5f09ef50969b81::t_7216f23907d88c 128-129,131-134
+  s_5f09ef50969b81::t_8def961aa80893 1-2,4-27,29-75,78-121,130,135-140,144,151-206,208-339,346-355
+  s_5f09ef50969b81::t_8536aec33fe4b5 28
+Sources/BalloonBox/MembraneContact.swift
+  s_5f09ef50969b81::t_13edf622306ad9 174-182,185,188-189,233-235
+  s_5f09ef50969b81::t_8d06863d6e82da 21-22,168,227
+  s_5f09ef50969b81::t_399531840c7a2f 1-20,23-167,169-173,183-184,186-187,190-226,228-232,236-253
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "faebd64c0ae6f391944079a2981b84bf948abffc",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
