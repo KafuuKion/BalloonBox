@@ -1,0 +1,47 @@
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_11453b77b7bce2 124-126,153
+  s_5f09ef50969b81::t_dd912aeed3c006 1-59,61-73,75-76,78-79,81-123,127-152,154-162
+  s_5f09ef50969b81::t_b5ff81f3d5b394 60,74,77,80
+Docs/Round-P-Static-USDZ.md
+  s_5f09ef50969b81::t_96699579f551f7 26
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_96699579f551f7 1-36
+Sources/BalloonBox/SceneDocumentCheck.swift
+  s_5f09ef50969b81::t_33cc6e40bcc5ed 1-65,67-91,94-115,117-122,124-169,171,173-232
+  s_5f09ef50969b81::t_6c1eb71e696306 66,92-93,116,123,170,172
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_1aee419ebe6098 41
+Experiments/VRMProbe/SpringBone.md
+  s_5f09ef50969b81::t_96699579f551f7 37
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_63ab0670afe1fe 30-31,42,78-86,187-194,214,218-246
+Sources/BalloonBox/SceneDocumentPanels.swift
+  s_5f09ef50969b81::t_eab9befc57cdc9 1-36
+Docs/Progress.md
+  s_5f09ef50969b81::t_96699579f551f7 14-17
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_63ab0670afe1fe 140-155
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_a9a120ac61d1ea 70-71,89-90,175-177
+  s_5f09ef50969b81::t_1aee419ebe6098 332-414
+Sources/BalloonBox/ImportedModel.swift
+  s_5f09ef50969b81::t_a9a120ac61d1ea 37,44,48-50,71-73
+README.md
+  s_5f09ef50969b81::t_96699579f551f7 9-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "e5a83e4d0b4ea1baefe2a07401ee88f81b96c36b",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
