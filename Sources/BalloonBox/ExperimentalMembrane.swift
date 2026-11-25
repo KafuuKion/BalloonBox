@@ -14,6 +14,8 @@ struct MembraneContact {
 struct MembraneSnapshot {
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
+    let displayMesh: PhotoMesh
+    let usesHeartDisplay: Bool
     let rmsDisplacement: Double
     let maximumDisplacement: Double
     let stepCount: Int
@@ -21,6 +23,26 @@ struct MembraneSnapshot {
 
     @MainActor
     func makeMesh() throws -> MeshResource {
+        try Self.makeMesh(PhotoMesh(positions: positions, indices: indices))
+    }
+
+    @MainActor
+    func makeDisplayMesh() throws -> MeshResource {
+        try Self.makeMesh(displayMesh)
+    }
+
+    @MainActor
+    private static func makeMesh(_ geometry: PhotoMesh) throws -> MeshResource {
+        let positions = geometry.positions
+        let indices = geometry.indices
+        var descriptor = MeshDescriptor(name: "Experimental membrane")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.normals = MeshBuffers.Normals(geometry.normals ?? vertexNormals(positions, indices: indices))
+        descriptor.primitives = .triangles(indices)
+        return try MeshResource.generate(from: [descriptor])
+    }
+
+    private static func vertexNormals(_ positions: [SIMD3<Float>], indices: [UInt32]) -> [SIMD3<Float>] {
         var normals = [SIMD3<Float>](repeating: .zero, count: positions.count)
         for i in stride(from: 0, to: indices.count, by: 3) {
             let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
@@ -29,12 +51,7 @@ struct MembraneSnapshot {
             normals[b] += normal
             normals[c] += normal
         }
-        let unitNormals = normals.map { simd_length_squared($0) > 0 ? simd_normalize($0) : [0, 1, 0] }
-        var descriptor = MeshDescriptor(name: "Experimental membrane")
-        descriptor.positions = MeshBuffers.Positions(positions)
-        descriptor.normals = MeshBuffers.Normals(unitNormals)
-        descriptor.primitives = .triangles(indices)
-        return try MeshResource.generate(from: [descriptor])
+        return normals.map { simd_length_squared($0) > 0 ? simd_normalize($0) : [0, 1, 0] }
     }
 }
 
@@ -123,18 +140,36 @@ struct ExperimentalMembrane {
     private static let topology = Topology()
     private static let restVolume = volumeGradient(topology.rest).volume
     private let radius: Double
+    private let display: MembraneDisplay?
     private var points = topology.rest
     private var velocity = [MembranePoint](repeating: .zero, count: topology.rest.count)
     private var steps = 0
     private var contact: MembraneContact?
 
-    init(radius: Double) { self.radius = radius }
+    @MainActor
+    init(radius: Double, size: SIMD3<Float>? = nil) {
+        self.radius = radius
+        if let size, let geometry = HeartPreviewMesh.previewGeometry {
+            display = MembraneDisplay(geometry: geometry, size: size, cage: Self.topology.rest, faces: Self.topology.faces)
+        } else {
+            display = nil
+        }
+    }
 
-    func snapshot() -> MembraneSnapshot {
-        let squared = zip(points, Self.topology.rest).map { simd_length_squared($0 - $1) }
-        return MembraneSnapshot(positions: points.map { SIMD3<Float>($0 * radius) }, indices: Self.topology.indices,
-                                rmsDisplacement: radius * sqrt(squared.reduce(0, +) / Double(points.count)),
-                                maximumDisplacement: radius * sqrt(squared.max() ?? 0), stepCount: steps, contact: contact)
+    func snapshot(reusing previous: MembraneSnapshot? = nil) -> MembraneSnapshot {
+        let displacement = zip(points, Self.topology.rest).map { ($0 - $1) * radius }
+        let squared = displacement.map { simd_length_squared($0) }
+        let positions = points.map { SIMD3<Float>($0 * radius) }
+        let visual: PhotoMesh
+        if let previous, previous.positions == positions {
+            visual = previous.displayMesh
+        } else {
+            visual = display?.mesh(displacement: displacement) ?? PhotoMesh(positions: positions, indices: Self.topology.indices)
+        }
+        return MembraneSnapshot(positions: positions, indices: Self.topology.indices, displayMesh: visual,
+                                usesHeartDisplay: display != nil,
+                                rmsDisplacement: sqrt(squared.reduce(0, +) / Double(points.count)),
+                                maximumDisplacement: sqrt(squared.max() ?? 0), stepCount: steps, contact: contact)
     }
 
     mutating func advance(from start: MembranePose, to end: MembranePose, duration: Double,

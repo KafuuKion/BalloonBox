@@ -23,6 +23,7 @@ private struct PhotoPreviewView: View {
     private struct Revision: Equatable {
         let background: UUID
         let avatar: UUID
+        let membraneMembership: UUID
     }
 
     let scene: SceneState
@@ -38,7 +39,8 @@ private struct PhotoPreviewView: View {
 
     var body: some View {
         if let photo = photography.previewPhoto {
-            let revision = Revision(background: photography.revision, avatar: vrm.revision)
+            let revision = Revision(background: photography.revision, avatar: vrm.revision,
+                                    membraneMembership: scene.membraneMembershipRevision)
             VStack(spacing: 0) {
                 photoFrame(rendered?.image ?? photo.color)
                 Divider()
@@ -113,17 +115,18 @@ private struct PhotoPreviewView: View {
                     let mode = photography.renderMode
                     repeat {
                         let step = vrm.springStepCount
+                        let membraneRevision = scene.membraneGeometryRevision
                         let snapshot = vrm.subject
                         let frame = try await photography.render(objects: scene.objects,
                             longestEdge: still ? nil : 960, mode: mode,
-                            vrm: snapshot, workspaceCamera: scene.editorCamera)
+                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces)
                         try Task.checkCancellation()
                         rendered = frame
                         renderedBackground = revision.background
-                        if still || step == nil { break }
+                        if still || (step == nil && scene.membraneSurfaces.isEmpty) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
-                        while vrm.springStepCount == step {
+                        while vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision {
                             try await Task.sleep(for: .milliseconds(16))
                         }
                     } while !Task.isCancelled

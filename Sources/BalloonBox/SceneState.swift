@@ -47,6 +47,8 @@ final class SceneState {
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
+    private(set) var membraneMembershipRevision = UUID()
+    @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     var selection: UUID?
     var isPaused = false {
         didSet {
@@ -112,6 +114,7 @@ final class SceneState {
               let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].position = position
         objects[index].velocity = .zero
+        if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
     func setRotation(_ rotationDegrees: SIMD3<Float>, for id: UUID) {
@@ -119,6 +122,7 @@ final class SceneState {
               let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].rotationDegrees = rotationDegrees
         if manipulatedID == id { objects[index].velocity = .zero }
+        if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
     func setFixed(_ fixed: Bool, for id: UUID) {
@@ -145,7 +149,7 @@ final class SceneState {
                     if case .imported(let model) = candidate.kind { prepareMembranePlatform(candidate, model: model) }
                 }
             }
-            let membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(object.size)) / 2)
+            let membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(object.size)) / 2, size: object.size)
             membranes[id] = membrane
             membraneSurfaces[id] = membrane.snapshot()
         } else {
@@ -156,6 +160,7 @@ final class SceneState {
                 membranePlatformPoses.removeAll()
             }
         }
+        membraneMembershipRevision = UUID()
     }
 
     private func prepareMembranePlatform(_ object: SceneObject, model: ImportedModel) {
@@ -206,6 +211,7 @@ final class SceneState {
         let obstacles = objects.filter { $0.kind != .balloon }
         var updated = objects
         var platforms = takeMembranePlatforms()
+        var membraneChanged = false
 
         while simulationRemainder >= Self.step {
             let previous = membranes.isEmpty ? [] : updated
@@ -216,10 +222,10 @@ final class SceneState {
                 for index in updated.indices {
                     let id = updated[index].id
                     guard var membrane = membranes[id] else { continue }
+                    if previous[index].position != updated[index].position { membraneChanged = true }
                     membrane.advance(from: MembranePose(previous[index]), to: MembranePose(updated[index]),
                                      duration: Double(Self.step), platforms: platforms)
                     membranes[id] = membrane
-                    membraneSurfaces[id] = membrane.snapshot()
                 }
                 platforms = platforms.map {
                     MembranePlatform(id: $0.id, motion: MembraneRigidMotion(start: $0.motion.end, end: $0.motion.end),
@@ -228,6 +234,13 @@ final class SceneState {
             }
             simulationRemainder -= Self.step
         }
+        for (id, membrane) in membranes {
+            let previous = membraneSurfaces[id]
+            let snapshot = membrane.snapshot(reusing: previous)
+            if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
+            membraneSurfaces[id] = snapshot
+        }
+        if membraneChanged { membraneGeometryRevision = UUID() }
         if updated != objects { objects = updated }
     }
 }

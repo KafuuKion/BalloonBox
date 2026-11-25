@@ -25,7 +25,8 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 
 ### SceneState试验膜·2026-11-26
 
-- 「试验膜碰撞」可逐个气球开启。共享场景持有试验膜顶点和弹性状态，USDZ有限面来自实际导入网格，3D视口读取同一份膜快照。原ContactPads在签名应用中验证了单步短接触、局部膜形变、继续运动和回弹。固定中心时膜仍可形变。全局暂停保留布置能力，恢复后从当前摆位开始。[产品范围与复跑](../Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
+- 「试验膜碰撞」可逐个气球开启。共享场景持有试验膜顶点和弹性状态，USDZ有限面来自实际导入网格。膜位移映射至现有Heart P3预览轮廓，3D视口、轻量摄影和写实静帧共同读取形变网格。固定中心时膜仍可形变。全局暂停保留布置能力，恢复后从当前摆位开始。[产品范围与复跑](../Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
+- 同一签名应用无窗口复验了ContactPads固定中心压放。在601×401固定机位中，两种摄影各有1,581处气球轮廓变化。暂停保持顶点和像素一致，松开后左缘回到原位置。关闭试验膜后两种摄影逐像素恢复默认Heart P3。[共享形变验收与复跑](../Experiments/FiniteTriangleContact/README.md#共享heart-p3形变摄影)
 
 ### 固定机位摄影背景
 

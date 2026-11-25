@@ -157,9 +157,10 @@ final class PhotoBackground {
 
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
-                workspaceCamera: WorkspaceCamera? = nil) async throws -> Frame {
+                workspaceCamera: WorkspaceCamera? = nil,
+                membraneSurfaces: [UUID: MembraneSnapshot] = [:]) async throws -> Frame {
         guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
-        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
+        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces)
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
@@ -207,16 +208,23 @@ final class PhotoBackground {
         return PhotoMesh(positions: geometry.positions.map { $0 / (upper - lower) }, indices: geometry.indices)
     }
 
-    private static func photoObjects(for objects: [SceneObject]) throws -> ([PhotoObject], [String]) {
+    private static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot])
+        throws -> ([PhotoObject], [String]) {
         var projection: [PhotoObject] = []
         var incomplete: [String] = []
         for object in objects {
             try Task.checkCancellation()
             let mesh: PhotoMesh
             let color: SIMD4<UInt8>
+            var size = object.size
             switch object.kind {
             case .balloon:
-                mesh = try heart.get()
+                if let surface = membraneSurfaces[object.id] {
+                    mesh = surface.displayMesh
+                    size = .one
+                } else {
+                    mesh = try heart.get()
+                }
                 color = [240, 69, 84, 255]
             case .sphere:
                 mesh = .unitSphere
@@ -233,7 +241,7 @@ final class PhotoBackground {
                 })
                 continue
             }
-            projection.append(PhotoObject(mesh: mesh, position: object.position, size: object.size,
+            projection.append(PhotoObject(mesh: mesh, position: object.position, size: size,
                                           orientation: object.orientation, color: color, objectID: object.id))
         }
         return (projection, incomplete)

@@ -173,17 +173,18 @@ private final class WorkspaceARView: ARView {
             return
         }
         let existing = membraneVisuals[object.id]
-        guard existing?.positions != snapshot.positions, let mesh = try? snapshot.makeMesh() else { return }
+        let positions = snapshot.displayMesh.positions
+        guard existing?.positions != positions, let mesh = try? snapshot.makeDisplayMesh() else { return }
         if let existing {
             existing.surface.model?.mesh = mesh
-            membraneVisuals[object.id] = (existing.surface, snapshot.positions)
+            membraneVisuals[object.id] = (existing.surface, positions)
         } else {
             for child in root.children { child.isEnabled = false }
             let surface = ModelEntity(mesh: mesh, materials: [balloonMaterial()])
             surface.generateCollisionShapes(recursive: false)
             root.scale = .one
             root.addChild(surface)
-            membraneVisuals[object.id] = (surface, snapshot.positions)
+            membraneVisuals[object.id] = (surface, positions)
         }
     }
 

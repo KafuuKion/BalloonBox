@@ -147,7 +147,7 @@ enum MembraneSceneCheck {
         let nativeVertices = nativeParts.flatMap { $0.positions.elements }
         let nativeIndices = nativeParts.reduce(0) { $0 + ($1.triangleIndices?.count ?? 0) }
         try OffscreenCheck.require(Set(nativeVertices) == Set(moved.positions) && nativeIndices == moved.indices.count,
-                                   "the native mesh used by the viewport preserves the solved local vertices and triangles")
+                                   "the native diagnostic cage preserves the solved local vertices and triangles")
 
         var releasePeak = moved.rmsDisplacement
         // Continue the authored withdrawal while sampling the membrane on each workspace tick.

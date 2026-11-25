@@ -26,7 +26,7 @@ swiftc -disable-sandbox -swift-version 6 -parse-as-library -module-cache-path "$
   Sources/BalloonBox/SceneState.swift Sources/BalloonBox/ImportedModel.swift \
   Sources/BalloonBox/PhotoProjection.swift Sources/BalloonBox/FixedCameraPhoto.swift \
   Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
-  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact}.swift \
+  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,HeartPreviewMesh}.swift \
   Scripts/check_usdz_model.swift -o "$usd_run/check-usdz-model"
 "$usd_run/check-usdz-model" "$model"
 ```

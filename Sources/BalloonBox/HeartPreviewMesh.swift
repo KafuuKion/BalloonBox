@@ -44,7 +44,16 @@ enum HeartPreviewMesh {
     }
 
     static func loadGeometry() throws -> Geometry {
-        let resources = Bundle.main.bundleURL.pathExtension == "app" ? packagedBundle : Bundle.module
+        let resources: Bundle?
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            resources = packagedBundle
+        } else {
+            #if SWIFT_PACKAGE
+            resources = Bundle.module
+            #else
+            resources = nil
+            #endif
+        }
         guard let url = resources?.url(forResource: "HeartP3Preview", withExtension: "mesh") else {
             throw LoadError.missingResource
         }
@@ -53,6 +62,8 @@ enum HeartPreviewMesh {
             try decode(bytes)
         }
     }
+
+    static let previewGeometry = try? loadGeometry()
 
     private static var packagedBundle: Bundle? {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent("BalloonBox_BalloonBox.bundle") else {
