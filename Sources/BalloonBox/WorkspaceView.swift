@@ -3,9 +3,15 @@ import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
-        case model, photo
+        case model, photo, vrm
 
-        var contentType: UTType { self == .model ? .usdz : .image }
+        var contentTypes: [UTType] {
+            switch self {
+            case .model: [.usdz]
+            case .photo: [.image]
+            case .vrm: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
+            }
+        }
     }
 
     private struct ImportRequest: Equatable {
@@ -16,6 +22,7 @@ struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions()
     @State private var photography = PhotoBackground()
+    @State private var vrm = VRMPhotoStage()
     @State private var filePickerVisible = false
     @State private var importKind: ImportKind = .model
     @State private var importRequest: ImportRequest?
@@ -26,7 +33,7 @@ struct BalloonWorkspaceView: View {
         WorkspacePanels(
             actions: panelActions,
             sceneList: SceneObjectList(state: state),
-            viewport: WorkspaceViewport(scene: state, photography: photography)
+            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
@@ -64,8 +71,12 @@ struct BalloonWorkspaceView: View {
                 Menu {
                     Button("导入照片背景…", systemImage: "photo.badge.plus") { chooseFile(.photo) }
                         .disabled(importRequest != nil)
-                    if photography.photo != nil {
+                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
+                        .disabled(importRequest != nil)
+                    if photography.photo != nil || vrm.subject != nil {
                         Toggle("显示固定机位预览", isOn: $photography.showsPreview)
+                    }
+                    if photography.photo != nil {
                         Toggle("写实静帧", isOn: Binding(
                             get: { photography.isPhotorealistic },
                             set: { photography.setPhotorealistic($0) }
@@ -78,7 +89,17 @@ struct BalloonWorkspaceView: View {
                             ))
                             .help("用于有内外壁的网格，仅影响写实静帧。")
                         }
-                        Button("移除照片背景", systemImage: "xmark") { photography.remove() }
+                        Button("移除照片背景", systemImage: "xmark") {
+                            let camera = photography.camera
+                            photography.remove()
+                            if vrm.subject != nil { photography.presentVRM(camera: camera) }
+                        }
+                    }
+                    if vrm.subject != nil {
+                        Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
+                            vrm.remove()
+                            if photography.photo == nil { photography.showsPreview = false }
+                        }
                     }
                 } label: {
                     Label("摄影", systemImage: "camera")
@@ -104,7 +125,7 @@ struct BalloonWorkspaceView: View {
                 .help("显示或隐藏检查器")
             }
         }
-        .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: [importKind.contentType]) { result in
+        .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
             switch result {
             case .success(let url): importRequest = ImportRequest(kind: importKind, url: url)
             case .failure(let error): importError = error.localizedDescription
@@ -117,6 +138,10 @@ struct BalloonWorkspaceView: View {
                 switch request.kind {
                 case .model: try await state.importModel(from: request.url)
                 case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
+                case .vrm:
+                    let rightEdge = state.objects.reduce(Float(0)) { max($0, $1.position.x + $1.size.x / 2) }
+                    try await vrm.load(from: request.url, rightEdge: rightEdge)
+                    photography.presentVRM(camera: state.editorCamera)
                 }
             } catch is CancellationError {
                 return

@@ -3,6 +3,7 @@ import SwiftUI
 struct WorkspaceViewport: View {
     let scene: SceneState
     let photography: PhotoBackground
+    let vrm: VRMPhotoStage
 
     var body: some View {
         ZStack {
@@ -10,33 +11,48 @@ struct WorkspaceViewport: View {
                 .opacity(photography.showsPreview ? 0 : 1)
                 .allowsHitTesting(!photography.showsPreview)
                 .accessibilityHidden(photography.showsPreview)
-            if photography.showsPreview, photography.photo != nil {
-                PhotoPreviewView(scene: scene, photography: photography)
+            if photography.showsPreview {
+                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm)
             }
         }
     }
 }
 
 private struct PhotoPreviewView: View {
+    private struct Revision: Equatable {
+        let background: UUID
+        let avatar: UUID
+    }
+
     let scene: SceneState
     let photography: PhotoBackground
+    let vrm: VRMPhotoStage
     @State private var rendered: PhotoBackground.Frame?
+    @State private var renderedBackground: UUID?
     @State private var renderingError: String?
     @State private var referenceMetres: Double?
     @State private var rendering = false
+    @State private var showsVRMControls = false
 
     var body: some View {
-        if let photo = photography.photo {
+        if let photo = photography.previewPhoto {
+            let revision = Revision(background: photography.revision, avatar: vrm.revision)
             VStack(spacing: 0) {
                 photoFrame(rendered?.image ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label(photography.filename, systemImage: "photo")
+                        Label(photography.filename.isEmpty ? "固定机位" : photography.filename, systemImage: "photo")
                             .lineLimit(1)
                         Spacer()
                         Text(photography.modeLabel)
                             .foregroundStyle(.secondary)
+                        if let subject = vrm.subject {
+                            Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
+                                .popover(isPresented: $showsVRMControls) {
+                                    VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
+                                }
+                        }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
                                systemImage: "arrow.clockwise", action: photography.refresh)
                     }
@@ -69,17 +85,18 @@ private struct PhotoPreviewView: View {
                 .font(.callout)
                 .padding(12)
             }
-            .task(id: photography.revision) {
-                rendered = nil
+            .task(id: revision) {
+                if renderedBackground != revision.background { rendered = nil }
                 renderingError = nil
                 rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
                 if photography.reference == nil { referenceMetres = nil }
                 do {
                     let frame = try await photography.render(objects: scene.objects,
-                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode)
+                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode, vrm: vrm.subject)
                     try Task.checkCancellation()
                     rendered = frame
+                    renderedBackground = revision.background
                 } catch is CancellationError {
                     return
                 } catch {

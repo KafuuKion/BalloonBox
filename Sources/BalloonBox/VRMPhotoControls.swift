@@ -1,0 +1,91 @@
+import SwiftUI
+
+struct VRMPhotoControls: View {
+    let stage: VRMPhotoStage
+    let subject: VRMPhotoSubject
+    @State private var bone: String
+    @State private var expression: String
+
+    init(stage: VRMPhotoStage, subject: VRMPhotoSubject) {
+        self.stage = stage
+        self.subject = subject
+        let avatar = subject.avatar
+        _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
+        _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("人物", value: subject.avatar.name)
+                LabeledContent("格式", value: "VRM \(subject.avatar.version.rawValue)")
+            }
+            Section("位置（米）") {
+                axisFields(
+                    value: { stage.subject?.position[$0] ?? 0 },
+                    set: { stage.setPosition($1, axis: $0) }
+                )
+                TextField("朝向（度）", value: Binding<Float>(
+                    get: { stage.subject?.heading ?? 0 }, set: { stage.setHeading($0) }
+                ), format: .number.precision(.fractionLength(0...2)))
+            }
+            if !subject.avatar.bones.isEmpty {
+                Section("姿势") {
+                    Picker("骨骼", selection: $bone) {
+                        ForEach(subject.avatar.bones, id: \.self) { Text(Self.boneNames[$0] ?? $0).tag($0) }
+                    }
+                    LabeledContent("局部旋转（度）") {
+                        axisFields(
+                            value: { (stage.subject?.edit.angles[bone] ?? .zero)[$0] },
+                            set: { stage.setAngle($1, axis: $0, bone: bone) }
+                        )
+                    }
+                }
+            }
+            if !subject.avatar.expressions.isEmpty {
+                Section("表情") {
+                    Picker("表情", selection: $expression) {
+                        ForEach(subject.avatar.expressions, id: \.self) { Text(Self.expressionNames[$0] ?? $0).tag($0) }
+                    }
+                    let weight = Binding<Double>(
+                        get: { Double(stage.subject?.edit.expressions[expression] ?? 0) },
+                        set: { stage.setExpression(expression, weight: Float($0)) }
+                    )
+                    HStack {
+                        Slider(value: weight, in: 0...1) { Text("强度") }
+                        Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 360)
+    }
+
+    private func axisFields(value: @escaping (Int) -> Float, set: @escaping (Int, Float) -> Void) -> some View {
+        HStack {
+            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                Text(name).foregroundStyle(.secondary)
+                TextField(name, value: Binding(get: { value(axis) }, set: { set(axis, $0) }),
+                          format: .number.precision(.fractionLength(0...2)))
+                    .labelsHidden()
+                    .accessibilityLabel(name)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private static let boneNames = [
+        "hips": "髋部", "spine": "脊柱", "chest": "胸部", "upperChest": "上胸", "neck": "颈部", "head": "头部",
+        "leftShoulder": "左肩", "leftUpperArm": "左上臂", "leftLowerArm": "左前臂", "leftHand": "左手",
+        "rightShoulder": "右肩", "rightUpperArm": "右上臂", "rightLowerArm": "右前臂", "rightHand": "右手",
+        "leftUpperLeg": "左大腿", "leftLowerLeg": "左小腿", "leftFoot": "左脚",
+        "rightUpperLeg": "右大腿", "rightLowerLeg": "右小腿", "rightFoot": "右脚",
+    ]
+
+    private static let expressionNames = [
+        "neutral": "中性", "happy": "开心", "joy": "开心", "sad": "难过", "sorrow": "难过",
+        "angry": "生气", "relaxed": "放松", "fun": "放松", "surprised": "惊讶", "blink": "闭眼",
+    ]
+}

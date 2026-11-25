@@ -35,6 +35,10 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 
 同源派生件已通过本机系统USD回读和无窗口的应用导入链路。暂停场景可导入并选中，米制尺寸、局部中心与独立嘴锚保留。派生件只留临时目录。[资产来源、证据与复跑入口](Round-P-Static-USDZ.md)
 
+### 摄影VRM预览·2026-11-26
+
+- 「摄影」可导入本地VRM。固定机位预览可修改人物位置、朝向、局部骨骼旋转和表情强度。原生Swift读取模型并在CPU上更新实际三角面，与Heart P3共用机位和逐像素深度。0.x和1.0的同几何自制样本均已在签名应用中验证表情、手动姿势、暂停时布置及人物与气球双向遮挡。[版本、样本和复跑入口](../Experiments/VRMProbe/README.md)
+
 ### 本机验收回执
 
 - 构建环境为Apple M5、macOS 26.5.2、Xcode 26.6和Swift 6.3.3。默认打包命令通过，产物为arm64可执行文件，`Info.plist`及严格签名验证通过。将应用复制到独立临时目录后，其自检和视口验收再次通过。复跑命令见[README](../README.md)。
@@ -47,4 +51,4 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 - 完整SwiftUI窗口、工具栏、检查器与工作区分隔栏的现场操作和视觉验收。
 - 独立膜试验从USDZ回读高平台，验证无顶点穿面时的首次旋转共边撞击，以及撞击后继续运动产生的局部形变和撤回后的回弹。下一步核对同一子步内进入又离开的共边接触和形变量的步长敏感性。正式气球资产按版本接入。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md#旋转共边的撞击后运动)
 - 固定机位后续核对真实iPhone原图的深度尺度与镜头几何。[固定机位试验与复跑入口](../Experiments/FixedCameraDepth/README.md)
-- 摄影的写实材质、2D背景和3D场景、图像光照推断继续独立推进。VRM先核依赖tag，再验证0.x和1.0样本的骨骼、姿势、表情与视线。[VRoid Studio摄影文档](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth) · [VRMKit](https://github.com/tattn/VRMKit)
+- 摄影的写实材质、2D背景和3D场景、图像光照推断继续独立推进。VRM后续使用公开角色复验，并核对完整角色材质、视线和弹簧骨。[VRM离屏验收与公开样本](../Experiments/VRMProbe/README.md)
