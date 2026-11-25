@@ -1,0 +1,25 @@
+Docs/BalloonBox-Requirements.md
+  s_5f09ef50969b81::t_4c15dd94676987 2,20-22,25,39
+Docs/BalloonBox-Requirements-History.md
+  s_5f09ef50969b81::t_4c15dd94676987 14-18
+AGENTS.md
+  s_5f09ef50969b81::t_3c04d0e91a75b0 7-8
+README.md
+  s_5f09ef50969b81::t_3c04d0e91a75b0 64-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b7b294da75e5a63e6838fe82b9bbc8f9cf263d87",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
