@@ -1,0 +1,45 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 39-45
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 31,66-71,87,123-126
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 384-385
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_97c28bf6fdabac 103-105
+  s_5f09ef50969b81::t_b018753460ff2a 87-102
+  s_5f09ef50969b81::t_5923de65bf29b9 106
+Tests/Fixtures/PhotoSet.usda
+  s_5f09ef50969b81::t_114fbb75759e0f 1-51
+Sources/BalloonBox/PhotoSetCheck.swift
+  s_5f09ef50969b81::t_8babbd5d34c709 197,199-205
+  s_5f09ef50969b81::t_a5c3bbdc394284 1-196,198,206-254
+Sources/BalloonBox/PhotoBackgroundCheck.swift
+  s_5f09ef50969b81::t_962fa46d32e8b3 44,47-48,53,55-59,62-63
+  s_5f09ef50969b81::t_15ecc4731dccc6 60-61
+Docs/Progress.md
+  s_5f09ef50969b81::t_b018753460ff2a 35-38,60
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 75-79,81-91,95,97,143,189-190,225-229
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 47-48,51-54,113-114
+README.md
+  s_5f09ef50969b81::t_b018753460ff2a 25-30
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_0c68098d1c7685 61-65,159-160,163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d1bd6d9288c5f894728b6e4e07371870decf047a",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
