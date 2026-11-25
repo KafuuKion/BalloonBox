@@ -45,5 +45,5 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 
 ## 需求文档
 
-- [现行需求](Docs/BalloonBox-Requirements.md)记录当前产品要求。导入SHA-256 `53816d92033d1062c91ca8e11562bc9fd3b87d97ec2905ecd8431171d3e0b23e`。[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)
-- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加用户原话和变更。导入SHA-256 `5868d9b09cef5330d81eb8f49db36784069bdc632ba427d701a15c4430392029`。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)
+- [现行需求v0.2](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束，B区记录阶段判断和技术方案。同步SHA-256 `ca8435b2219041fce1bfe911813f0d54f6b9bc94d840ea5cf4d37a29fac08eac`。[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)
+- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。同步SHA-256 `547882e2272bbd9b633f9b658a40f5fca70440d23308d7ebe555b9a60dc75fb7`。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)
