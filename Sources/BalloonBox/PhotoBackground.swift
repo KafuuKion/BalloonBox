@@ -228,6 +228,8 @@ final class PhotoBackground {
             case .box:
                 mesh = .unitBox
                 color = [105, 130, 176, 255]
+            case .vrm:
+                continue  // The immutable VRM snapshot supplies its geometry to this render.
             case .imported(let model):
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }

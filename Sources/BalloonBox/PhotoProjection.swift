@@ -1,6 +1,14 @@
 import Foundation
 import simd
 
+func workspaceOrientation(_ degrees: SIMD3<Float>) -> simd_quatf {
+    let radians = degrees * (.pi / 180)
+    let x = simd_quatf(angle: radians.x, axis: [1, 0, 0])
+    let y = simd_quatf(angle: radians.y, axis: [0, 1, 0])
+    let z = simd_quatf(angle: radians.z, axis: [0, 0, 1])
+    return z * y * x
+}
+
 struct WorkspaceCamera: Equatable, Sendable {
     var focus: SIMD3<Float> = [0, 1, 0]
     var yaw: Float = 0.57

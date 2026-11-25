@@ -3,13 +3,13 @@ import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
-        case model, photo, vrm
+        case model, photo, vrm, vrmPhoto
 
         var contentTypes: [UTType] {
             switch self {
             case .model: [.usdz]
             case .photo: [.image]
-            case .vrm: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
+            case .vrm, .vrmPhoto: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }
         }
     }
@@ -62,6 +62,8 @@ struct BalloonWorkspaceView: View {
                         Label("导入3D物体…", systemImage: "square.and.arrow.down")
                     }
                     .disabled(importRequest != nil)
+                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
+                        .disabled(importRequest != nil)
                 } label: {
                     Label("添加对象", systemImage: "plus")
                 }
@@ -70,7 +72,7 @@ struct BalloonWorkspaceView: View {
                 Menu {
                     Button("导入照片背景…", systemImage: "photo.badge.plus") { chooseFile(.photo) }
                         .disabled(importRequest != nil)
-                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
+                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
                         .disabled(importRequest != nil)
                     Toggle(photography.photo == nil ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
                         get: { photography.showsPreview },
@@ -104,7 +106,7 @@ struct BalloonWorkspaceView: View {
                     }
                     if vrm.subject != nil {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                            vrm.remove()
+                            state.removeVRM()
                         }
                     }
                 } label: {
@@ -144,9 +146,10 @@ struct BalloonWorkspaceView: View {
                 switch request.kind {
                 case .model: try await state.importModel(from: request.url)
                 case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
-                case .vrm:
-                    try await vrm.load(from: request.url, rightEdge: state.propRightEdge)
-                    photography.presentVRM(camera: state.editorCamera)
+                case .vrm, .vrmPhoto:
+                    try await state.importVRM(from: request.url)
+                    if request.kind == .vrmPhoto { photography.presentVRM(camera: state.editorCamera) }
+                    else { photography.showsPreview = false }
                 }
             } catch is CancellationError {
                 return
@@ -190,7 +193,7 @@ private struct SceneObjectList: View {
     @Bindable var state: SceneState
 
     var body: some View {
-        List(state.objects, selection: $state.selection) { object in
+        List(state.workspaceObjects, selection: $state.selection) { object in
             Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : object.kind.symbol)
                 .accessibilityValue(object.isPhotographySet ? "摄影布景" : "")
                 .tag(object.id)
@@ -210,9 +213,10 @@ private struct SceneObjectList: View {
 
 private struct ObjectInspector: View {
     let state: SceneState
+    @State private var showsAvatarControls = false
 
     var body: some View {
-        if let object = state.objects.first(where: { $0.id == state.selection }) {
+        if let object = state.selectedObject {
             Form {
                 Section {
                     LabeledContent("对象", value: object.name)
@@ -241,6 +245,16 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     coordinates(for: object, rotation: true)
                 }
+                if object.kind == .vrm, let subject = state.vrm.subject {
+                    Section {
+                        Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
+                            .popover(isPresented: $showsAvatarControls) {
+                                VRMPhotoControls(stage: state.vrm, subject: subject, camera: state.editorCamera,
+                                                 includesPlacement: false).id(subject.id)
+                            }
+                        Button("移除VRM人物", role: .destructive) { state.removeVRM() }
+                    }
+                }
             }
             .formStyle(.grouped)
         } else {
@@ -252,11 +266,11 @@ private struct ObjectInspector: View {
         ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
             TextField(name, value: Binding(
                 get: {
-                    let current = state.objects.first(where: { $0.id == object.id }) ?? object
+                    let current = state.workspaceObject(object.id) ?? object
                     return (rotation ? current.rotationDegrees : current.position)[axis]
                 },
                 set: { value in
-                    guard let current = state.objects.first(where: { $0.id == object.id }) else { return }
+                    guard let current = state.workspaceObject(object.id) else { return }
                     if rotation {
                         var angles = current.rotationDegrees
                         angles[axis] = value
@@ -281,6 +295,7 @@ private extension SceneObject.Kind {
         case .sphere: "circle"
         case .box: "cube"
         case .imported: "cube.transparent"
+        case .vrm: "person.crop.square"
         }
     }
 }

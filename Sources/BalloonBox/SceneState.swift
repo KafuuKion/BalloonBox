@@ -8,6 +8,7 @@ struct SceneObject: Identifiable, Equatable {
         case sphere
         case box
         case imported(ImportedModel)
+        case vrm
 
         var displayName: String {
             switch self {
@@ -15,11 +16,12 @@ struct SceneObject: Identifiable, Equatable {
             case .sphere: "球体"
             case .box: "方块"
             case .imported: "USDZ物体"
+            case .vrm: "VRM人物"
             }
         }
     }
 
-    let id = UUID()
+    let id: UUID
     let kind: Kind
     let name: String
     var position: SIMD3<Float>
@@ -30,20 +32,36 @@ struct SceneObject: Identifiable, Equatable {
     var velocity: SIMD3<Float> = .zero
     var isPhotographySet = false
 
-    var orientation: simd_quatf {
-        let radians = rotationDegrees * (.pi / 180)
-        let x = simd_quatf(angle: radians.x, axis: SIMD3(1, 0, 0))
-        let y = simd_quatf(angle: radians.y, axis: SIMD3(0, 1, 0))
-        let z = simd_quatf(angle: radians.z, axis: SIMD3(0, 0, 1))
-        return z * y * x
+    init(id: UUID = UUID(), kind: Kind, name: String, position: SIMD3<Float>,
+         rotationDegrees: SIMD3<Float> = .zero, size: SIMD3<Float>, fixed: Bool = true) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.position = position
+        self.rotationDegrees = rotationDegrees
+        self.size = size
+        self.fixed = fixed
     }
 
+    var orientation: simd_quatf { workspaceOrientation(rotationDegrees) }
     var collisionRadius: Float { max(size.x, size.y, size.z) / 2 }
 }
 
 @MainActor
 @Observable
 final class SceneState {
+    enum Primitive {
+        case balloon, sphere, box
+
+        var kind: SceneObject.Kind {
+            switch self {
+            case .balloon: .balloon
+            case .sphere: .sphere
+            case .box: .box
+            }
+        }
+    }
+
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
     var selection: UUID?
@@ -62,7 +80,24 @@ final class SceneState {
     init() { add(.balloon) }
 
     var selectedObject: SceneObject? {
-        objects.first { $0.id == selection }
+        selection.flatMap(workspaceObject)
+    }
+
+    private var avatarObject: SceneObject? {
+        vrm.subject.map { avatar in
+            SceneObject(id: avatar.id, kind: .vrm, name: avatar.avatar.name, position: avatar.position,
+                        rotationDegrees: avatar.rotationDegrees, size: avatar.avatar.size)
+        }
+    }
+
+    var workspaceObjects: [SceneObject] {
+        guard let avatarObject else { return objects }
+        return objects + [avatarObject]
+    }
+
+    func workspaceObject(_ id: UUID) -> SceneObject? {
+        if let avatarObject, avatarObject.id == id { return avatarObject }
+        return objects.first { $0.id == id }
     }
 
     var hasPhotographySet: Bool { objects.contains(where: \.isPhotographySet) }
@@ -72,12 +107,13 @@ final class SceneState {
     }
 
     @discardableResult
-    func add(_ kind: SceneObject.Kind) -> UUID {
+    func add(_ primitive: Primitive) -> UUID {
+        let kind = primitive.kind
         let count = objects.count(where: { $0.kind == kind })
         let name = count == 0 ? kind.displayName : "\(kind.displayName) \(count + 1)"
         let offset = Float(count) * 0.85
         let object: SceneObject
-        switch kind {
+        switch primitive {
         case .balloon:
             // Preserve the Heart P3 preview mesh's proportions at the initial scene scale.
             object = SceneObject(kind: kind, name: name, position: SIMD3(offset, 1.15, 0), size: SIMD3(0.641, 0.84, 0.480))
@@ -85,10 +121,11 @@ final class SceneState {
             object = SceneObject(kind: kind, name: name, position: SIMD3(-0.82 - offset, 0.36, 0), size: SIMD3(repeating: 0.72))
         case .box:
             object = SceneObject(kind: kind, name: name, position: SIMD3(0.82 + offset, 0.35, 0), size: SIMD3(0.7, 0.7, 0.7))
-        case .imported(let model):
-            let position = SIMD3(propRightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
-            object = SceneObject(kind: kind, name: model.name, position: position, size: model.size)
         }
+        return insert(object)
+    }
+
+    private func insert(_ object: SceneObject) -> UUID {
         objects.append(object)
         selection = object.id
         return object.id
@@ -98,19 +135,43 @@ final class SceneState {
     func importModel(from url: URL) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
         try Task.checkCancellation()
-        return add(.imported(model))
+        let rightEdge = max(propRightEdge, avatarObject.map { $0.position.x + $0.size.x / 2 } ?? 0)
+        let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
+        return insert(SceneObject(kind: .imported(model), name: model.name, position: position, size: model.size))
+    }
+
+    func importVRM(from url: URL) async throws {
+        let previous = vrm.subject?.id
+        try await vrm.load(from: url, rightEdge: propRightEdge)
+        if manipulatedID == previous { manipulatedID = nil }
+        selection = vrm.subject?.id
+    }
+
+    func removeVRM() {
+        guard let id = vrm.subject?.id else { return }
+        vrm.remove()
+        if selection == id { selection = nil }
+        if manipulatedID == id { manipulatedID = nil }
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
-        guard position.x.isFinite, position.y.isFinite, position.z.isFinite,
-              let index = objects.firstIndex(where: { $0.id == id }) else { return }
+        guard position.x.isFinite, position.y.isFinite, position.z.isFinite else { return }
+        if vrm.subject?.id == id {
+            vrm.setPosition(position)
+            return
+        }
+        guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].position = position
         objects[index].velocity = .zero
     }
 
     func setRotation(_ rotationDegrees: SIMD3<Float>, for id: UUID) {
-        guard rotationDegrees.x.isFinite, rotationDegrees.y.isFinite, rotationDegrees.z.isFinite,
-              let index = objects.firstIndex(where: { $0.id == id }) else { return }
+        guard rotationDegrees.x.isFinite, rotationDegrees.y.isFinite, rotationDegrees.z.isFinite else { return }
+        if vrm.subject?.id == id {
+            vrm.setRotation(rotationDegrees)
+            return
+        }
+        guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].rotationDegrees = rotationDegrees
         if manipulatedID == id { objects[index].velocity = .zero }
     }
@@ -129,7 +190,7 @@ final class SceneState {
     }
 
     func beginManipulation(for id: UUID) {
-        guard objects.contains(where: { $0.id == id }) else { return }
+        guard workspaceObject(id) != nil else { return }
         manipulatedID = id
     }
 
@@ -172,6 +233,7 @@ private enum PreviewPhysics {
         for obstacle in obstacles {
             switch obstacle.kind {
             case .balloon: break
+            case .vrm: break
             case .sphere: resolveSphere(obstacle, for: &balloon)
             case .box:
                 resolveBox(center: .zero, halfSize: obstacle.size / 2, on: obstacle, for: &balloon)
