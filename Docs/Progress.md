@@ -44,6 +44,6 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 ## 后续工作
 
 - 完整SwiftUI窗口、工具栏、检查器与工作区分隔栏的现场操作和视觉验收。
-- 独立膜试验已从USDZ回读高平台网格，验证顶部和侧面共边的法向、局部变形、释放及快速平移穿越。下一步在首次撞击后继续有限的剩余运动，验证旋转边缘及连续面接触。正式气球资产按版本接入。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md)
+- 独立膜试验从USDZ回读高平台，验证无顶点穿面时的首次旋转共边撞击，以及撞击后继续运动产生的局部形变和撤回后的回弹。下一步核对同一子步内进入又离开的共边接触和形变量的步长敏感性。正式气球资产按版本接入。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md#旋转共边的撞击后运动)
 - 固定机位后续核对真实iPhone原图的深度尺度与镜头几何。[固定机位试验与复跑入口](../Experiments/FixedCameraDepth/README.md)
 - 摄影的写实材质、2D背景和3D场景、图像光照推断继续独立推进。VRM先核依赖tag，再验证0.x和1.0样本的骨骼、姿势、表情与视线。[VRoid Studio摄影文档](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth) · [VRMKit](https://github.com/tattn/VRMKit)
