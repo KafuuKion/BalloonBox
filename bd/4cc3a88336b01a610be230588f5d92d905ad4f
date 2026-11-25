@@ -1,0 +1,46 @@
+Experiments/VRMProbe/make_look_at_fixtures.py
+  s_a85f78a7818e6e::t_6c4b17e1601c3d 1-155
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_2eabd0f3ca291a 16-20,40-48,51,61-62,77,83-84,93-94,96-99,101-119,121-122,133,139-140,142,145,148,155,163,173,181-210,212-214,269,307-310
+  s_5f09ef50969b81::t_b92f0043e8d47c 80-81,272
+Sources/BalloonBox/VRMDocument.swift
+  s_a85f78a7818e6e::t_a9debf21eafa16 311,320,352,385,394-399,422,501,507
+  s_a85f78a7818e6e::t_099940db01a115 319,321-324,337
+  s_a85f78a7818e6e::t_af4a81014e1b69 42,53,74,286-295,304-310,312-318,325-336,338-351,353,371-384,386-393,400-404,407-409,413-421,423,479,492,495-496,511-512
+  s_a85f78a7818e6e::t_653354acbd30ba 405-406
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_72a88054d0f148 6,10,13,63-90
+Sources/BalloonBox/VRMLookAt.swift
+  s_5f09ef50969b81::t_777306987abf1d 1-100
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_b4281148f28320 20-38,51,86
+Experiments/VRMProbe/check_look_at.swift
+  s_5f09ef50969b81::t_777306987abf1d 1-158
+Docs/Progress.md
+  s_5f09ef50969b81::t_b018753460ff2a 61
+  s_5f09ef50969b81::t_0291dac977d0b6 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "bd4cc3a88336b01a610be230588f5d92d905ad4f",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
