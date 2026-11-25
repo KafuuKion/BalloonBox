@@ -1,0 +1,57 @@
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_368cb557157a75 100-101,103
+  s_a85f78a7818e6e::t_7a41e5e63a105c 55,108
+  s_a85f78a7818e6e::t_2bbb6f7a64eae6 102
+  s_a85f78a7818e6e::t_ab15ec58b72c4e 89-91
+  s_a85f78a7818e6e::t_a27f0b99b28e36 85-88,92-99
+README.md
+  s_a85f78a7818e6e::t_7a41e5e63a105c 23
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 12,35,39,136-141
+Sources/BalloonBox/PhotoLighting.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 135,139-141
+  s_a85f78a7818e6e::t_c64227ded94a6d 144-151
+  s_5f09ef50969b81::t_451196ea7d8801 142-143
+Sources/BalloonBox/PhotoRoundPinkCheck.swift
+  s_5f09ef50969b81::t_451196ea7d8801 1-326
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_ef501435319af8 96-102
+Docs/Progress.md
+  s_a85f78a7818e6e::t_368cb557157a75 40
+Sources/BalloonBox/PhotoBackgroundCheck.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 56
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_d367498a25f3fc 313,320-321,385,394-395,402,411,415,444
+  s_a85f78a7818e6e::t_a68534a9e8091a 274,454-462
+  s_a85f78a7818e6e::t_564be2546b1b32 4,259
+  s_a85f78a7818e6e::t_e47f9bd2eb2643 5-21,47-48,145,167,172-173,176,273,275,277-278,300-305,374-375,403-410,424,463-466,469,477,491
+  s_a85f78a7818e6e::t_c64227ded94a6d 386-393
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 82-87
+Sources/BalloonBox/WorkspaceView.swift
+  s_a85f78a7818e6e::t_76eb802bf949c6 87-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "87db04849a07306603ac7735cecc33096e4209bc",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
