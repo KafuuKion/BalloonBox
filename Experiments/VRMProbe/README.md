@@ -17,7 +17,7 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 同一入口读取深度HEIF并按参考点对齐深度后，照片近处遮住2,905个人物像素、远处保留3,956个。原有PNG背景、深度和视差的三张应用回归图与加入人物前逐字节一致。像素计数适用于本组夹具和机位。
 
-当前尚未验收公开角色和原生窗口操作。纹理、MToon、弹簧骨碰撞器和0.x弹簧骨待接入。[VRM 1.0无碰撞器发束与全局暂停](SpringBone.md)
+VRM 1.0发束接入文件自带的球形和胶囊碰撞器。公开角色和原生窗口待验收。纹理、MToon、扩展碰撞器和0.x弹簧骨待接入。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
 
 ### 人物视线
 
