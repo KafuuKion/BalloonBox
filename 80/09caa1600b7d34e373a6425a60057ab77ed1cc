@@ -1,0 +1,24 @@
+Docs/Round-P-Static-USDZ.md
+  s_5f09ef50969b81::t_7a8c0abfac3bfd 1-28
+Scripts/check_usdz_model.swift
+  s_5f09ef50969b81::t_ae644e7478815e 6,9-12
+  s_5f09ef50969b81::t_22638aa7be5dff 1-5,7-8,13-47
+Docs/Progress.md
+  s_5f09ef50969b81::t_7a8c0abfac3bfd 32-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "8009caa1600b7d34e373a6425a60057ab77ed1cc",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
