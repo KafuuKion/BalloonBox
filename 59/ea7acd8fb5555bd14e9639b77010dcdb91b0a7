@@ -1,0 +1,52 @@
+Experiments/VRMProbe/SpringBone.md
+  s_5f09ef50969b81::t_0b544e9cb01172 17
+  s_5f09ef50969b81::t_fb1fa59f13d9a8 9,13-16,27,31-39
+Docs/Progress.md
+  s_5f09ef50969b81::t_0b544e9cb01172 48
+  s_5f09ef50969b81::t_fb1fa59f13d9a8 62
+README.md
+  s_5f09ef50969b81::t_fb1fa59f13d9a8 35-36
+Sources/BalloonBox/VRMAvatar.swift
+  s_5f09ef50969b81::t_70b5fbb057709a 16,21-37,54-55,79-80,96-101,103-106,108-109,111,115-116,119-127,136-148,173,321-330,333-338,345-355,358-361,367-383,388-389,394-396,399-402,404-405,407-408,410-436,439,444,450,455,462
+  s_5f09ef50969b81::t_6c668288a976da 397-398,403,406,409
+  s_5f09ef50969b81::t_3c609929308d3e 102,107
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_a473e875c59f12 25
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_a473e875c59f12 112-129
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_a473e875c59f12 24-30
+Sources/BalloonBox/VRMSpringPhotoCheck.swift
+  s_5f09ef50969b81::t_39825fcc735a68 107,111,120,125,137,139,143-144,150,180-183
+  s_5f09ef50969b81::t_3c609929308d3e 71,100,128-129,132
+  s_5f09ef50969b81::t_46fd95aad3e96c 50,135,138,239,241-244
+  s_5f09ef50969b81::t_8a835a153c7759 81,89
+  s_5f09ef50969b81::t_0293072b7d8452 83-84,121,164
+  s_5f09ef50969b81::t_5ec7e73037857f 1-49,51-70,72-80,82,85-88,90-99,101-106,108-110,112-119,122-124,126-127,130-131,133-134,136,140-142,145-149,151-163,165-179,184-238,240,245-274
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_a473e875c59f12 47,53,142
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_5f09ef50969b81::t_a473e875c59f12 24-26
+Sources/BalloonBox/VRMPhotoCheck.swift
+  s_5f09ef50969b81::t_4041108ae28c8c 18
+Docs/Round-P-Static-USDZ.md
+  s_5f09ef50969b81::t_fb1fa59f13d9a8 28
+Experiments/VRMProbe/README.md
+  s_5f09ef50969b81::t_fb1fa59f13d9a8 20,35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "59ea7acd8fb5555bd14e9639b77010dcdb91b0a7",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
