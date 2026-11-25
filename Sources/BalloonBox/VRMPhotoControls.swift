@@ -3,12 +3,14 @@ import SwiftUI
 struct VRMPhotoControls: View {
     let stage: VRMPhotoStage
     let subject: VRMPhotoSubject
+    let camera: WorkspaceCamera?
     @State private var bone: String
     @State private var expression: String
 
-    init(stage: VRMPhotoStage, subject: VRMPhotoSubject) {
+    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil) {
         self.stage = stage
         self.subject = subject
+        self.camera = camera
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -55,6 +57,37 @@ struct VRMPhotoControls: View {
                         Slider(value: weight, in: 0...1) { Text("强度") }
                         Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
+                    }
+                }
+            }
+            if subject.avatar.supportsLookAt {
+                Section("视线") {
+                    Toggle("看向场景目标", isOn: Binding(
+                        get: { stage.subject?.lookTarget != nil },
+                        set: { enabled in
+                            if enabled, let subject = stage.subject {
+                                let heading = subject.heading * (.pi / 180)
+                                let forward = SIMD3<Float>(sin(heading), 0, cos(heading))
+                                stage.setLookTarget(subject.position + 2 * forward + [0, subject.avatar.size.y / 3, 0])
+                            } else {
+                                stage.setLookTarget(nil)
+                            }
+                        }
+                    ))
+                    if let camera {
+                        Button("看向相机", systemImage: "camera") { stage.setLookTarget(camera.eye) }
+                    }
+                    if stage.subject?.lookTarget != nil {
+                        LabeledContent("目标位置（米）") {
+                            axisFields(
+                                value: { stage.subject?.lookTarget?[$0] ?? 0 },
+                                set: { axis, coordinate in
+                                    guard var point = stage.subject?.lookTarget else { return }
+                                    point[axis] = coordinate
+                                    stage.setLookTarget(point)
+                                }
+                            )
+                        }
                     }
                 }
             }
