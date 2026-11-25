@@ -75,8 +75,6 @@ struct BalloonWorkspaceView: View {
                         .disabled(importRequest != nil)
                     if photography.photo != nil || vrm.subject != nil {
                         Toggle("显示固定机位预览", isOn: $photography.showsPreview)
-                    }
-                    if photography.photo != nil {
                         Toggle("写实静帧", isOn: Binding(
                             get: { photography.isPhotorealistic },
                             set: { photography.setPhotorealistic($0) }
@@ -89,6 +87,8 @@ struct BalloonWorkspaceView: View {
                             ))
                             .help("用于有内外壁的网格，仅影响写实静帧。")
                         }
+                    }
+                    if photography.photo != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             let camera = photography.camera
                             photography.remove()

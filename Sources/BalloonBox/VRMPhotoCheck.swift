@@ -77,6 +77,8 @@ enum VRMPhotoCheck {
         if let depthPhoto {
             try await checkPhotoDepth(depthPhoto, camera: camera, vrm: stage.subject, output: output)
         }
+        let posed = try OffscreenCheck.value(stage.subject, "posed VRM for the static photo")
+        try await checkStillOcclusion(posed: posed, camera: camera, photoURL: depthPhoto, output: output)
 
         let previous = stage.subject?.id
         let revision = stage.revision
@@ -164,6 +166,46 @@ enum VRMPhotoCheck {
         try OffscreenCheck.require(near > 0 && far > 0, "avatar overlaps both depth regions")
         try write(frame.image, file: "vrm-photo-depth", output: output)
         print("VRM and HEIF depth: photo hides \(near) avatar pixels, preserves \(far) avatar pixels")
+    }
+
+    private static func checkStillOcclusion(posed: VRMPhotoSubject, camera: WorkspaceCamera,
+                                           photoURL: URL?, output: URL) async throws {
+        let arm = try OffscreenCheck.value(try posed.photoObjects().first, "posed triangle of the fixture's left arm")
+        let vertices = arm.mesh.positions
+        let localCenter = vertices.reduce(SIMD3<Float>.zero, +) / Float(vertices.count)
+        let armCenter = arm.position + arm.orientation.act(localCenter * arm.size)
+        var camera = camera
+        camera.focus.x = armCenter.x
+        camera.focus.y = armCenter.y
+        let target = SceneObject(kind: .box, name: "Still occlusion target",
+                                 position: armCenter + (armCenter - camera.eye) * 0.12, size: [0.18, 0.18, 0.18])
+        let photography = PhotoBackground()
+        if let photoURL {
+            try await photography.load(from: photoURL, camera: camera)
+        } else {
+            photography.presentVRM(camera: camera)
+        }
+        photography.setPhotorealistic(true)
+        var restArm = posed
+        restArm.edit.angles.removeValue(forKey: "leftUpperArm")
+        let longestEdge: Int? = photoURL == nil ? 256 : nil
+        let restFrame = try await photography.render(objects: [target], longestEdge: longestEdge, mode: photography.renderMode,
+                                                     captureEvidence: true, vrm: restArm)
+        let posedFrame = try await photography.render(objects: [target], longestEdge: longestEdge, mode: photography.renderMode,
+                                                      captureEvidence: true, vrm: posed)
+        let restRays = try OffscreenCheck.value(restFrame.transmission, "rest arm static rays")
+        let posedRays = try OffscreenCheck.value(posedFrame.transmission, "posed arm static rays")
+        let restImage = try RGBAImage(restFrame.image)
+        let posedImage = try RGBAImage(posedFrame.image)
+        var covered = 0
+        for (pixel, before) in restRays.rays where restImage[pixel] != posedImage[pixel] {
+            let after = posedRays.rays[pixel]?.terminalObject
+            if before.terminalObject == target.id && after == posed.id { covered += 1 }
+        }
+        try OffscreenCheck.require(covered > 0, "the posed arm occludes the target in the static photo")
+        try write(restFrame.image, file: "vrm-static-rest-arm", output: output)
+        try write(posedFrame.image, file: "vrm-static-posed-arm", output: output)
+        print("VRM static photo: posed arm covers \(covered) target pixels")
     }
 
     private static func near(_ actual: SIMD3<Float>, _ expected: SIMD3<Float>, _ message: String) throws {

@@ -19,6 +19,12 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 当前尚未验收公开角色、原生窗口操作、纹理和MToon、视线及SpringBone。CPU路径与RealityKit接入是可独立推进的两项工作。
 
+### 写实静帧遮挡
+
+静帧和轻量预览使用同一份完成蒙皮与表情变形的三角面。静帧把人物按基础色不透明表面求交。纹理、MToon和透明裁剪待接入。
+
+上述`--offscreen-vrm-photo-check`还会保存`vrm-static-rest-arm.png`和`vrm-static-posed-arm.png`。固定机位、表情和不透明方块，仅将0.x夹具的左上臂绕局部Z轴转90°。2026-11-26以深度HEIF夹具作背景实测，144个像素的中心光线从命中方块改为先命中人物，PNG颜色同步改变。两版原有预览结果仍一致。同一签名包也通过[Round P有限壁厚透射检查](../FixedCameraDepth/README.md#透明膜测试材质)。
+
 ## 原生视口接入
 
 - RealityKit实时视口首选VRMRealityKit `0.11.0`，Git提交`67f2398bacfb1b7111c5ed2a8f82837baaa00282`。加载器返回RealityKit实体，后续先验证实体接入现有ARView，沿用气球的相机、光照和场景布置。打包需核对VRMRealityKit的MToon资源随应用携带。2026-11-25本机Git无法解析`github.com`，缓存中没有该依赖。SwiftPM解析和构建待验证。[发布记录](https://github.com/tattn/VRMKit/releases/tag/0.11.0) · [固定版本清单](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Package.swift) · [加载器源码](https://raw.githubusercontent.com/tattn/VRMKit/67f2398bacfb1b7111c5ed2a8f82837baaa00282/Sources/VRMRealityKit/VRMEntityLoader.swift)

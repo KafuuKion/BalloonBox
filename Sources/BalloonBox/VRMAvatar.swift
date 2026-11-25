@@ -61,13 +61,14 @@ struct VRMAvatar: Sendable {
                     document: document, center: low + size / 2, rest: rest)
     }
 
-    func photoObjects(edit: Edit, position: SIMD3<Float>, heading: Float) throws -> [PhotoObject] {
+    func photoObjects(edit: Edit, position: SIMD3<Float>, heading: Float, objectID: UUID) throws -> [PhotoObject] {
         let parts = edit == Edit() ? rest : try Self.deform(document, edit: edit)
         let orientation = simd_quatf(angle: heading * (.pi / 180), axis: [0, 1, 0])
         return try parts.map { part in
             try Task.checkCancellation()
             let mesh = PhotoMesh(positions: part.mesh.positions.map { $0 - center }, indices: part.mesh.indices)
-            return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation, color: part.color)
+            return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation,
+                               color: part.color, objectID: objectID)
         }
     }
 
@@ -198,7 +199,7 @@ struct VRMPhotoSubject: Sendable {
     var edit = VRMAvatar.Edit()
 
     func photoObjects() throws -> [PhotoObject] {
-        try avatar.photoObjects(edit: edit, position: position, heading: heading)
+        try avatar.photoObjects(edit: edit, position: position, heading: heading, objectID: id)
     }
 }
 

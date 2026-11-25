@@ -131,16 +131,17 @@ final class PhotoBackground {
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
         let worker = Task.detached(priority: .userInitiated) { () async throws -> (CGImage, PhotoTransmissionEvidence?) in
+            let avatars = try vrm?.photoObjects() ?? []
+            let renderObjects = photoObjects + avatars
             switch mode {
             case .preview:
-                let avatars = try vrm?.photoObjects() ?? []
-                let surface = try projectPhotoObjects(photoObjects + avatars, camera: camera, intrinsics: photo.depth?.intrinsics,
+                let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
                                                       width: width, height: height)
                 try Task.checkCancellation()
                 return (try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage(), nil)
             case .photorealistic(let membranes):
                 let (image, evidence) = try await renderPhotoTransmission(
-                    photoObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
+                    renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                     width: width, height: height, captureEvidence: captureEvidence
                 )
                 try Task.checkCancellation()
