@@ -27,6 +27,8 @@ struct BalloonWorkspaceView: View {
     @State private var importKind: ImportKind = .model
     @State private var importRequest: ImportRequest?
     @State private var importError: String?
+    @State private var sceneFileBusy = false
+    @State private var sceneFileMessage: String?
 
     var body: some View {
         WorkspacePanels(
@@ -37,6 +39,7 @@ struct BalloonWorkspaceView: View {
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
+        .disabled(sceneFileBusy)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -71,6 +74,15 @@ struct BalloonWorkspaceView: View {
                 } label: {
                     Label("添加对象", systemImage: "plus")
                 }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("打开场景布置…", systemImage: "folder") { Task { await openScene() } }
+                    Button("保存场景布置…", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
+                } label: {
+                    Label("场景文件", systemImage: "doc")
+                }
+                .disabled(sceneFileBusy || filePickerVisible || importRequest != nil)
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -172,6 +184,14 @@ struct BalloonWorkspaceView: View {
         } message: {
             Text(importError ?? "")
         }
+        .alert("场景文件", isPresented: Binding(
+            get: { sceneFileMessage != nil },
+            set: { if !$0 { sceneFileMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { sceneFileMessage = nil }
+        } message: {
+            Text(sceneFileMessage ?? "")
+        }
         .task {
             let clock = ContinuousClock()
             var lastFrame = clock.now
@@ -191,8 +211,39 @@ struct BalloonWorkspaceView: View {
     }
 
     private func chooseFile(_ kind: ImportKind) {
+        guard !sceneFileBusy else { return }
         importKind = kind
         filePickerVisible = true
+    }
+
+    private func saveScene() async {
+        guard !sceneFileBusy, importRequest == nil else { return }
+        sceneFileBusy = true
+        defer { sceneFileBusy = false }
+        do {
+            let document = try state.makeDocument()
+            guard let url = await SceneDocumentPanels.chooseSave() else { return }
+            try document.write(to: url)
+        } catch {
+            sceneFileMessage = "无法保存场景布置。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func openScene() async {
+        guard !sceneFileBusy, importRequest == nil else { return }
+        sceneFileBusy = true
+        defer { sceneFileBusy = false }
+        guard let url = await SceneDocumentPanels.chooseOpen() else { return }
+        do {
+            try await state.open(SceneDocument.read(from: url))
+            if photography.showsPreview { photography.presentScene(camera: state.editorCamera) }
+            if !state.unavailableResources.isEmpty {
+                let names = state.unavailableResources.map(\.name).joined(separator: "、")
+                sceneFileMessage = "暂时无法读取以下USDZ。\n\(names)\n其余对象已打开，保存时会保留这些引用。"
+            }
+        } catch {
+            sceneFileMessage = "无法打开场景布置。\n\(error.localizedDescription)"
+        }
     }
 }
 

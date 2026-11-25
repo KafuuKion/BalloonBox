@@ -67,6 +67,8 @@ final class SceneState {
 
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
+    private(set) var unavailableResources: [SceneDocument.Object] = []
+    private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
@@ -84,6 +86,8 @@ final class SceneState {
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
+    @ObservationIgnored private var documentOrder: [UUID] = []
+    @ObservationIgnored private var unavailableSelection: UUID?
     @ObservationIgnored var editorCamera = WorkspaceCamera()
     private static let step: Float = 1 / 120
 
@@ -166,6 +170,11 @@ final class SceneState {
         vrm.remove()
         if selection == id { selection = nil }
         if manipulatedID == id { manipulatedID = nil }
+    }
+
+    func setViewCamera(_ camera: WorkspaceCamera) {
+        editorCamera = camera
+        viewportRevision = UUID()
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
@@ -317,6 +326,89 @@ final class SceneState {
         }
         if membraneChanged { membraneGeometryRevision = UUID() }
         if updated != objects { objects = updated }
+    }
+}
+
+extension SceneState {
+    func makeDocument() throws -> SceneDocument {
+        let placed: [SceneDocument.Object] = try objects.map { object in
+            let kind: SceneDocument.Object.Kind
+            var resource: SceneDocument.Resource?
+            switch object.kind {
+            case .balloon: kind = .balloon
+            case .sphere: kind = .sphere
+            case .box: kind = .box
+            case .imported(let model):
+                kind = object.importedAsBalloon ? .usdBalloon : .usdProp
+                guard let reference = model.sceneResource else {
+                    throw PhotoCheckError("无法保存「\(object.name)」的原文件引用，请重新导入该USDZ。")
+                }
+                resource = reference
+            case .vrm:
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            return SceneDocument.Object(id: object.id, kind: kind, name: object.name,
+                                        position: object.position, rotationDegrees: object.rotationDegrees,
+                                        size: object.size, fixed: object.fixed,
+                                        isPhotographySet: object.isPhotographySet, resource: resource)
+        }
+        let records = placed + unavailableResources
+        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        let previouslyOrdered = Set(documentOrder)
+        let ordered = documentOrder.compactMap { byID[$0] } + placed.filter { !previouslyOrdered.contains($0.id) }
+        let selectedID = (selection ?? unavailableSelection).flatMap { byID[$0]?.id }
+        return SceneDocument(objects: ordered, selectedID: selectedID, isPaused: isPaused,
+                             camera: SceneDocument.Camera(editorCamera))
+    }
+
+    func open(_ document: SceneDocument) async throws {
+        try document.validate()
+        var restored: [SceneObject] = []
+        var missing: [SceneDocument.Object] = []
+        for record in document.objects {
+            try Task.checkCancellation()
+            let kind: SceneObject.Kind
+            var size = record.size
+            switch record.kind {
+            case .balloon: kind = .balloon
+            case .sphere: kind = .sphere
+            case .box: kind = .box
+            case .usdProp, .usdBalloon:
+                guard let asset = record.resource else { throw SceneDocument.DocumentError.invalidContents }
+                do {
+                    let model = try await ImportedModel.load(from: asset.resolve(), sceneResource: asset)
+                    kind = .imported(model)
+                    size = model.size
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    missing.append(record)
+                    continue
+                }
+            }
+            var object = SceneObject(id: record.id, kind: kind, name: record.name, position: record.position,
+                                     rotationDegrees: record.rotationDegrees, size: size, fixed: record.fixed)
+            object.importedAsBalloon = record.kind == .usdBalloon
+            object.isPhotographySet = record.isPhotographySet
+            restored.append(object)
+        }
+
+        try Task.checkCancellation()
+        objects = restored
+        unavailableResources = missing
+        documentOrder = document.objects.map(\.id)
+        selection = document.selectedID.flatMap { id in restored.contains(where: { $0.id == id }) ? id : nil }
+        unavailableSelection = selection == nil ? document.selectedID : nil
+        manipulatedID = nil
+        simulationRemainder = 0
+        membranes.removeAll()
+        membraneSolids.removeAll()
+        membranePlatformPoses.removeAll()
+        membraneSurfaces.removeAll()
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
+        setViewCamera(document.camera.value)
+        isPaused = document.isPaused
     }
 }
 

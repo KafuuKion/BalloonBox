@@ -23,7 +23,7 @@ model="/path/to/Round_P_Open_Static.usdz"
 /usr/bin/usdcat --flatten "$model" -o "$usd_run/flattened.usda"
 /usr/bin/usdchecker --strict --arkit "$model"
 swiftc -disable-sandbox -swift-version 6 -parse-as-library -module-cache-path "$usd_run/modules" \
-  Sources/BalloonBox/SceneState.swift Sources/BalloonBox/ImportedModel.swift \
+  Sources/BalloonBox/{SceneState,SceneDocument,ImportedModel}.swift \
   Sources/BalloonBox/PhotoProjection.swift Sources/BalloonBox/FixedCameraPhoto.swift \
   Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
   Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,HeartPreviewMesh}.swift \

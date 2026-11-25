@@ -38,6 +38,7 @@ struct SceneViewport: View {
             tool: tool,
             framingRequest: framingRequest
         )
+        .id(state.viewportRevision)
         .overlay(alignment: .bottomLeading) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {

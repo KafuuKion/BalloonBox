@@ -34,7 +34,7 @@
 spring_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-SpringBone.XXXXXXXX")"
 python3 Experiments/VRMProbe/make_spring_bone_fixture.py "$spring_run/fixtures"
 swiftc -swift-version 6 -warnings-as-errors -disable-sandbox -module-cache-path "$spring_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,ImportedModel,SceneState,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
+  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,ImportedModel,SceneState,SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
   Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,HeartPreviewMesh}.swift \
   Experiments/VRMProbe/check_spring_bone.swift -o "$spring_run/check_spring_bone"
 "$spring_run/check_spring_bone" "$spring_run/fixtures" "$spring_run/output"

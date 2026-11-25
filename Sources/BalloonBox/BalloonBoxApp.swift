@@ -137,6 +137,22 @@ struct BalloonBoxEntry {
                 try await ImportedBalloonCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                    reference: URL(fileURLWithPath: arguments[3]),
                                                    outputDirectory: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-scene-document-save":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-document-save <Heart.usdz> <scene.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneDocumentCheck.save(asset: URL(fileURLWithPath: arguments[2]),
+                                                  sceneFile: URL(fileURLWithPath: arguments[3]),
+                                                  outputDirectory: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-scene-document-reopen":
+                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-missing") else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-document-reopen <scene.json> <output-directory> [--expect-missing]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                    outputDirectory: URL(fileURLWithPath: arguments[3]),
+                                                    expectMissing: arguments.count == 5)
             default:
                 BalloonBoxApp.main()
             }

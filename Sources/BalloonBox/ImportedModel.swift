@@ -34,16 +34,20 @@ struct ImportedModel: Equatable {
     let name: String
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
+    let sceneResource: SceneDocument.Resource?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 
     @MainActor
-    static func load(from url: URL) async throws -> Self {
+    static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> Self {
         guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw LoadError.unsupportedFile }
         let hasSecurityAccess = url.startAccessingSecurityScopedResource()
         defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
+        if sceneResource?.requiresSecurityScope == true && !hasSecurityAccess {
+            throw SceneDocument.DocumentError.scopeUnavailable
+        }
 
         let model = try await Entity(contentsOf: url)
         try Task.checkCancellation()
@@ -64,7 +68,9 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        return Self(name: name, size: bounds.extents, proxies: proxies, content: centered, photoPartsCache: PhotoPartsCache())
+        let resource = sceneResource ?? (try? SceneDocument.Resource.capture(url))
+        return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
+                    content: centered, photoPartsCache: PhotoPartsCache())
     }
 
     @MainActor
