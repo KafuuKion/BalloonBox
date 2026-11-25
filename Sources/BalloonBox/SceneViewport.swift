@@ -675,10 +675,10 @@ extension SceneViewport {
     }
 }
 
-private struct OffscreenCheck: LocalizedError {
+struct OffscreenCheck: LocalizedError {
     let step: String
 
-    var errorDescription: String? { "Offscreen viewport check failed: \(step)" }
+    var errorDescription: String? { "Offscreen check failed: \(step)" }
 
     static func require(_ condition: @autoclosure () -> Bool, _ step: String) throws {
         guard condition() else { throw OffscreenCheck(step: step) }

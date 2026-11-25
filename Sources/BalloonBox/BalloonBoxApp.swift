@@ -12,6 +12,8 @@ struct BalloonBoxEntry {
                 print("BalloonBox scene check passed")
                 try HeartPreviewMesh.validateResource()
                 print("BalloonBox preview mesh check passed")
+            case "--offscreen-layout-check":
+                try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))

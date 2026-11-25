@@ -3,38 +3,29 @@ import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
-    @State private var inspectorVisible = true
+    @State private var panelActions = WorkspacePanelActions()
     @State private var filePickerVisible = false
     @State private var importRequest: URL?
     @State private var importError: String?
 
     var body: some View {
-        @Bindable var state = state
-
-        HSplitView {
-            List(state.objects, selection: $state.selection) { object in
-                Label(object.name, systemImage: object.kind.symbol)
-                    .tag(object.id)
-            }
-            .listStyle(.sidebar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text("场景")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-            }
-            .accessibilityLabel("场景对象")
-            .frame(minWidth: 155, idealWidth: 180, maxWidth: 280)
-
-            SceneViewport(state: state)
-                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .inspector(isPresented: $inspectorVisible) {
-            ObjectInspector(state: state)
-                .inspectorColumnWidth(min: 230, ideal: 274, max: 380)
-        }
+        WorkspacePanels(
+            actions: panelActions,
+            sceneList: SceneObjectList(state: state),
+            viewport: SceneViewport(state: state)
+                .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
+            inspector: ObjectInspector(state: state)
+                .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
+        )
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    panelActions.toggle(.scene)
+                } label: {
+                    Label("场景层级", systemImage: "sidebar.left")
+                }
+                .help("显示或隐藏场景层级")
+            }
             ToolbarItem(placement: .navigation) {
                 Menu {
                     Button { state.add(.balloon) } label: {
@@ -68,11 +59,11 @@ struct BalloonWorkspaceView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    inspectorVisible.toggle()
+                    panelActions.toggle(.inspector)
                 } label: {
                     Label("检查器", systemImage: "sidebar.right")
                 }
-                .help(inspectorVisible ? "隐藏检查器" : "显示检查器")
+                .help("显示或隐藏检查器")
             }
         }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: [.usdz]) { result in
@@ -116,6 +107,27 @@ struct BalloonWorkspaceView: View {
                 lastFrame = frame
             }
         }
+    }
+}
+
+private struct SceneObjectList: View {
+    @Bindable var state: SceneState
+
+    var body: some View {
+        List(state.objects, selection: $state.selection) { object in
+            Label(object.name, systemImage: object.kind.symbol)
+                .tag(object.id)
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text("场景")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+        }
+        .accessibilityLabel("场景对象")
+        .frame(idealWidth: 180)
     }
 }
 
