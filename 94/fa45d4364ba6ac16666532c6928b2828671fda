@@ -1,0 +1,35 @@
+README.md
+  s_5f09ef50969b81::t_f1d644d76dff1e 15-16
+  s_5f09ef50969b81::t_f2abe3f643dc34 17
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_8dba2c2f8de2ca 32
+  s_5f09ef50969b81::t_68e07afd166083 34,86-89,103-106,115,118,139,146-147,181,226
+Sources/BalloonBox/ImportedBalloonCheck.swift
+  s_5f09ef50969b81::t_f2abe3f643dc34 14-16,25-27,62,165-170,187-188,265-272
+  s_5f09ef50969b81::t_1aedb177b31378 1-13,17-24,28-61,63-164,171-186,189-264,273-274
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_5a8afa95b35d63 124-131
+Docs/Progress.md
+  s_5f09ef50969b81::t_f1d644d76dff1e 54-57
+Docs/Heart-Normal-2-Static-USDZ.md
+  s_5f09ef50969b81::t_f1d644d76dff1e 1-10,17-27
+  s_5f09ef50969b81::t_aa6ab9d0ac9090 11-16,28-29
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_8dba2c2f8de2ca 6,10,65-68,150-152,201-203,227-243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "94fa45d4364ba6ac16666532c6928b2828671fda",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
