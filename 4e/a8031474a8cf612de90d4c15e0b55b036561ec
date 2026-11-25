@@ -1,0 +1,53 @@
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_af621ba5d2dffc 115-118
+  s_5f09ef50969b81::t_04a32473c3f22d 88,90,102,105-114
+Sources/BalloonBox/MembraneDisplay.swift
+  s_5f09ef50969b81::t_6efe9c2cd7b8e8 1-96
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_94818b2394ddf4 216-217,224
+Experiments/VRMProbe/SpringBone.md
+  s_5f09ef50969b81::t_04a32473c3f22d 28
+Sources/BalloonBox/HeartPreviewMesh.swift
+  s_5f09ef50969b81::t_6efe9c2cd7b8e8 47-56,66
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_68f81d5bb388dd 160-161,163,211-212,219,222-227,244
+Docs/Round-P-Static-USDZ.md
+  s_5f09ef50969b81::t_04a32473c3f22d 29
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_94818b2394ddf4 50-51,117,125,152,163,214,225,237-243
+Sources/BalloonBox/MembranePhotoCheck.swift
+  s_5f09ef50969b81::t_85fde46719791a 80-81
+  s_5f09ef50969b81::t_2400f26b6e9c69 58-59,96,99-100,121-122,124-125,195
+  s_5f09ef50969b81::t_d16faf99811efa 1-57,60-79,82-95,97-98,101-120,123,126-194,196-279
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_68f81d5bb388dd 26,42-43,118,122,126,129
+README.md
+  s_5f09ef50969b81::t_04a32473c3f22d 15
+Docs/Progress.md
+  s_5f09ef50969b81::t_af621ba5d2dffc 29
+  s_5f09ef50969b81::t_04a32473c3f22d 28
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_68f81d5bb388dd 24-30
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_94818b2394ddf4 176-177,180,187
+Sources/BalloonBox/MembraneSceneCheck.swift
+  s_5f09ef50969b81::t_feea76b49fe903 150
+Sources/BalloonBox/ExperimentalMembrane.swift
+  s_5f09ef50969b81::t_94818b2394ddf4 17-18,26-45,54,143,149-157,159-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "4ea8031474a8cf612de90d4c15e0b55b036561ec",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
