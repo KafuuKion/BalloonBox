@@ -1,0 +1,90 @@
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_27429ba362fb3d 15,129-132,134,218-226,283-284,286-288,299-300,311,319,323-326,328-333
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_8896b59aec03db 145-146,171,311-333,438-467,469,477
+  s_a85f78a7818e6e::t_e47f9bd2eb2643 175,178-179
+Docs/Progress.md
+  s_a85f78a7818e6e::t_7d4114e983b0a8 70
+Sources/BalloonBox/VRMDocument.swift
+  s_a85f78a7818e6e::t_4dd7935d5817f9 721-863,867-872,877-878,935,939,942-949,952
+  s_a85f78a7818e6e::t_e3f0268a66f746 145,864-866,882-883
+  s_a85f78a7818e6e::t_c1d1c4ade40a76 20-23,273-277,279-292,294-312,480-482,615-616,654-661
+Sources/BalloonBox/VRMWorkspaceCheck.swift
+  s_a85f78a7818e6e::t_8d872347215952 241,243-244
+  s_a85f78a7818e6e::t_9ad24208d08790 237-240,242,245
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_4ec9e8925a77a0 12
+Sources/BalloonBox/VRMMaterialCheck.swift
+  s_5f09ef50969b81::t_7a92d0dda8d46b 1-474
+Sources/BalloonBox/PhotoLighting.swift
+  s_a85f78a7818e6e::t_8896b59aec03db 111
+Sources/BalloonBox/VRMNativeMaterialCapture.swift
+  s_5f09ef50969b81::t_7a92d0dda8d46b 1-77
+Experiments/VRMProbe/SpringBone.md
+  s_5f09ef50969b81::t_96699579f551f7 37
+Experiments/VRMProbe/make_material_fixture.py
+  s_a85f78a7818e6e::t_5f76b2369de35e 1-102
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_27b93ea630a8b2 53-60
+README.md
+  s_a85f78a7818e6e::t_4d7a6a57da1a86 43-44
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_c1acc75be59cf6 5,20,48
+  s_a85f78a7818e6e::t_3b2fdc7bdfcf55 72
+  s_a85f78a7818e6e::t_aa58cee2653ac0 71
+  s_a85f78a7818e6e::t_7d4114e983b0a8 75-78
+  s_a85f78a7818e6e::t_4ec9e8925a77a0 34
+  s_a85f78a7818e6e::t_71355d1f593cf7 74,79-87
+  s_a85f78a7818e6e::t_4d7a6a57da1a86 42,67-70,73
+  s_a85f78a7818e6e::t_d1678730364df6 88
+Sources/BalloonBox/PhotoProjection.swift
+  s_a85f78a7818e6e::t_324ddcc5be5b4c 34-35,88,161-164,166-167,251-255,260-261,263-272,285-287,291-294,298-299,304-307,309-334,336,340-361,389,395-397,402,404-414,420-427,441
+  s_a85f78a7818e6e::t_795cc7e943233f 165,256,273-284,288-290,335,337-339,362,415
+  s_a85f78a7818e6e::t_a7408184c80161 301,390-392
+  s_a85f78a7818e6e::t_8d7986e40fec69 257-259,262,295-297,300,302-303,308,371-377,393-394,398-401,403,416-419
+Docs/Round-P-Static-USDZ.md
+  s_a85f78a7818e6e::t_4ec9e8925a77a0 27
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_a85f78a7818e6e::t_062b511fb6e5f8 192-198,207-228,235,239,241,245-248,259-263
+  s_a85f78a7818e6e::t_afe858548248ec 258
+  s_a85f78a7818e6e::t_43f97ffcbfbaa4 249-257
+Sources/BalloonBox/VRMWorkspaceEntity.swift
+  s_a85f78a7818e6e::t_320e449dcfa54b 88-92,417,426,428,430,437,439
+  s_a85f78a7818e6e::t_ec8b00aadf1ba7 61-62,77-78,192-193,225-232,250-251,304-305,326-327,382,384-385,427,453,467-468
+  s_a85f78a7818e6e::t_0dcbf4afe3bf0d 79-87,386,396,398,409-414,436,438,446-447,450
+  s_a85f78a7818e6e::t_e2355b4ac45f7f 177,233-235,237,244-245,255-256,262-266,268,274,303,307,423,469-470,506-507
+  s_a85f78a7818e6e::t_15dbd0710a73cd 110-111,125-131,154-156,162-163,168-169,173-174,388,395,397,399-402,418
+  s_a85f78a7818e6e::t_13b496eb5058a1 238-243,490-493
+  s_a85f78a7818e6e::t_80697512ac3b6a 140
+  s_a85f78a7818e6e::t_616aad0e1503de 350,353
+  s_a85f78a7818e6e::t_1e728cb9c66378 433-435
+  s_a85f78a7818e6e::t_e0ca7853b69628 2-3,16-38,60,76,97-109,112-124,132-139,141-153,157-161,164-167,170-172,175-176,191,203-206,236,249,267,275-283,306,325,351-352,383,387,389-394,403-408,415-416,419-422,424-425,429,431-432,440-445,448-449,451-452,454-466
+  s_5f09ef50969b81::t_7a92d0dda8d46b 494-495
+  s_a85f78a7818e6e::t_4961d0d04c42a5 500-505
+Sources/BalloonBox/PhotoMaterial.swift
+  s_5f09ef50969b81::t_7a92d0dda8d46b 1-250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ab6ad90044db94ef752578617b28a523cda6532e",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
