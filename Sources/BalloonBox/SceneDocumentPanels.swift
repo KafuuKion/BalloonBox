@@ -4,12 +4,18 @@ import UniformTypeIdentifiers
 @MainActor
 enum SceneDocumentPanels {
     static func chooseOpen() async -> URL? {
-        let panel = NSOpenPanel()
-        panel.title = "打开场景"
-        panel.allowedContentTypes = [.json]
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
+        await selectedURL(from: openPanel(title: "打开场景", type: .json))
+    }
+
+    static func chooseResource(for record: SceneDocument.Object) async -> URL? {
+        let panel = openPanel(title: "重新关联「\(record.name)」", type: .usdz)
+        if record.resource?.sha256 == nil {
+            panel.prompt = "确认关联"
+            panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选USDZ用于原对象。"
+        } else {
+            panel.prompt = "重新关联"
+            panel.message = "请选择与原资源内容相同的USDZ。"
+        }
         return await selectedURL(from: panel)
     }
 
@@ -22,6 +28,16 @@ enum SceneDocumentPanels {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "未命名.balloonbox.json"
         return await selectedURL(from: panel)
+    }
+
+    private static func openPanel(title: String, type: UTType) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.allowedContentTypes = [type]
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        return panel
     }
 
     private static func selectedURL(from panel: NSSavePanel) async -> URL? {

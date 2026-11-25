@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import RealityKit
 import simd
@@ -48,7 +49,37 @@ struct ImportedModel: Equatable {
         if sceneResource?.requiresSecurityScope == true && !hasSecurityAccess {
             throw SceneDocument.DocumentError.scopeUnavailable
         }
+        return try await loadAccessible(from: url, sceneResource: sceneResource)
+    }
 
+    @MainActor
+    static func loadReplacement(from url: URL, expectedSHA256: String?, allowUnverified: Bool) async throws -> Self {
+        guard expectedSHA256 != nil || allowUnverified else { throw SceneDocument.DocumentError.identityUnverified }
+        guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw LoadError.unsupportedFile }
+        let hasSecurityAccess = url.startAccessingSecurityScopedResource()
+        defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
+
+        let digest = try? await fingerprint(of: url)
+        try Task.checkCancellation()
+        if let expectedSHA256 {
+            guard let digest else { throw SceneDocument.DocumentError.identityUnavailable }
+            guard digest == expectedSHA256.lowercased() else { throw SceneDocument.DocumentError.identityMismatch }
+        }
+
+        let resource = try SceneDocument.Resource.capture(url, sha256: digest)
+        let model = try await loadAccessible(from: url, sceneResource: resource)
+        if let digest {
+            // Verify the file still matches the captured identity after RealityKit has read it.
+            let loadedDigest = try? await fingerprint(of: url)
+            try Task.checkCancellation()
+            guard let loadedDigest else { throw SceneDocument.DocumentError.identityUnavailable }
+            guard loadedDigest == digest else { throw SceneDocument.DocumentError.identityMismatch }
+        }
+        return model
+    }
+
+    @MainActor
+    private static func loadAccessible(from url: URL, sceneResource: SceneDocument.Resource?) async throws -> Self {
         let model = try await Entity(contentsOf: url)
         try Task.checkCancellation()
         let container = Entity()
@@ -68,9 +99,30 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        let resource = sceneResource ?? (try? SceneDocument.Resource.capture(url))
+        var resource = sceneResource
+        if resource == nil {
+            let digest = try? await fingerprint(of: url)
+            try Task.checkCancellation()
+            resource = try? SceneDocument.Resource.capture(url, sha256: digest)
+        }
         return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
                     content: centered, photoPartsCache: PhotoPartsCache())
+    }
+
+    private static func fingerprint(of url: URL) async throws -> String {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+
+            var digest = SHA256()
+            while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
+                try Task.checkCancellation()
+                digest.update(data: data)
+            }
+            return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
     @MainActor

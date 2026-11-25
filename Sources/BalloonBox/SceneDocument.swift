@@ -58,12 +58,18 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let filename: String
         private let bookmark: Data
         let requiresSecurityScope: Bool
+        let sha256: String?
 
         fileprivate var isValid: Bool {
-            !filename.isEmpty && filename == (filename as NSString).lastPathComponent && !bookmark.isEmpty
+            let validDigest = sha256.map { digest in
+                digest.utf8.count == 64 && digest.utf8.allSatisfy {
+                    (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0)
+                }
+            } ?? true
+            return !filename.isEmpty && filename == (filename as NSString).lastPathComponent && !bookmark.isEmpty && validDigest
         }
 
-        static func capture(_ url: URL) throws -> Self {
+        static func capture(_ url: URL, sha256: String? = nil) throws -> Self {
             guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw DocumentError.fileURLRequired }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -71,7 +77,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
                 : [.minimalBookmark]
             return Self(filename: url.lastPathComponent, bookmark: try url.bookmarkData(options: options),
-                        requiresSecurityScope: scoped)
+                        requiresSecurityScope: scoped, sha256: sha256)
         }
 
         /// An import must hold the scope for its read when the bookmark requires it.
@@ -91,6 +97,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
         case unsupportedVersion(Int)
         case invalidContents
         case scopeUnavailable
+        case identityMismatch
+        case identityUnverified
+        case identityUnavailable
 
         var errorDescription: String? {
             switch self {
@@ -99,6 +108,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
             case .unsupportedVersion(let version): "当前应用无法打开版本\(version)的场景。"
             case .invalidContents: "场景文件包含无效的对象或机位。"
             case .scopeUnavailable: "无法取得此资产的读取权限。"
+            case .identityMismatch: "所选文件与原资源的内容指纹不同。请选择原资源或它的逐字节副本。"
+            case .identityUnverified: "这个场景的原资源缺少内容指纹。请明确确认后重新关联。"
+            case .identityUnavailable: "无法读取所选文件的内容以核对身份。"
             }
         }
     }

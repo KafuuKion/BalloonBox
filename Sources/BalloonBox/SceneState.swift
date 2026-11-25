@@ -65,6 +65,18 @@ final class SceneState {
         }
     }
 
+    enum WorkspaceRow: Identifiable {
+        case object(SceneObject)
+        case unavailable(SceneDocument.Object)
+
+        var id: UUID {
+            switch self {
+            case .object(let object): object.id
+            case .unavailable(let record): record.id
+            }
+        }
+    }
+
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
     private(set) var unavailableResources: [SceneDocument.Object] = []
@@ -87,6 +99,7 @@ final class SceneState {
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
     @ObservationIgnored private var documentOrder: [UUID] = []
+    @ObservationIgnored private var openedDocumentRevision = UUID()
     @ObservationIgnored private var unavailableSelection: UUID?
     @ObservationIgnored var editorCamera = WorkspaceCamera()
     private static let step: Float = 1 / 120
@@ -107,6 +120,11 @@ final class SceneState {
     var workspaceObjects: [SceneObject] {
         guard let avatarObject else { return objects }
         return objects + [avatarObject]
+    }
+
+    var workspaceRows: [WorkspaceRow] {
+        inDocumentOrder(workspaceObjects.map(WorkspaceRow.object) +
+                        unavailableResources.map(WorkspaceRow.unavailable), id: \.id)
     }
 
     func workspaceObject(_ id: UUID) -> SceneObject? {
@@ -352,12 +370,9 @@ extension SceneState {
                                         size: object.size, fixed: object.fixed,
                                         isPhotographySet: object.isPhotographySet, resource: resource)
         }
-        let records = placed + unavailableResources
-        let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
-        let previouslyOrdered = Set(documentOrder)
-        let ordered = documentOrder.compactMap { byID[$0] } + placed.filter { !previouslyOrdered.contains($0.id) }
-        let selectedID = (selection ?? unavailableSelection).flatMap { byID[$0]?.id }
-        return SceneDocument(objects: ordered, selectedID: selectedID, isPaused: isPaused,
+        let records = inDocumentOrder(placed + unavailableResources, id: \.id)
+        let selectedID = (selection ?? unavailableSelection).flatMap { id in records.first { $0.id == id }?.id }
+        return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
                              camera: SceneDocument.Camera(editorCamera))
     }
 
@@ -386,17 +401,14 @@ extension SceneState {
                     continue
                 }
             }
-            var object = SceneObject(id: record.id, kind: kind, name: record.name, position: record.position,
-                                     rotationDegrees: record.rotationDegrees, size: size, fixed: record.fixed)
-            object.importedAsBalloon = record.kind == .usdBalloon
-            object.isPhotographySet = record.isPhotographySet
-            restored.append(object)
+            restored.append(restoredObject(record, kind: kind, size: size))
         }
 
         try Task.checkCancellation()
         objects = restored
         unavailableResources = missing
         documentOrder = document.objects.map(\.id)
+        openedDocumentRevision = UUID()
         selection = document.selectedID.flatMap { id in restored.contains(where: { $0.id == id }) ? id : nil }
         unavailableSelection = selection == nil ? document.selectedID : nil
         manipulatedID = nil
@@ -409,6 +421,45 @@ extension SceneState {
         membraneGeometryRevision = UUID()
         setViewCamera(document.camera.value)
         isPaused = document.isPaused
+    }
+
+    func relinkResource(id: UUID, to url: URL, allowUnverified: Bool = false) async throws {
+        guard let record = unavailableResources.first(where: { $0.id == id }), let original = record.resource else {
+            throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
+        }
+        let revision = openedDocumentRevision
+        let model = try await ImportedModel.loadReplacement(from: url, expectedSHA256: original.sha256,
+                                                            allowUnverified: allowUnverified)
+        try Task.checkCancellation()
+        guard revision == openedDocumentRevision,
+              let missingIndex = unavailableResources.firstIndex(of: record),
+              !objects.contains(where: { $0.id == id }) else {
+            throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
+        }
+
+        let object = restoredObject(record, kind: .imported(model), size: model.size)
+        objects = inDocumentOrder(objects + [object], id: \.id)
+        unavailableResources.remove(at: missingIndex)
+        if unavailableSelection == id {
+            if selection == nil { selection = id }
+            unavailableSelection = nil
+        }
+        if !membranes.isEmpty { prepareMembranePlatform(object, model: model) }
+    }
+
+    private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>) -> SceneObject {
+        var object = SceneObject(id: record.id, kind: kind, name: record.name, position: record.position,
+                                 rotationDegrees: record.rotationDegrees, size: size, fixed: record.fixed)
+        object.importedAsBalloon = record.kind == .usdBalloon
+        object.isPhotographySet = record.isPhotographySet
+        return object
+    }
+
+    private func inDocumentOrder<Item>(_ entries: [Item], id: KeyPath<Item, UUID>) -> [Item] {
+        guard !documentOrder.isEmpty else { return entries }
+        let byID = Dictionary(uniqueKeysWithValues: entries.map { ($0[keyPath: id], $0) })
+        let knownIDs = Set(documentOrder)
+        return documentOrder.compactMap { byID[$0] } + entries.filter { !knownIDs.contains($0[keyPath: id]) }
     }
 }
 

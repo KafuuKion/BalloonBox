@@ -153,6 +153,22 @@ struct BalloonBoxEntry {
                 try await SceneDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                     outputDirectory: URL(fileURLWithPath: arguments[3]),
                                                     expectMissing: arguments.count == 5)
+            case "--offscreen-scene-resource-relink":
+                guard arguments.count == 6 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-resource-relink <scene.json> <wrong.usdz> <replacement.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneRelinkCheck.relink(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                  wrongURL: URL(fileURLWithPath: arguments[3]),
+                                                  replacementURL: URL(fileURLWithPath: arguments[4]),
+                                                  outputDirectory: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-scene-resource-reopen":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-resource-reopen <scene.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneRelinkCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                  outputDirectory: URL(fileURLWithPath: arguments[3]))
             default:
                 BalloonBoxApp.main()
             }

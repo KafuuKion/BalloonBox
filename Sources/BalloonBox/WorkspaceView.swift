@@ -33,7 +33,9 @@ struct BalloonWorkspaceView: View {
     var body: some View {
         WorkspacePanels(
             actions: panelActions,
-            sceneList: SceneObjectList(state: state),
+            sceneList: SceneObjectList(state: state) { record in
+                Task { await relinkResource(record) }
+            },
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
@@ -239,23 +241,58 @@ struct BalloonWorkspaceView: View {
             if photography.showsPreview { photography.presentScene(camera: state.editorCamera) }
             if !state.unavailableResources.isEmpty {
                 let names = state.unavailableResources.map(\.name).joined(separator: "、")
-                sceneFileMessage = "暂时无法读取以下USDZ。\n\(names)\n其余对象已打开，保存时会保留这些引用。"
+                sceneFileMessage = "暂时无法读取以下USDZ。\n\(names)\n其余对象已打开。可在场景层级中重新关联资源。"
             }
         } catch {
             sceneFileMessage = "无法打开场景布置。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func relinkResource(_ record: SceneDocument.Object) async {
+        guard !sceneFileBusy, !filePickerVisible, importRequest == nil else { return }
+        sceneFileBusy = true
+        defer { sceneFileBusy = false }
+        guard let url = await SceneDocumentPanels.chooseResource(for: record) else { return }
+        do {
+            try await state.relinkResource(id: record.id, to: url, allowUnverified: record.resource?.sha256 == nil)
+            if photography.showsPreview { photography.refresh() }
+        } catch is CancellationError {
+            return
+        } catch {
+            sceneFileMessage = "无法重新关联「\(record.name)」。\n\(error.localizedDescription)"
         }
     }
 }
 
 private struct SceneObjectList: View {
     @Bindable var state: SceneState
+    let relink: (SceneDocument.Object) -> Void
 
     var body: some View {
-        List(state.workspaceObjects, selection: $state.selection) { object in
-            let symbol = object.isBalloon ? SceneObject.Kind.balloon.symbol : object.kind.symbol
-            Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
-                .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
-                .tag(object.id)
+        List(selection: $state.selection) {
+            ForEach(state.workspaceRows) { row in
+                switch row {
+                case .object(let object):
+                    let symbol = object.isBalloon ? SceneObject.Kind.balloon.symbol : object.kind.symbol
+                    Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
+                        .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
+                        .tag(object.id)
+                case .unavailable(let record):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(record.name, systemImage: "exclamationmark.triangle")
+                            .lineLimit(1)
+                            .help(record.name)
+                        HStack {
+                            Text("资源未找到").foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button("重新关联…") { relink(record) }
+                                .buttonStyle(.link)
+                        }
+                        .font(.caption)
+                    }
+                    .selectionDisabled()
+                }
+            }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
