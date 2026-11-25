@@ -121,6 +121,14 @@ struct BalloonBoxEntry {
                 try await SceneViewport.runOffscreenImportCheck(
                     modelURL: URL(fileURLWithPath: arguments[2]), snapshotURL: URL(fileURLWithPath: arguments[3])
                 )
+            case "--offscreen-imported-balloon-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-imported-balloon-check <asset.usdz> <reference.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await ImportedBalloonCheck.run(asset: URL(fileURLWithPath: arguments[2]),
+                                                   reference: URL(fileURLWithPath: arguments[3]),
+                                                   outputDirectory: URL(fileURLWithPath: arguments[4]))
             default:
                 BalloonBoxApp.main()
             }

@@ -12,7 +12,9 @@
 
 当前支持USDZ中的静态可见网格。默认用各网格的组件包围盒与自由气球接触。导入内容随当前会话保留。[Apple RealityKit加载接口](https://developer.apple.com/documentation/realitykit/entity/init(contentsof:withname:))
 
-选中气球后可在检查器开启「试验膜碰撞」。试验膜直接用导入USDZ中可识别的闭合凸面求接触，保留分离网格之间的空间。完整通过校验的导入物体也为自由气球的中心球形代理提供实际接触面。固定中心时，试验膜仍可被移动的平台压弯；全局暂停允许继续布置。3D视口和摄影共用同一份Heart P3形变网格。[范围与无窗口复跑](Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
+从「添加对象」选择「导入USDZ气球…」，可把本机静态USDZ作为气球布置。导入时按原尺寸保留网格和节点，默认固定在模型包围盒中心。全局暂停时仍可移动、旋转和切换固定；解除固定后使用中心球形代理。视口和摄影使用同一原网格，检查器标明当前导入气球的膜形变接入状态。[Heart Normal #2来源与无窗口复跑](Docs/Heart-Normal-2-Static-USDZ.md)
+
+选中内置气球后可在检查器开启「试验膜碰撞」。试验膜直接用导入USDZ中可识别的闭合凸面求接触，保留分离网格之间的空间。完整通过校验的导入物体也为自由气球的中心球形代理提供实际接触面。固定中心时，试验膜仍可被移动的平台压弯；全局暂停允许继续布置。3D视口和摄影共用同一份Heart P3形变网格。[范围与无窗口复跑](Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
 
 ## 摄影背景
 

@@ -29,6 +29,9 @@ struct SceneObject: Identifiable, Equatable {
     var fixed = true
     var velocity: SIMD3<Float> = .zero
     var isPhotographySet = false
+    var importedAsBalloon = false
+
+    var isBalloon: Bool { kind == .balloon || importedAsBalloon }
 
     var orientation: simd_quatf {
         let radians = rotationDegrees * (.pi / 180)
@@ -80,6 +83,10 @@ final class SceneState {
 
     @discardableResult
     func add(_ kind: SceneObject.Kind) -> UUID {
+        add(kind, importedAsBalloon: false)
+    }
+
+    private func add(_ kind: SceneObject.Kind, importedAsBalloon: Bool) -> UUID {
         let count = objects.count(where: { $0.kind == kind })
         let name = count == 0 ? kind.displayName : "\(kind.displayName) \(count + 1)"
         let offset = Float(count) * 0.85
@@ -93,8 +100,10 @@ final class SceneState {
         case .box:
             object = SceneObject(kind: kind, name: name, position: SIMD3(0.82 + offset, 0.35, 0), size: SIMD3(0.7, 0.7, 0.7))
         case .imported(let model):
-            let position = SIMD3(propRightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
-            object = SceneObject(kind: kind, name: model.name, position: position, size: model.size)
+            let height = importedAsBalloon ? max(1.15, simd_reduce_max(model.size) / 2) : model.size.y / 2
+            let position = SIMD3(propRightEdge + 0.2 + model.size.x / 2, height, 0)
+            object = SceneObject(kind: kind, name: model.name, position: position, size: model.size,
+                                 importedAsBalloon: importedAsBalloon)
         }
         objects.append(object)
         if !membranes.isEmpty, case .imported(let model) = kind { prepareMembranePlatform(object, model: model) }
@@ -103,10 +112,10 @@ final class SceneState {
     }
 
     @discardableResult
-    func importModel(from url: URL) async throws -> UUID {
+    func importModel(from url: URL, asBalloon: Bool = false) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
         try Task.checkCancellation()
-        return add(.imported(model))
+        return add(.imported(model), importedAsBalloon: asBalloon)
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
@@ -127,14 +136,15 @@ final class SceneState {
 
     func setFixed(_ fixed: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
-              objects[index].kind == .balloon, objects[index].fixed != fixed else { return }
+              objects[index].isBalloon, objects[index].fixed != fixed else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
     }
 
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
-              case .imported = objects[index].kind, objects[index].isPhotographySet != enabled else { return }
+              case .imported = objects[index].kind, !objects[index].isBalloon,
+              objects[index].isPhotographySet != enabled else { return }
         objects[index].isPhotographySet = enabled
     }
 
@@ -168,6 +178,7 @@ final class SceneState {
     }
 
     private func prepareMembranePlatform(_ object: SceneObject, model: ImportedModel) {
+        guard !object.isBalloon else { return }
         let geometry = model.photoParts()
         let parts = geometry.parts.map { MembraneSolid.components($0.mesh) }
         let solids = parts.flatMap(\.solids)
@@ -212,7 +223,7 @@ final class SceneState {
 
         simulationRemainder += min(delta, 12 * Self.step)
         guard simulationRemainder >= Self.step else { return }
-        let obstacles = objects.filter { $0.kind != .balloon }
+        let obstacles = objects.filter { !$0.isBalloon }
         let completeSolids = membraneSolids.compactMapValues { $0.isComplete ? $0.solids : nil }
         var updated = objects
         var platforms = takeMembranePlatforms()

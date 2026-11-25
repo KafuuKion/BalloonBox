@@ -3,11 +3,11 @@ import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
-        case model, photo, vrm
+        case model, balloon, photo, vrm
 
         var contentTypes: [UTType] {
             switch self {
-            case .model: [.usdz]
+            case .model, .balloon: [.usdz]
             case .photo: [.image]
             case .vrm: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }
@@ -60,6 +60,10 @@ struct BalloonWorkspaceView: View {
                     Divider()
                     Button { chooseFile(.model) } label: {
                         Label("导入3D物体…", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(importRequest != nil)
+                    Button { chooseFile(.balloon) } label: {
+                        Label("导入USDZ气球…", systemImage: SceneObject.Kind.balloon.symbol)
                     }
                     .disabled(importRequest != nil)
                 } label: {
@@ -143,6 +147,9 @@ struct BalloonWorkspaceView: View {
             do {
                 switch request.kind {
                 case .model: try await state.importModel(from: request.url)
+                case .balloon:
+                    try await state.importModel(from: request.url, asBalloon: true)
+                    if photography.showsPreview { photography.refresh() }
                 case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
                 case .vrm:
                     try await vrm.load(from: request.url, rightEdge: state.propRightEdge)
@@ -191,8 +198,9 @@ private struct SceneObjectList: View {
 
     var body: some View {
         List(state.objects, selection: $state.selection) { object in
-            Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : object.kind.symbol)
-                .accessibilityValue(object.isPhotographySet ? "摄影布景" : "")
+            let symbol = object.isBalloon ? SceneObject.Kind.balloon.symbol : object.kind.symbol
+            Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
+                .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
                 .tag(object.id)
         }
         .listStyle(.sidebar)
@@ -216,17 +224,23 @@ private struct ObjectInspector: View {
             Form {
                 Section {
                     LabeledContent("对象", value: object.name)
-                    if object.kind == .balloon {
-                        let membrane = state.membrane(for: object.id)
-                        LabeledContent("几何", value: membrane.map { $0.usesHeartDisplay ? "Heart P3试验形变" : "试验三角膜" }
-                                       ?? SceneViewport.balloonGeometryName)
-                        LabeledContent("材质", value: "预览材质")
-                        LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
-                        Toggle("试验膜碰撞", isOn: Binding(
-                            get: { state.membrane(for: object.id) != nil },
-                            set: { state.setExperimentalMembrane($0, for: object.id) }
-                        ))
-                        .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
+                    if object.isBalloon {
+                        if case .imported = object.kind {
+                            LabeledContent("几何", value: "原始USDZ网格")
+                            LabeledContent("动力学", value: "中心球形代理")
+                            LabeledContent("膜形变", value: "此网格尚未接入")
+                        } else {
+                            let membrane = state.membrane(for: object.id)
+                            LabeledContent("几何", value: membrane.map { $0.usesHeartDisplay ? "Heart P3试验形变" : "试验三角膜" }
+                                           ?? SceneViewport.balloonGeometryName)
+                            LabeledContent("材质", value: "预览材质")
+                            LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
+                            Toggle("试验膜碰撞", isOn: Binding(
+                                get: { state.membrane(for: object.id) != nil },
+                                set: { state.setExperimentalMembrane($0, for: object.id) }
+                            ))
+                            .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
+                        }
                         Toggle("固定几何中心", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.fixed ?? true },
                             set: { state.setFixed($0, for: object.id) }
