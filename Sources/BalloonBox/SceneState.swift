@@ -28,6 +28,7 @@ struct SceneObject: Identifiable, Equatable {
     let size: SIMD3<Float>
     var fixed = true
     var velocity: SIMD3<Float> = .zero
+    var isPhotographySet = false
 
     var orientation: simd_quatf {
         let radians = rotationDegrees * (.pi / 180)
@@ -62,6 +63,12 @@ final class SceneState {
         objects.first { $0.id == selection }
     }
 
+    var hasPhotographySet: Bool { objects.contains(where: \.isPhotographySet) }
+
+    var propRightEdge: Float {
+        objects.lazy.filter { !$0.isPhotographySet }.reduce(0) { max($0, $1.position.x + $1.size.x / 2) }
+    }
+
     @discardableResult
     func add(_ kind: SceneObject.Kind) -> UUID {
         let count = objects.count(where: { $0.kind == kind })
@@ -77,8 +84,7 @@ final class SceneState {
         case .box:
             object = SceneObject(kind: kind, name: name, position: SIMD3(0.82 + offset, 0.35, 0), size: SIMD3(0.7, 0.7, 0.7))
         case .imported(let model):
-            let rightEdge = objects.reduce(Float(0)) { max($0, $1.position.x + $1.size.x / 2) }
-            let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
+            let position = SIMD3(propRightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
             object = SceneObject(kind: kind, name: model.name, position: position, size: model.size)
         }
         objects.append(object)
@@ -112,6 +118,12 @@ final class SceneState {
               objects[index].kind == .balloon, objects[index].fixed != fixed else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
+    }
+
+    func setPhotographySet(_ enabled: Bool, for id: UUID) {
+        guard let index = objects.firstIndex(where: { $0.id == id }),
+              case .imported = objects[index].kind, objects[index].isPhotographySet != enabled else { return }
+        objects[index].isPhotographySet = enabled
     }
 
     func beginManipulation(for id: UUID) {

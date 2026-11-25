@@ -58,7 +58,11 @@ final class PhotoBackground {
     }
 
     func presentVRM(camera: WorkspaceCamera) {
-        if photo == nil, !showsPreview { self.camera = camera }
+        presentScene(camera: showsPreview ? self.camera : camera)
+    }
+
+    func presentScene(camera: WorkspaceCamera) {
+        if photo == nil { self.camera = camera }
         showsPreview = true
         refresh()
     }
@@ -152,10 +156,11 @@ final class PhotoBackground {
     }
 
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
-                captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil) async throws -> Frame {
+                captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
+                workspaceCamera: WorkspaceCamera? = nil) async throws -> Frame {
         guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
-        let camera = camera
+        let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
         let sourceEdge = max(photo.color.width, photo.color.height)

@@ -41,16 +41,26 @@ extension PhotoBackground {
                                        "\(name) opens with unaligned relative depth")
             scene.editorCamera.yaw += 0.5
             photography.showsPreview = false
-            photography.showsPreview = true
+            photography.presentScene(camera: scene.editorCamera)
             try OffscreenCheck.require(photography.camera == fixedCamera, "photo camera stays fixed after editing camera moves")
 
-            let unaligned = try RGBAImage(await photography.render(objects: scene.objects).image)
+            let unaligned = try RGBAImage(await photography.render(objects: scene.objects,
+                                                                  workspaceCamera: scene.editorCamera).image)
             photography.selectReference(at: [0.5, anchorY])
             try OffscreenCheck.require(!photography.alignDepth(referenceMetres: 0) && photography.depthScale == nil,
                                        "invalid depth scale preserves unaligned state")
             try OffscreenCheck.require(photography.alignDepth(referenceMetres: 1.25), "single photo reference aligns scale")
-            let image = try await photography.render(objects: scene.objects).image
+            let image = try await photography.render(objects: scene.objects, workspaceCamera: scene.editorCamera).image
             let (occluded, visible) = try checkOcclusion(photo: photo, depth: depth, unaligned: unaligned, image: image)
+            if kind == .depth {
+                let mode = RenderMode.photorealistic(membranes: [])
+                let bound = try await photography.render(objects: scene.objects, mode: mode)
+                let reopened = try await photography.render(objects: scene.objects, mode: mode,
+                                                            workspaceCamera: scene.editorCamera)
+                let samePixels = try RGBAImage(bound.image).bytes == RGBAImage(reopened.image).bytes
+                try OffscreenCheck.require(samePixels,
+                                           "registered HEIF still keeps the imported camera after editor orbit")
+            }
             try writePreview(image, to: output.appendingPathComponent("\(name)-photo.png"))
             print("\(name): EXIF \(photo.orientation.rawValue), occluded=\(occluded), visible=\(visible)")
         }

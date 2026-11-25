@@ -381,6 +381,8 @@ private final class WorkspaceARView: ARView {
             pointerAction = .orbit(clearSelectionOnClick: false)
         } else if let handle = handle(at: point, objectHit: hit) {
             pointerAction = .handle(handle)
+        } else if hit?.object.isPhotographySet == true {
+            pointerAction = .orbit(clearSelectionOnClick: false)
         } else if let object = hit?.object {
             state?.selection = object.id
             let normal = camera.orientation.act([0, 0, 1])

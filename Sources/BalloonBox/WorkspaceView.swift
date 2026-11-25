@@ -29,7 +29,6 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
 
     var body: some View {
-        @Bindable var photography = photography
         WorkspacePanels(
             actions: panelActions,
             sceneList: SceneObjectList(state: state),
@@ -73,32 +72,34 @@ struct BalloonWorkspaceView: View {
                         .disabled(importRequest != nil)
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
                         .disabled(importRequest != nil)
-                    if photography.photo != nil || vrm.subject != nil {
-                        Toggle("显示固定机位预览", isOn: $photography.showsPreview)
-                        Toggle("写实静帧", isOn: Binding(
-                            get: { photography.isPhotorealistic },
-                            set: { photography.setPhotorealistic($0) }
-                        ))
-                        if let id = state.selection, let selected = state.objects.first(where: { $0.id == id }),
-                           case .imported = selected.kind {
-                            Toggle("对选中USDZ使用透明膜测试材质", isOn: Binding(
-                                get: { photography.membraneIDs.contains(id) },
-                                set: { photography.setMembrane($0, for: id) }
-                            ))
-                            .help("用于有内外壁的网格，仅影响写实静帧。")
+                    Toggle(photography.photo == nil ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
+                        get: { photography.showsPreview },
+                        set: { visible in
+                            if visible { photography.presentScene(camera: state.editorCamera) }
+                            else { photography.showsPreview = false }
                         }
+                    ))
+                    Toggle("写实静帧", isOn: Binding(
+                        get: { photography.isPhotorealistic },
+                        set: { photography.setPhotorealistic($0) }
+                    ))
+                    if let selected = state.selectedObject, case .imported = selected.kind {
+                        Toggle("对选中USDZ使用透明膜测试材质", isOn: Binding(
+                            get: { photography.membraneIDs.contains(selected.id) },
+                            set: { photography.setMembrane($0, for: selected.id) }
+                        ))
+                        .help("用于有内外壁的网格，仅影响写实静帧。")
                     }
                     if photography.photo != nil {
                         Button("移除照片背景", systemImage: "xmark") {
-                            let camera = photography.camera
+                            let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
                             photography.remove()
-                            if vrm.subject != nil { photography.presentVRM(camera: camera) }
+                            if continueScene { photography.presentScene(camera: state.editorCamera) }
                         }
                     }
                     if vrm.subject != nil {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             vrm.remove()
-                            if photography.photo == nil { photography.showsPreview = false }
                         }
                     }
                 } label: {
@@ -139,8 +140,7 @@ struct BalloonWorkspaceView: View {
                 case .model: try await state.importModel(from: request.url)
                 case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
                 case .vrm:
-                    let rightEdge = state.objects.reduce(Float(0)) { max($0, $1.position.x + $1.size.x / 2) }
-                    try await vrm.load(from: request.url, rightEdge: rightEdge)
+                    try await vrm.load(from: request.url, rightEdge: state.propRightEdge)
                     photography.presentVRM(camera: state.editorCamera)
                 }
             } catch is CancellationError {
@@ -186,7 +186,8 @@ private struct SceneObjectList: View {
 
     var body: some View {
         List(state.objects, selection: $state.selection) { object in
-            Label(object.name, systemImage: object.kind.symbol)
+            Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : object.kind.symbol)
+                .accessibilityValue(object.isPhotographySet ? "摄影布景" : "")
                 .tag(object.id)
         }
         .listStyle(.sidebar)
@@ -221,6 +222,11 @@ private struct ObjectInspector: View {
                         .help("解除固定后，此气球受重力和场景碰撞影响")
                     } else if case .imported = object.kind {
                         LabeledContent("格式", value: "USDZ")
+                        Toggle("用作摄影布景", isOn: Binding(
+                            get: { state.objects.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
+                            set: { state.setPhotographySet($0, for: object.id) }
+                        ))
+                        .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
                         LabeledContent("碰撞", value: "组件包围盒代理")
                     }
                 }

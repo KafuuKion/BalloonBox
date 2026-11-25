@@ -44,11 +44,14 @@ private struct PhotoPreviewView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label(photography.filename.isEmpty ? "固定机位" : photography.filename, systemImage: "photo")
+                        Label(photography.filename.isEmpty ? (scene.hasPhotographySet ? "3D布景" : "摄影棚") : photography.filename,
+                              systemImage: photography.photo == nil ? "camera" : "photo")
                             .lineLimit(1)
                         Spacer()
-                        Text(photography.modeLabel)
-                            .foregroundStyle(.secondary)
+                        if photography.photo != nil {
+                            Text(photography.modeLabel)
+                                .foregroundStyle(.secondary)
+                        }
                         if photography.isPhotorealistic && photography.photo != nil {
                             Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
                                 .popover(isPresented: $showsLightingControls) {
@@ -107,7 +110,8 @@ private struct PhotoPreviewView: View {
                 if photography.reference == nil { referenceMetres = nil }
                 do {
                     let frame = try await photography.render(objects: scene.objects,
-                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode, vrm: vrm.subject)
+                        longestEdge: photography.isPhotorealistic ? nil : 960, mode: photography.renderMode,
+                        vrm: vrm.subject, workspaceCamera: scene.editorCamera)
                     try Task.checkCancellation()
                     rendered = frame
                     renderedBackground = revision.background

@@ -36,6 +36,13 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoLightingCheck.run(output: URL(fileURLWithPath: arguments[2]),
                                                   depthPhoto: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-photo-set-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-set-check <PhotoSet.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoSetCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
+                                            outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-transmission-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-transmission-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))
