@@ -1,6 +1,24 @@
 import Foundation
 import simd
 
+enum PhotoMembraneMaterial: CaseIterable, Hashable, Identifiable, Sendable {
+    case clear, roundPink
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .clear: "透明膜测试材质"
+        case .roundPink: "Round P柔亮粉色"
+        }
+    }
+
+    // Appearance settings for the authored geometry in metres. These coefficients are not measured.
+    static let pinkSurfaceShare = 0.91
+    static let pinkSurfaceAlbedo = SIMD3(1.0, PhotoLighting.linear(175.0 / 255), PhotoLighting.linear(199.0 / 255))
+    static let pinkAbsorptionPerMetre = SIMD3<Double>(85, 740, 490)
+}
+
 struct PhotoRayInterface: Equatable, Sendable {
     let point: SIMD3<Double>
     let incident: SIMD3<Double>
@@ -26,6 +44,8 @@ struct PhotoRayEvidence: Equatable, Sendable {
     let terminalObject: UUID?
     let terminalPoint: SIMD3<Double>?
     let terminalProjection: SIMD2<Double>?
+    let terminalThroughput: SIMD3<Double>?
+    let membraneDistance: Double
     let reflections: [PhotoRayReflectionEvidence]
 }
 
@@ -122,7 +142,7 @@ private struct PhotoRayScene: Sendable {
     struct Surface: Sendable {
         let owner: UUID?
         let color: SIMD4<UInt8>
-        let isMembrane: Bool
+        let membrane: PhotoMembraneMaterial?
         let reversesWinding: Bool
         let normals: [Point]?
     }
@@ -144,16 +164,16 @@ private struct PhotoRayScene: Sendable {
     private(set) var triangles: [RayTriangle] = []
     private(set) var surfaces: [Surface] = []
 
-    init(_ objects: [PhotoObject], membranes: Set<UUID>) throws {
+    init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws {
         triangles.reserveCapacity(objects.reduce(0) { $0 + $1.mesh.indices.count / 3 })
         for object in objects where object.color.w == .max && object.mesh.indices.count >= 3 {
             try Task.checkCancellation()
             let surface = surfaces.count
-            let isMembrane = object.objectID.map(membranes.contains) ?? false
-            let normals = isMembrane ? object.mesh.normals?.map {
+            let membrane = object.objectID.flatMap { membranes[$0] }
+            let normals = membrane != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
-            surfaces.append(Surface(owner: object.objectID, color: object.color, isMembrane: isMembrane,
+            surfaces.append(Surface(owner: object.objectID, color: object.color, membrane: membrane,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals))
             let positions = object.mesh.positions.map {
                 Point(object.position) + Point(object.orientation.act($0 * object.size))
@@ -236,6 +256,7 @@ private struct PhotoRayTracer: Sendable {
     private struct DielectricDirections {
         let transmitted: Point?
         let reflected: Point
+        let normal: Point
         let cosine: Double
         let reflectance: Double
 
@@ -249,7 +270,12 @@ private struct PhotoRayTracer: Sendable {
         var previous: Int?
         var interfaces = 0
         var weight = 1.0
+        var filter = Point(repeating: 1)
+        var pinkWallCount = 0
+        var membraneDistance = 0.0
         var firstReflection: Int?
+
+        var throughput: Point { weight * filter }
     }
 
     let scene: PhotoRayScene
@@ -271,19 +297,28 @@ private struct PhotoRayTracer: Sendable {
                 UInt8((Double(surface.z) * brightness).rounded()), .max]
     }
 
+    private func pinkSurfaceLight(facing normal: Point) -> SIMD4<Double> {
+        let viewNormal = camera.viewPoint(normal)
+        let albedo = PhotoMembraneMaterial.pinkSurfaceAlbedo
+        if let lighting { return SIMD4(lighting.linearColor(albedo, facing: viewNormal), 1) }
+        let key = max(0, simd_dot(viewNormal, Self.light))
+        return SIMD4(albedo * (0.68 + 0.32 * key), 1)
+    }
+
     private func split(_ incident: Point, normal: Point, ratio: Double) -> DielectricDirections {
         let cosine = min(1, max(0, -simd_dot(incident, normal)))
         let discriminant = 1 - ratio * ratio * (1 - cosine * cosine)
         let reflected = simd_normalize(incident + 2 * cosine * normal)
         guard discriminant >= 0 else {
-            return DielectricDirections(transmitted: nil, reflected: reflected, cosine: cosine, reflectance: 1)
+            return DielectricDirections(transmitted: nil, reflected: reflected, normal: normal, cosine: cosine, reflectance: 1)
         }
         let cosineT = sqrt(discriminant)
         let perpendicular = (ratio * cosine - cosineT) / (ratio * cosine + cosineT)
         let parallel = (cosine - ratio * cosineT) / (cosine + ratio * cosineT)
         let reflectance = min(1, max(0, 0.5 * (parallel * parallel + perpendicular * perpendicular)))
         let transmitted = simd_normalize(ratio * incident + (ratio * cosine - cosineT) * normal)
-        return DielectricDirections(transmitted: transmitted, reflected: reflected, cosine: cosine, reflectance: reflectance)
+        return DielectricDirections(transmitted: transmitted, reflected: reflected, normal: normal, cosine: cosine,
+                                    reflectance: reflectance)
     }
 
     private func dielectricDirections(_ incident: Point, triangle: RayTriangle, weights: Point, normals: [Point]?,
@@ -336,6 +371,8 @@ private struct PhotoRayTracer: Sendable {
         var reflections: [PhotoRayReflectionEvidence] = []
         var terminalOwner: UUID?
         var terminalPoint: Point?
+        var terminalThroughput: Point?
+        var membraneDistance = 0.0
         let base = Self.linearPixel(background)
         var lightChange = SIMD4<Double>.zero
 
@@ -345,18 +382,37 @@ private struct PhotoRayTracer: Sendable {
             // Each path retains the original bound on trapped rays inside the shell.
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
                 let ray = path.ray
-                guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum, excluding: path.previous) else { break }
+                guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum, excluding: path.previous) else {
+                    // An off-camera studio light is visible only if no actual object stopped this first specular ray.
+                    if path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
+                       scene.surfaces[scene.triangles[previous].surface].membrane == .roundPink {
+                        let reflected = camera.viewPoint(ray.direction)
+                        let radiance = lighting?.studioReflection(towards: reflected) ??
+                            Point(repeating: PhotoLighting.Shading.softboxProfile(simd_dot(reflected, Self.light)))
+                        lightChange += SIMD4(path.throughput * radiance * base.w, 0)
+                    }
+                    break
+                }
                 let triangle = scene.triangles[hit.triangle]
                 let surface = scene.surfaces[triangle.surface]
                 let point = ray.origin + ray.direction * hit.intersection.distance
                 let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
                 let entering = simd_dot(ray.direction, outward) < 0
                 let opposing = entering ? outward : -outward
-                if !surface.isMembrane {
+                if path.pinkWallCount > 0 {
+                    let distance = hit.intersection.distance
+                    path.membraneDistance += distance
+                    let extinction = -distance * PhotoMembraneMaterial.pinkAbsorptionPerMetre
+                    let before = path.throughput
+                    path.filter *= SIMD3(exp(extinction.x), exp(extinction.y), exp(extinction.z))
+                    // Missing rays use the original photo. Remove absorbed light from that fallback too.
+                    lightChange += SIMD4(path.throughput - before, 0) * base
+                }
+                guard let membrane = surface.membrane else {
                     let pixel = shade(surface.color, facing: opposing)
                     if path.interfaces == 0 && !capture { return (pixel, nil) }
                     if path.weight >= Self.minimumBranchWeight {
-                        lightChange += path.weight * (Self.linearPixel(pixel) - base)
+                        lightChange += SIMD4(path.throughput, path.weight) * (Self.linearPixel(pixel) - base)
                     }
                     if capture {
                         if let first = path.firstReflection {
@@ -365,6 +421,7 @@ private struct PhotoRayTracer: Sendable {
                         } else {
                             terminalOwner = surface.owner
                             terminalPoint = point
+                            terminalThroughput = path.throughput
                         }
                     }
                     break
@@ -384,7 +441,7 @@ private struct PhotoRayTracer: Sendable {
                 path.maximum = .infinity
                 path.previous = hit.triangle
                 path.interfaces += 1
-                if scatter.transmitted != nil {
+                if let transmitted = scatter.transmitted {
                     let reflectedWeight = path.weight * scatter.reflectance
                     if reflectedWeight >= Self.minimumBranchWeight {
                         var reflected = path
@@ -394,9 +451,22 @@ private struct PhotoRayTracer: Sendable {
                         pending.append(reflected)
                     }
                     path.weight -= reflectedWeight
+                    if membrane == .roundPink {
+                        path.pinkWallCount = max(0, path.pinkWallCount + (entering ? 1 : -1))
+                        if entering {
+                            // Only the energy that did not reflect specularly can scatter at the surface or enter the wall.
+                            let surfaceWeight = path.weight * PhotoMembraneMaterial.pinkSurfaceShare
+                            let diffuse = pinkSurfaceLight(facing: scatter.normal)
+                            lightChange += SIMD4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base)
+                            path.weight -= surfaceWeight
+                        }
+                    }
+                    path.ray = Ray(origin: point, direction: transmitted)
+                } else {
+                    path.ray = Ray(origin: point, direction: scatter.reflected)
                 }
-                path.ray = Ray(origin: point, direction: scatter.continuation)
             }
+            if primary { membraneDistance = path.membraneDistance }
             next = pending.popLast()
         }
 
@@ -404,6 +474,7 @@ private struct PhotoRayTracer: Sendable {
         let evidence = hasEvidence ? PhotoRayEvidence(interfaces: interfaces, terminalObject: terminalOwner,
             terminalPoint: terminalPoint,
             terminalProjection: terminalPoint.map { camera.project(camera.viewPoint($0 - camera.eye)) / camera.dimensions },
+            terminalThroughput: terminalThroughput, membraneDistance: membraneDistance,
             reflections: reflections) : nil
         // On a miss there is no off-axis photo geometry. Leave that energy at the original plate color.
         return (lightChange == .zero ? background : Self.displayPixel(base + lightChange), evidence)
@@ -417,7 +488,7 @@ private struct PhotoRayRows: Sendable {
 }
 
 func renderPhotoTransmission(
-    _ objects: [PhotoObject], membranes: Set<UUID>, camera: WorkspaceCamera, photo: FixedCameraPhoto,
+    _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?
 ) async throws -> (RGBAImage, PhotoTransmissionEvidence?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics, width: width, height: height)

@@ -77,9 +77,12 @@ private struct PhotoPreviewView: View {
                         ProgressView("正在渲染静帧…")
                             .controlSize(.small)
                     }
-                    if photography.isPhotorealistic && scene.objects.contains(where: { photography.membraneIDs.contains($0.id) }) {
-                        Text("透明膜测试材质")
-                            .foregroundStyle(.secondary)
+                    if photography.isPhotorealistic {
+                        let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
+                        if !applied.isEmpty {
+                            Text(PhotoMembraneMaterial.allCases.filter(applied.contains).map(\.title).joined(separator: "、"))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     if photography.needsDepthScale {
                         HStack {

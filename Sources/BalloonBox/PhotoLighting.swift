@@ -132,9 +132,21 @@ struct PhotoLighting: Equatable, Sendable {
         func color(_ surface: SIMD4<UInt8>, facing normal: SIMD3<Double>) -> SIMD4<UInt8> {
             let albedo = SIMD3(Self.byteToLinear[Int(surface.x)], Self.byteToLinear[Int(surface.y)],
                                Self.byteToLinear[Int(surface.z)])
-            let light = fill + key * max(0, simd_dot(normal, direction))
-            let rgb = simd_clamp(albedo * light, .zero, .init(repeating: 1))
+            let rgb = linearColor(albedo, facing: normal)
             return [Self.channel(rgb.x), Self.channel(rgb.y), Self.channel(rgb.z), .max]
+        }
+
+        func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>) -> SIMD3<Double> {
+            let light = fill + key * max(0, simd_dot(normal, direction))
+            return simd_clamp(albedo * light, .zero, .init(repeating: 1))
+        }
+
+        func studioReflection(towards reflected: SIMD3<Double>) -> SIMD3<Double> {
+            key * Self.softboxProfile(simd_dot(reflected, direction))
+        }
+
+        static func softboxProfile(_ alignment: Double) -> Double {
+            3.8 * pow(min(1, max(0, alignment)), 22)
         }
 
         private static func channel(_ linear: Double) -> UInt8 {
