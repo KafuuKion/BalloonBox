@@ -61,5 +61,5 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 
 ## 需求文档
 
-- [现行需求v0.2](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束，B区记录阶段判断和技术方案。同步SHA-256 `ca8435b2219041fce1bfe911813f0d54f6b9bc94d840ea5cf4d37a29fac08eac`。[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)
-- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。同步SHA-256 `547882e2272bbd9b633f9b658a40f5fca70440d23308d7ebe555b9a60dc75fb7`。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)
+- [现行需求v0.3](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束，B区记录阶段判断和技术方案。同步SHA-256 `9d50db58788c50a9b327fa5536c63780f5f1882a3e3fcb6d81fec430749615aa`。[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)
+- [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。同步SHA-256 `98a057ee0c1f68ae40acc7fb599ebd12d60b4b7a2eb0a189802d94ad6e31eaff`。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)
