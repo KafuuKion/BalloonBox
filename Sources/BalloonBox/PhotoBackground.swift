@@ -40,7 +40,7 @@ final class PhotoBackground {
 
     enum DocumentRestore {
         case none
-        case available(SceneDocument.Photography, LoadedPhoto, Reference?)
+        case available(SceneDocument.Photography, LoadedPhoto, Reference?, PhotoShadowReceiver?)
         case unavailable(SceneDocument.Photography)
     }
 
@@ -117,18 +117,41 @@ final class PhotoBackground {
         guard let photoResource else {
             throw PhotoCheckError("无法保存「\(filename)」的原文件引用，请重新导入照片背景。")
         }
+        let lighting: SceneDocument.Photography.Lighting? = photoLighting.flatMap { settings in
+            guard usesPhotoLighting || settings != initialPhotoLighting else { return nil }
+            return SceneDocument.Photography.Lighting(enabled: usesPhotoLighting, source: settings.source,
+                keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction)
+        }
+        let receiver = shadowReceiver.map {
+            SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
+        }
+        if photoResource.sha256 == nil && (lighting != nil || receiver != nil) {
+            throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存估光和接收面。")
+        }
         return SceneDocument.Photography(resource: photoResource, camera: SceneDocument.Camera(camera),
                                          referencePoint: reference?.point, registeredScale: registeredScale,
-                                         showsPreview: showsPreview, isPhotorealistic: isPhotorealistic)
+                                         showsPreview: showsPreview, isPhotorealistic: isPhotorealistic,
+                                         lighting: lighting, receiver: receiver)
     }
 
     static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
         guard let saved else { return .none }
         do {
+            if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil) {
+                return .unavailable(saved)
+            }
             let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
             let reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
             if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
-            return .available(saved, loaded, reference)
+            var receiver: PhotoShadowReceiver?
+            if let region = saved.receiver {
+                guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
+                      receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value) else {
+                    return .unavailable(saved)
+                }
+                receiver = registered
+            }
+            return .available(saved, loaded, reference, receiver)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -141,10 +164,16 @@ final class PhotoBackground {
         switch restored {
         case .none:
             install(nil, camera: workspaceCamera)
-        case .available(let saved, let loaded, let reference):
+        case .available(let saved, let loaded, let reference, let receiver):
             install(loaded, camera: saved.camera.value)
             self.reference = reference
             registeredScale = saved.registeredScale
+            if let lighting = saved.lighting {
+                photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
+                                              fillColor: lighting.fillColor, fillFraction: lighting.fillFraction)
+                usesPhotoLighting = lighting.enabled
+            }
+            shadowReceiver = receiver
             showsPreview = saved.showsPreview
             isPhotorealistic = saved.isPhotorealistic
         case .unavailable(let saved):
@@ -177,9 +206,12 @@ final class PhotoBackground {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         if savedResource?.requiresSecurityScope == true && !scoped { throw SceneDocument.DocumentError.scopeUnavailable }
 
-        if let expected = savedResource?.sha256 {
-            let digest = try await SceneDocument.Resource.fingerprint(of: url)
-            guard digest == expected.lowercased() else { throw SceneDocument.DocumentError.identityMismatch }
+        let expected = savedResource?.sha256?.lowercased()
+        var digest = try? await SceneDocument.Resource.fingerprint(of: url)
+        try Task.checkCancellation()
+        if let expected {
+            guard let digest else { throw SceneDocument.DocumentError.identityUnavailable }
+            guard digest == expected else { throw SceneDocument.DocumentError.identityMismatch }
         }
         let worker = Task.detached(priority: .userInitiated) {
             let photo = try FixedCameraPhoto.load(from: url)
@@ -188,12 +220,16 @@ final class PhotoBackground {
         }
         let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()
-        var reference = savedResource
-        if reference == nil {
-            let digest = try? await SceneDocument.Resource.fingerprint(of: url)
+        if let initialDigest = digest {
+            let afterDecode = try? await SceneDocument.Resource.fingerprint(of: url)
             try Task.checkCancellation()
-            reference = try? SceneDocument.Resource.capture(url, sha256: digest)
+            if afterDecode != initialDigest {
+                if expected != nil { throw SceneDocument.DocumentError.identityMismatch }
+                digest = nil
+            }
         }
+        let reference = savedResource?.recordingFingerprint(digest) ??
+            (try? SceneDocument.Resource.capture(url, sha256: digest))
         return LoadedPhoto(photo: photo, filename: url.lastPathComponent, lighting: lighting, resource: reference)
     }
 
@@ -265,14 +301,20 @@ final class PhotoBackground {
     @discardableResult
     func setShadowReceiver(_ receiver: PhotoShadowReceiver?) -> Bool {
         if let receiver {
-            guard let photo, let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
-                width: photo.color.width, height: photo.color.height), receiver.isVisible(from: geometry) else { return false }
+            guard let photo, Self.receiverIsVisible(receiver, in: photo, camera: camera) else { return false }
         }
         if shadowReceiver != receiver {
             shadowReceiver = receiver
             refresh()
         }
         return true
+    }
+
+    private static func receiverIsVisible(_ receiver: PhotoShadowReceiver, in photo: FixedCameraPhoto,
+                                          camera: WorkspaceCamera) -> Bool {
+        guard let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
+                                                      width: photo.color.width, height: photo.color.height) else { return false }
+        return receiver.isVisible(from: geometry)
     }
 
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,

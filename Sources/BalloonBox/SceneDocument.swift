@@ -56,15 +56,57 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     struct Photography: Codable, Equatable, Sendable {
+        struct Lighting: Codable, Equatable, Sendable {
+            let enabled: Bool
+            let source: SIMD2<Double>
+            let keyColor: SIMD3<Double>
+            let fillColor: SIMD3<Double>
+            let fillFraction: Double
+
+            fileprivate var isValid: Bool {
+                let range = 0.0...1.0
+                return source.indices.allSatisfy { range.contains(source[$0]) } &&
+                    keyColor.indices.allSatisfy { range.contains(keyColor[$0]) && range.contains(fillColor[$0]) } &&
+                    range.contains(fillFraction)
+            }
+        }
+
+        struct Receiver: Codable, Equatable, Sendable {
+            let lower: SIMD2<Double>
+            let upper: SIMD2<Double>
+            let height: Double
+
+            fileprivate var isValid: Bool {
+                height.isFinite && lower.indices.allSatisfy { axis in
+                    (0...1).contains(lower[axis]) && (0...1).contains(upper[axis]) && lower[axis] < upper[axis]
+                }
+            }
+        }
+
         let resource: Resource
         let camera: Camera
         let referencePoint: SIMD2<Float>?
         let registeredScale: Float?
         let showsPreview: Bool
         let isPhotorealistic: Bool
+        let lighting: Lighting?
+        let receiver: Receiver?
+
+        init(resource: Resource, camera: Camera, referencePoint: SIMD2<Float>?, registeredScale: Float?,
+             showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil) {
+            self.resource = resource
+            self.camera = camera
+            self.referencePoint = referencePoint
+            self.registeredScale = registeredScale
+            self.showsPreview = showsPreview
+            self.isPhotorealistic = isPhotorealistic
+            self.lighting = lighting
+            self.receiver = receiver
+        }
 
         fileprivate var isValid: Bool {
-            guard resource.isValid, camera.isValid else { return false }
+            guard resource.isValid, camera.isValid, lighting?.isValid != false, receiver?.isValid != false,
+                  (lighting == nil && receiver == nil) || resource.sha256 != nil else { return false }
             if let referencePoint {
                 guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }
             }
@@ -122,6 +164,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 : [.minimalBookmark]
             return Self(filename: url.lastPathComponent, bookmark: try url.bookmarkData(options: options),
                         requiresSecurityScope: scoped, sha256: sha256)
+        }
+
+        func recordingFingerprint(_ digest: String?) -> Self {
+            guard sha256 == nil, let digest else { return self }
+            return Self(filename: filename, bookmark: bookmark, requiresSecurityScope: requiresSecurityScope, sha256: digest)
         }
 
         /// An import must hold the scope for its read when the bookmark requires it.

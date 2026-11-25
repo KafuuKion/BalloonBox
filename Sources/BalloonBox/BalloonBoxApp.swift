@@ -191,6 +191,22 @@ struct BalloonBoxEntry {
                 try await ScenePhotoDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                          outputDirectory: URL(fileURLWithPath: arguments[3]),
                                                          expectMissing: arguments.count == 5)
+            case "--offscreen-scene-lighting-save":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-lighting-save <photo.png> <scene.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneLightingDocumentCheck.save(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                           sceneFile: URL(fileURLWithPath: arguments[3]),
+                                                           outputDirectory: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-scene-lighting-reopen":
+                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-wrong-photo") else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-lighting-reopen <scene.json> <output-directory> [--expect-wrong-photo]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneLightingDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                             outputDirectory: URL(fileURLWithPath: arguments[3]),
+                                                             expectWrongPhoto: arguments.count == 5)
             case "--offscreen-scene-vrm-save":
                 guard arguments.count == 7 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-vrm-save <Twist.vrm> <prop.usdz> <photo.heic> <scene.json> <output-directory>\n".utf8))

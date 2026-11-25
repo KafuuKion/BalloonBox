@@ -11,7 +11,8 @@
 - 新导入有可读取的内容时会记录可选SHA-256。手动重新关联已记录指纹的对象时核对整个文件，因此可以选择另一路径下通过原配方重建的逐字节副本。旧场景缺少指纹时，选择面板说明无法核对身份，由用户点「确认关联」来采用所选文件。
 - 背景照片的固定机位独立于工作区机位保存。相对深度记录定向后照片上的归一化参考点和对齐比例，重开重新读取辅助深度并恢复比例。照片查看状态与写实开关一并恢复。没有摄影字段的旧文档仍可打开。
 - VRM人物保存原件指纹、人物ID、位置、旋转、骨骼姿势、表情权重和看向的世界坐标。发束从恢复的姿势重新初始化。没有人物字段的旧文档仍可打开。
-- 照片或人物暂不可读或内容指纹不匹配时提示原文件名，其他场景对象仍可编辑。原引用和摄影或姿势参数可以随场景另存。估光设置、专用材质和瞬时动力学状态属于后续切片。
+- 已应用的主光方向、主光及补光色调、补光比例、估光开关和局部接收面随照片固定机位保存。关闭估光时也保留已手调的值。接收面参数记录已应用的画幅范围和世界高度，移除接收面后保存为关闭。
+- 照片或人物暂不可读或内容指纹不匹配时提示原文件名，其他场景对象仍可编辑。原引用和摄影或姿势参数可以随场景另存。专用材质和瞬时动力学状态属于后续切片。
 
 ## 签名应用复跑
 
@@ -91,6 +92,27 @@ chmod 644 "$photo"
 ```
 
 `photo-scene-save.json`、`photo-scene-reopened.json`和`photo-scene-missing.json`记录进程、机位、遮挡和原文件引用的验收结果。
+
+## 恢复主光与局部接收面
+
+用[局部接收面验收夹具](../Experiments/FixedCameraDepth/README.md#照片局部接收面)的左右亮区照片。签名应用从产品摄影入口导入照片、手调主光位置及色调、应用局部接收面，随后在另一个进程重开。241×241写实PNG和接收面上的88条阴影射线结果完全一致。与初估画面相比，手调后的阴影中心横向移动43.3像素，移除接收面后有88个背景像素恢复原值。2,481字节的场景文件保存书签、照片SHA-256和设置。
+
+沿用上述签名应用的`exe`。以下同名替换只操作临时测试副本，保留原路径和文件身份。
+
+```sh
+run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-scene-lighting.XXXXXXXX")"
+photo="$run/receiver-source-left.png"
+document="$run/lighting.balloonbox.json"
+cp "/path/to/receiver-source-left.png" "$photo"
+"$exe" --offscreen-scene-lighting-save "$photo" "$document" "$run/output"
+"$exe" --offscreen-scene-lighting-reopen "$document" "$run/output"
+cmp "$run/output/lighting-scene-before.png" "$run/output/lighting-scene-reopened.png"
+cat "/path/to/receiver-source-right.png" > "$photo"
+"$exe" --offscreen-scene-lighting-reopen "$document" "$run/output" --expect-wrong-photo
+cmp "$document" "$run/output/lighting-scene-wrong-photo.balloonbox.json"
+```
+
+同名替换触发原照片不可恢复提示，场景对象仍可编辑，后台保留原照片引用和校准以供另存。`lighting-scene-save.json`、`lighting-scene-reopened.json`和`lighting-scene-wrong-photo.json`记录独立进程、照片指纹和画面比对。
 
 ## 恢复VRM人物与姿势
 
