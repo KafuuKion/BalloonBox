@@ -1,8 +1,19 @@
+import AppKit
 import Foundation
 import RealityKit
 import simd
 
 struct ImportedModel: Equatable {
+    struct PhotoPart {
+        let mesh: PhotoMesh
+        let color: SIMD4<UInt8>
+    }
+
+    @MainActor
+    private final class PhotoPartsCache {
+        var result: (parts: [PhotoPart], isIncomplete: Bool)?
+    }
+
     struct BoxProxy {
         let center: SIMD3<Float>
         let halfSize: SIMD3<Float>
@@ -24,6 +35,7 @@ struct ImportedModel: Equatable {
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
     private let content: Entity
+    private let photoPartsCache: PhotoPartsCache
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 
@@ -52,11 +64,68 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        return Self(name: name, size: bounds.extents, proxies: proxies, content: centered)
+        return Self(name: name, size: bounds.extents, proxies: proxies, content: centered, photoPartsCache: PhotoPartsCache())
     }
 
     @MainActor
     func makeEntity() -> Entity { content.clone(recursive: true) }
+
+    @MainActor
+    func photoParts() -> (parts: [PhotoPart], isIncomplete: Bool) {
+        if let result = photoPartsCache.result { return result }
+        var parts: [PhotoPart] = []
+        var isIncomplete = false
+
+        func collect(from node: Entity) {
+            guard node.isEnabled else { return }
+            if let model = node.components[ModelComponent.self] {
+                let contents = model.mesh.contents
+                let nodeTransform = node.transformMatrix(relativeTo: content)
+                if contents.instances.isEmpty { isIncomplete = true }
+                for instance in contents.instances {
+                    guard let geometry = contents.models.first(where: { $0.id == instance.model }), !geometry.parts.isEmpty else {
+                        isIncomplete = true
+                        continue
+                    }
+                    let transform = nodeTransform * instance.transform
+                    for part in geometry.parts {
+                        let sourcePositions = part.positions.elements
+                        guard let indices = part.triangleIndices?.elements, !indices.isEmpty, !sourcePositions.isEmpty else {
+                            isIncomplete = true
+                            continue
+                        }
+                        let positions = sourcePositions.map { vertex in
+                            let point = transform * SIMD4(vertex.x, vertex.y, vertex.z, 1)
+                            return SIMD3(point.x, point.y, point.z)
+                        }
+                        let material = model.materials.indices.contains(part.materialIndex) ? model.materials[part.materialIndex] : nil
+                        parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices), color: Self.photoColor(material)))
+                    }
+                }
+            }
+            for child in node.children { collect(from: child) }
+        }
+
+        collect(from: content)
+        let result = (parts, isIncomplete || parts.isEmpty)
+        photoPartsCache.result = result
+        return result
+    }
+
+    private static func photoColor(_ material: (any Material)?) -> SIMD4<UInt8> {
+        let tint: NSColor? = switch material {
+        case let material as PhysicallyBasedMaterial: material.baseColor.tint
+        case let material as SimpleMaterial: material.color.tint
+        case let material as UnlitMaterial: material.color.tint
+        default: nil
+        }
+        guard let color = tint?.usingColorSpace(.sRGB) else { return [168, 174, 185, 255] }
+        func channel(_ value: CGFloat) -> UInt8 {
+            guard value.isFinite else { return 0 }
+            return UInt8((min(1, max(0, value)) * 255).rounded())
+        }
+        return [channel(color.redComponent), channel(color.greenComponent), channel(color.blueComponent), 255]
+    }
 
     @MainActor
     private static func collectBounds(from node: Entity, relativeTo root: Entity, into bounds: inout [BoundingBox]) {

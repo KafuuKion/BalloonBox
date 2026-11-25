@@ -22,7 +22,7 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modul
 
 ## 应用接入
 
-应用的「摄影」菜单可导入普通照片和含辅助深度的HEIF。读取器和`composite`与实验共用一份源码。CPU投影使用当前场景的Heart P3网格、球体和方块，按导入时的机位及原图画幅求每像素线性深度。相对图先作为平面背景，选一个具有有效深度的参考点并输入相机深度后，才用该比例进行照片遮挡。无效深度像素按普通背景处理。
+应用的「摄影」菜单可导入普通照片和含辅助深度的HEIF。读取器和`composite`与实验共用一份源码。CPU投影使用当前场景的Heart P3网格、球体、方块和静态USDZ网格，按导入时的机位及原图画幅求每像素线性深度。相对图先作为平面背景，选一个具有有效深度的参考点并输入相机深度后，才用该比例进行照片遮挡。无效深度像素按普通背景处理。
 
 构建签名应用后，用上面生成的夹具复跑应用的实际导入、投影和合成。
 
@@ -34,3 +34,16 @@ app="/path/to/BalloonBox.app"
 Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`disparity-photo.png`。普通PNG和普通HEIF各有6,193个像素显示实际气球投影。EXIF 6深度图挡住4,635个近区投影像素，保留1,558个远区像素。EXIF 7视差图对应1,558和4,635个像素。检查同时覆盖机位锁定、无效比例、导入失败保留原背景及移除操作。这些计数只适用于本组夹具。
 
 本次回读的`AVDepthData`均标为相对精度。应用采用单比例对齐；真实iPhone照片的镜头几何与相对深度仍需实测。预览使用RGBA8和不透明几何表面，材质与光学另行开发。
+
+## 导入网格
+
+摄影首次使用导入对象时，读取RealityKit原生网格的顶点与三角索引，把节点和实例变换合成到编辑中心。后续刷新沿用缓存的局部网格以及当前物体的移动和旋转。颜色采用可读取的材质基础色，三角面使用不透明预览着色。缺少可读三角面的部件在预览中标记，场景中其他对象仍可合成。[Apple模型与网格接口](https://developer.apple.com/documentation/realitykit/scene-content-models-and-meshes)
+
+同一个签名应用检查可附加实际USDZ。`ContactPads.usdz`的生成方法见[工作区README](../../README.md)，Round P的来源与校验见[静态USDZ回执](../../Docs/Round-P-Static-USDZ.md)。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-check "$depth_run/outputs" "$depth_run/imported-output" \
+  "/path/to/Round_P_Open_Static.usdz" "/path/to/ContactPads.usdz"
+```
+
+锁屏的Apple M5上实测，Round P为1个部件、279,112个三角面，深度夹具遮挡40个投影像素并保留18个。双平台为2个部件、24个三角面，遮挡488个并保留768个，平台间隙仍显示照片。两件的局部米制包围盒与原生导入一致，移动旋转后更新了照片投影。三张原有照片输出逐字节一致。像素计数为这组测试机位的实测值。

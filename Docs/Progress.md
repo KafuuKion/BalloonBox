@@ -26,8 +26,9 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 ### 固定机位摄影背景
 
 - 「摄影」已接入普通图片背景和含辅助深度或视差的HEIF。按文件实际能力分路，定向后保留完整画幅，固定导入时的编辑机位。相对深度用照片上的一个已知深度点换算场景尺度，配准前仍可作平面背景。
-- 摄影预览复用原Heart P3网格和照片合成代码，使用CPU几何投影，当前对象覆盖气球、球体和方块。预览输出尺寸按算量调整并保留源图画幅。
+- 摄影预览复用原Heart P3网格和照片合成代码，使用CPU几何投影，覆盖气球、球体、方块及静态USDZ导入网格。导入对象首次参与摄影时读取RealityKit已加载的三角面，保留节点、实例和场景变换。预览输出尺寸按算量调整并保留源图画幅。
 - 锁屏时，签名应用的无窗口入口复验了PNG、普通HEIF、深度HEIF与视差HEIF。正向与镜像的HEIF均保留远区的实际Heart P3投影，并用近区挡住相应像素。场景、网格及工作区布局自检通过。[试验与复跑命令](../Experiments/FixedCameraDepth/README.md)
+- 同一入口从实际USDZ读取Round P的279,112个三角面和双平台的两个网格，验证完整画幅下的HEIF遮挡、双平台间隙及移动旋转后的预览。初版的三张摄影对照输出逐字节一致。[导入网格复跑命令](../Experiments/FixedCameraDepth/README.md#导入网格)
 
 ### Round P静态USDZ候选
 
@@ -44,5 +45,5 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 
 - 完整SwiftUI窗口、工具栏、检查器与工作区分隔栏的现场操作和视觉验收。
 - 独立膜试验已从USDZ回读高平台网格，验证顶部和侧面共边的法向、局部变形、释放及快速平移穿越。下一步在首次撞击后继续有限的剩余运动，验证旋转边缘及连续面接触。正式气球资产按版本接入。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md)
-- 固定机位后续核对真实iPhone原图的深度尺度与镜头几何，以及导入网格进入摄影预览的路径。[固定机位试验与复跑入口](../Experiments/FixedCameraDepth/README.md)
+- 固定机位后续核对真实iPhone原图的深度尺度与镜头几何。[固定机位试验与复跑入口](../Experiments/FixedCameraDepth/README.md)
 - 摄影的写实材质、2D背景和3D场景、图像光照推断继续独立推进。VRM先核依赖tag，再验证0.x和1.0样本的骨骼、姿势、表情与视线。[VRoid Studio摄影文档](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth) · [VRMKit](https://github.com/tattn/VRMKit)

@@ -7,6 +7,11 @@ import simd
 @MainActor
 @Observable
 final class PhotoBackground {
+    struct Frame {
+        let image: CGImage
+        let incompleteModels: [String]
+    }
+
     struct Reference {
         let point: SIMD2<Float>
         let depth: Float
@@ -86,9 +91,9 @@ final class PhotoBackground {
 
     func refresh() { revision = UUID() }
 
-    func render(objects: [SceneObject], longestEdge: Int? = nil) async throws -> CGImage {
+    func render(objects: [SceneObject], longestEdge: Int? = nil) async throws -> Frame {
         guard let photo else { throw PhotoCheckError("请先导入照片背景。") }
-        let photoObjects = try Self.photoObjects(for: objects)
+        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects)
         let camera = camera
         let depthScale = depthScale
         let sourceEdge = max(photo.color.width, photo.color.height)
@@ -101,7 +106,8 @@ final class PhotoBackground {
             try Task.checkCancellation()
             return try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage()
         }
-        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        let image = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return Frame(image: image, incompleteModels: incompleteModels)
     }
 
     private static let heart = Result<PhotoMesh, Error> {
@@ -111,8 +117,11 @@ final class PhotoBackground {
         return PhotoMesh(positions: geometry.positions.map { $0 / (upper - lower) }, indices: geometry.indices)
     }
 
-    private static func photoObjects(for objects: [SceneObject]) throws -> [PhotoObject] {
-        try objects.compactMap { object in
+    private static func photoObjects(for objects: [SceneObject]) throws -> ([PhotoObject], [String]) {
+        var projection: [PhotoObject] = []
+        var incomplete: [String] = []
+        for object in objects {
+            try Task.checkCancellation()
             let mesh: PhotoMesh
             let color: SIMD4<UInt8>
             switch object.kind {
@@ -125,11 +134,18 @@ final class PhotoBackground {
             case .box:
                 mesh = .unitBox
                 color = [105, 130, 176, 255]
-            case .imported:
-                return nil
+            case .imported(let model):
+                let geometry = model.photoParts()
+                if geometry.isIncomplete { incomplete.append(object.name) }
+                projection.append(contentsOf: geometry.parts.map { part in
+                    PhotoObject(mesh: part.mesh, position: object.position, size: [1, 1, 1],
+                                orientation: object.orientation, color: part.color)
+                })
+                continue
             }
-            return PhotoObject(mesh: mesh, position: object.position, size: object.size,
-                               orientation: object.orientation, color: color)
+            projection.append(PhotoObject(mesh: mesh, position: object.position, size: object.size,
+                                          orientation: object.orientation, color: color))
         }
+        return (projection, incomplete)
     }
 }

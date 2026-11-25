@@ -20,14 +20,14 @@ struct WorkspaceViewport: View {
 private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
-    @State private var rendered: CGImage?
+    @State private var rendered: PhotoBackground.Frame?
     @State private var renderingError: String?
     @State private var referenceMetres: Double?
 
     var body: some View {
         if let photo = photography.photo {
             VStack(spacing: 0) {
-                photoFrame(rendered ?? photo.color)
+                photoFrame(rendered?.image ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -48,8 +48,8 @@ private struct PhotoPreviewView: View {
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                         }
                     }
-                    if scene.objects.contains(where: { if case .imported = $0.kind { true } else { false } }) {
-                        Text("照片预览包含气球、球体和方块。")
+                    if let models = rendered?.incompleteModels, !models.isEmpty {
+                        Text("\(models.joined(separator: "、"))的部分几何无法预览。")
                             .foregroundStyle(.secondary)
                     }
                     if let renderingError {
@@ -64,9 +64,9 @@ private struct PhotoPreviewView: View {
                 renderingError = nil
                 if photography.reference == nil { referenceMetres = nil }
                 do {
-                    let image = try await photography.render(objects: scene.objects, longestEdge: 960)
+                    let frame = try await photography.render(objects: scene.objects, longestEdge: 960)
                     try Task.checkCancellation()
-                    rendered = image
+                    rendered = frame
                 } catch is CancellationError {
                     return
                 } catch {

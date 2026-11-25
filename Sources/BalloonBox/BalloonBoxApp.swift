@@ -15,12 +15,13 @@ struct BalloonBoxEntry {
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-photo-check":
-                guard arguments.count == 4 else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-check <fixtures-directory> <output-directory>\n".utf8))
+                guard arguments.count >= 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-check <fixtures-directory> <output-directory> [model.usdz ...]\n".utf8))
                     exit(EXIT_FAILURE)
                 }
                 try await PhotoBackground.checkWithoutWindow(fixtures: URL(fileURLWithPath: arguments[2]),
-                                                             output: URL(fileURLWithPath: arguments[3]))
+                                                             output: URL(fileURLWithPath: arguments[3]),
+                                                             models: arguments.dropFirst(4).map { URL(fileURLWithPath: $0) })
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))
