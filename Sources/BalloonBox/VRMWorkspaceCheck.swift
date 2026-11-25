@@ -234,8 +234,15 @@ enum VRMWorkspaceCheck {
             let actual = native[index]
             try OffscreenCheck.require(actual.indices == part.mesh.indices && actual.positions.count == part.mesh.positions.count,
                                        "real mesh part \(index) index ordering and vertex counts match the source snapshot")
-            let material = try OffscreenCheck.value(component.materials[index] as? SimpleMaterial, "native VRM base tint")
-            let color = try OffscreenCheck.value(material.color.tint.usingColorSpace(.sRGB), "RealityKit base tint in sRGB")
+            let tint: NSColor
+            if part.material != nil {
+                tint = try OffscreenCheck.value((component.materials[index] as? PhysicallyBasedMaterial)?.baseColor.tint,
+                                                  "native authored VRM base tint")
+            } else {
+                tint = try OffscreenCheck.value((component.materials[index] as? SimpleMaterial)?.color.tint,
+                                                  "native legacy VRM base tint")
+            }
+            let color = try OffscreenCheck.value(tint.usingColorSpace(.sRGB), "RealityKit base tint in sRGB")
             let actualColor = SIMD4<Float>(Float(color.redComponent), Float(color.greenComponent),
                                            Float(color.blueComponent), Float(color.alphaComponent)) * 255
             try OffscreenCheck.require(simd_distance(actualColor, SIMD4<Float>(part.color)) < 128 * Float.ulpOfOne * 255,

@@ -1,4 +1,6 @@
 import AppKit
+import CoreGraphics
+import Metal
 import RealityKit
 import simd
 
@@ -11,6 +13,29 @@ final class VRMWorkspaceEntity {
     fileprivate struct Vertex: Sendable {
         let position: SIMD3<Float>
         let normal: SIMD3<Float>
+        let color: SIMD4<Float>
+        let uv0: SIMD2<Float>
+        let uv1: SIMD2<Float>
+        let uv2: SIMD2<Float>
+        let uv3: SIMD2<Float>
+        let uv4: SIMD2<Float>
+        let uv5: SIMD2<Float>
+        let uv6: SIMD2<Float>
+        let uv7: SIMD2<Float>
+
+        func uv(_ index: Int) -> SIMD2<Float> {
+            switch index {
+            case 0: uv0
+            case 1: uv1
+            case 2: uv2
+            case 3: uv3
+            case 4: uv4
+            case 5: uv5
+            case 6: uv6
+            case 7: uv7
+            default: .zero
+            }
+        }
     }
 
     fileprivate struct Draw: Equatable, Sendable {
@@ -32,6 +57,9 @@ final class VRMWorkspaceEntity {
         fileprivate let draws: [Draw]
         fileprivate let bounds: [Bounds]
         fileprivate let colors: [SIMD4<UInt8>]
+        fileprivate let materials: [PhotoMaterial?]
+        fileprivate let materialUVSets: [[Int]]
+        fileprivate let nativeUVRemaps: [[Int: Int]]
     }
 
     enum Failure: LocalizedError {
@@ -45,9 +73,107 @@ final class VRMWorkspaceEntity {
     private var draws: [Draw] = []
     private var bounds: [Bounds] = []
     private var colors: [SIMD4<UInt8>] = []
+    private var materials: [PhotoMaterial?] = []
+    private var materialUVSets: [[Int]] = []
+    private var nativeUVRemaps: [[Int: Int]] = []
+    private enum TextureUse: Hashable {
+        case color, opacity
+        case cutout(factor: Float, cutoff: Float)
+
+        var isCutout: Bool {
+            if case .cutout = self { return true }
+            return false
+        }
+    }
+    private struct TextureKey: Hashable {
+        let image: ObjectIdentifier
+        let usage: TextureUse
+    }
+    private var textureResources: [TextureKey: TextureResource] = [:]
 
     var modelEntities: [ModelEntity] { model.map { [$0] } ?? [] }
     var allocatedMesh: LowLevelMesh? { mesh }
+
+    struct NativeMaterialDiagnostic: Equatable, Sendable {
+        enum Kind: String, Sendable { case simple, physicallyBased, unlit, other }
+        enum Alpha: String, Sendable { case opaque, blend, mask, unknown }
+
+        let index: Int
+        let kind: Kind
+        let textureSize: SIMD2<Int>?
+        let uvIndex: Int?
+        let wrapS: String?
+        let wrapT: String?
+        let minFilter: String?
+        let magFilter: String?
+        let tintAlpha: Float?
+        let opacityTextureSize: SIMD2<Int>?
+        let opacityScale: Float?
+        let alpha: Alpha
+        let alphaThreshold: Float?
+        let sourceHasToon: Bool
+        let unsupportedUVSets: [Int]
+    }
+
+    /// Describes the materials currently assigned to the live RealityKit ModelComponent.
+    var nativeMaterialDiagnostics: [NativeMaterialDiagnostic] {
+        guard let current = model?.model else { return [] }
+        return current.materials.enumerated().map { index, material in
+            if let pbr = material as? PhysicallyBasedMaterial {
+                let base = pbr.baseColor
+                let texture = base.texture
+                let opacity: PhysicallyBasedMaterial.Opacity?
+                switch pbr.blending {
+                case .opaque: opacity = nil
+                case .transparent(let value): opacity = value
+                @unknown default: opacity = nil
+                }
+                let opacityTexture = opacity?.texture
+                let sampler = texture?.sampler
+                let modes = sampler.map { value in
+                    value.access { descriptor in
+                        (String(describing: descriptor.sAddressMode), String(describing: descriptor.tAddressMode),
+                         String(describing: descriptor.minFilter), String(describing: descriptor.magFilter))
+                    }
+                }
+                let alpha: NativeMaterialDiagnostic.Alpha
+                if pbr.opacityThreshold != nil {
+                    alpha = .mask
+                } else {
+                    switch pbr.blending {
+                    case .opaque: alpha = .opaque
+                    case .transparent: alpha = .blend
+                    @unknown default: alpha = .unknown
+                    }
+                }
+                let tintAlpha = base.tint.usingColorSpace(.deviceRGB)?.alphaComponent
+                let hasToon = materials.indices.contains(index) && materials[index]?.toon != nil
+                return NativeMaterialDiagnostic(index: index, kind: .physicallyBased,
+                    textureSize: texture.map { SIMD2($0.resource.width, $0.resource.height) }, uvIndex: texture?.uvIndex,
+                    wrapS: modes?.0, wrapT: modes?.1, minFilter: modes?.2, magFilter: modes?.3,
+                    tintAlpha: tintAlpha.map(Float.init),
+                    opacityTextureSize: opacityTexture.map { SIMD2($0.resource.width, $0.resource.height) },
+                    opacityScale: opacity?.scale, alpha: alpha, alphaThreshold: pbr.opacityThreshold,
+                    sourceHasToon: hasToon, unsupportedUVSets: unsupportedUVSets(for: index))
+            }
+            if material is SimpleMaterial {
+                return NativeMaterialDiagnostic(index: index, kind: .simple, textureSize: nil, uvIndex: nil,
+                    wrapS: nil, wrapT: nil, minFilter: nil, magFilter: nil, tintAlpha: nil,
+                    opacityTextureSize: nil, opacityScale: nil, alpha: .opaque, alphaThreshold: nil,
+                    sourceHasToon: false, unsupportedUVSets: [])
+            }
+            if material is UnlitMaterial {
+                return NativeMaterialDiagnostic(index: index, kind: .unlit, textureSize: nil, uvIndex: nil,
+                    wrapS: nil, wrapT: nil, minFilter: nil, magFilter: nil, tintAlpha: nil,
+                    opacityTextureSize: nil, opacityScale: nil, alpha: .opaque, alphaThreshold: nil,
+                    sourceHasToon: false, unsupportedUVSets: [])
+            }
+            return NativeMaterialDiagnostic(index: index, kind: .other, textureSize: nil, uvIndex: nil,
+                wrapS: nil, wrapT: nil, minFilter: nil, magFilter: nil, tintAlpha: nil,
+                opacityTextureSize: nil, opacityScale: nil, alpha: .unknown, alphaThreshold: nil,
+                sourceHasToon: false, unsupportedUVSets: [])
+        }
+    }
 
     init(id: UUID) {
         self.id = id
@@ -62,6 +188,9 @@ final class VRMWorkspaceEntity {
         var draws: [Draw] = []
         var bounds: [Bounds] = []
         var colors: [SIMD4<UInt8>] = []
+        var materials: [PhotoMaterial?] = []
+        var materialUVSets: [[Int]] = []
+        var nativeUVRemaps: [[Int: Int]] = []
         var indexOffset = 0
         for part in parts {
             try Task.checkCancellation()
@@ -71,6 +200,10 @@ final class VRMWorkspaceEntity {
                   source.positions.count <= Int(UInt32.max) - vertices.count,
                   source.indices.count <= Int.max / MemoryLayout<UInt32>.stride - indexOffset,
                   finite(part.position), finite(part.size), valid(part.orientation) else { throw Failure.invalidGeometry }
+            guard source.texcoords.values.allSatisfy({ $0.count == source.positions.count && $0.allSatisfy(finite) }),
+                  source.vertexColors.map({ $0.count == source.positions.count && $0.allSatisfy(finite) }) ?? true else {
+                throw Failure.invalidGeometry
+            }
             let thisRotation = part.orientation.vector == first.orientation.vector
                 ? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1) : inverse * part.orientation.normalized
             let thisPosition = inverse.act(part.position - first.position)
@@ -89,26 +222,65 @@ final class VRMWorkspaceEntity {
                 normals = try normalsFor(positions, indices: source.indices, reverseWinding: reversed)
             }
             let range = vertices.count..<(vertices.count + positions.count)
-            vertices.append(contentsOf: zip(positions, normals).map { Vertex(position: $0.0, normal: $0.1) })
+            var uvRemap: [Int: Int] = [:]
+            if let sourceSet = part.material?.baseColorTexture?.texCoord,
+               !(0...7).contains(sourceSet), source.texcoords[sourceSet] != nil {
+                // RealityKit exposes UV0 through UV7. Each uploaded primitive
+                // owns distinct vertices, so a higher source set can be mapped
+                // to UV0 for this primitive without changing the shared mesh.
+                uvRemap[sourceSet] = 0
+            }
+            vertices.append(contentsOf: positions.indices.map { vertex in
+                let remappedSet = uvRemap.first(where: { $0.value == 0 })?.key
+                return Vertex(position: positions[vertex], normal: normals[vertex],
+                       color: source.vertexColors?[vertex] ?? .one,
+                       uv0: nativeUV(source.texcoords[0]?[vertex] ?? remappedSet.flatMap { source.texcoords[$0]?[vertex] }),
+                       uv1: nativeUV(source.texcoords[1]?[vertex]),
+                       uv2: nativeUV(source.texcoords[2]?[vertex]),
+                       uv3: nativeUV(source.texcoords[3]?[vertex]),
+                       uv4: nativeUV(source.texcoords[4]?[vertex]),
+                       uv5: nativeUV(source.texcoords[5]?[vertex]),
+                       uv6: nativeUV(source.texcoords[6]?[vertex]),
+                       uv7: nativeUV(source.texcoords[7]?[vertex]))
+            })
             draws.append(Draw(vertexRange: range, indices: source.indices, indexOffset: indexOffset, reverseWinding: reversed))
             bounds.append(Bounds(lower: low, upper: high))
             colors.append(part.color)
+            materials.append(part.material)
+            materialUVSets.append(source.texcoords.keys.sorted())
+            nativeUVRemaps.append(uvRemap)
             indexOffset += source.indices.count
         }
         return PreparedFrame(position: first.position, orientation: orientation, vertices: vertices, draws: draws,
-                             bounds: bounds, colors: colors)
+                             bounds: bounds, colors: colors, materials: materials,
+                             materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps)
     }
 
     func apply(_ frame: PreparedFrame) throws {
         if let mesh, let model, draws == frame.draws {
             writeVertices(frame.vertices, to: mesh)
-            if frame.colors != colors { model.model?.materials = frame.colors.map(material) }
+            if frame.colors != colors || frame.materials != materials || frame.materialUVSets != materialUVSets ||
+                frame.nativeUVRemaps != nativeUVRemaps {
+                model.model?.materials = try frame.materials.enumerated().map { index, source in
+                    try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index]) }
+                        ?? material(frame.colors[index])
+                }
+            }
             if frame.bounds != bounds { setMeshParts(frame, for: mesh) }
         } else {
             let vertexLayout = LowLevelMesh.Layout(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)
             let attributes: [LowLevelMesh.Attribute] = [
                 .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position) ?? 0),
-                .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal) ?? 16)
+                .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal) ?? 16),
+                .init(semantic: .color, format: .float4, offset: MemoryLayout<Vertex>.offset(of: \.color) ?? 32),
+                .init(semantic: .uv0, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv0) ?? 48),
+                .init(semantic: .uv1, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv1) ?? 56),
+                .init(semantic: .uv2, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv2) ?? 64),
+                .init(semantic: .uv3, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv3) ?? 72),
+                .init(semantic: .uv4, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv4) ?? 80),
+                .init(semantic: .uv5, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv5) ?? 88),
+                .init(semantic: .uv6, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv6) ?? 96),
+                .init(semantic: .uv7, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv7) ?? 104)
             ]
             let indexCount = frame.draws.reduce(0) { $0 + $1.indices.count }
             let descriptor = LowLevelMesh.Descriptor(vertexCapacity: frame.vertices.count, vertexAttributes: attributes,
@@ -128,7 +300,11 @@ final class VRMWorkspaceEntity {
                 }
             }
             setMeshParts(frame, for: fresh)
-            let replacement = ModelEntity(mesh: try MeshResource(from: fresh), materials: frame.colors.map(material))
+            let nativeMaterials = try frame.materials.enumerated().map { index, source in
+                try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index]) }
+                    ?? material(frame.colors[index])
+            }
+            let replacement = ModelEntity(mesh: try MeshResource(from: fresh), materials: nativeMaterials)
             replacement.name = "VRM"
             model?.removeFromParent()
             root.addChild(replacement)
@@ -146,6 +322,9 @@ final class VRMWorkspaceEntity {
             bounds = frame.bounds
         }
         colors = frame.colors
+        materials = frame.materials
+        materialUVSets = frame.materialUVSets
+        nativeUVRemaps = frame.nativeUVRemaps
         root.position = frame.position
         root.orientation = frame.orientation
     }
@@ -168,7 +347,10 @@ final class VRMWorkspaceEntity {
                 let actualIndices = indices[first..<(first + part.indexCount)].map { $0 - base }
                 let actualVertices = allVertices[i]
                 output.append(PhotoMesh(positions: actualVertices.map(\.position), indices: actualIndices,
-                                        normals: actualVertices.map(\.normal)))
+                    normals: actualVertices.map(\.normal),
+                    texcoords: Dictionary(uniqueKeysWithValues: (0..<8).map { set in
+                        (set, actualVertices.map { $0.uv(set) })
+                    }), vertexColors: actualVertices.map(\.color)))
             }
         }
         return output
@@ -197,6 +379,95 @@ final class VRMWorkspaceEntity {
         return material
     }
 
+    private func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int]) throws -> any Material {
+        var material = PhysicallyBasedMaterial()
+        let usableBaseTexture = source.baseColorTexture.flatMap { uvSets.contains($0.texCoord) ? $0 : nil }
+        let nativeUV = usableBaseTexture.map { remap[$0.texCoord] ?? $0.texCoord }
+        let texture = try usableBaseTexture.map { try nativeTexture($0, usage: .color, nativeUVIndex: nativeUV) }
+        var factor = source.baseColorFactor
+        let opacityScale = source.alphaMode == .opaque ? 1 : factor.w
+        if source.alphaMode == .opaque { factor.w = 1 }
+        guard factor.indices.allSatisfy({ factor[$0].isFinite }) else { throw Failure.invalidGeometry }
+        let colorSpace = CGColorSpace(name: CGColorSpace.linearSRGB)!
+        let components = [factor.x, factor.y, factor.z, factor.w].map(CGFloat.init)
+        guard let cgColor = CGColor(colorSpace: colorSpace, components: components),
+              let tint = NSColor(cgColor: cgColor) else { throw Failure.invalidGeometry }
+        // glTF alpha is separate from base RGB in RealityKit's PBR API. Feed
+        // The color texture carries RGB only; both forms of opacity travel in a linear data texture.
+        var baseTint = tint
+        if source.alphaMode != .opaque {
+            baseTint = NSColor(cgColor: CGColor(colorSpace: colorSpace,
+                components: [CGFloat(factor.x), CGFloat(factor.y), CGFloat(factor.z), 1])!)!
+        }
+        material.baseColor = .init(tint: baseTint, texture: texture)
+        material.faceCulling = source.doubleSided ? .none : .back
+        switch source.alphaMode {
+        case .opaque:
+            material.blending = .opaque
+            material.opacityThreshold = nil
+        case .mask:
+            // RealityKit still blends fractional alpha after its cutoff. Use binary texel coverage
+            // so the surviving parts remain opaque. The color sampler keeps its authored filter.
+            let cutout = TextureUse.cutout(factor: opacityScale, cutoff: source.alphaCutoff)
+            let opacityTexture = try usableBaseTexture.map { try nativeTexture($0, usage: cutout, nativeUVIndex: nativeUV) }
+            let coverage: Float = opacityTexture != nil || opacityScale >= source.alphaCutoff ? 1 : 0
+            material.blending = .transparent(opacity: .init(scale: coverage, texture: opacityTexture))
+            material.opacityThreshold = source.alphaCutoff
+        case .blend:
+            let opacityTexture = try usableBaseTexture.map { try nativeTexture($0, usage: .opacity, nativeUVIndex: nativeUV) }
+            material.blending = .transparent(opacity: .init(scale: opacityScale, texture: opacityTexture))
+            material.opacityThreshold = nil
+        }
+        // RealityKit has no built-in VRM MToon surface model. Keep the authored
+        // base color, texture, alpha behavior, and vertex color in native PBR.
+        return material
+    }
+
+    private func nativeTexture(_ source: PhotoTexture, usage: TextureUse,
+                               nativeUVIndex: Int? = nil) throws -> MaterialParameters.Texture {
+        let key = TextureKey(image: ObjectIdentifier(source.image), usage: usage)
+        let resource: TextureResource
+        if let cached = textureResources[key] {
+            resource = cached
+        } else {
+            let image = switch usage {
+            case .color: try source.image.colorImage()
+            case .opacity: try source.image.opacityImage()
+            case .cutout(let factor, let cutoff): try source.image.opacityImage(cutout: (factor, cutoff))
+            }
+            let created = try TextureResource(image: image, withName: nil, options: .init(semantic: usage == .color ? .color : .raw))
+            textureResources[key] = created
+            resource = created
+        }
+        var sampler = MaterialParameters.Texture.Sampler()
+        sampler.modify { descriptor in
+            descriptor.sAddressMode = nativeAddressMode(source.wrapS)
+            descriptor.tAddressMode = nativeAddressMode(source.wrapT)
+            let useNearest = usage.isCutout || source.filter == .nearest
+            let filter: MTLSamplerMinMagFilter = useNearest ? .nearest : .linear
+            descriptor.minFilter = filter
+            descriptor.magFilter = filter
+            descriptor.mipFilter = usage.isCutout ? .notMipmapped : (useNearest ? .nearest : .linear)
+        }
+        var texture = MaterialParameters.Texture(resource, sampler: sampler)
+        texture.uvIndex = nativeUVIndex ?? source.texCoord
+        return texture
+    }
+
+    private func nativeAddressMode(_ mode: PhotoTexture.Wrap) -> MTLSamplerAddressMode {
+        switch mode {
+        case .clamped: .clampToEdge
+        case .mirrored: .mirrorRepeat
+        case .repeated: .repeat
+        }
+    }
+
+    private func unsupportedUVSets(for materialIndex: Int) -> [Int] {
+        guard materials.indices.contains(materialIndex), let source = materials[materialIndex] else { return [] }
+        let available = Set(materialUVSets[materialIndex])
+        return source.textureCoordinateSets.filter { !(0...7).contains($0) || !available.contains($0) }
+    }
+
     private nonisolated static func normalsFor(_ positions: [SIMD3<Float>], indices: [UInt32], reverseWinding: Bool) throws -> [SIMD3<Float>] {
         var normals = Array(repeating: SIMD3<Float>.zero, count: positions.count)
         for index in stride(from: 0, to: indices.count, by: 3) {
@@ -216,8 +487,22 @@ final class VRMWorkspaceEntity {
         return length.isFinite && length > 0 ? vector / length : [0, 1, 0]
     }
 
+    private nonisolated static func nativeUV(_ coordinate: SIMD2<Float>?) -> SIMD2<Float> {
+        // RealityKit samples a CGImage upload from the lower-left; glTF's image origin is upper-left.
+        guard let coordinate else { return .zero }
+        return [coordinate.x, 1 - coordinate.y]
+    }
+
     private nonisolated static func finite(_ values: SIMD3<Float>) -> Bool {
         values.x.isFinite && values.y.isFinite && values.z.isFinite
+    }
+
+    private nonisolated static func finite(_ values: SIMD2<Float>) -> Bool {
+        values.x.isFinite && values.y.isFinite
+    }
+
+    private nonisolated static func finite(_ values: SIMD4<Float>) -> Bool {
+        values.x.isFinite && values.y.isFinite && values.z.isFinite && values.w.isFinite
     }
 
     private nonisolated static func valid(_ quaternion: simd_quatf) -> Bool {

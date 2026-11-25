@@ -142,6 +142,8 @@ private struct PhotoRayScene: Sendable {
     struct Surface: Sendable {
         let owner: UUID?
         let color: SIMD4<UInt8>
+        let material: PhotoMaterial?
+        let attributedMesh: PhotoMesh?
         let membrane: PhotoMembraneMaterial?
         let reversesWinding: Bool
         let normals: [Point]?
@@ -166,14 +168,15 @@ private struct PhotoRayScene: Sendable {
 
     init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws {
         triangles.reserveCapacity(objects.reduce(0) { $0 + $1.mesh.indices.count / 3 })
-        for object in objects where object.color.w == .max && object.mesh.indices.count >= 3 {
+        for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
             try Task.checkCancellation()
             let surface = surfaces.count
             let membrane = object.objectID.flatMap { membranes[$0] }
-            let normals = membrane != nil ? object.mesh.normals?.map {
+            let normals = membrane != nil || object.material != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
-            surfaces.append(Surface(owner: object.objectID, color: object.color, membrane: membrane,
+            surfaces.append(Surface(owner: object.objectID, color: object.color, material: object.material,
+                                    attributedMesh: object.material == nil ? nil : object.mesh, membrane: membrane,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals))
             let positions = object.mesh.positions.map {
                 Point(object.position) + Point(object.orientation.act($0 * object.size))
@@ -305,6 +308,29 @@ private struct PhotoRayTracer: Sendable {
         return SIMD4(albedo * (0.68 + 0.32 * key), 1)
     }
 
+    private func materialSample(_ material: PhotoMaterial, mesh: PhotoMesh, triangle: RayTriangle, weights: Point,
+                                normals: [Point]?, facing normal: Point) -> SIMD4<Float>? {
+        var surfaceNormal = normal
+        if let normals {
+            let i = triangle.indices
+            let smooth = normals[Int(i.x)] * weights.x + normals[Int(i.y)] * weights.y + normals[Int(i.z)] * weights.z
+            let length = simd_length(smooth)
+            if length > 0, length.isFinite {
+                surfaceNormal = (simd_dot(smooth, normal) < 0 ? -smooth : smooth) / length
+            }
+        }
+        let view = camera.viewPoint(surfaceNormal)
+        let illumination = Float(simd_dot(view, lighting?.direction ?? Self.light))
+        let brightness: Float = lighting == nil ? 0.58 + 0.42 * max(0, illumination) : 1
+        let attributes = PhotoMaterial.Attributes(mesh: mesh, indices: triangle.indices, weights: SIMD3<Float>(weights))
+        guard var sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness) else { return nil }
+        if let lighting, material.toon == nil {
+            let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)), facing: view)
+            sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
+        }
+        return sampled
+    }
+
     private func split(_ incident: Point, normal: Point, ratio: Double) -> DielectricDirections {
         let cosine = min(1, max(0, -simd_dot(incident, normal)))
         let discriminant = 1 - ratio * ratio * (1 - cosine * cosine)
@@ -409,8 +435,38 @@ private struct PhotoRayTracer: Sendable {
                     lightChange += SIMD4(path.throughput - before, 0) * base
                 }
                 guard let membrane = surface.membrane else {
+                    if let material = surface.material, let mesh = surface.attributedMesh {
+                        // Rejected coverage continues along the same ray without taking the depth of the rear surface.
+                        if entering || material.doubleSided,
+                           let sampled = materialSample(material, mesh: mesh, triangle: triangle,
+                                                        weights: hit.intersection.barycentric, normals: surface.normals, facing: opposing) {
+                            let alpha = Double(sampled.w)
+                            if alpha == 1, path.weight == 1, path.interfaces == 0, !capture {
+                                return (PhotoMaterial.display(sampled), nil)
+                            }
+                            let light = SIMD4(Double(sampled.x), Double(sampled.y), Double(sampled.z), 1)
+                            lightChange += alpha * SIMD4(path.throughput, path.weight) * (light - base)
+                            if capture {
+                                if let first = path.firstReflection {
+                                    reflections.append(PhotoRayReflectionEvidence(firstInterface: first, interfaceCount: path.interfaces,
+                                        weight: alpha * path.weight, terminalObject: surface.owner, terminalPoint: point))
+                                } else if terminalPoint == nil {
+                                    terminalOwner = surface.owner
+                                    terminalPoint = point
+                                    terminalThroughput = alpha * path.throughput
+                                }
+                            }
+                            if alpha == 1 { break }
+                            path.weight *= 1 - alpha
+                        }
+                        path.ray = Ray(origin: point, direction: ray.direction)
+                        path.minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
+                        path.maximum -= hit.intersection.distance
+                        path.previous = hit.triangle
+                        continue
+                    }
                     let pixel = shade(surface.color, facing: opposing)
-                    if path.interfaces == 0 && !capture { return (pixel, nil) }
+                    if path.interfaces == 0 && path.weight == 1 && !capture { return (pixel, nil) }
                     if path.weight >= Self.minimumBranchWeight {
                         lightChange += SIMD4(path.throughput, path.weight) * (Self.linearPixel(pixel) - base)
                     }
@@ -418,7 +474,7 @@ private struct PhotoRayTracer: Sendable {
                         if let first = path.firstReflection {
                             reflections.append(PhotoRayReflectionEvidence(firstInterface: first, interfaceCount: path.interfaces,
                                 weight: path.weight, terminalObject: surface.owner, terminalPoint: point))
-                        } else {
+                        } else if terminalPoint == nil {
                             terminalOwner = surface.owner
                             terminalPoint = point
                             terminalThroughput = path.throughput

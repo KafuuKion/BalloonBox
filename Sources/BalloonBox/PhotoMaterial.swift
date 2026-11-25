@@ -1,0 +1,250 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import simd
+
+final class PhotoTextureImage: Sendable, Equatable {
+    private let source: CGImage
+    private let rgba: Data
+    private let stride: Int
+    private let premultiplied: Bool
+
+    var width: Int { source.width }
+    var height: Int { source.height }
+
+    init(data: Data, reserveBytes: (Int) throws -> Void = { _ in }) throws {
+        guard let decoder = CGImageSourceCreateWithData(data as CFData, nil),
+              let source = CGImageSourceCreateImageAtIndex(decoder, 0, nil), source.width > 0, source.height > 0 else {
+            throw PhotoCheckError("无法解码VRM的嵌入纹理。")
+        }
+        let (packedRow, rowOverflow) = source.width.multipliedReportingOverflow(by: 4)
+        let (bufferSize, bufferOverflow) = max(packedRow, source.bytesPerRow).multipliedReportingOverflow(by: source.height)
+        guard !rowOverflow, !bufferOverflow else { throw PhotoCheckError("此VRM的纹理尺寸过大。") }
+        try reserveBytes(bufferSize)
+        self.source = source
+        let byteOrder = source.bitmapInfo.intersection(.byteOrderMask)
+        if source.bitsPerComponent == 8, source.bitsPerPixel == 32, source.alphaInfo == .last,
+           byteOrder == .byteOrderDefault || byteOrder == .byteOrder32Big,
+           source.colorSpace?.model == .rgb,
+           let bytes = source.dataProvider?.data, CFDataGetLength(bytes) / source.height >= source.bytesPerRow {
+            // Keep straight RGB even where alpha is zero. OPAQUE materials still use these texels.
+            rgba = bytes as Data
+            stride = source.bytesPerRow
+            premultiplied = false
+        } else {
+            rgba = Data(try RGBAImage(source).bytes)
+            stride = source.width * 4
+            premultiplied = true
+        }
+    }
+
+    func colorImage() throws -> CGImage {
+        if [.none, .noneSkipFirst, .noneSkipLast].contains(source.alphaInfo) { return source }
+        var colors = rgba
+        if premultiplied {
+            colors.withUnsafeMutableBytes { buffer in
+                let bytes = buffer.bindMemory(to: UInt8.self)
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = y * stride + x * 4
+                        let alpha = Int(bytes[i + 3])
+                        guard alpha > 0, alpha < 255 else { continue }
+                        for channel in 0..<3 {
+                            bytes[i + channel] = UInt8(min(255, (Int(bytes[i + channel]) * 255 + alpha / 2) / alpha))
+                        }
+                    }
+                }
+            }
+        }
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let provider = CGDataProvider(data: colors as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: stride, space: space, bitmapInfo: CGBitmapInfo(rawValue: info),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw PhotoCheckError("无法创建VRM的底色纹理。")
+        }
+        return image
+    }
+
+    func opacityImage(cutout: (factor: Float, cutoff: Float)? = nil) throws -> CGImage {
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let alpha = rgba[y * stride + x * 4 + 3]
+                if let cutout {
+                    pixels[y * width + x] = Float(alpha) * (cutout.factor / 255) >= cutout.cutoff ? 255 : 0
+                } else {
+                    pixels[y * width + x] = alpha
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8,
+                                  bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw PhotoCheckError("无法创建VRM的透明度纹理。")
+        }
+        return image
+    }
+
+    static func == (lhs: PhotoTextureImage, rhs: PhotoTextureImage) -> Bool { lhs === rhs }
+
+    fileprivate func texel(x: Int, y: Int) -> SIMD4<Float> {
+        let i = y * stride + x * 4
+        let alpha = rgba[i + 3]
+        let rgb = SIMD3(rgba[i], rgba[i + 1], rgba[i + 2])
+        let straight: SIMD3<UInt8>
+        if premultiplied && alpha > 0 && alpha < 255 {
+            let decoded = simd_min(.init(repeating: 255), SIMD3<Float>(rgb) * (255 / Float(alpha)))
+            straight = SIMD3<UInt8>(decoded.rounded(.toNearestOrAwayFromZero))
+        } else {
+            straight = rgb
+        }
+        return [PhotoMaterial.linearBytes[Int(straight.x)], PhotoMaterial.linearBytes[Int(straight.y)],
+                PhotoMaterial.linearBytes[Int(straight.z)], Float(alpha) / 255]
+    }
+}
+
+struct PhotoTexture: Equatable, Sendable {
+    enum Wrap: Equatable, Sendable { case clamped, mirrored, repeated }
+    enum Filter: Equatable, Sendable { case nearest, linear }
+
+    let image: PhotoTextureImage
+    var texCoord = 0
+    var wrapS = Wrap.repeated
+    var wrapT = Wrap.repeated
+    var filter = Filter.linear
+
+    func sample(_ uv: SIMD2<Float>) -> SIMD4<Float> {
+        guard uv.x.isFinite, uv.y.isFinite else { return .one }
+        let dimensions = SIMD2(Float(image.width), Float(image.height))
+        let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
+        if filter == .nearest {
+            return image.texel(x: min(image.width - 1, Int(point.x)), y: min(image.height - 1, Int(point.y)))
+        }
+        let position = point - 0.5
+        let lower = position.rounded(.down)
+        let fraction = position - lower
+        let x = Int(lower.x), y = Int(lower.y)
+        let left = Self.address(x, count: image.width, mode: wrapS)
+        let right = Self.address(x + 1, count: image.width, mode: wrapS)
+        let top = Self.address(y, count: image.height, mode: wrapT)
+        let bottom = Self.address(y + 1, count: image.height, mode: wrapT)
+        let a = simd_mix(image.texel(x: left, y: top), image.texel(x: right, y: top), .init(repeating: fraction.x))
+        let b = simd_mix(image.texel(x: left, y: bottom), image.texel(x: right, y: bottom), .init(repeating: fraction.x))
+        return simd_mix(a, b, .init(repeating: fraction.y))
+    }
+
+    private static func wrap(_ value: Float, mode: Wrap) -> Float {
+        switch mode {
+        case .clamped: return min(1, max(0, value))
+        case .repeated: return value - value.rounded(.down)
+        case .mirrored:
+            let phase = value / 2
+            return 1 - abs(2 * (phase - phase.rounded(.down)) - 1)
+        }
+    }
+
+    private static func address(_ index: Int, count: Int, mode: Wrap) -> Int {
+        if mode == .repeated {
+            if index < 0 { return count - 1 }
+            if index == count { return 0 }
+            return index
+        }
+        return min(count - 1, max(0, index))
+    }
+}
+
+struct PhotoMaterial: Equatable, Sendable {
+    enum AlphaMode: Equatable, Sendable { case opaque, mask, blend }
+
+    struct Toon: Equatable, Sendable {
+        var shadeColorFactor: SIMD3<Float> = .zero
+        var shadeTexture: PhotoTexture? = nil
+        var shift: Float = 0
+        var toony: Float = 0.9
+    }
+
+    struct Attributes {
+        let mesh: PhotoMesh
+        let indices: SIMD3<UInt32>
+        let weights: SIMD3<Float>
+
+        fileprivate func uv(_ set: Int) -> SIMD2<Float>? {
+            guard let coords = mesh.texcoords[set] else { return nil }
+            return coords[Int(indices.x)] * weights.x + coords[Int(indices.y)] * weights.y + coords[Int(indices.z)] * weights.z
+        }
+
+        fileprivate var tint: SIMD4<Float> {
+            guard let colors = mesh.vertexColors else { return .one }
+            return colors[Int(indices.x)] * weights.x + colors[Int(indices.y)] * weights.y + colors[Int(indices.z)] * weights.z
+        }
+    }
+
+    var baseColorFactor: SIMD4<Float> = .one
+    var baseColorTexture: PhotoTexture? = nil
+    var alphaMode: AlphaMode = .opaque
+    var alphaCutoff: Float = 0.5
+    var doubleSided = false
+    var toon: Toon? = nil
+
+    var textureCoordinateSets: [Int] { [baseColorTexture?.texCoord, toon?.shadeTexture?.texCoord].compactMap { $0 } }
+
+    fileprivate static let linearBytes = (0...255).map { Float(PhotoLighting.linear(Double($0) / 255)) }
+
+    func sample(attributes: Attributes, illumination: Float, brightness: Float) -> SIMD4<Float>? {
+        let baseTexel = texel(baseColorTexture, attributes)
+        let base = baseTexel * baseColorFactor * (toon == nil ? attributes.tint : .one)
+        let opacity: Float
+        switch alphaMode {
+        case .opaque: opacity = 1
+        case .mask:
+            guard base.w >= alphaCutoff else { return nil }
+            opacity = 1
+        case .blend:
+            guard base.w > 0 else { return nil }
+            opacity = min(1, base.w)
+        }
+        let litColor = SIMD3(base.x, base.y, base.z)
+        guard let toon else { return SIMD4(litColor * brightness, opacity) }
+        let shadeSample = toon.shadeTexture == baseColorTexture && toon.shadeTexture != nil ? baseTexel : texel(toon.shadeTexture, attributes)
+        let shade = SIMD3(shadeSample.x, shadeSample.y, shadeSample.z) * toon.shadeColorFactor
+        let feather = 1 - toon.toony
+        let shifted = illumination + toon.shift
+        let amount = feather > 0 ? min(1, max(0, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1 : 0)
+        return SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity)
+    }
+
+    private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {
+        guard let texture, let uv = attributes.uv(texture.texCoord) else { return .one }
+        return texture.sample(uv)
+    }
+
+    static func display(_ straightLinear: SIMD4<Float>) -> SIMD4<UInt8> {
+        let clamped = simd_clamp(straightLinear, .zero, .one)
+        func encode(_ value: Float) -> UInt8 { UInt8((255 * PhotoLighting.srgb(Double(value))).rounded()) }
+        return [encode(clamped.x), encode(clamped.y), encode(clamped.z), UInt8((255 * clamped.w).rounded())]
+    }
+
+    static func premultiplied(_ straightLinear: SIMD4<Float>) -> SIMD4<Float> {
+        SIMD4(SIMD3(straightLinear.x, straightLinear.y, straightLinear.z) * straightLinear.w, straightLinear.w)
+    }
+
+    static func linearPixel(_ premultipliedSRGB: SIMD4<UInt8>) -> SIMD4<Float> {
+        let alpha = Float(premultipliedSRGB.w) / 255
+        guard alpha > 0 else { return .zero }
+        let pixel = SIMD3<Float>(SIMD3(premultipliedSRGB.x, premultipliedSRGB.y, premultipliedSRGB.z)) / Float(premultipliedSRGB.w)
+        let linear = SIMD3(PhotoLighting.linear(Double(pixel.x)), PhotoLighting.linear(Double(pixel.y)),
+                           PhotoLighting.linear(Double(pixel.z)))
+        return SIMD4(SIMD3<Float>(linear) * alpha, alpha)
+    }
+
+    static func displayPremultiplied(_ premultipliedLinear: SIMD4<Float>) -> SIMD4<UInt8> {
+        let alpha = min(1, max(0, premultipliedLinear.w))
+        guard alpha > 0 else { return .zero }
+        let pixel = display(SIMD4(SIMD3(premultipliedLinear.x, premultipliedLinear.y, premultipliedLinear.z) / alpha, alpha))
+        let rgb = (SIMD3<Float>(SIMD3(pixel.x, pixel.y, pixel.z)) * alpha).rounded(.toNearestOrAwayFromZero)
+        return [UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), pixel.w]
+    }
+}

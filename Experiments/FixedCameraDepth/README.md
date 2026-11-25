@@ -9,7 +9,7 @@
 ```sh
 depth_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-depth.XXXXXXXX")"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modules" \
-  Sources/BalloonBox/FixedCameraPhoto.swift Sources/BalloonBox/PhotoProjection.swift \
+  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
   Experiments/FixedCameraDepth/main.swift -o "$depth_run/fixed-camera-depth"
 "$depth_run/fixed-camera-depth" "$depth_run/outputs"
 ```

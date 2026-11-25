@@ -31,6 +31,8 @@ struct PhotoMesh: Sendable {
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
     var normals: [SIMD3<Float>]? = nil
+    var texcoords: [Int: [SIMD2<Float>]] = [:]
+    var vertexColors: [SIMD4<Float>]? = nil
     var reversesWinding = false
 
     static let unitBox = PhotoMesh(
@@ -83,6 +85,7 @@ struct PhotoObject: Sendable {
     let orientation: simd_quatf
     let color: SIMD4<UInt8>
     var objectID: UUID? = nil
+    var material: PhotoMaterial? = nil
 }
 
 private enum PhotoProjectionError: LocalizedError {
@@ -153,6 +156,13 @@ struct PhotoCameraGeometry: Sendable {
         let offset = (sample - center) / focal
         return simd_normalize(forward + offset.x * right - offset.y * up)
     }
+}
+
+struct ProjectedFragment: Sendable {
+    let depth: Float
+    let color: SIMD4<Float>
+    let objectID: UUID?
+    let surfaceIndex: Int
 }
 
 func projectPhotoObjects(
@@ -238,7 +248,118 @@ func projectPhotoObjects(
         }
     }
 
-    for object in objects where object.color.w == .max && object.mesh.indices.count >= 3 {
+    struct MaterialVertex {
+        let point: SIMD3<Double>
+        let barycentric: SIMD3<Double>
+    }
+
+    func rasterizeMaterial(_ object: PhotoObject, material: PhotoMaterial, surfaceIndex: Int, triangle: SIMD3<UInt32>,
+                           vertices: (a: MaterialVertex, b: MaterialVertex, c: MaterialVertex),
+                           sourceNormals: (a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>)?,
+                           faceNormal: SIMD3<Double>,
+                           facingNormal: SIMD3<Double>, doubleSided: Bool,
+                           fragments: inout [Int: [ProjectedFragment]]) {
+        let a = vertices.a.point, b = vertices.b.point, c = vertices.c.point
+        let pa = frame.project(a), pb = frame.project(b), pc = frame.project(c)
+        let area = edge(pa, pb, pc)
+        guard area.isFinite, area != 0 else { return }
+        let minX = max(0, ceil(min(pa.x, pb.x, pc.x) - 0.5))
+        let maxX = min(Double(width - 1), floor(max(pa.x, pb.x, pc.x) - 0.5))
+        let minY = max(0, ceil(min(pa.y, pb.y, pc.y) - 0.5))
+        let maxY = min(Double(height - 1), floor(max(pa.y, pb.y, pc.y) - 0.5))
+        guard minX <= maxX, minY <= maxY else { return }
+
+        let reciprocalZ = SIMD3<Double>(1 / a.z, 1 / b.z, 1 / c.z)
+        let areaSign = area > 0 ? 1.0 : -1.0
+        func topLeft(_ start: SIMD2<Double>, _ end: SIMD2<Double>) -> Bool {
+            let dx = end.x - start.x
+            let dy = end.y - start.y
+            return dy < 0 || (dy == 0 && dx > 0)
+        }
+        func accepts(_ value: Double, _ start: SIMD2<Double>, _ end: SIMD2<Double>) -> Bool {
+            let directed = value * areaSign
+            if directed > 0 { return true }
+            if directed < 0 { return false }
+            return areaSign > 0 ? topLeft(start, end) : topLeft(end, start)
+        }
+        for y in Int(minY)...Int(maxY) {
+            for x in Int(minX)...Int(maxX) {
+                let sample = SIMD2<Double>(Double(x) + 0.5, Double(y) + 0.5)
+                let e0 = edge(pb, pc, sample), e1 = edge(pc, pa, sample), e2 = edge(pa, pb, sample)
+                guard accepts(e0, pb, pc), accepts(e1, pc, pa), accepts(e2, pa, pb) else { continue }
+                let screenWeights = SIMD3<Double>(e0, e1, e2) / area
+                let reciprocalDepth = simd_dot(screenWeights, reciprocalZ)
+                guard reciprocalDepth.isFinite, reciprocalDepth > 0 else { continue }
+                let depth = Float(1 / reciprocalDepth)
+                guard depth.isFinite, depth > 0 else { continue }
+                let vertexWeights = (vertices.a.barycentric * (screenWeights.x * reciprocalZ.x) +
+                                     vertices.b.barycentric * (screenWeights.y * reciprocalZ.y) +
+                                     vertices.c.barycentric * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
+                let weights = SIMD3<Float>(Float(vertexWeights.x), Float(vertexWeights.y), Float(vertexWeights.z))
+                let localNormal: SIMD3<Double>
+                if let sourceNormals {
+                    var interpolated = SIMD3<Double>(repeating: Double(weights.x)) * sourceNormals.a +
+                        SIMD3<Double>(repeating: Double(weights.y)) * sourceNormals.b +
+                        SIMD3<Double>(repeating: Double(weights.z)) * sourceNormals.c
+                    if simd_length_squared(interpolated) > 0 {
+                        interpolated = simd_normalize(interpolated)
+                        if simd_dot(interpolated, faceNormal) < 0 { interpolated = -interpolated }
+                        if doubleSided && simd_dot(interpolated, facingNormal) < 0 { interpolated = -interpolated }
+                        localNormal = interpolated
+                    } else {
+                        localNormal = facingNormal
+                    }
+                } else {
+                    localNormal = facingNormal
+                }
+                let illumination = Float(simd_dot(simd_normalize(localNormal), light))
+                let brightness = 0.58 + 0.42 * max(0, illumination)
+                guard let sampled = material.sample(attributes: PhotoMaterial.Attributes(
+                    mesh: object.mesh, indices: triangle, weights: weights
+                ), illumination: illumination, brightness: brightness),
+                      sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
+                let pixel = y * width + x
+                switch material.alphaMode {
+                case .opaque, .mask:
+                    let opaque = SIMD4<Float>(sampled.x, sampled.y, sampled.z, 1)
+                    let display = PhotoMaterial.display(opaque)
+                    if depth < cameraDepth[pixel] ||
+                        (depth == cameraDepth[pixel] && colorOrder(display) < colorOrder(color[pixel])) {
+                        cameraDepth[pixel] = depth
+                        color[pixel] = display
+                    }
+                case .blend:
+                    let alpha = min(1, max(0, sampled.w))
+                    guard alpha > 0 else { continue }
+                    let fragment = ProjectedFragment(depth: depth, color: [sampled.x, sampled.y, sampled.z, alpha],
+                                                     objectID: object.objectID, surfaceIndex: surfaceIndex)
+                    var pixelFragments = fragments[pixel, default: []]
+                    if let sameDepth = pixelFragments.firstIndex(where: {
+                        $0.objectID == fragment.objectID && $0.surfaceIndex == surfaceIndex && $0.depth == depth
+                    }) {
+                        // A shared triangle edge can cover the same pixel twice. Keep one stable fragment.
+                        if colorOrder(PhotoMaterial.display(sampled)) < colorOrder(PhotoMaterial.display(pixelFragments[sameDepth].color)) {
+                            pixelFragments[sameDepth] = fragment
+                        }
+                    } else {
+                        pixelFragments.append(fragment)
+                    }
+                    fragments[pixel] = pixelFragments
+                }
+            }
+        }
+    }
+
+    func clip(_ a: MaterialVertex, _ b: MaterialVertex) -> MaterialVertex {
+        let span = b.point.z - a.point.z
+        let amount = (nearDepth - a.point.z) / span
+        var point = a.point + (b.point - a.point) * amount
+        point.z = nearDepth
+        return MaterialVertex(point: point, barycentric: a.barycentric + (b.barycentric - a.barycentric) * amount)
+    }
+
+    var fragments: [Int: [ProjectedFragment]] = [:]
+    for (surfaceIndex, object) in objects.enumerated() where object.mesh.indices.count >= 3 {
         try Task.checkCancellation()
         let offset = SIMD3<Double>(object.position) - frame.eye
         let positions = object.mesh.positions.map { vertex -> SIMD3<Double>? in
@@ -246,6 +367,13 @@ func projectPhotoObjects(
             let view = frame.viewPoint(point)
             guard view.x.isFinite, view.y.isFinite, view.z.isFinite else { return nil }
             return view
+        }
+        let sourceNormals: [SIMD3<Double>]? = object.mesh.normals.flatMap { normals in
+            guard normals.count == object.mesh.positions.count,
+                  object.size.x != 0, object.size.y != 0, object.size.z != 0 else { return nil }
+            return normals.map { normal in
+                frame.viewPoint(SIMD3<Double>(object.orientation.act(normal / object.size)))
+            }
         }
 
         let indices = object.mesh.indices
@@ -258,6 +386,45 @@ func projectPhotoObjects(
             let normal = simd_cross(b - a, c - a)
             let length = simd_length(normal)
             guard length > 0 else { continue }
+            if let material = object.material {
+                // The camera basis is left-handed, so projected CCW triangle winding
+                // points opposite the source outward normal unless it was reversed.
+                let orientedNormal = object.mesh.reversesWinding ? normal : -normal
+                let geometricNormal = orientedNormal / length
+                let frontFacing = simd_dot(orientedNormal, a) <= 0
+                guard material.doubleSided || frontFacing else { continue }
+                let facing = frontFacing ? geometricNormal : -geometricNormal
+                let triangle = SIMD3(indices[i], indices[i + 1], indices[i + 2])
+                let vertices = (
+                    a: MaterialVertex(point: a, barycentric: [1, 0, 0]),
+                    b: MaterialVertex(point: b, barycentric: [0, 1, 0]),
+                    c: MaterialVertex(point: c, barycentric: [0, 0, 1])
+                )
+                let polygon = [vertices.a, vertices.b, vertices.c]
+                var clipped: [MaterialVertex] = []
+                var previous = polygon[2]
+                for vertex in polygon {
+                    let previousInside = previous.point.z >= nearDepth
+                    let inside = vertex.point.z >= nearDepth
+                    if previousInside != inside { clipped.append(clip(previous, vertex)) }
+                    if inside { clipped.append(vertex) }
+                    previous = vertex
+                }
+                if clipped.count >= 3 {
+                    for part in 1..<(clipped.count - 1) {
+                        rasterizeMaterial(object, material: material, surfaceIndex: surfaceIndex, triangle: triangle,
+                                          vertices: (a: clipped[0], b: clipped[part], c: clipped[part + 1]),
+                                          sourceNormals: sourceNormals.map {
+                                              (a: $0[first], b: $0[second], c: $0[third])
+                                          },
+                                          faceNormal: geometricNormal, facingNormal: facing,
+                                          doubleSided: material.doubleSided, fragments: &fragments)
+                    }
+                }
+                continue
+            }
+            // Keep the legacy opaque color-only route byte-for-byte unchanged.
+            guard object.color.w == .max else { continue }
             // Keep both sides visible in the geometric preview.
             let facingNormal = (simd_dot(normal, a) <= 0 ? normal : -normal) / length
             let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(facingNormal, light)))
@@ -271,5 +438,5 @@ func projectPhotoObjects(
         }
     }
 
-    return ProjectedSurface(color: color, cameraDepth: cameraDepth)
+    return ProjectedSurface(color: color, cameraDepth: cameraDepth, fragments: fragments)
 }
