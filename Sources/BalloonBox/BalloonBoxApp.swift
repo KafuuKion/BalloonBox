@@ -28,6 +28,13 @@ struct BalloonBoxEntry {
                 }
                 try await MembranePhotoCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                   outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-notched-ramp-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-notched-ramp-check <NotchedRamp.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await NotchedRampCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
+                                               outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))

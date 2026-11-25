@@ -80,46 +80,105 @@ struct MembranePlane {
 struct MembraneEdge {
     let a: Int
     let b: Int
-
-    var key: SIMD2<Int> { [min(a, b), max(a, b)] }
 }
 
 struct MembraneSolid {
+    private struct TriangleEdge {
+        let key: SIMD2<Int>
+        let forward: Bool
+
+        init(_ a: Int, _ b: Int) {
+            key = [min(a, b), max(a, b)]
+            forward = a < b
+        }
+    }
+
     let vertices: [MembranePoint]
     let planes: [MembranePlane]
     let edges: [MembraneEdge]
     let lower: MembranePoint
     let upper: MembranePoint
+    private let distancePrecision: Double
 
-    /// Recognize a closed cuboid using its actual indexed vertices and face planes.
-    init?(_ mesh: PhotoMesh) {
-        guard mesh.indices.count == 36 else { return nil }
+    /// Read edge-connected shells directly from the imported triangles.
+    static func components(_ mesh: PhotoMesh) -> (solids: [Self], isComplete: Bool) {
+        // Bound the main-actor import work and the number of edges swept in a physics step.
+        guard !mesh.indices.isEmpty, mesh.indices.count.isMultiple(of: 3), mesh.indices.count <= 3 * 256 else {
+            return ([], false)
+        }
         var vertices: [MembranePoint] = []
         var welded: [SIMD3<Float>: Int] = [:]
-        let indices = mesh.positions.map { point in
-            if let index = welded[point] { return index }
-            let index = vertices.count
+        var indices: [Int] = []
+        for source in mesh.indices {
+            guard Int(source) < mesh.positions.count else { return ([], false) }
+            let point = mesh.positions[Int(source)]
+            guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { return ([], false) }
+            if let existing = welded[point] {
+                indices.append(existing)
+                continue
+            }
+            welded[point] = vertices.count
+            indices.append(vertices.count)
             vertices.append(MembranePoint(point))
-            welded[point] = index
-            return index
         }
-        guard vertices.count == 8, mesh.indices.allSatisfy({ Int($0) < indices.count }) else { return nil }
+        var faces: [SIMD3<Int>] = []
+        var faceEdges: [[TriangleEdge]] = []
+        var adjacent: [SIMD2<Int>: [Int]] = [:]
+        for i in stride(from: 0, to: indices.count, by: 3) {
+            let a = indices[i], b = indices[i + 1], c = indices[i + 2]
+            let edges = [TriangleEdge(a, b), TriangleEdge(b, c), TriangleEdge(c, a)]
+            for edge in edges { adjacent[edge.key, default: []].append(faces.count) }
+            faces.append([a, b, c])
+            faceEdges.append(edges)
+        }
+
+        var visited = [Bool](repeating: false, count: faces.count)
+        var shells: [Self] = []
+        var isComplete = true
+        for seed in faces.indices where !visited[seed] {
+            visited[seed] = true
+            var pending = [seed]
+            var island: [Int] = []
+            while let face = pending.popLast() {
+                island.append(face)
+                for edge in faceEdges[face] {
+                    for neighbor in adjacent[edge.key] ?? [] where !visited[neighbor] {
+                        visited[neighbor] = true
+                        pending.append(neighbor)
+                    }
+                }
+            }
+            let ordered = island.sorted().map { faces[$0] }
+            if let shell = Self(vertices: vertices, faces: ordered) {
+                shells.append(shell)
+            } else {
+                isComplete = false
+            }
+        }
+        return (shells, isComplete)
+    }
+
+    private init?(vertices allVertices: [MembranePoint], faces: [SIMD3<Int>]) {
+        let ids = Set(faces.flatMap { [$0.x, $0.y, $0.z] }).sorted()
+        guard ids.count >= 4 else { return nil }
+        let vertices = ids.map { allVertices[$0] }
         let lower = vertices.reduce(vertices[0], simd_min)
         let upper = vertices.reduce(vertices[0], simd_max)
         let center = vertices.reduce(.zero, +) / Double(vertices.count)
         let precision = 16 * Double(Float.ulpOfOne)
         let distancePrecision = precision * max(1, simd_length(upper - lower), simd_length(center))
+        let localID = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
         var planes: [MembranePlane] = []
-        var edgePlanes: [SIMD2<Int>: [Int]] = [:]
-        for i in stride(from: 0, to: mesh.indices.count, by: 3) {
-            let a = indices[Int(mesh.indices[i])]
-            let b = indices[Int(mesh.indices[i + 1])]
-            let c = indices[Int(mesh.indices[i + 2])]
-            let n = simd_cross(vertices[b] - vertices[a], vertices[c] - vertices[a])
+        var edgePlanes: [SIMD2<Int>: [(plane: Int, forward: Bool)]] = [:]
+        for triangle in faces {
+            let a = allVertices[triangle.x], b = allVertices[triangle.y], c = allVertices[triangle.z]
+            let n = simd_cross(b - a, c - a)
             let length = simd_length(n)
             guard length > 0 && length.isFinite else { return nil }
-            let normal = simd_dot(n, vertices[a] - center) > 0 ? n / length : -n / length
-            let offset = simd_dot(normal, vertices[a])
+            let outward = simd_dot(n, a - center) > 0
+            let normal = outward ? n / length : -n / length
+            let offset = simd_dot(normal, a)
+            guard offset - simd_dot(normal, center) > distancePrecision else { return nil }
             guard vertices.allSatisfy({ simd_dot(normal, $0) <= offset + distancePrecision }) else { return nil }
             let face: Int
             if let known = planes.firstIndex(where: {
@@ -127,28 +186,62 @@ struct MembraneSolid {
             }) {
                 face = known
             } else {
+                // Membrane clipping compares each supporting face with every other face.
+                guard planes.count < 16 else { return nil }
                 face = planes.count
                 planes.append(MembranePlane(normal: normal, offset: offset))
             }
-            for edge in [MembraneEdge(a: a, b: b), MembraneEdge(a: b, b: c), MembraneEdge(a: c, b: a)] {
-                edgePlanes[edge.key, default: []].append(face)
+            let x = localID[triangle.x]!, y = localID[triangle.y]!, z = localID[triangle.z]!
+            for edge in [TriangleEdge(x, y), TriangleEdge(y, z), TriangleEdge(z, x)] {
+                edgePlanes[edge.key, default: []].append((face, edge.forward == outward))
             }
         }
-        guard planes.count == 6, edgePlanes.values.allSatisfy({ $0.count == 2 }) else { return nil }
-        let edges = edgePlanes.keys.filter { edgePlanes[$0]?[0] != edgePlanes[$0]?[1] }
-            .sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
-            .map { MembraneEdge(a: $0.x, b: $0.y) }
-        guard edges.count == 12, planes.allSatisfy({ face in
-            planes.allSatisfy { other in
-                let alignment = abs(simd_dot(face.normal, other.normal))
-                return alignment <= precision || abs(1 - alignment) <= precision
-            }
-        }) else { return nil }
+        guard planes.count >= 4, vertices.count - edgePlanes.count + faces.count == 2,
+              edgePlanes.values.allSatisfy({ $0.count == 2 && $0[0].forward != $0[1].forward }) else { return nil }
+        let boundary: [SIMD2<Int>] = edgePlanes.compactMap { entry -> SIMD2<Int>? in
+            entry.value[0].plane == entry.value[1].plane ? nil : entry.key
+        }
+        let ordered = boundary.sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
         self.vertices = vertices
         self.planes = planes
-        self.edges = edges
+        self.edges = ordered.map { MembraneEdge(a: $0.x, b: $0.y) }
         self.lower = lower
         self.upper = upper
+        self.distancePrecision = distancePrecision
+    }
+
+    func sphereContact(at center: MembranePoint, radius: Double) -> (normal: MembranePoint, depth: Double)? {
+        guard simd_reduce_min(center - lower) >= -radius, simd_reduce_max(center - upper) <= radius else { return nil }
+        let distances = planes.map { $0.signedDistance(center) }
+        let face = distances.indices.max { distances[$0] < distances[$1] }!
+        let distance = distances[face]
+        guard distance < radius else { return nil }
+        if distance <= 0 { return (planes[face].normal, radius - distance) }
+
+        var nearestOffset = MembranePoint.zero
+        var nearestSquared = radius * radius
+        func consider(_ point: MembranePoint) {
+            let offset = center - point
+            let squared = simd_length_squared(offset)
+            if squared < nearestSquared {
+                nearestOffset = offset
+                nearestSquared = squared
+            }
+        }
+
+        // A nearest boundary point belongs to a face, a finite edge, or an edge endpoint.
+        for i in planes.indices where distances[i] > 0 {
+            let point = center - distances[i] * planes[i].normal
+            if planes.allSatisfy({ $0.signedDistance(point) <= distancePrecision }) { consider(point) }
+        }
+        for edge in edges {
+            let a = vertices[edge.a], vector = vertices[edge.b] - a
+            let t = simd_dot(center - a, vector) / simd_length_squared(vector)
+            consider(a + min(1, max(0, t)) * vector)
+        }
+        guard nearestSquared < radius * radius else { return nil }
+        let length = sqrt(nearestSquared)
+        return (length > 0 ? nearestOffset / length : planes[face].normal, radius - length)
     }
 }
 

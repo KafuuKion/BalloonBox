@@ -221,7 +221,7 @@ private struct ObjectInspector: View {
                             get: { state.membrane(for: object.id) != nil },
                             set: { state.setExperimentalMembrane($0, for: object.id) }
                         ))
-                        .help("使用试验膜求解导入六面体组件的接触。3D视口和摄影共用形变轮廓。")
+                        .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
                         Toggle("固定几何中心", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.fixed ?? true },
                             set: { state.setFixed($0, for: object.id) }
@@ -234,7 +234,9 @@ private struct ObjectInspector: View {
                             set: { state.setPhotographySet($0, for: object.id) }
                         ))
                         .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
-                        LabeledContent("碰撞", value: "组件包围盒代理")
+                        let coverage = state.importedMembraneCoverage(for: object.id)
+                        let surfaces = coverage.isComplete ? "导入凸面" : "部分导入凸面"
+                        LabeledContent("碰撞", value: coverage.hasSolids ? "试验膜使用\(surfaces)" : "组件包围盒代理")
                     }
                 }
                 Section("位置（米）") {

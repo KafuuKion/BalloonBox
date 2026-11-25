@@ -1,0 +1,36 @@
+#usda 1.0
+(
+    defaultPrim = "NotchedRamp"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "NotchedRamp"
+{
+    def Mesh "RampWedges"
+    {
+        # One render mesh with two closed wedge shells and a 1.30 m gap along Z.
+        point3f[] points = [
+            (-0.8, -0.4, -1.30), (0.8, -0.4, -1.30), (0.8, 0.4, -1.30),
+            (-0.8, -0.4, -0.65), (0.8, -0.4, -0.65), (0.8, 0.4, -0.65),
+            (-0.8, -0.4, 0.65), (0.8, -0.4, 0.65), (0.8, 0.4, 0.65),
+            (-0.8, -0.4, 1.30), (0.8, -0.4, 1.30), (0.8, 0.4, 1.30)
+        ]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        # Per shell: end caps, floor, high wall, slope.
+        int[] faceVertexIndices = [
+            0, 2, 1, 3, 4, 5,
+            0, 1, 4, 0, 4, 3,
+            1, 2, 5, 1, 5, 4,
+            2, 0, 3, 2, 3, 5,
+            6, 8, 7, 9, 10, 11,
+            6, 7, 10, 6, 10, 9,
+            7, 8, 11, 7, 11, 10,
+            8, 6, 9, 8, 9, 11
+        ]
+        float3[] extent = [(-0.8, -0.4, -1.30), (0.8, 0.4, 1.30)]
+        uniform token orientation = "rightHanded"
+        uniform token subdivisionScheme = "none"
+        color3f[] primvars:displayColor = [(0.16, 0.58, 0.56)]
+    }
+}

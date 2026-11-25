@@ -61,7 +61,7 @@ final class SceneState {
     @ObservationIgnored private var simulationRemainder: Float = 0
     @ObservationIgnored private var manipulatedID: UUID?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
-    @ObservationIgnored private var membraneSolids: [UUID: [MembraneSolid]] = [:]
+    private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
     @ObservationIgnored var editorCamera = WorkspaceCamera()
     private static let step: Float = 1 / 120
@@ -140,6 +140,10 @@ final class SceneState {
 
     func membrane(for id: UUID) -> MembraneSnapshot? { membraneSurfaces[id] }
 
+    func importedMembraneCoverage(for id: UUID) -> (hasSolids: Bool, isComplete: Bool) {
+        (membraneSolids[id] != nil, membraneSolids[id]?.isComplete ?? false)
+    }
+
     func setExperimentalMembrane(_ enabled: Bool, for id: UUID) {
         guard let object = objects.first(where: { $0.id == id }), object.kind == .balloon,
               enabled != (membranes[id] != nil) else { return }
@@ -165,10 +169,10 @@ final class SceneState {
 
     private func prepareMembranePlatform(_ object: SceneObject, model: ImportedModel) {
         let geometry = model.photoParts()
-        guard !geometry.isIncomplete else { return }
-        let solids = geometry.parts.compactMap { MembraneSolid($0.mesh) }
+        let parts = geometry.parts.map { MembraneSolid.components($0.mesh) }
+        let solids = parts.flatMap(\.solids)
         guard !solids.isEmpty else { return }
-        membraneSolids[object.id] = solids
+        membraneSolids[object.id] = (solids, !geometry.isIncomplete && parts.allSatisfy(\.isComplete))
         membranePlatformPoses[object.id] = MembranePose(object)
     }
 
@@ -181,10 +185,10 @@ final class SceneState {
     private func takeMembranePlatforms() -> [MembranePlatform] {
         guard !membranes.isEmpty else { return [] }
         return objects.compactMap { object in
-            guard let solids = membraneSolids[object.id] else { return nil }
+            guard let geometry = membraneSolids[object.id] else { return nil }
             let end = MembranePose(object)
             let start = membranePlatformPoses.updateValue(end, forKey: object.id) ?? end
-            return MembranePlatform(id: object.id, motion: MembraneRigidMotion(start: start, end: end), solids: solids)
+            return MembranePlatform(id: object.id, motion: MembraneRigidMotion(start: start, end: end), solids: geometry.solids)
         }
     }
 
@@ -209,6 +213,7 @@ final class SceneState {
         simulationRemainder += min(delta, 12 * Self.step)
         guard simulationRemainder >= Self.step else { return }
         let obstacles = objects.filter { $0.kind != .balloon }
+        let completeSolids = membraneSolids.compactMapValues { $0.isComplete ? $0.solids : nil }
         var updated = objects
         var platforms = takeMembranePlatforms()
         var membraneChanged = false
@@ -216,7 +221,8 @@ final class SceneState {
         while simulationRemainder >= Self.step {
             let previous = membranes.isEmpty ? [] : updated
             for index in activeBodies {
-                PreviewPhysics.advance(&updated[index], step: Self.step, obstacles: obstacles)
+                let exactImports = membranes[updated[index].id] == nil ? [:] : completeSolids
+                PreviewPhysics.advance(&updated[index], step: Self.step, obstacles: obstacles, exactImports: exactImports)
             }
             if !membranes.isEmpty {
                 for index in updated.indices {
@@ -248,7 +254,8 @@ final class SceneState {
 // A conservative spherical contact proxy for the preview balloon. Real membrane
 // deformation, material response, and buoyancy belong in the full solver.
 private enum PreviewPhysics {
-    static func advance(_ balloon: inout SceneObject, step: Float, obstacles: [SceneObject]) {
+    static func advance(_ balloon: inout SceneObject, step: Float, obstacles: [SceneObject],
+                        exactImports: [UUID: [MembraneSolid]]) {
         balloon.velocity.y -= 2.6 * step
         balloon.position += balloon.velocity * step
 
@@ -260,12 +267,27 @@ private enum PreviewPhysics {
             case .box:
                 resolveBox(center: .zero, halfSize: obstacle.size / 2, on: obstacle, for: &balloon)
             case .imported(let model):
-                for proxy in model.proxies {
-                    resolveBox(center: proxy.center, halfSize: proxy.halfSize, on: obstacle, for: &balloon)
+                if let solids = exactImports[obstacle.id] {
+                    resolveImported(solids, on: obstacle, for: &balloon)
+                } else {
+                    for proxy in model.proxies {
+                        resolveBox(center: proxy.center, halfSize: proxy.halfSize, on: obstacle, for: &balloon)
+                    }
                 }
             }
         }
         resolveFloor(for: &balloon)
+    }
+
+    private static func resolveImported(_ solids: [MembraneSolid], on obstacle: SceneObject, for balloon: inout SceneObject) {
+        let pose = MembranePose(obstacle)
+        for solid in solids {
+            let center = pose.local(MembranePoint(balloon.position))
+            if let hit = solid.sphereContact(at: center, radius: Double(balloon.collisionRadius)) {
+                let normal = SIMD3<Float>(pose.rotation.act(hit.normal))
+                resolve(normal: normal, depth: Float(hit.depth), for: &balloon)
+            }
+        }
     }
 
     private static func resolveFloor(for balloon: inout SceneObject) {
