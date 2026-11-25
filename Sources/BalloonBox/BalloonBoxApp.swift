@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct BalloonBoxEntry {
     @MainActor
-    static func main() {
+    static func main() async {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
@@ -17,7 +17,15 @@ struct BalloonBoxEntry {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))
                     exit(EXIT_FAILURE)
                 }
-                try SceneViewport.runOffscreenCheck(snapshotURL: URL(fileURLWithPath: arguments[2]))
+                try await SceneViewport.runOffscreenCheck(snapshotURL: URL(fileURLWithPath: arguments[2]))
+            case "--offscreen-import-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-import-check <ContactPads.usdz> <snapshot.png>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneViewport.runOffscreenImportCheck(
+                    modelURL: URL(fileURLWithPath: arguments[2]), snapshotURL: URL(fileURLWithPath: arguments[3])
+                )
             default:
                 BalloonBoxApp.main()
             }

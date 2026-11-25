@@ -3,16 +3,18 @@ import Observation
 import simd
 
 struct SceneObject: Identifiable, Equatable {
-    enum Kind: CaseIterable {
+    enum Kind: Equatable {
         case balloon
         case sphere
         case box
+        case imported(ImportedModel)
 
         var displayName: String {
             switch self {
             case .balloon: "气球"
             case .sphere: "球体"
             case .box: "方块"
+            case .imported: "USDZ物体"
             }
         }
     }
@@ -73,10 +75,21 @@ final class SceneState {
             object = SceneObject(kind: kind, name: name, position: SIMD3(-0.82 - offset, 0.36, 0), size: SIMD3(repeating: 0.72))
         case .box:
             object = SceneObject(kind: kind, name: name, position: SIMD3(0.82 + offset, 0.35, 0), size: SIMD3(0.7, 0.7, 0.7))
+        case .imported(let model):
+            let rightEdge = objects.reduce(Float(0)) { max($0, $1.position.x + $1.size.x / 2) }
+            let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, model.size.y / 2, 0)
+            object = SceneObject(kind: kind, name: model.name, position: position, size: model.size)
         }
         objects.append(object)
         selection = object.id
         return object.id
+    }
+
+    @discardableResult
+    func importModel(from url: URL) async throws -> UUID {
+        let model = try await ImportedModel.load(from: url)
+        try Task.checkCancellation()
+        return add(.imported(model))
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
@@ -144,7 +157,12 @@ private enum PreviewPhysics {
             switch obstacle.kind {
             case .balloon: break
             case .sphere: resolveSphere(obstacle, for: &balloon)
-            case .box: resolveBox(obstacle, for: &balloon)
+            case .box:
+                resolveBox(center: .zero, halfSize: obstacle.size / 2, on: obstacle, for: &balloon)
+            case .imported(let model):
+                for proxy in model.proxies {
+                    resolveBox(center: proxy.center, halfSize: proxy.halfSize, on: obstacle, for: &balloon)
+                }
             }
         }
         resolveFloor(for: &balloon)
@@ -166,10 +184,11 @@ private enum PreviewPhysics {
         resolve(normal: normal, depth: penetration, for: &balloon)
     }
 
-    private static func resolveBox(_ obstacle: SceneObject, for balloon: inout SceneObject) {
+    private static func resolveBox(
+        center: SIMD3<Float>, halfSize: SIMD3<Float>, on obstacle: SceneObject, for balloon: inout SceneObject
+    ) {
         let orientation = obstacle.orientation
-        let localPosition = orientation.inverse.act(balloon.position - obstacle.position)
-        let halfSize = obstacle.size / 2
+        let localPosition = orientation.inverse.act(balloon.position - obstacle.position) - center
         let nearestPoint = simd_clamp(localPosition, -halfSize, halfSize)
         let offset = localPosition - nearestPoint
         let distance = simd_length(offset)

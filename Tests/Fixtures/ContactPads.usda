@@ -1,0 +1,37 @@
+#usda 1.0
+(
+    defaultPrim = "ContactPads"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "ContactPads"
+{
+    def Mesh "TallPad"
+    {
+        point3f[] points = [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5),
+                            (-0.5,-0.5,0.5), (0.5,-0.5,0.5), (0.5,0.5,0.5), (-0.5,0.5,0.5)]
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0,3,2,1, 4,5,6,7, 0,1,5,4, 3,7,6,2, 0,4,7,3, 1,2,6,5]
+        float3[] extent = [(-0.5,-0.5,-0.5), (0.5,0.5,0.5)]
+        uniform token subdivisionScheme = "none"
+        color3f[] primvars:displayColor = [(0.16, 0.58, 0.56)]
+        double3 xformOp:translate = (-0.75, 0.28, 0)
+        float3 xformOp:scale = (0.42, 0.56, 0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Mesh "ShortPad"
+    {
+        point3f[] points = [(-0.5,-0.5,-0.5), (0.5,-0.5,-0.5), (0.5,0.5,-0.5), (-0.5,0.5,-0.5),
+                            (-0.5,-0.5,0.5), (0.5,-0.5,0.5), (0.5,0.5,0.5), (-0.5,0.5,0.5)]
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0,3,2,1, 4,5,6,7, 0,1,5,4, 3,7,6,2, 0,4,7,3, 1,2,6,5]
+        float3[] extent = [(-0.5,-0.5,-0.5), (0.5,0.5,0.5)]
+        uniform token subdivisionScheme = "none"
+        color3f[] primvars:displayColor = [(0.85, 0.58, 0.23)]
+        double3 xformOp:translate = (0.75, 0.18, 0)
+        float3 xformOp:scale = (0.42, 0.36, 0.8)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+}

@@ -1,6 +1,12 @@
 # BalloonBox
 
-面向Apple Silicon Mac的原生3D工作区。0.1提供场景层级、3D视口和检查器，支持布置气球与简单碰撞物体。
+面向Apple Silicon Mac的原生3D工作区。0.1提供场景层级、3D视口和检查器，可布置气球、预设碰撞物体和导入的USDZ物体。
+
+## 导入3D物体
+
+从工具栏的「添加对象」选择「导入3D物体…」，打开本地`.usdz`文件。模型按导入尺寸放入当前场景并自动选中。可以直接拖动，也可以用移动轴、旋转环和检查器布置。全局暂停时仍可完成这些操作。
+
+当前支持USDZ中的静态可见网格。检查器会显示「组件包围盒代理」。物理恢复后，自由气球的球形代理与导入物体的组件包围盒接触。导入内容随当前会话保留。[Apple RealityKit加载接口](https://developer.apple.com/documentation/realitykit/entity/init(contentsof:withname:))
 
 ## 构建和初步验收
 
@@ -19,11 +25,21 @@ app="/path/to/BalloonBox.app"
 "$app/Contents/MacOS/BalloonBox" --offscreen-check "${TMPDIR:-/tmp}/BalloonBox-offscreen.png"
 ```
 
+在仓库根目录执行以下命令，用自带的双平台样例生成实际USDZ并复跑导入验收。应用和生成文件都可留在系统临时目录。
+
+```sh
+sample_dir="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-USDZ.XXXXXXXX")"
+cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
+(cd "$sample_dir" && /usr/bin/usdzip --arkitAsset ContactPads.usda ContactPads.usdz)
+"$app/Contents/MacOS/BalloonBox" --offscreen-import-check "$sample_dir/ContactPads.usdz" "$sample_dir/contact.png"
+```
+
 ## 现场验收清单
 
 1. 在获准进行可见验收时打开应用。检查初始选中的气球、检查器的「固定几何中心」以及工具栏的「暂停物理」。
 2. 暂停后，添加球体或方块并点选。用移动工具直接拖动物体，或拖动各轴手柄。切到旋转工具后沿各轴圆环拖动。检查器也可输入位置与角度。
 3. 拖动背景环绕场景，滚动或捏合缩放。解除气球固定，确认暂停期间保留布置，继续后气球受重力和碰撞影响。重新固定后仍可移动气球。
+4. 暂停时导入双平台USDZ，确认层级、视口点选和检查器一致，并可布置和旋转。将自由气球放在一块平台正上方后继续物理，观察代理接触。
 
 场景的Y轴向上，位置单位为米，旋转输入单位为度。0.1使用模型包围盒中心作为枢轴。Heart P3使用轻量几何和预览材质，碰撞采用几何代理。当前开发状态和验收证据见[开发进展](Docs/Progress.md)。
 

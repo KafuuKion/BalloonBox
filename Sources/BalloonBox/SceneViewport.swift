@@ -142,7 +142,6 @@ private final class WorkspaceARView: ARView {
             let entity = entities[object.id] ?? addEntity(for: object)
             entity.position = object.position
             entity.orientation = object.orientation
-            entity.scale = object.size
         }
 
         selectedObject = objects.first { $0.id == selection }
@@ -257,9 +256,16 @@ private final class WorkspaceARView: ARView {
         case .box:
             let material = SimpleMaterial(color: color(0.41, 0.51, 0.69), roughness: 0.59, isMetallic: false)
             root.addChild(ModelEntity(mesh: .generateBox(size: 1, cornerRadius: 0.05), materials: [material]))
+
+        case .imported(let model):
+            root.addChild(model.makeEntity())
         }
 
         root.generateCollisionShapes(recursive: true)
+        switch object.kind {
+        case .imported: break
+        default: root.scale = object.size
+        }
         objectRoot.addChild(root)
         entities[object.id] = root
         return root
@@ -635,13 +641,37 @@ private final class WorkspaceARView: ARView {
 
 extension SceneViewport {
     @MainActor
-    static func runOffscreenCheck(snapshotURL: URL) throws {
+    static func runOffscreenCheck(snapshotURL: URL) async throws {
+        let (viewport, window) = try makeOffscreenViewport()
+        try await viewport.checkInputOffscreen(in: window, snapshotURL: snapshotURL)
+    }
+
+    @MainActor
+    static func runOffscreenImportCheck(modelURL: URL, snapshotURL: URL) async throws {
+        let (viewport, window) = try makeOffscreenViewport()
+        let state = SceneState()
+        state.isPaused = true
+        let originalScene = state.objects
+        let originalSelection = state.selection
+        do {
+            try await state.importModel(from: modelURL.deletingPathExtension().appendingPathExtension("txt"))
+            throw OffscreenCheck(step: "reject unsupported file")
+        } catch ImportedModel.LoadError.unsupportedFile {
+            try OffscreenCheck.require(state.objects == originalScene && state.selection == originalSelection,
+                                       "rejected import preserves scene")
+        }
+        let modelID = try await state.importModel(from: modelURL)
+        try await viewport.checkImportedModelOffscreen(state: state, modelID: modelID, in: window, snapshotURL: snapshotURL)
+    }
+
+    @MainActor
+    private static func makeOffscreenViewport() throws -> (WorkspaceARView, NSWindow) {
         guard hasMetalDevice else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         try OffscreenCheck.require(NSApplication.shared.setActivationPolicy(.prohibited), "activation policy")
         let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 874, height: 640))
         let window = NSWindow(contentRect: viewport.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = viewport
-        try viewport.checkInputOffscreen(in: window, snapshotURL: snapshotURL)
+        return (viewport, window)
     }
 }
 
@@ -661,7 +691,21 @@ private struct OffscreenCheck: LocalizedError {
 }
 
 extension WorkspaceARView {
-    fileprivate func checkInputOffscreen(in window: NSWindow, snapshotURL: URL) throws {
+    private func sendOffscreenMouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) throws {
+        let event = try OffscreenCheck.value(NSEvent.mouseEvent(
+            with: type, location: convert(point, to: nil), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+        ), "mouse event")
+        switch type {
+        case .leftMouseDown: mouseDown(with: event)
+        case .leftMouseDragged: mouseDragged(with: event)
+        case .leftMouseUp: mouseUp(with: event)
+        default: throw OffscreenCheck(step: "unexpected mouse event")
+        }
+    }
+
+    fileprivate func checkInputOffscreen(in window: NSWindow, snapshotURL: URL) async throws {
         try OffscreenCheck.require(!window.isVisible && Self.heartPreview != nil, "hidden window and packaged Heart P3")
         let state = SceneState()
         let balloon = try OffscreenCheck.value(state.selectedObject, "default balloon")
@@ -673,17 +717,7 @@ extension WorkspaceARView {
         }
 
         func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
-            let event = try OffscreenCheck.value(NSEvent.mouseEvent(
-                with: type, location: convert(point, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: 0
-            ), "mouse event")
-            switch type {
-            case .leftMouseDown: mouseDown(with: event)
-            case .leftMouseDragged: mouseDragged(with: event)
-            case .leftMouseUp: mouseUp(with: event)
-            default: throw OffscreenCheck(step: "unexpected mouse event")
-            }
+            try sendOffscreenMouse(type, at: point, in: window)
         }
 
         updateViewport()
@@ -791,25 +825,124 @@ extension WorkspaceARView {
         try mouse(.leftMouseDragged, at: CGPoint(x: 97, y: 61))
         try mouse(.leftMouseUp, at: CGPoint(x: 97, y: 61))
         try OffscreenCheck.require(simd_distance(cameraPosition, camera.position) > 0.05, "orbit from the background")
-        try captureOffscreen(in: window, to: snapshotURL)
+        try await captureOffscreen(in: window, to: snapshotURL)
     }
 
-    private func captureOffscreen(in window: NSWindow, to url: URL) throws {
-        var result: Result<(Int, Int), Error>?
-        snapshot(saveToHDR: false) { image in
-            result = Result {
-                let pixels = try OffscreenCheck.value(image?.tiffRepresentation, "snapshot pixels")
-                let bitmap = try OffscreenCheck.value(NSBitmapImageRep(data: pixels), "snapshot bitmap")
-                let png = try OffscreenCheck.value(bitmap.representation(using: .png, properties: [:]), "snapshot PNG")
-                try png.write(to: url, options: .atomic)
-                return (bitmap.pixelsWide, bitmap.pixelsHigh)
+    fileprivate func checkImportedModelOffscreen(
+        state: SceneState, modelID: UUID, in window: NSWindow, snapshotURL: URL
+    ) async throws {
+        let imported = try OffscreenCheck.value(state.selectedObject, "new import is selected")
+        let balloon = try OffscreenCheck.value(state.objects.first { $0.kind == .balloon }, "initial balloon")
+        guard state.isPaused, !window.isVisible, imported.id == modelID, case .imported(let model) = imported.kind,
+              model.proxies.count == 2, simd_distance(model.size, [1.92, 0.56, 0.8]) < 0.005 else {
+            throw OffscreenCheck(step: "import native two-component USDZ at source scale while paused")
+        }
+        let pad = try OffscreenCheck.value(model.proxies.min(by: { $0.center.x < $1.center.x }), "tall pad")
+        func updateViewport(tool: TransformTool = .move) {
+            update(state: state, objects: state.objects, selection: state.selection, tool: tool, framingRequest: 0)
+        }
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
+            try sendOffscreenMouse(type, at: point, in: window)
+        }
+
+        state.setPosition([0, imported.size.y / 2, 0], for: modelID)
+        state.selection = nil
+        updateViewport()
+        layoutSubtreeIfNeeded()
+        let placed = try OffscreenCheck.value(state.objects.first { $0.id == modelID }, "placed USDZ object")
+        let rendered = try OffscreenCheck.value(entities[modelID], "imported RealityKit hierarchy")
+        try OffscreenCheck.require(simd_distance(rendered.visualBounds(relativeTo: rendered).extents, model.size) < 0.005,
+                                   "rendered hierarchy preserves USDZ size")
+        let padPoint = try OffscreenCheck.value(project(placed.position + pad.center), "project imported component")
+        try mouse(.leftMouseDown, at: padPoint)
+        try mouse(.leftMouseUp, at: padPoint)
+        try OffscreenCheck.require(state.selection == modelID, "real viewport hit selects imported object")
+        updateViewport()
+
+        let start = try OffscreenCheck.value(project(placed.position + Axis.x.direction * handleRadius * 0.9), "USDZ X handle")
+        let handle = try OffscreenCheck.value(handle(at: start, objectHit: objectHit(at: start)), "pick USDZ movement handle")
+        try OffscreenCheck.require(handle.axis == .x, "choose X axis for USDZ")
+        let end = CGPoint(x: start.x + CGFloat(handle.direction.x * 28), y: start.y + CGFloat(handle.direction.y * 28))
+        try mouse(.leftMouseDown, at: start)
+        try mouse(.leftMouseDragged, at: end)
+        try mouse(.leftMouseUp, at: end)
+        let moved = try OffscreenCheck.value(state.selectedObject, "moved USDZ object")
+        try OffscreenCheck.require(moved.position.x > placed.position.x + 0.05 &&
+                                   moved.position.y == placed.position.y && moved.position.z == placed.position.z,
+                                   "move USDZ along only the X axis while paused")
+
+        updateViewport(tool: .rotate)
+        func ringPoint(_ angle: Float) -> CGPoint? {
+            project(moved.position + Axis.y.circlePoint(angle: angle) * handleRadius)
+        }
+        let samples = (0..<24).map { Float($0) * .pi / 12 }
+        let startAngle = try OffscreenCheck.value(samples.first { angle in
+            guard let position = ringPoint(angle), let handle = self.handle(at: position, objectHit: objectHit(at: position)) else {
+                return false
+            }
+            return handle.axis == .y && handle.radialStart != nil
+        }, "pick USDZ Y ring")
+        let ringStart = try OffscreenCheck.value(ringPoint(startAngle), "project USDZ Y ring")
+        let ringEnd = try OffscreenCheck.value(ringPoint(startAngle + .pi / 2), "project USDZ quarter turn")
+        try mouse(.leftMouseDown, at: ringStart)
+        try mouse(.leftMouseDragged, at: ringEnd)
+        try mouse(.leftMouseUp, at: ringEnd)
+        let turned = try OffscreenCheck.value(state.selectedObject, "rotated USDZ object")
+        try OffscreenCheck.require(turned.position == moved.position &&
+                                   simd_distance(turned.orientation.act([1, 0, 0]), [0, 0, -1]) < 0.05,
+                                   "rotate USDZ around Y while paused")
+        print("External USDZ imported at source scale, selected, translated and rotated while paused: passed")
+
+        let top = turned.position + turned.orientation.act(pad.center + [0, pad.halfSize.y, 0])
+        state.setPosition(top + [0, balloon.collisionRadius + 0.6, 0], for: balloon.id)
+        state.setFixed(false, for: balloon.id)
+        let beforeResume = state.objects
+        state.advance(by: 0.1)
+        try OffscreenCheck.require(state.objects == beforeResume, "pause retains imported pose and free balloon position")
+        state.isPaused = false
+
+        func settleBalloon() throws -> SceneObject {
+            for _ in 0..<180 { state.advance(by: 1 / 60) }
+            return try OffscreenCheck.value(state.objects.first { $0.id == balloon.id }, "contact balloon")
+        }
+        let onPad = try settleBalloon()
+        try OffscreenCheck.require(abs(onPad.position.y - top.y - balloon.collisionRadius) < 0.005,
+                                   "balloon rests on turned USDZ component proxy after resume")
+        print("Balloon settled on component proxy at Y=\(onPad.position.y) m")
+        state.setPosition(turned.position + [0, 1.3, 0], for: balloon.id)
+        let inGap = try settleBalloon()
+        try OffscreenCheck.require(abs(inGap.position.y - balloon.collisionRadius) < 0.005,
+                                   "gap between imported components allows contact with floor")
+        print("Negative control passed through component gap and settled on floor at Y=\(inGap.position.y) m")
+
+        state.setPosition(onPad.position, for: balloon.id)
+        state.selection = nil
+        updateViewport()
+        try await captureOffscreen(in: window, to: snapshotURL)
+    }
+
+    private func captureOffscreen(in window: NSWindow, to url: URL) async throws {
+        let (width, height): (Int, Int) = try await withCheckedThrowingContinuation { continuation in
+            var completed = false
+            let timeout = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard !completed else { return }
+                completed = true
+                continuation.resume(throwing: OffscreenCheck(step: "snapshot deadline"))
+            }
+            snapshot(saveToHDR: false) { image in
+                guard !completed else { return }
+                completed = true
+                timeout.cancel()
+                continuation.resume(with: Result {
+                    let pixels = try OffscreenCheck.value(image?.tiffRepresentation, "snapshot pixels")
+                    let bitmap = try OffscreenCheck.value(NSBitmapImageRep(data: pixels), "snapshot bitmap")
+                    let png = try OffscreenCheck.value(bitmap.representation(using: .png, properties: [:]), "snapshot PNG")
+                    try png.write(to: url, options: .atomic)
+                    return (bitmap.pixelsWide, bitmap.pixelsHigh)
+                })
             }
         }
-        let deadline = Date().addingTimeInterval(5)
-        while result == nil, deadline > Date() {
-            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
-        }
-        let (width, height) = try OffscreenCheck.value(result, "snapshot deadline").get()
         try OffscreenCheck.require(width > 0 && height > 0 && !window.isVisible, "render with hidden window")
         print("RealityKit rendered \(width) × \(height) without showing a window")
     }

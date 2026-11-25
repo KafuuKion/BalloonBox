@@ -1,8 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
     @State private var inspectorVisible = true
+    @State private var filePickerVisible = false
+    @State private var importRequest: URL?
+    @State private var importError: String?
 
     var body: some View {
         @Bindable var state = state
@@ -42,6 +46,11 @@ struct BalloonWorkspaceView: View {
                     Button { state.add(.box) } label: {
                         Label("方块", systemImage: SceneObject.Kind.box.symbol)
                     }
+                    Divider()
+                    Button { filePickerVisible = true } label: {
+                        Label(importRequest == nil ? "导入3D物体…" : "正在导入3D物体…", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(importRequest != nil)
                 } label: {
                     Label("添加对象", systemImage: "plus")
                 }
@@ -65,6 +74,31 @@ struct BalloonWorkspaceView: View {
                 }
                 .help(inspectorVisible ? "隐藏检查器" : "显示检查器")
             }
+        }
+        .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: [.usdz]) { result in
+            switch result {
+            case .success(let url): importRequest = url
+            case .failure(let error): importError = error.localizedDescription
+            }
+        }
+        .task(id: importRequest) {
+            guard let url = importRequest else { return }
+            defer { if importRequest == url { importRequest = nil } }
+            do {
+                try await state.importModel(from: url)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { importError = error.localizedDescription }
+            }
+        }
+        .alert("无法导入3D物体", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("好", role: .cancel) { importError = nil }
+        } message: {
+            Text(importError ?? "")
         }
         .task {
             let clock = ContinuousClock()
@@ -102,6 +136,9 @@ private struct ObjectInspector: View {
                             set: { state.setFixed($0, for: object.id) }
                         ))
                         .help("解除固定后，此气球受重力和场景碰撞影响")
+                    } else if case .imported = object.kind {
+                        LabeledContent("格式", value: "USDZ")
+                        LabeledContent("碰撞", value: "组件包围盒代理")
                     }
                 }
                 Section("位置（米）") {
@@ -149,6 +186,7 @@ private extension SceneObject.Kind {
         case .balloon: "balloon"
         case .sphere: "circle"
         case .box: "cube"
+        case .imported: "cube.transparent"
         }
     }
 }
