@@ -73,6 +73,22 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
     }
 
+    struct Avatar: Codable, Equatable, Sendable {
+        let id: UUID
+        let resource: Resource
+        let position: SIMD3<Float>
+        let rotationDegrees: SIMD3<Float>
+        let angles: [String: SIMD3<Float>]
+        let expressions: [String: Float]
+        let lookTarget: SIMD3<Float>?
+
+        fileprivate var isValid: Bool {
+            resource.isVRMReference && position.allFinite && rotationDegrees.allFinite &&
+            angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
+            lookTarget?.allFinite != false
+        }
+    }
+
     struct Resource: Codable, Equatable, Sendable {
         let filename: String
         private let bookmark: Data
@@ -90,6 +106,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
         fileprivate var isUSDZReference: Bool {
             isValid && (filename as NSString).pathExtension.lowercased() == "usdz"
+        }
+
+        fileprivate var isVRMReference: Bool {
+            let name = filename.lowercased()
+            return isValid && (name.hasSuffix(".vrm") || name.hasSuffix(".vrm.glb"))
         }
 
         static func capture(_ url: URL, sha256: String? = nil) throws -> Self {
@@ -147,7 +168,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             case .fileURLRequired: "请选择本地文件。"
             case .wrongFormat: "此文件不是BalloonBox场景。"
             case .unsupportedVersion(let version): "当前应用无法打开版本\(version)的场景。"
-            case .invalidContents: "场景文件包含无效的对象、机位或摄影设置。"
+            case .invalidContents: "场景文件包含无效的对象、机位、摄影或人物设置。"
             case .scopeUnavailable: "无法取得此资产的读取权限。"
             case .identityMismatch: "所选文件与原资源的内容指纹不同。请选择原资源或它的逐字节副本。"
             case .identityUnverified: "这个场景的原资源缺少内容指纹。请明确确认后重新关联。"
@@ -163,8 +184,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let isPaused: Bool
     let camera: Camera
     let photography: Photography?
+    let avatar: Avatar?
 
-    init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera, photography: Photography? = nil) {
+    init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
+         photography: Photography? = nil, avatar: Avatar? = nil) {
         format = Self.identifier
         version = Self.currentVersion
         self.objects = objects
@@ -172,6 +195,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         self.isPaused = isPaused
         self.camera = camera
         self.photography = photography
+        self.avatar = avatar
     }
 
     init(from decoder: Decoder) throws {
@@ -186,6 +210,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
+        avatar = try values.decodeIfPresent(Avatar.self, forKey: .avatar)
         try validate()
     }
 
@@ -209,8 +234,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
     func validate() throws {
         var ids: Set<UUID> = []
         guard camera.isValid, photography?.isValid ?? true,
-              objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }),
-              selectedID.map({ ids.contains($0) }) ?? true else { throw DocumentError.invalidContents }
+              objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }) else {
+            throw DocumentError.invalidContents
+        }
+        if let avatar {
+            guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
+        }
+        guard selectedID.map({ ids.contains($0) }) ?? true else { throw DocumentError.invalidContents }
     }
 }
 

@@ -122,7 +122,7 @@ struct BalloonWorkspaceView: View {
                             if continueScene { photography.presentScene(camera: state.editorCamera) }
                         }
                     }
-                    if vrm.subject != nil {
+                    if vrm.subject != nil || vrm.unavailableDocumentAvatar != nil {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             state.removeVRM()
                         }
@@ -248,6 +248,9 @@ struct BalloonWorkspaceView: View {
             }
             if let saved = photography.unavailableDocumentPhotography {
                 notices.append("暂时无法恢复照片背景「\(saved.resource.filename)」。场景对象已打开，原照片引用会随场景保留。")
+            }
+            if let saved = vrm.unavailableDocumentAvatar {
+                notices.append("暂时无法恢复VRM人物「\(saved.resource.filename)」。其他对象已打开，人物引用和姿势会随场景保留。")
             }
             if !notices.isEmpty { sceneFileMessage = notices.joined(separator: "\n\n") }
         } catch is CancellationError {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import simd
@@ -53,6 +54,7 @@ struct VRMAvatar: Sendable {
     let name: String
     let size: SIMD3<Float>
     let triangleCount: Int
+    fileprivate let sceneResource: SceneDocument.Resource?
     fileprivate let springRig: VRMSpringBone.Rig?
     let springNotice: String?
     var version: VRMDocument.Version { document.version }
@@ -72,13 +74,17 @@ struct VRMAvatar: Sendable {
     private let restPose: Pose
     private let rest: [Part]
 
-    static func load(from url: URL) throws -> Self {
+    static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) throws -> Self {
         let filename = url.lastPathComponent.lowercased()
         guard url.isFileURL, filename.hasSuffix(".vrm") || filename.hasSuffix(".vrm.glb") else { throw LoadError.extensionRequired }
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+        if sceneResource?.requiresSecurityScope == true && !hasAccess { throw SceneDocument.DocumentError.scopeUnavailable }
 
         let file = try Data(contentsOf: url, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: file).map { String(format: "%02x", $0) }.joined()
+        if let expected = sceneResource?.sha256, expected.lowercased() != digest { throw SceneDocument.DocumentError.identityMismatch }
+        try Task.checkCancellation()
         let document = try VRMDocument(data: file)
         let restPose = try pose(document, rotations: [:])
         let rest = try meshParts(document, pose: restPose, expressions: [:])
@@ -107,7 +113,9 @@ struct VRMAvatar: Sendable {
                 springNotice = "无法使用文件中的发束声明，当前保留发束原姿态。"
             }
         }
-        return Self(name: name, size: size, triangleCount: rest.reduce(0) { $0 + $1.mesh.indices.count / 3 },
+        try Task.checkCancellation()
+        let resource = sceneResource ?? (try? SceneDocument.Resource.capture(url, sha256: digest))
+        return Self(name: name, size: size, triangleCount: rest.reduce(0) { $0 + $1.mesh.indices.count / 3 }, sceneResource: resource,
                     springRig: springRig, springNotice: springNotice,
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
     }
@@ -341,7 +349,7 @@ struct VRMPhotoSubject: Sendable {
         let parts = Mutex<[PhotoObject]?>(nil)
     }
 
-    let id = UUID()
+    let id: UUID
     let avatar: VRMAvatar
     var position: SIMD3<Float> { didSet { springPose = nil } }
     var rotationDegrees: SIMD3<Float> = .zero { didSet { springPose = nil } }
@@ -361,7 +369,8 @@ struct VRMPhotoSubject: Sendable {
         }
     }
 
-    init(avatar: VRMAvatar, position: SIMD3<Float>) {
+    init(id: UUID = UUID(), avatar: VRMAvatar, position: SIMD3<Float>) {
+        self.id = id
         self.avatar = avatar
         self.position = position
     }
@@ -384,7 +393,7 @@ struct VRMPhotoSubject: Sendable {
 @MainActor
 @Observable
 final class VRMPhotoStage {
-    private struct SpringPlayback {
+    fileprivate struct SpringPlayback {
         var simulation: VRMSpringBone.Simulation
         var input: VRMAvatar.SpringInput
 
@@ -395,42 +404,93 @@ final class VRMPhotoStage {
         }
     }
 
+    struct DocumentAvatarRestore {
+        fileprivate var subject: VRMPhotoSubject?
+        fileprivate var spring: SpringPlayback?
+        fileprivate var springError: String?
+        fileprivate var unavailable: SceneDocument.Avatar?
+    }
+
     private(set) var subject: VRMPhotoSubject?
     private(set) var revision = UUID()
     private(set) var springError: String?
+    private(set) var unavailableDocumentAvatar: SceneDocument.Avatar?
     @ObservationIgnored private var spring: SpringPlayback?
     @ObservationIgnored private var isPaused = false
     var springStepCount: Int? { spring?.simulation.stepCount }
 
     func load(from url: URL, rightEdge: Float) async throws {
-        let worker = Task.detached(priority: .userInitiated) { try VRMAvatar.load(from: url) }
-        let avatar = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        let avatar = try await Self.readAvatar(from: url)
         try Task.checkCancellation()
-        var replacement = VRMPhotoSubject(avatar: avatar, position: [rightEdge + 0.20 + avatar.size.x / 2, avatar.size.y / 2, 0])
-        var playback: SpringPlayback?
-        var errorNotice: String?
-        if let rig = avatar.springRig {
-            do {
-                var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try replacement.springInput())
-                replacement.springPose = try initial.sample(elapsed: 0, paused: isPaused, refresh: true)
-                playback = initial
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                errorNotice = error.localizedDescription
-            }
+        let subject = VRMPhotoSubject(avatar: avatar, position: [rightEdge + 0.20 + avatar.size.x / 2, avatar.size.y / 2, 0])
+        let restored = try Self.prepareSubject(subject, paused: isPaused)
+        applyDocumentAvatar(restored, paused: isPaused)
+    }
+
+    func makeDocumentAvatar() throws -> SceneDocument.Avatar? {
+        guard let subject else { return unavailableDocumentAvatar }
+        guard let resource = subject.avatar.sceneResource else {
+            throw PhotoCheckError("无法保存「\(subject.avatar.name)」的原文件引用，请重新导入该VRM。")
         }
-        spring = playback
-        springError = errorNotice
-        subject = replacement
+        return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
+                                    rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
+                                    expressions: subject.edit.expressions, lookTarget: subject.lookTarget)
+    }
+
+    static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar?, paused: Bool) async throws -> DocumentAvatarRestore {
+        guard let saved else { return DocumentAvatarRestore() }
+        do {
+            let avatar = try await readAvatar(from: saved.resource.resolve(), sceneResource: saved.resource)
+            try Task.checkCancellation()
+            guard Set(saved.angles.keys).isSubset(of: avatar.bones),
+                  Set(saved.expressions.keys).isSubset(of: avatar.expressions),
+                  saved.lookTarget == nil || avatar.supportsLookAt else { return DocumentAvatarRestore(unavailable: saved) }
+            var subject = VRMPhotoSubject(id: saved.id, avatar: avatar, position: saved.position)
+            subject.rotationDegrees = saved.rotationDegrees
+            subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
+            subject.lookTarget = saved.lookTarget
+            return try prepareSubject(subject, paused: paused)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return DocumentAvatarRestore(unavailable: saved)
+        }
+    }
+
+    func applyDocumentAvatar(_ restored: DocumentAvatarRestore, paused: Bool) {
+        isPaused = paused
+        subject = restored.subject
+        spring = restored.spring
+        springError = restored.springError
+        unavailableDocumentAvatar = restored.unavailable
         revision = UUID()
     }
 
+    private static func readAvatar(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> VRMAvatar {
+        let worker = Task.detached(priority: .userInitiated) { try VRMAvatar.load(from: url, sceneResource: sceneResource) }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool) throws -> DocumentAvatarRestore {
+        var subject = snapshot
+        var restored = DocumentAvatarRestore()
+        if let rig = subject.avatar.springRig {
+            do {
+                var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try subject.springInput())
+                subject.springPose = try initial.sample(elapsed: 0, paused: paused, refresh: true)
+                restored.spring = initial
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                restored.springError = error.localizedDescription
+            }
+        }
+        restored.subject = subject
+        return restored
+    }
+
     func remove() {
-        spring = nil
-        springError = nil
-        subject = nil
-        revision = UUID()
+        applyDocumentAvatar(DocumentAvatarRestore(), paused: isPaused)
     }
 
     func setPaused(_ paused: Bool) {

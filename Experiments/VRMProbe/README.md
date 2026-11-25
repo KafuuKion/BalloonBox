@@ -32,7 +32,7 @@ gaze_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LookAt.XXXXXXXX")"
 python3 Experiments/VRMProbe/make_look_at_fixtures.py "$gaze_run/fixtures"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/modules" \
   Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
-  Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
+  Sources/BalloonBox/{SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
   Experiments/VRMProbe/check_look_at.swift -o "$gaze_run/check_look_at"
 "$gaze_run/check_look_at" "$gaze_run/fixtures" "$gaze_run/output"
 ```

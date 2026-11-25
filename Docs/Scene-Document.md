@@ -5,12 +5,13 @@
 ## 版本1范围
 
 - 保存内置气球、球体、方块、外部USDZ道具和USDZ气球。记录对象身份、标签、位置、旋转、固定、摄影布景标记、选中对象、暂停和工作区机位。
-- 场景文件是版本化JSON。外部USDZ及已导入的背景照片使用导入时取得的macOS文件书签。带安全范围的引用在实际读取时持有只读授权，普通引用仍须通过本机文件权限。
+- 场景文件是版本化JSON。外部USDZ、VRM人物及已导入的背景照片使用导入时取得的macOS文件书签。带安全范围的引用在实际读取时持有只读授权，普通引用仍须通过本机文件权限。
 - 打开时按文件恢复当前窗口的场景布置。无法读取的资源按名称提示，其他对象可以编辑。再次保存会保留暂不可用的对象记录和原引用，资源恢复可读后可重开。
 - 「资源未找到」留在场景层级的原对象行。通过「重新关联…」选择本机USDZ后，更新该对象的书签，保留对象ID、顺序、位置、旋转和固定状态。
 - 新导入有可读取的内容时会记录可选SHA-256。手动重新关联已记录指纹的对象时核对整个文件，因此可以选择另一路径下通过原配方重建的逐字节副本。旧场景缺少指纹时，选择面板说明无法核对身份，由用户点「确认关联」来采用所选文件。
 - 背景照片的固定机位独立于工作区机位保存。相对深度记录定向后照片上的归一化参考点和对齐比例，重开重新读取辅助深度并恢复比例。照片查看状态与写实开关一并恢复。没有摄影字段的旧文档仍可打开。
-- 照片暂不可读或内容指纹不匹配时提示原文件名，场景对象仍可编辑。原照片引用和对齐参数可以随场景另存。VRM姿态、估光设置、专用材质和瞬时动力学状态属于后续切片。
+- VRM人物保存原件指纹、人物ID、位置、旋转、骨骼姿势、表情权重和看向的世界坐标。发束从恢复的姿势重新初始化。没有人物字段的旧文档仍可打开。
+- 照片或人物暂不可读或内容指纹不匹配时提示原文件名，其他场景对象仍可编辑。原引用和摄影或姿势参数可以随场景另存。估光设置、专用材质和瞬时动力学状态属于后续切片。
 
 ## 签名应用复跑
 
@@ -90,3 +91,36 @@ chmod 644 "$photo"
 ```
 
 `photo-scene-save.json`、`photo-scene-reopened.json`和`photo-scene-missing.json`记录进程、机位、遮挡和原文件引用的验收结果。
+
+## 恢复VRM人物与姿势
+
+重开场景会从本机书签读取VRM原件并核对SHA-256。照片的固定机位和工作区机位分别恢复。原件暂不可读时，人物引用和姿势保留在文件中。
+
+用[官方Twist夹具](../Experiments/VRMProbe/README.md#公开样本)、ContactPads与已有深度HEIF跑保存和重开。以下命令都用签名应用执行，每次调用启动一个独立进程。
+
+```sh
+app="/path/to/BalloonBox.app"
+exe="$app/Contents/MacOS/BalloonBox"
+run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-vrm-scene.XXXXXXXX")"
+vrm="$run/Twist.vrm"
+cp -c "/path/to/Twist.vrm" "$vrm"
+document="$run/twist-scene.balloonbox.json"
+"$exe" --offscreen-scene-vrm-save "$vrm" "/path/to/ContactPads.usdz" "/path/to/depth.heic" "$document" "$run/output"
+"$exe" --offscreen-scene-vrm-reopen "$document" "$run/output"
+cmp "$run/output/vrm-scene-before-preview.png" "$run/output/vrm-scene-reopened-preview.png"
+cmp "$run/output/vrm-scene-before-still.png" "$run/output/vrm-scene-reopened-still.png"
+```
+
+2026-11-26用官方Twist、ContactPads和已有深度HEIF复跑。5,126字节场景引用三份本机原件。保存时Twist左上臂转24°、左手绕Y轴转-17°、开心表情权重为0.67，并看向固定机位附近的世界点。独立签名进程重开后，人物原ID、选中、位置、旋转、手姿、表情、视线及36,470个三角面的姿势哈希均一致。128×192轻量预览和写实静帧与保存前逐字节一致。
+
+重开后可在暂停中移动同一人物、将左手改为13°、调整表情和视线。对应的摄影预览变化，RealityKit回读的世界坐标与摄影网格最大误差小于0.28微米。另存保留原USDZ和HEIF引用。人物测试副本暂不可读时，两件其他对象和照片仍可打开，重存与原场景文件逐字节一致。
+
+```sh
+chmod 000 "$vrm"
+trap 'chmod 644 "$vrm"' EXIT
+"$exe" --offscreen-scene-vrm-reopen "$document" "$run/output" --expect-missing
+cmp "$document" "$run/output/vrm-scene-missing.balloonbox.json"
+chmod 644 "$vrm"
+```
+
+`vrm-scene-save.json`、`vrm-scene-reopened.json`和`vrm-scene-missing.json`记录原件指纹、进程、姿势及画面哈希。继续编辑的样例为`vrm-scene-edited.balloonbox.json`。

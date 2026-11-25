@@ -177,17 +177,19 @@ final class SceneState {
     }
 
     func importVRM(from url: URL) async throws {
-        let previous = vrm.subject?.id
+        let previous = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id
         try await vrm.load(from: url, rightEdge: propRightEdge)
         if manipulatedID == previous { manipulatedID = nil }
+        if unavailableSelection == previous { unavailableSelection = nil }
         selection = vrm.subject?.id
     }
 
     func removeVRM() {
-        guard let id = vrm.subject?.id else { return }
+        guard let id = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id else { return }
         vrm.remove()
         if selection == id { selection = nil }
         if manipulatedID == id { manipulatedID = nil }
+        if unavailableSelection == id { unavailableSelection = nil }
     }
 
     func setViewCamera(_ camera: WorkspaceCamera) {
@@ -371,13 +373,17 @@ extension SceneState {
                                         isPhotographySet: object.isPhotographySet, resource: resource)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
-        let selectedID = (selection ?? unavailableSelection).flatMap { id in records.first { $0.id == id }?.id }
+        let avatar = try vrm.makeDocumentAvatar()
+        let selectedID = (selection ?? unavailableSelection).flatMap { id in
+            records.contains(where: { $0.id == id }) || avatar?.id == id ? id : nil
+        }
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
-                             camera: SceneDocument.Camera(editorCamera), photography: photography)
+                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatar: avatar)
     }
 
     func open(_ document: SceneDocument) async throws {
         try document.validate()
+        let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: document.isPaused)
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
         for record in document.objects {
@@ -409,7 +415,10 @@ extension SceneState {
         unavailableResources = missing
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
-        selection = document.selectedID.flatMap { id in restored.contains(where: { $0.id == id }) ? id : nil }
+        vrm.applyDocumentAvatar(avatar, paused: document.isPaused)
+        selection = document.selectedID.flatMap { id in
+            restored.contains(where: { $0.id == id }) || vrm.subject?.id == id ? id : nil
+        }
         unavailableSelection = selection == nil ? document.selectedID : nil
         manipulatedID = nil
         simulationRemainder = 0

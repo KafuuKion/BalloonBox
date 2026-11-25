@@ -184,6 +184,24 @@ struct BalloonBoxEntry {
                 try await ScenePhotoDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                          outputDirectory: URL(fileURLWithPath: arguments[3]),
                                                          expectMissing: arguments.count == 5)
+            case "--offscreen-scene-vrm-save":
+                guard arguments.count == 7 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-vrm-save <Twist.vrm> <prop.usdz> <photo.heic> <scene.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneVRMDocumentCheck.save(vrmURL: URL(fileURLWithPath: arguments[2]),
+                                                      usdzURL: URL(fileURLWithPath: arguments[3]),
+                                                      photoURL: URL(fileURLWithPath: arguments[4]),
+                                                      sceneFile: URL(fileURLWithPath: arguments[5]),
+                                                      outputDirectory: URL(fileURLWithPath: arguments[6]))
+            case "--offscreen-scene-vrm-reopen":
+                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-missing") else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-vrm-reopen <scene.json> <output-directory> [--expect-missing]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneVRMDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                        outputDirectory: URL(fileURLWithPath: arguments[3]),
+                                                        expectMissing: arguments.count == 5)
             case "--offscreen-scene-resource-relink":
                 guard arguments.count == 6 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-resource-relink <scene.json> <wrong.usdz> <replacement.usdz> <output-directory>\n".utf8))
