@@ -1,0 +1,53 @@
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_a3b53c5224e2ce 6,14-15,22-26,29,31,34,37-38,44,49-54,78-79,83,86
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_c2d7d0e7c7be9d 40-41,158-161
+  s_a85f78a7818e6e::t_5e91af8107caca 57-59
+  s_a85f78a7818e6e::t_e50eefa2509ffb 1-39,42-56,60-157,162-249
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_4e815582ff2909 18-19,22-23
+  s_a85f78a7818e6e::t_21827bcd43b454 17,20-21
+Sources/BalloonBox/WorkspaceView.swift
+  s_a85f78a7818e6e::t_a3b53c5224e2ce 6,9,13-14,25,36,74-76,78-90,129-132
+  s_a85f78a7818e6e::t_c2d7d0e7c7be9d 8,10-12,116
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_a3b53c5224e2ce 28-29,38,48-53,103-104,113-114,123-132
+Experiments/VRMProbe/make_photo_fixtures.py
+  s_a85f78a7818e6e::t_20dc4f93232c5b 1-93,97-135
+  s_a85f78a7818e6e::t_03378457cb628d 94-96
+Sources/BalloonBox/VRMDocument.swift
+  s_a85f78a7818e6e::t_1b108247a18dd6 1-53,55-61,63-400
+  s_a85f78a7818e6e::t_c2d7d0e7c7be9d 54,62,578,591-594,610
+  s_a85f78a7818e6e::t_cc87ec706dc641 401-577,579-590,595-609,611-637
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_1165fb294edfae 1-27,30-91
+  s_a85f78a7818e6e::t_21827bcd43b454 28-29
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_a2bd4587c3dc58 1,3-15,19-20,24,29-31,38-40
+  s_a85f78a7818e6e::t_dc4168a13c7c63 16-18
+Sources/BalloonBox/VRMPhotoCheck.swift
+  s_a85f78a7818e6e::t_21827bcd43b454 1-7,9-12,16-29,31-69,72-76,81-83,89-135,137,167-181
+  s_a85f78a7818e6e::t_4e815582ff2909 8,77-80,86-87,138-166
+  s_a85f78a7818e6e::t_5e91af8107caca 15,84-85,88
+  s_a85f78a7818e6e::t_7b02673e742661 13-14,30,70-71,136
+Docs/Progress.md
+  s_a85f78a7818e6e::t_a2bd4587c3dc58 37,39,53
+README.md
+  s_a85f78a7818e6e::t_a2bd4587c3dc58 21-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c6807eb25960679dd1fa837f15bf6debd24c73fa",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
