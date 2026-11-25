@@ -82,3 +82,23 @@ edge_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-transient-edge.XXXXXXXX")"
 python3 -B Experiments/FiniteTriangleContact/continuous_edge.py \
   --usd-source Tests/Fixtures/ContactPads.usda --output-dir "$edge_run" > "$edge_run/receipt.json"
 ```
+
+## SceneState试验膜
+
+在气球检查器开启「试验膜碰撞」。共享场景按原`1/120`秒物理步推进一张162顶点的试验膜，3D视口使用这份顶点快照生成RealityKit网格。固定中心时，膜的局部形变仍可推进。全局暂停时可以摆放气球和USDZ，恢复时以当前摆位为起点。
+
+有限面取自已导入的USDZ顶点和索引，当前覆盖能由六个正交平面和十二条有限边识别的封闭盒形组件。以平台真实起止位置和角度求刚体运动路径。连续区间搜索给出步内共边见证，膜按真实面的边界裁剪与修正，再继续剩余时间。搜索耗尽数值预算时，使用有限面的端点修正。该分支处理试验膜形变，中心动力学及其他物体沿用场景代理。视口试验的膜形态、材质和通用连续碰撞仍待实测与标定，摄影继续走现有几何。
+
+从仓库根目录执行。输入用原ContactPads夹具生成，签名应用实际执行导入、布置、暂停、固定、短暂接触、继续运动和回弹，输出只放在临时目录。
+
+```sh
+app="/path/to/BalloonBox.app"
+scene_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-membrane-scene.XXXXXXXX")"
+cp Tests/Fixtures/ContactPads.usda "$scene_run/ContactPads.usda"
+(cd "$scene_run" && /usr/bin/usdzip --arkitAsset ContactPads.usda ContactPads.usdz)
+"$app/Contents/MacOS/BalloonBox" --offscreen-membrane-check "$scene_run/ContactPads.usdz" "$scene_run/output"
+```
+
+2026-11-26，签名应用锁屏实测。从原ContactPads读取两个组件，以相同高平台共边轨迹使用SceneState的一步`1/120`秒。实际导入几何的独立交点采样核对了步内进入和退出。起点、中点和终点均无接触，产品搜索在11.77%处见证首次进入，25%处用有限面修正擦入。穿入量从1.648微米降到0，接触侧位移均方根约3.05微米，后侧23个锚点保持原位。视口生成器回读了同一份162顶点和320三角面，侧移对照无命中。
+
+平台随后完成指令并继续远离。全膜位移均方根从撤回阶段峰值17.46微米回落到3.34微米。全局暂停时改变摆位、解除固定仍保持膜步数和顶点。恢复后解除固定的中心下落，重新固定后中心保持原位。

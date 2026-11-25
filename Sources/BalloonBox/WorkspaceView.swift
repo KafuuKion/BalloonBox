@@ -212,9 +212,15 @@ private struct ObjectInspector: View {
                 Section {
                     LabeledContent("对象", value: object.name)
                     if object.kind == .balloon {
-                        LabeledContent("几何", value: SceneViewport.balloonGeometryName)
+                        let membrane = state.membrane(for: object.id)
+                        LabeledContent("几何", value: membrane == nil ? SceneViewport.balloonGeometryName : "试验三角膜")
                         LabeledContent("材质", value: "预览材质")
-                        LabeledContent("动力学", value: "几何代理")
+                        LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
+                        Toggle("试验膜碰撞", isOn: Binding(
+                            get: { state.membrane(for: object.id) != nil },
+                            set: { state.setExperimentalMembrane($0, for: object.id) }
+                        ))
+                        .help("使用生成的膜网格与导入的六面体组件接触。仅在3D视口显示形变。")
                         Toggle("固定几何中心", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.fixed ?? true },
                             set: { state.setFixed($0, for: object.id) }

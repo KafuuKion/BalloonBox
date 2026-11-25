@@ -46,16 +46,21 @@ struct SceneObject: Identifiable, Equatable {
 final class SceneState {
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = []
+    private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
     var selection: UUID?
     var isPaused = false {
         didSet {
             if isPaused { simulationRemainder = 0 }
             vrm.setPaused(isPaused)
+            if oldValue != isPaused, !membranes.isEmpty { rememberMembranePlatformPoses() }
         }
     }
 
     @ObservationIgnored private var simulationRemainder: Float = 0
     @ObservationIgnored private var manipulatedID: UUID?
+    @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
+    @ObservationIgnored private var membraneSolids: [UUID: [MembraneSolid]] = [:]
+    @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
     @ObservationIgnored var editorCamera = WorkspaceCamera()
     private static let step: Float = 1 / 120
 
@@ -90,6 +95,7 @@ final class SceneState {
             object = SceneObject(kind: kind, name: model.name, position: position, size: model.size)
         }
         objects.append(object)
+        if !membranes.isEmpty, case .imported(let model) = kind { prepareMembranePlatform(object, model: model) }
         selection = object.id
         return object.id
     }
@@ -128,6 +134,55 @@ final class SceneState {
         objects[index].isPhotographySet = enabled
     }
 
+    func membrane(for id: UUID) -> MembraneSnapshot? { membraneSurfaces[id] }
+
+    func setExperimentalMembrane(_ enabled: Bool, for id: UUID) {
+        guard let object = objects.first(where: { $0.id == id }), object.kind == .balloon,
+              enabled != (membranes[id] != nil) else { return }
+        if enabled {
+            if membranes.isEmpty {
+                for candidate in objects {
+                    if case .imported(let model) = candidate.kind { prepareMembranePlatform(candidate, model: model) }
+                }
+            }
+            let membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(object.size)) / 2)
+            membranes[id] = membrane
+            membraneSurfaces[id] = membrane.snapshot()
+        } else {
+            membranes.removeValue(forKey: id)
+            membraneSurfaces.removeValue(forKey: id)
+            if membranes.isEmpty {
+                membraneSolids.removeAll()
+                membranePlatformPoses.removeAll()
+            }
+        }
+    }
+
+    private func prepareMembranePlatform(_ object: SceneObject, model: ImportedModel) {
+        let geometry = model.photoParts()
+        guard !geometry.isIncomplete else { return }
+        let solids = geometry.parts.compactMap { MembraneSolid($0.mesh) }
+        guard !solids.isEmpty else { return }
+        membraneSolids[object.id] = solids
+        membranePlatformPoses[object.id] = MembranePose(object)
+    }
+
+    private func rememberMembranePlatformPoses() {
+        for object in objects where membraneSolids[object.id] != nil {
+            membranePlatformPoses[object.id] = MembranePose(object)
+        }
+    }
+
+    private func takeMembranePlatforms() -> [MembranePlatform] {
+        guard !membranes.isEmpty else { return [] }
+        return objects.compactMap { object in
+            guard let solids = membraneSolids[object.id] else { return nil }
+            let end = MembranePose(object)
+            let start = membranePlatformPoses.updateValue(end, forKey: object.id) ?? end
+            return MembranePlatform(id: object.id, motion: MembraneRigidMotion(start: start, end: end), solids: solids)
+        }
+    }
+
     func beginManipulation(for id: UUID) {
         guard objects.contains(where: { $0.id == id }) else { return }
         manipulatedID = id
@@ -141,7 +196,7 @@ final class SceneState {
         guard !isPaused, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
-        guard !activeBodies.isEmpty else {
+        guard !activeBodies.isEmpty || !membranes.isEmpty else {
             simulationRemainder = 0
             return
         }
@@ -150,10 +205,26 @@ final class SceneState {
         guard simulationRemainder >= Self.step else { return }
         let obstacles = objects.filter { $0.kind != .balloon }
         var updated = objects
+        var platforms = takeMembranePlatforms()
 
         while simulationRemainder >= Self.step {
+            let previous = membranes.isEmpty ? [] : updated
             for index in activeBodies {
                 PreviewPhysics.advance(&updated[index], step: Self.step, obstacles: obstacles)
+            }
+            if !membranes.isEmpty {
+                for index in updated.indices {
+                    let id = updated[index].id
+                    guard var membrane = membranes[id] else { continue }
+                    membrane.advance(from: MembranePose(previous[index]), to: MembranePose(updated[index]),
+                                     duration: Double(Self.step), platforms: platforms)
+                    membranes[id] = membrane
+                    membraneSurfaces[id] = membrane.snapshot()
+                }
+                platforms = platforms.map {
+                    MembranePlatform(id: $0.id, motion: MembraneRigidMotion(start: $0.motion.end, end: $0.motion.end),
+                                     solids: $0.solids)
+                }
             }
             simulationRemainder -= Self.step
         }

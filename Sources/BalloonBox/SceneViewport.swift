@@ -32,6 +32,7 @@ struct SceneViewport: View {
         RealityViewportRepresentable(
             state: state,
             objects: state.objects,
+            membranes: state.membraneSurfaces,
             selection: state.selection,
             tool: tool,
             framingRequest: framingRequest
@@ -79,6 +80,7 @@ private enum TransformTool: String, CaseIterable, Identifiable {
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     let objects: [SceneObject]
+    let membranes: [UUID: MembraneSnapshot]
     let selection: UUID?
     let tool: TransformTool
     let framingRequest: Int
@@ -88,7 +90,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, selection: selection, tool: tool, framingRequest: framingRequest)
+        view.update(state: state, objects: objects, selection: selection, tool: tool, framingRequest: framingRequest,
+                    membranes: membranes)
     }
 }
 
@@ -98,6 +101,7 @@ private final class WorkspaceARView: ARView {
     private let objectRoot = Entity()
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
+    private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
     private weak var state: SceneState?
@@ -126,7 +130,8 @@ private final class WorkspaceARView: ARView {
         objects: [SceneObject],
         selection: UUID?,
         tool: TransformTool,
-        framingRequest: Int
+        framingRequest: Int,
+        membranes: [UUID: MembraneSnapshot] = [:]
     ) {
         if self.state !== state {
             self.state = state
@@ -138,11 +143,13 @@ private final class WorkspaceARView: ARView {
         let identifiers = Set(objects.map(\.id))
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
+            membraneVisuals.removeValue(forKey: id)
         }
         for object in objects {
             let entity = entities[object.id] ?? addEntity(for: object)
             entity.position = object.position
             entity.orientation = object.orientation
+            if object.kind == .balloon { updateMembrane(membranes[object.id], on: entity, object: object) }
         }
 
         selectedObject = objects.first { $0.id == selection }
@@ -153,6 +160,30 @@ private final class WorkspaceARView: ARView {
             pose.focus = selectedObject?.position ?? WorkspaceCamera().focus
             pose.distance = max(3.4, handleRadius * 4.7)
             updateCamera()
+        }
+    }
+
+    private func updateMembrane(_ snapshot: MembraneSnapshot?, on root: Entity, object: SceneObject) {
+        guard let snapshot else {
+            if let visual = membraneVisuals.removeValue(forKey: object.id) {
+                visual.surface.removeFromParent()
+                for child in root.children { child.isEnabled = true }
+                root.scale = object.size
+            }
+            return
+        }
+        let existing = membraneVisuals[object.id]
+        guard existing?.positions != snapshot.positions, let mesh = try? snapshot.makeMesh() else { return }
+        if let existing {
+            existing.surface.model?.mesh = mesh
+            membraneVisuals[object.id] = (existing.surface, snapshot.positions)
+        } else {
+            for child in root.children { child.isEnabled = false }
+            let surface = ModelEntity(mesh: mesh, materials: [balloonMaterial()])
+            surface.generateCollisionShapes(recursive: false)
+            root.scale = .one
+            root.addChild(surface)
+            membraneVisuals[object.id] = (surface, snapshot.positions)
         }
     }
 
@@ -213,17 +244,22 @@ private final class WorkspaceARView: ARView {
         anchor.addChild(light)
     }
 
+    private func balloonMaterial() -> PhysicallyBasedMaterial {
+        var latex = PhysicallyBasedMaterial()
+        latex.baseColor = .init(tint: color(0.94, 0.27, 0.33))
+        latex.roughness = 0.3
+        latex.clearcoat = 0.22
+        latex.clearcoatRoughness = 0.24
+        return latex
+    }
+
     private func addEntity(for object: SceneObject) -> Entity {
         let root = Entity()
         root.name = object.id.uuidString
 
         switch object.kind {
         case .balloon:
-            var latex = PhysicallyBasedMaterial()
-            latex.baseColor = .init(tint: color(0.94, 0.27, 0.33))
-            latex.roughness = 0.3
-            latex.clearcoat = 0.22
-            latex.clearcoatRoughness = 0.24
+            let latex = balloonMaterial()
             if let mesh = Self.heartPreview {
                 let surface = ModelEntity(mesh: mesh, materials: [latex])
                 surface.scale = SIMD3<Float>(repeating: 1) / mesh.bounds.extents

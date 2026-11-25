@@ -12,6 +12,8 @@
 
 当前支持USDZ中的静态可见网格。检查器会显示「组件包围盒代理」。物理恢复后，自由气球的球形代理与导入物体的组件包围盒接触。导入内容随当前会话保留。[Apple RealityKit加载接口](https://developer.apple.com/documentation/realitykit/entity/init(contentsof:withname:))
 
+选中气球后可在检查器开启「试验膜碰撞」。3D视口使用可形变的试验膜，与导入USDZ中可识别的六面体网格进行有限面接触。固定限制气球中心运动，膜仍可被移动的平台压弯。全局暂停冻结模拟，保留布置能力。中心运动沿用现有几何代理。[范围与无窗口复跑](Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
+
 ## 摄影背景
 
 先在3D视口布置对象和相机，再从「摄影」选择「导入照片背景…」。系统能解码的普通图片按平面背景显示。带可用深度或视差的HEIF走遮挡路径。预览使用完整定向后的照片画幅，并固定导入时的机位。
