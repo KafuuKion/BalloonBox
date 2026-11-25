@@ -32,6 +32,22 @@ private struct PhotoPreviewView: View {
         let frame: PhotoBackground.Frame
     }
 
+    private struct ReceiverDraft {
+        let photoID: UUID
+        var first: SIMD2<Double>?
+        var second: SIMD2<Double>?
+        var heightText = ""
+        var rejected = false
+
+        var receiver: PhotoShadowReceiver? {
+            let decimalSeparator = Locale.current.decimalSeparator ?? "."
+            let value = heightText.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: decimalSeparator, with: ".")
+            guard let first, let second, let height = Double(value), height.isFinite else { return nil }
+            return PhotoShadowReceiver(first: first, second: second, height: height)
+        }
+    }
+
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
@@ -43,6 +59,10 @@ private struct PhotoPreviewView: View {
     @State private var exporting = false
     @State private var showsVRMControls = false
     @State private var showsLightingControls = false
+    @State private var receiverDraft: ReceiverDraft?
+
+    private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
+    private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
@@ -54,7 +74,7 @@ private struct PhotoPreviewView: View {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(frame?.image ?? photo.color)
+                photoFrame(isEditingReceiver ? photo.color : frame?.image ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -77,6 +97,10 @@ private struct PhotoPreviewView: View {
                                             .padding()
                                     }
                                 }
+                        }
+                        if canEditReceiver {
+                            Button("局部接收面", systemImage: "rectangle.dashed", action: beginReceiverEdit)
+                                .disabled(isEditingReceiver)
                         }
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
@@ -102,10 +126,10 @@ private struct PhotoPreviewView: View {
                         }
                         Button("保存\((frame?.mode ?? photography.renderMode).label)PNG…",
                                systemImage: "square.and.arrow.down") {
-                            guard let frame, revision == renderRevision else { return }
+                            guard !isEditingReceiver, let frame, revision == renderRevision else { return }
                             savePNG(PhotoExportSnapshot(frame: frame))
                         }
-                        .disabled(frame == nil || exporting)
+                        .disabled(frame == nil || exporting || isEditingReceiver)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -114,7 +138,9 @@ private struct PhotoPreviewView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if photography.needsDepthScale {
+                    if isEditingReceiver {
+                        receiverControls
+                    } else if photography.needsDepthScale {
                         HStack {
                             Text("点选照片上的参考点")
                             TextField("相机深度（米）", value: $referenceMetres, format: .number)
@@ -139,7 +165,11 @@ private struct PhotoPreviewView: View {
                 .padding(12)
             }
             .onChange(of: photography.photoSourceRevision, initial: true) {
+                receiverDraft = nil
                 referenceMetres = photography.alignedReferenceMetres
+            }
+            .onChange(of: photography.isPhotorealistic) {
+                if !photography.isPhotorealistic { receiverDraft = nil }
             }
             .task(id: revision) {
                 if rendered?.revision != revision { rendered = nil }
@@ -211,11 +241,14 @@ private struct PhotoPreviewView: View {
             let ratio = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
             let width = CGFloat(image.width) * ratio
             let height = CGFloat(image.height) * ratio
-            ZStack(alignment: .topLeading) {
+            let photo = ZStack(alignment: .topLeading) {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .frame(width: width, height: height)
-                if let reference = photography.reference {
+                if isEditingReceiver {
+                    receiverOutline(width: width, height: height)
+                        .allowsHitTesting(false)
+                } else if let reference = photography.reference {
                     Circle()
                         .strokeBorder(.white, lineWidth: 2)
                         .frame(width: 12, height: 12)
@@ -226,15 +259,116 @@ private struct PhotoPreviewView: View {
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .contentShape(Rectangle())
-            .gesture(SpatialTapGesture().onEnded { event in
-                guard width > 0, height > 0 else { return }
-                let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
-                if photography.selectReference(at: point) { referenceMetres = nil }
-            }, including: photography.needsDepthScale ? .all : .none)
+            Group {
+                if isEditingReceiver {
+                    photo.gesture(receiverSelection(width: width, height: height))
+                } else {
+                    photo.gesture(SpatialTapGesture().onEnded { event in
+                        guard width > 0, height > 0, !isEditingReceiver else { return }
+                        let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
+                        if photography.selectReference(at: point) { referenceMetres = nil }
+                    }, including: photography.needsDepthScale ? .all : .none)
+                }
+            }
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
         .background(.black)
-        .accessibilityLabel("固定机位照片预览")
+        .accessibilityLabel(isEditingReceiver ? "局部接收面选区" : "固定机位照片预览")
+    }
+
+    private var receiverControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("在照片上点选对角两点，或拖动选框。")
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("水平高度（米）", text: Binding(
+                    get: { receiverDraft?.heightText ?? "" },
+                    set: {
+                        receiverDraft?.heightText = $0
+                        receiverDraft?.rejected = false
+                    }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 136)
+                Button("应用") {
+                    guard isEditingReceiver, let receiver = receiverDraft?.receiver else { return }
+                    if photography.setShadowReceiver(receiver) {
+                        receiverDraft = nil
+                    } else {
+                        receiverDraft?.rejected = true
+                    }
+                }
+                .disabled(receiverDraft?.receiver == nil)
+                Button("取消") { receiverDraft = nil }
+                if photography.shadowReceiver != nil {
+                    Button("移除接收面") {
+                        guard isEditingReceiver, photography.setShadowReceiver(nil) else { return }
+                        receiverDraft = nil
+                    }
+                }
+            }
+            if receiverDraft?.rejected == true {
+                Text("选区无法落在该高度的水平面上，请调整范围或高度。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func beginReceiverEdit() {
+        var draft = ReceiverDraft(photoID: photography.photoSourceRevision)
+        if let receiver = photography.shadowReceiver {
+            draft.first = receiver.lower
+            draft.second = receiver.upper
+            draft.heightText = String(receiver.height).replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
+        }
+        receiverDraft = draft
+    }
+
+    @ViewBuilder
+    private func receiverOutline(width: CGFloat, height: CGFloat) -> some View {
+        if let first = receiverDraft?.first {
+            if let second = receiverDraft?.second {
+                Rectangle()
+                    .strokeBorder(.white, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                    .frame(width: abs(first.x - second.x) * width, height: abs(first.y - second.y) * height)
+                    .position(x: (first.x + second.x) * width / 2, y: (first.y + second.y) * height / 2)
+                    .shadow(color: .black, radius: 2)
+            } else {
+                Circle()
+                    .strokeBorder(.white, lineWidth: 2)
+                    .frame(width: 8, height: 8)
+                    .position(x: first.x * width, y: first.y * height)
+                    .shadow(color: .black, radius: 2)
+            }
+        }
+    }
+
+    private func receiverSelection(width: CGFloat, height: CGFloat) -> some Gesture {
+        func photoPoint(_ point: CGPoint) -> SIMD2<Double> {
+            [min(1, max(0, point.x / width)), min(1, max(0, point.y / height))]
+        }
+
+        func drag(_ event: DragGesture.Value) {
+            guard isEditingReceiver, width > 0, height > 0 else { return }
+            receiverDraft?.first = photoPoint(event.startLocation)
+            receiverDraft?.second = photoPoint(event.location)
+            receiverDraft?.rejected = false
+        }
+
+        return DragGesture()
+            .onChanged(drag)
+            .onEnded(drag)
+            .exclusively(before: SpatialTapGesture().onEnded { event in
+                guard isEditingReceiver, width > 0, height > 0 else { return }
+                let point = photoPoint(event.location)
+                if receiverDraft?.first == nil || receiverDraft?.second != nil {
+                    receiverDraft?.first = point
+                    receiverDraft?.second = nil
+                } else {
+                    receiverDraft?.second = point
+                }
+                receiverDraft?.rejected = false
+            })
     }
 }
 

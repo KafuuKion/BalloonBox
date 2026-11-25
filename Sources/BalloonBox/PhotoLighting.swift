@@ -143,6 +143,13 @@ struct PhotoLighting: Equatable, Sendable {
             return simd_clamp(albedo * light, .zero, .init(repeating: 1))
         }
 
+        func shadowMultiplier(facing normal: SIMD3<Double>) -> SIMD3<Double> {
+            let lit = fill + key * max(0, simd_dot(normal, direction))
+            return SIMD3(lit.x > 0 ? fill.x / lit.x : 1,
+                         lit.y > 0 ? fill.y / lit.y : 1,
+                         lit.z > 0 ? fill.z / lit.z : 1)
+        }
+
         func studioReflection(towards reflected: SIMD3<Double>) -> SIMD3<Double> {
             key * Self.softboxProfile(simd_dot(reflected, direction))
         }
