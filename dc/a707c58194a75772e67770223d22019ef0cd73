@@ -1,0 +1,40 @@
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_e6197389eee00e 108,122-127,132-135
+  s_a85f78a7818e6e::t_76b809e001959e 128-131
+Docs/Progress.md
+  s_a85f78a7818e6e::t_76b809e001959e 36
+Sources/BalloonBox/PhotoMaterial.swift
+  s_a85f78a7818e6e::t_ff1dbb85bb1de9 196-200,202-205
+  s_a85f78a7818e6e::t_81449d41619b05 201,208,234-235
+Sources/BalloonBox/PhotoLighting.swift
+  s_a85f78a7818e6e::t_ff1dbb85bb1de9 132-134,137,141-142
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_73836eae88b7c7 440,480-483,485-486,501,513-514,527,581
+  s_a85f78a7818e6e::t_ff1dbb85bb1de9 50,232-233,237,241,247-248,251-253,260-271,303-315,324-333,335,350,366-367
+Sources/BalloonBox/PhotoShadowCheck.swift
+  s_a85f78a7818e6e::t_08fd26d324ae43 56-95,103,105,110-111,131,223-227
+  s_a85f78a7818e6e::t_1aecbd0bd9d41f 33-41,97-101,106,119-125,132-213,238-243
+  s_a85f78a7818e6e::t_81b633f740ea02 32,102,104,107-109,237
+  s_a85f78a7818e6e::t_3a0de4402edac8 250-252
+  s_a85f78a7818e6e::t_daa9e902776af4 96
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_576cc2a4f60919 70-76
+README.md
+  s_a85f78a7818e6e::t_e6197389eee00e 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "dca707c58194a75772e67770223d22019ef0cd73",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
