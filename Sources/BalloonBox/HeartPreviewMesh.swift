@@ -1,0 +1,99 @@
+import Foundation
+import Metal
+import RealityKit
+
+@MainActor
+enum HeartPreviewMesh {
+    enum LoadError: LocalizedError {
+        case missingResource
+        case invalidData
+        case metalUnavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .missingResource:
+                "The Heart P3 preview resource is missing."
+            case .invalidData:
+                "The Heart P3 preview resource could not be read."
+            case .metalUnavailable:
+                "The Heart P3 preview needs a Metal device."
+            }
+        }
+    }
+
+    static func makeMesh() throws -> MeshResource {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw LoadError.metalUnavailable
+        }
+        return try MeshResource.generate(from: [loadDescriptor()])
+    }
+
+    static func validateResource() throws {
+        _ = try loadDescriptor()
+    }
+
+    private static func loadDescriptor() throws -> MeshDescriptor {
+        let resources = Bundle.main.bundleURL.pathExtension == "app" ? packagedBundle : Bundle.module
+        guard let url = resources?.url(forResource: "HeartP3Preview", withExtension: "mesh") else {
+            throw LoadError.missingResource
+        }
+        let data = try Data(contentsOf: url)
+        return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            try decode(bytes)
+        }
+    }
+
+    private static var packagedBundle: Bundle? {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("BalloonBox_BalloonBox.bundle") else {
+            return nil
+        }
+        return Bundle(url: url)
+    }
+
+    private static func decode(_ bytes: UnsafeRawBufferPointer) throws -> MeshDescriptor {
+        let headerSize = 12
+        let vectorSize = 3 * MemoryLayout<Float>.size
+        let indexSize = MemoryLayout<UInt16>.size
+
+        guard bytes.count >= headerSize, bytes.prefix(4).elementsEqual("BBM1".utf8) else {
+            throw LoadError.invalidData
+        }
+
+        let vertexCount = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self)))
+        let indexCount = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt32.self)))
+        let normalsOffset = headerSize + vertexCount * vectorSize
+        let indicesOffset = normalsOffset + vertexCount * vectorSize
+        guard vertexCount > 0, vertexCount <= Int(UInt16.max) + 1,
+              indexCount > 0, indexCount.isMultiple(of: 3),
+              bytes.count == indicesOffset + indexCount * indexSize else {
+            throw LoadError.invalidData
+        }
+
+        func float(at offset: Int) -> Float {
+            Float(bitPattern: UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+        }
+
+        func vectors(at offset: Int) -> [SIMD3<Float>] {
+            (0..<vertexCount).map { index in
+                let start = offset + index * vectorSize
+                return SIMD3(float(at: start), float(at: start + 4), float(at: start + 8))
+            }
+        }
+
+        let indices = (0..<indexCount).map { index in
+            UInt32(UInt16(littleEndian: bytes.loadUnaligned(
+                fromByteOffset: indicesOffset + index * indexSize,
+                as: UInt16.self
+            )))
+        }
+        guard indices.allSatisfy({ $0 < vertexCount }) else {
+            throw LoadError.invalidData
+        }
+
+        var descriptor = MeshDescriptor(name: "Heart P3 Preview")
+        descriptor.positions = MeshBuffers.Positions(vectors(at: headerSize))
+        descriptor.normals = MeshBuffers.Normals(vectors(at: normalsOffset))
+        descriptor.primitives = .triangles(indices)
+        return descriptor
+    }
+}

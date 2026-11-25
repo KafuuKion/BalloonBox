@@ -1,0 +1,820 @@
+import AppKit
+import Metal
+import RealityKit
+import SwiftUI
+import simd
+
+struct SceneViewport: View {
+    let state: SceneState
+    @State private var tool: TransformTool = .move
+    @State private var framingRequest = 0
+
+    static var balloonGeometryName: String {
+        guard Self.hasMetalDevice else { return "3D 几何预览" }
+        return WorkspaceARView.heartPreview == nil ? "程序生成的气球预览" : "Heart P3 几何预览"
+    }
+
+    var body: some View {
+        if Self.hasMetalDevice {
+            viewport
+        } else {
+            ContentUnavailableView(
+                "无法开启 3D 视图",
+                systemImage: "cube",
+                description: Text("请在可使用 Metal 的 Apple 芯片 Mac 会话中打开 BalloonBox。")
+            )
+        }
+    }
+
+    private static let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
+
+    private var viewport: some View {
+        RealityViewportRepresentable(
+            state: state,
+            objects: state.objects,
+            selection: state.selection,
+            tool: tool,
+            framingRequest: framingRequest
+        )
+        .overlay(alignment: .bottomLeading) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Picker("变换工具", selection: $tool) {
+                        ForEach(TransformTool.allCases) { tool in
+                            Label(tool.title, systemImage: tool.symbol).tag(tool)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 156)
+                    .padding(5)
+                    .glassEffect(.regular, in: .capsule)
+                    .help("切换选中物体的变换手柄")
+
+                    Button {
+                        framingRequest += 1
+                    } label: {
+                        Label("聚焦选中物体", systemImage: "viewfinder")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.glass)
+                    .help("聚焦选中物体")
+                }
+            }
+            .padding(16)
+        }
+    }
+}
+
+private enum TransformTool: String, CaseIterable, Identifiable {
+    case move, rotate
+
+    var id: Self { self }
+    var title: String { self == .move ? "移动" : "旋转" }
+    var symbol: String {
+        self == .move ? "arrow.up.and.down.and.arrow.left.and.right" : "rotate.right"
+    }
+}
+
+private struct RealityViewportRepresentable: NSViewRepresentable {
+    let state: SceneState
+    let objects: [SceneObject]
+    let selection: UUID?
+    let tool: TransformTool
+    let framingRequest: Int
+
+    func makeNSView(context: Context) -> WorkspaceARView {
+        WorkspaceARView(frame: .zero)
+    }
+
+    func updateNSView(_ view: WorkspaceARView, context: Context) {
+        view.update(state: state, objects: objects, selection: selection, tool: tool, framingRequest: framingRequest)
+    }
+}
+
+private final class WorkspaceARView: ARView {
+    private let anchor = AnchorEntity(world: .zero)
+    private let camera = PerspectiveCamera()
+    private let objectRoot = Entity()
+    private let gizmo = Entity()
+    private var entities: [UUID: Entity] = [:]
+    private var moveHandles = Entity()
+    private var rotationHandles = Entity()
+    private weak var state: SceneState?
+    private var selectedObject: SceneObject?
+    private var tool: TransformTool = .move
+    private var framingRequest = 0
+    private var focus = SIMD3<Float>(0, 1, 0)
+    private var yaw: Float = 0.57
+    private var tilt: Float = 0.31
+    private var distance: Float = 4.7
+    private var mouseStart: CGPoint?
+    private var lastPoint: CGPoint?
+    private var didDrag = false
+    private var pointerAction: PointerAction?
+    fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
+
+    required init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configureScene()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configureScene()
+    }
+
+    func update(
+        state: SceneState,
+        objects: [SceneObject],
+        selection: UUID?,
+        tool: TransformTool,
+        framingRequest: Int
+    ) {
+        self.state = state
+        self.tool = tool
+
+        let identifiers = Set(objects.map(\.id))
+        for id in entities.keys.filter({ !identifiers.contains($0) }) {
+            entities.removeValue(forKey: id)?.removeFromParent()
+        }
+        for object in objects {
+            let entity = entities[object.id] ?? addEntity(for: object)
+            entity.position = object.position
+            entity.orientation = object.orientation
+            entity.scale = object.size
+        }
+
+        selectedObject = objects.first { $0.id == selection }
+        updateGizmo()
+
+        if self.framingRequest != framingRequest {
+            self.framingRequest = framingRequest
+            focus = selectedObject?.position ?? SIMD3<Float>(0, 1, 0)
+            distance = max(3.4, handleRadius * 4.7)
+            updateCamera()
+        }
+    }
+
+    private func configureScene() {
+        environment.background = .color(color(0.12, 0.15, 0.19))
+        scene.anchors.append(anchor)
+        anchor.addChild(camera)
+        anchor.addChild(objectRoot)
+        anchor.addChild(gizmo)
+        camera.camera.fieldOfViewInDegrees = 38
+        updateCamera()
+        addFloor()
+
+        addLight(from: [-3, 4, 5], intensity: 2250, color: color(1, 0.93, 0.89))
+        addLight(from: [4, 2, 1], intensity: 950, color: color(0.85, 0.92, 1))
+        addLight(from: [0, 3, -4], intensity: 1800, color: color(0.79, 0.88, 1))
+
+        moveHandles = makeMoveHandles()
+        rotationHandles = makeRotationHandles()
+        gizmo.addChild(moveHandles)
+        gizmo.addChild(rotationHandles)
+        gizmo.isEnabled = false
+
+        setAccessibilityLabel("3D 场景视图")
+        setAccessibilityHelp("点按选择物体。移动工具下可拖动物体。拖动背景可环绕，滚动或捏合可缩放。")
+    }
+
+    private func addFloor() {
+        let floor = ModelEntity(
+            mesh: .generatePlane(width: 16, depth: 16),
+            materials: [UnlitMaterial(color: color(0.17, 0.20, 0.24))]
+        )
+        anchor.addChild(floor)
+
+        let grid = Entity()
+        let horizontal = MeshResource.generateBox(size: [14, 0.002, 0.009])
+        let vertical = MeshResource.generateBox(size: [0.009, 0.002, 14])
+        let regular = UnlitMaterial(color: color(0.21, 0.25, 0.29))
+        let center = UnlitMaterial(color: color(0.26, 0.30, 0.35))
+        for line in -14...14 {
+            let material = line.isMultiple(of: 4) ? center : regular
+            let offset = Float(line) / 2
+            let x = ModelEntity(mesh: horizontal, materials: [material])
+            x.position = [0, 0.003, offset]
+            grid.addChild(x)
+
+            let z = ModelEntity(mesh: vertical, materials: [material])
+            z.position = [offset, 0.003, 0]
+            grid.addChild(z)
+        }
+        anchor.addChild(grid)
+    }
+
+    private func addLight(from position: SIMD3<Float>, intensity: Float, color: NSColor) {
+        let light = DirectionalLight()
+        light.light = DirectionalLightComponent(color: color, intensity: intensity)
+        light.look(at: [0, 0.8, 0], from: position, relativeTo: nil)
+        anchor.addChild(light)
+    }
+
+    private func addEntity(for object: SceneObject) -> Entity {
+        let root = Entity()
+        root.name = object.id.uuidString
+
+        switch object.kind {
+        case .balloon:
+            var latex = PhysicallyBasedMaterial()
+            latex.baseColor = .init(tint: color(0.94, 0.27, 0.33))
+            latex.roughness = 0.3
+            latex.clearcoat = 0.22
+            latex.clearcoatRoughness = 0.24
+            if let mesh = Self.heartPreview {
+                let surface = ModelEntity(mesh: mesh, materials: [latex])
+                surface.scale = SIMD3<Float>(repeating: 1) / mesh.bounds.extents
+                root.addChild(surface)
+            } else {
+                let rounded = Entity()
+                let body = ModelEntity(mesh: Self.balloonMesh, materials: [latex])
+                let neck = ModelEntity(
+                    mesh: .generateCone(height: 0.105, radius: 0.057),
+                    materials: [latex]
+                )
+                neck.position.y = -0.505
+                let roll = ModelEntity(
+                    mesh: .generateCylinder(height: 0.028, radius: 0.066),
+                    materials: [latex]
+                )
+                roll.position.y = -0.553
+                rounded.addChild(body)
+                rounded.addChild(neck)
+                rounded.addChild(roll)
+                let bounds = rounded.visualBounds(relativeTo: rounded)
+                rounded.scale = SIMD3<Float>(repeating: 1) / bounds.extents
+                rounded.position = -bounds.center * rounded.scale
+                root.addChild(rounded)
+            }
+
+        case .sphere:
+            let material = SimpleMaterial(color: color(0.30, 0.65, 0.72), roughness: 0.48, isMetallic: false)
+            root.addChild(ModelEntity(mesh: .generateSphere(radius: 0.5), materials: [material]))
+
+        case .box:
+            let material = SimpleMaterial(color: color(0.41, 0.51, 0.69), roughness: 0.59, isMetallic: false)
+            root.addChild(ModelEntity(mesh: .generateBox(size: 1, cornerRadius: 0.05), materials: [material]))
+        }
+
+        root.generateCollisionShapes(recursive: true)
+        objectRoot.addChild(root)
+        entities[object.id] = root
+        return root
+    }
+
+    private static let balloonMesh: MeshResource = {
+        let rings = 40
+        let sides = 64
+        var positions: [SIMD3<Float>] = [[0, -0.466, 0]]
+        var normals: [SIMD3<Float>] = [[0, -1, 0]]
+        let angleStep = Float.pi / Float(rings)
+
+        for r in 1..<rings {
+            let theta = Float(r) * angleStep
+            let vertical = -cos(theta)
+            let radial = sin(theta) * (0.48 + 0.093 * vertical)
+            let verticalDerivative = 0.483 * sin(theta)
+            let radialDerivative = cos(theta) * (0.48 + 0.093 * vertical) + 0.093 * pow(sin(theta), 2)
+            for side in 0..<sides {
+                let phi = 2 * Float.pi * Float(side) / Float(sides)
+                positions.append([radial * cos(phi), 0.017 + 0.483 * vertical, radial * sin(phi)])
+                normals.append(simd_normalize([verticalDerivative * cos(phi), -radialDerivative, verticalDerivative * sin(phi)]))
+            }
+        }
+
+        let topIndex = UInt32(positions.count)
+        positions.append([0, 0.5, 0])
+        normals.append([0, 1, 0])
+
+        var triangles: [UInt32] = []
+        for side in 0..<sides {
+            let next = UInt32((side + 1) % sides)
+            let side = UInt32(side)
+            triangles += [0, 1 + side, 1 + next]
+            for ring in 0..<(rings - 2) {
+                let base = 1 + UInt32(ring * sides)
+                let upper = base + UInt32(sides)
+                triangles += [base + side, upper + side, upper + next, base + side, upper + next, base + next]
+            }
+            let last = 1 + UInt32((rings - 2) * sides)
+            triangles += [last + side, topIndex, last + next]
+        }
+        var descriptor = MeshDescriptor(name: "Balloon preview")
+        descriptor.positions = .init(positions)
+        descriptor.normals = .init(normals)
+        descriptor.primitives = .triangles(triangles)
+        return (try? MeshResource.generate(from: [descriptor])) ?? .generateSphere(radius: 0.5)
+    }()
+
+    private func updateCamera() {
+        let eye = focus + distance * SIMD3<Float>(sin(yaw) * cos(tilt), sin(tilt), cos(yaw) * cos(tilt))
+        camera.look(at: focus, from: eye, relativeTo: nil)
+    }
+
+    private var handleRadius: Float {
+        guard let selectedObject else { return 1 }
+        return simd_reduce_max(selectedObject.size) * 0.76
+    }
+
+    private func updateGizmo() {
+        gizmo.isEnabled = selectedObject != nil
+        guard let selectedObject else { return }
+        gizmo.position = selectedObject.position
+        gizmo.scale = SIMD3<Float>(repeating: handleRadius)
+        moveHandles.isEnabled = tool == .move
+        rotationHandles.isEnabled = tool == .rotate
+    }
+
+    private func makeMoveHandles() -> Entity {
+        let group = Entity()
+        let lineMesh = MeshResource.generateCylinder(height: 0.62, radius: 0.017)
+        let tipMesh = MeshResource.generateCone(height: 0.18, radius: 0.056)
+        for axis in Axis.allCases {
+            let material = axis.material
+            let line = ModelEntity(mesh: lineMesh, materials: [material])
+            let tip = ModelEntity(mesh: tipMesh, materials: [material])
+            line.position = axis.direction * 0.65
+            tip.position = axis.direction * 1.01
+            line.orientation = simd_quatf(from: [0, 1, 0], to: axis.direction)
+            tip.orientation = line.orientation
+            group.addChild(line)
+            group.addChild(tip)
+        }
+        return group
+    }
+
+    private func makeRotationHandles() -> Entity {
+        let group = Entity()
+        let segments = 64
+        let segment = MeshResource.generateCylinder(height: 2 * Float.pi / Float(segments), radius: 0.014)
+        for axis in Axis.allCases {
+            let material = axis.material
+            for index in 0..<segments {
+                let start = axis.circlePoint(angle: 2 * .pi * Float(index) / Float(segments))
+                let end = axis.circlePoint(angle: 2 * .pi * Float(index + 1) / Float(segments))
+                let piece = ModelEntity(mesh: segment, materials: [material])
+                piece.position = (start + end) / 2
+                piece.orientation = simd_quatf(from: [0, 1, 0], to: simd_normalize(end - start))
+                group.addChild(piece)
+            }
+        }
+        return group
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        finishDrag()
+        let point = convert(event.locationInWindow, from: nil)
+        mouseStart = point
+        lastPoint = point
+        let hit = event.modifierFlags.contains(.option) ? nil : objectHit(at: point)
+        if event.modifierFlags.contains(.option) {
+            pointerAction = .orbit(clearSelectionOnClick: false)
+        } else if let handle = handle(at: point, objectHit: hit) {
+            pointerAction = .handle(handle)
+        } else if let object = hit?.object {
+            state?.selection = object.id
+            let normal = camera.orientation.act([0, 0, 1])
+            if tool == .move, let grabPoint = planePoint(at: point, center: object.position, normal: normal) {
+                pointerAction = .body(object, grabPoint: grabPoint, normal: normal)
+            } else {
+                pointerAction = .select
+            }
+        } else {
+            pointerAction = .orbit(clearSelectionOnClick: true)
+        }
+        if let id = pointerAction?.objectID { state?.beginManipulation(for: id) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseStart, let previous = lastPoint, let pointerAction else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let offset = SIMD2<Float>(Float(point.x - start.x), Float(point.y - start.y))
+        guard didDrag || simd_length(offset) >= 3 else { return }
+        didDrag = true
+        switch pointerAction {
+        case .handle(let handle):
+            apply(handle, at: point, offset: offset)
+        case .body(let object, let grabPoint, let normal):
+            if let destination = planePoint(at: point, center: object.position, normal: normal) {
+                state?.setPosition(object.position + destination - grabPoint, for: object.id)
+            }
+        case .orbit:
+            yaw -= Float(point.x - previous.x) * 0.008
+            let dy = isFlipped ? Float(point.y - previous.y) : Float(previous.y - point.y)
+            tilt = min(1.45, max(-0.45, tilt + dy * 0.008))
+            updateCamera()
+        case .select:
+            break
+        }
+        lastPoint = point
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { finishDrag() }
+        if !didDrag, case .orbit(clearSelectionOnClick: true) = pointerAction {
+            state?.selection = nil
+        }
+    }
+
+    private func objectHit(at point: CGPoint) -> (object: SceneObject, position: SIMD3<Float>)? {
+        guard let collision = hitTest(point, query: .nearest).first else { return nil }
+        var entity: Entity? = collision.entity
+        while let hit = entity, hit !== objectRoot {
+            if let id = UUID(uuidString: hit.name), entities[id] === hit,
+               let object = state?.objects.first(where: { $0.id == id }) {
+                return (object, collision.position)
+            }
+            entity = hit.parent
+        }
+        return nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        finishDrag()
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowDidResignKey(_:)), name: NSWindow.didResignKeyNotification, object: window
+            )
+        }
+    }
+
+    @objc private func windowDidResignKey(_ notification: Notification) {
+        finishDrag()
+    }
+
+    private func finishDrag() {
+        if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
+        mouseStart = nil
+        lastPoint = nil
+        didDrag = false
+        pointerAction = nil
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        yaw -= Float(event.deltaX) * 0.008
+        tilt = min(1.45, max(-0.45, tilt + Float(event.deltaY) * 0.008))
+        updateCamera()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let scale: Float = event.hasPreciseScrollingDeltas ? 0.009 : 0.065
+        zoom(logarithmicDelta: -Float(event.scrollingDeltaY) * scale)
+    }
+
+    override func magnify(with event: NSEvent) {
+        zoom(logarithmicDelta: -Float(event.magnification))
+    }
+
+    private func zoom(logarithmicDelta: Float) {
+        distance = min(24, max(0.9, distance * exp(logarithmicDelta)))
+        updateCamera()
+    }
+
+    private func handle(
+        at point: CGPoint, objectHit: (object: SceneObject, position: SIMD3<Float>)?
+    ) -> HandleDrag? {
+        guard let object = selectedObject else { return nil }
+        let ray = ray(through: point)
+        let pointer = SIMD2<Float>(Float(point.x), Float(point.y))
+        var closest: HandleDrag?
+        var closestDistance: Float = 12
+        for axis in Axis.allCases {
+            let segments = tool == .move ? 1 : 48
+            for index in 0..<segments {
+                let worldStart: SIMD3<Float>
+                let worldEnd: SIMD3<Float>
+                if tool == .move {
+                    worldStart = object.position + axis.direction * handleRadius * 0.34
+                    worldEnd = object.position + axis.direction * handleRadius * 1.1
+                } else {
+                    let angularStep = 2 * Float.pi / Float(segments)
+                    worldStart = object.position + axis.circlePoint(angle: Float(index) * angularStep) * handleRadius
+                    worldEnd = object.position + axis.circlePoint(angle: Float(index + 1) * angularStep) * handleRadius
+                }
+
+                let projectedStart = project(worldStart)
+                let projectedEnd = project(worldEnd)
+                guard let projectedStart, let projectedEnd else { continue }
+                let start = SIMD2<Float>(Float(projectedStart.x), Float(projectedStart.y))
+                let delta = SIMD2<Float>(Float(projectedEnd.x), Float(projectedEnd.y)) - start
+                let length = simd_length(delta)
+                guard length > 1.5 else { continue }
+                let relative = pointer - start
+                let along = min(length, max(0, simd_dot(relative, delta / length)))
+                let separation = simd_length(relative - along * delta / length)
+                guard separation < closestDistance else { continue }
+                if let objectHit, objectHit.object.id != object.id, let ray {
+                    let worldHit = worldStart + (worldEnd - worldStart) * (along / length)
+                    // A projected handle takes input only if it is in front of the other object.
+                    guard simd_dot(worldHit - objectHit.position, ray.direction) <= 0 else { continue }
+                }
+
+                closestDistance = separation
+                let units = tool == .move ? 0.76 * handleRadius : 360 / Float(segments)
+                closest = HandleDrag(object: object, axis: axis, tool: tool, direction: delta / length,
+                                     unitsPerPoint: units / length, radialStart: nil)
+            }
+        }
+        if tool == .rotate, let axis = closest?.axis,
+           let ray, abs(simd_dot(ray.direction, axis.direction)) >= 0.12 {
+            closest?.radialStart = radialDirection(at: point, around: object.position, axis: axis)
+        }
+        return closest
+    }
+
+    private func planePoint(at point: CGPoint, center: SIMD3<Float>, normal: SIMD3<Float>) -> SIMD3<Float>? {
+        guard let ray = ray(through: point) else { return nil }
+        let alignment = simd_dot(ray.direction, normal)
+        guard abs(alignment) > 0.0001 else { return nil }
+        let distance = simd_dot(center - ray.origin, normal) / alignment
+        guard distance > 0 else { return nil }
+        return ray.origin + distance * ray.direction
+    }
+
+    private func radialDirection(at point: CGPoint, around center: SIMD3<Float>, axis: Axis) -> SIMD3<Float>? {
+        guard let hit = planePoint(at: point, center: center, normal: axis.direction),
+              simd_length_squared(hit - center) > 0.0001 else { return nil }
+        return simd_normalize(hit - center)
+    }
+
+    private func apply(_ handle: HandleDrag, at point: CGPoint, offset: SIMD2<Float>) {
+        let displacement = simd_dot(offset, handle.direction) * handle.unitsPerPoint
+        let axis = handle.axis.direction
+        switch handle.tool {
+        case .move:
+            state?.setPosition(handle.object.position + displacement * axis, for: handle.object.id)
+        case .rotate:
+            let radians: Float
+            if let start = handle.radialStart {
+                guard let end = radialDirection(at: point, around: handle.object.position, axis: handle.axis) else { return }
+                radians = atan2(simd_dot(axis, simd_cross(start, end)), simd_dot(start, end))
+            } else {
+                // An edge-on ring becomes a line. Track pointer motion along its projected tangent.
+                radians = displacement * .pi / 180
+            }
+            let result = simd_quatf(angle: radians, axis: axis) * handle.object.orientation
+            state?.setRotation(Self.degrees(for: result), for: handle.object.id)
+        }
+    }
+
+    private static func degrees(for orientation: simd_quatf) -> SIMD3<Float> {
+        let matrix = simd_float3x3(orientation)
+        let y = asin(min(1, max(-1, -matrix[0].z)))
+        let singular = abs(cos(y)) < 0.001
+        let x = singular ? atan2(-matrix[2].y, matrix[1].y) : atan2(matrix[1].z, matrix[2].z)
+        let z: Float = singular ? 0 : atan2(matrix[0].y, matrix[0].x)
+        return SIMD3<Float>(x, y, z) * (180 / Float.pi)
+    }
+
+    private enum Axis: CaseIterable {
+        case x, y, z
+
+        var direction: SIMD3<Float> {
+            switch self {
+            case .x: [1, 0, 0]
+            case .y: [0, 1, 0]
+            case .z: [0, 0, 1]
+            }
+        }
+
+        var material: UnlitMaterial {
+            let tint: NSColor = switch self {
+            case .x: color(1.0, 0.39, 0.39)
+            case .y: color(0.42, 0.85, 0.51)
+            case .z: color(0.41, 0.68, 1.0)
+            }
+            return UnlitMaterial(color: tint)
+        }
+
+        func circlePoint(angle: Float) -> SIMD3<Float> {
+            let u = cos(angle)
+            let v = sin(angle)
+            switch self {
+            case .x: return [0, u, v]
+            case .y: return [v, 0, u]
+            case .z: return [u, v, 0]
+            }
+        }
+    }
+
+    private struct HandleDrag {
+        let object: SceneObject
+        let axis: Axis
+        let tool: TransformTool
+        let direction: SIMD2<Float>
+        let unitsPerPoint: Float
+        var radialStart: SIMD3<Float>?
+    }
+
+    private enum PointerAction {
+        case handle(HandleDrag)
+        case body(SceneObject, grabPoint: SIMD3<Float>, normal: SIMD3<Float>)
+        case select
+        case orbit(clearSelectionOnClick: Bool)
+
+        var objectID: UUID? {
+            switch self {
+            case .handle(let handle): handle.object.id
+            case .body(let object, _, _): object.id
+            case .select, .orbit: nil
+            }
+        }
+    }
+}
+
+extension SceneViewport {
+    @MainActor
+    static func runOffscreenCheck(snapshotURL: URL) throws {
+        guard hasMetalDevice else { throw HeartPreviewMesh.LoadError.metalUnavailable }
+        try OffscreenCheck.require(NSApplication.shared.setActivationPolicy(.prohibited), "activation policy")
+        let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 874, height: 640))
+        let window = NSWindow(contentRect: viewport.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = viewport
+        try viewport.checkInputOffscreen(in: window, snapshotURL: snapshotURL)
+    }
+}
+
+private struct OffscreenCheck: LocalizedError {
+    let step: String
+
+    var errorDescription: String? { "Offscreen viewport check failed: \(step)" }
+
+    static func require(_ condition: @autoclosure () -> Bool, _ step: String) throws {
+        guard condition() else { throw OffscreenCheck(step: step) }
+    }
+
+    static func value<Value>(_ value: Value?, _ step: String) throws -> Value {
+        guard let value else { throw OffscreenCheck(step: step) }
+        return value
+    }
+}
+
+extension WorkspaceARView {
+    fileprivate func checkInputOffscreen(in window: NSWindow, snapshotURL: URL) throws {
+        try OffscreenCheck.require(!window.isVisible && Self.heartPreview != nil, "hidden window and packaged Heart P3")
+        let state = SceneState()
+        let balloon = try OffscreenCheck.value(state.selectedObject, "default balloon")
+        state.selection = nil
+        state.isPaused = true
+
+        func updateViewport(tool: TransformTool = .move) {
+            update(state: state, objects: state.objects, selection: state.selection, tool: tool, framingRequest: 0)
+        }
+
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
+            let event = try OffscreenCheck.value(NSEvent.mouseEvent(
+                with: type, location: convert(point, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+            ), "mouse event")
+            switch type {
+            case .leftMouseDown: mouseDown(with: event)
+            case .leftMouseDragged: mouseDragged(with: event)
+            case .leftMouseUp: mouseUp(with: event)
+            default: throw OffscreenCheck(step: "unexpected mouse event")
+            }
+        }
+
+        updateViewport()
+        layoutSubtreeIfNeeded()
+        let center = try OffscreenCheck.value(project(balloon.position), "project Heart P3")
+        let first = CGPoint(x: center.x + 24, y: center.y + 8)
+        let second = CGPoint(x: center.x + 48, y: center.y + 16)
+        try mouse(.leftMouseDown, at: center)
+        try OffscreenCheck.require(state.selection == balloon.id, "pick Heart P3 from empty selection")
+        try mouse(.leftMouseDragged, at: first)
+        let intermediate = try OffscreenCheck.value(state.selectedObject, "first body drag")
+        try mouse(.leftMouseDragged, at: second)
+        let moved = try OffscreenCheck.value(state.selectedObject, "second body drag")
+        try OffscreenCheck.require(simd_distance(intermediate.position, balloon.position) > 0.05 &&
+                                   simd_distance(moved.position, intermediate.position) > 0.05 && moved.fixed,
+                                   "continuous body drag while fixed and paused")
+        let movedPoint = try OffscreenCheck.value(project(moved.position), "project body drag")
+        try OffscreenCheck.require(hypot(movedPoint.x - second.x, movedPoint.y - second.y) < 1, "body follows pointer")
+        try mouse(.leftMouseUp, at: second)
+        print("Heart P3 selection and continuous body drag: passed")
+
+        for axis in Axis.allCases {
+            state.setPosition(balloon.position, for: balloon.id)
+            updateViewport()
+            let start = try OffscreenCheck.value(
+                project(balloon.position + axis.direction * handleRadius * 0.9), "project \(axis) axis"
+            )
+            let handle = try OffscreenCheck.value(handle(at: start, objectHit: objectHit(at: start)), "find \(axis) axis")
+            try OffscreenCheck.require(handle.axis == axis, "pick \(axis) axis")
+            let end = CGPoint(x: start.x + CGFloat(handle.direction.x * 40), y: start.y + CGFloat(handle.direction.y * 40))
+            try mouse(.leftMouseDown, at: start)
+            try mouse(.leftMouseDragged, at: end)
+            try mouse(.leftMouseUp, at: end)
+            let current = try OffscreenCheck.value(state.selectedObject, "move \(axis) axis")
+            let translation = current.position - balloon.position
+            let axialDistance = simd_dot(translation, axis.direction)
+            try OffscreenCheck.require(axialDistance > 0.08 &&
+                                       simd_length(translation - axialDistance * axis.direction) < 0.0001,
+                                       "translate only along \(axis)")
+        }
+        print("X, Y and Z handle translation: passed")
+
+        state.setPosition(balloon.position, for: balloon.id)
+        for axis in Axis.allCases {
+            state.setRotation(.zero, for: balloon.id)
+            updateViewport(tool: .rotate)
+            func ringPoint(_ angle: Float) -> CGPoint? {
+                project(balloon.position + axis.circlePoint(angle: angle) * handleRadius)
+            }
+            let samples = (0..<24).map { Float($0) * .pi / 12 }
+            let startAngle = try OffscreenCheck.value(samples.first { angle in
+                guard let point = ringPoint(angle), let handle = handle(at: point, objectHit: objectHit(at: point)) else {
+                    return false
+                }
+                return handle.axis == axis && handle.radialStart != nil
+            }, "find \(axis) rotation ring")
+            let start = try OffscreenCheck.value(ringPoint(startAngle), "project \(axis) rotation ring")
+            try mouse(.leftMouseDown, at: start)
+            for index in 1...7 {
+                let angle = Float(index) * .pi / 6
+                let point = try OffscreenCheck.value(ringPoint(startAngle + angle), "project rotation step \(index)")
+                try mouse(.leftMouseDragged, at: point)
+                let actual = try OffscreenCheck.value(state.selectedObject?.orientation, "get rotation \(axis)")
+                let vector = axis.circlePoint(angle: 0)
+                try OffscreenCheck.require(simd_distance(actual.act(vector), axis.circlePoint(angle: angle)) < 0.05,
+                                           "follow \(axis) ring at \(index * 30)°")
+            }
+            try mouse(.leftMouseUp, at: start)
+        }
+        print("X, Y and Z rotation rings through 210°: passed")
+
+        state.setRotation(.zero, for: balloon.id)
+        updateViewport()
+        let upperHandle = balloon.position + Axis.y.direction * handleRadius * 0.9
+        let handlePoint = try OffscreenCheck.value(project(upperHandle), "project occluded handle")
+        let occluder = state.add(.box)
+        state.setPosition(upperHandle + 0.25 * (camera.position - upperHandle), for: occluder)
+        state.selection = balloon.id
+        updateViewport()
+        try mouse(.leftMouseDown, at: handlePoint)
+        try mouse(.leftMouseUp, at: handlePoint)
+        try OffscreenCheck.require(state.selection == occluder, "foreground box owns the pointer over hidden handle")
+        state.setPosition([-0.95, 0.35, 0], for: occluder)
+        state.selection = balloon.id
+        updateViewport()
+        print("Occluded handle yields to foreground object: passed")
+
+        state.setFixed(false, for: balloon.id)
+        state.isPaused = false
+        try mouse(.leftMouseDown, at: handlePoint)
+        let held = state.selectedObject
+        state.advance(by: 0.1)
+        try OffscreenCheck.require(state.selectedObject == held, "holding handle owns running balloon immediately")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        state.advance(by: 0.1)
+        try OffscreenCheck.require((state.selectedObject?.position.y ?? .infinity) < balloon.position.y,
+                                   "lost key window releases running balloon")
+        state.setFixed(true, for: balloon.id)
+        state.setPosition(balloon.position, for: balloon.id)
+        updateViewport()
+        print("Running balloon hold and focus-loss release: passed")
+
+        let cameraPosition = camera.position
+        try mouse(.leftMouseDown, at: CGPoint(x: 40, y: 40))
+        try mouse(.leftMouseDragged, at: CGPoint(x: 97, y: 61))
+        try mouse(.leftMouseUp, at: CGPoint(x: 97, y: 61))
+        try OffscreenCheck.require(simd_distance(cameraPosition, camera.position) > 0.05, "orbit from the background")
+        try captureOffscreen(in: window, to: snapshotURL)
+    }
+
+    private func captureOffscreen(in window: NSWindow, to url: URL) throws {
+        var result: Result<(Int, Int), Error>?
+        snapshot(saveToHDR: false) { image in
+            result = Result {
+                let pixels = try OffscreenCheck.value(image?.tiffRepresentation, "snapshot pixels")
+                let bitmap = try OffscreenCheck.value(NSBitmapImageRep(data: pixels), "snapshot bitmap")
+                let png = try OffscreenCheck.value(bitmap.representation(using: .png, properties: [:]), "snapshot PNG")
+                try png.write(to: url, options: .atomic)
+                return (bitmap.pixelsWide, bitmap.pixelsHigh)
+            }
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while result == nil, deadline > Date() {
+            _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        let (width, height) = try OffscreenCheck.value(result, "snapshot deadline").get()
+        try OffscreenCheck.require(width > 0 && height > 0 && !window.isVisible, "render with hidden window")
+        print("RealityKit rendered \(width) × \(height) without showing a window")
+    }
+}
+
+private func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
+    NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+}

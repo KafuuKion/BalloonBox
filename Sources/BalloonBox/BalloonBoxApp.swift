@@ -1,0 +1,40 @@
+import SwiftUI
+
+@main
+struct BalloonBoxEntry {
+    @MainActor
+    static func main() {
+        let arguments = CommandLine.arguments
+        do {
+            switch arguments.dropFirst().first {
+            case "--self-check":
+                try SceneState.check()
+                print("BalloonBox scene check passed")
+                try HeartPreviewMesh.validateResource()
+                print("BalloonBox preview mesh check passed")
+            case "--offscreen-check":
+                guard arguments.count == 3 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try SceneViewport.runOffscreenCheck(snapshotURL: URL(fileURLWithPath: arguments[2]))
+            default:
+                BalloonBoxApp.main()
+            }
+        } catch {
+            FileHandle.standardError.write(Data("BalloonBox check failed: \(error.localizedDescription)\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+    }
+}
+
+struct BalloonBoxApp: App {
+    var body: some Scene {
+        Window("BalloonBox", id: "workspace") {
+            BalloonWorkspaceView()
+                .frame(minWidth: 850, minHeight: 560)
+        }
+        .defaultSize(width: 1200, height: 780)
+        .windowToolbarStyle(.unified)
+    }
+}

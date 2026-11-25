@@ -1,0 +1,58 @@
+#!/bin/bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd -P)"
+output="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox.XXXXXXXX")"
+scratch_path="$output/.build"
+export CLANG_MODULE_CACHE_PATH="$output/clang-cache"
+export SWIFTPM_MODULECACHE_OVERRIDE="$output/swift-cache"
+build_options=(
+    --package-path "$project_root"
+    --scratch-path "$scratch_path"
+    --cache-path "$output/swiftpm-cache"
+    --config-path "$output/swiftpm-config"
+    --security-path "$output/swiftpm-security"
+    --configuration debug
+)
+swift build "${build_options[@]}" "$@"
+binary_dir="$(swift build "${build_options[@]}" "$@" --show-bin-path)"
+
+app="$output/BalloonBox.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp "$binary_dir/BalloonBox" "$contents/MacOS/"
+cp -R "$binary_dir/BalloonBox_BalloonBox.bundle" "$contents/Resources/"
+cat > "$contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh-Hans</string>
+    <key>CFBundleExecutable</key>
+    <string>BalloonBox</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.balloonbox.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>BalloonBox</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --sign - "$app"
+plutil -lint "$contents/Info.plist"
+codesign --verify --strict "$app"
+"$contents/MacOS/BalloonBox" --self-check
+printf '\n%s\n' "$app"
