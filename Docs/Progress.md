@@ -28,6 +28,6 @@ AppKit视口在按下手柄时立即接管目标，拖动期间连续更新，�
 ## 后续工作
 
 - 完整SwiftUI窗口、工具栏和检查器的现场操作与视觉验收，随后补齐工作区配置和布局记忆。
-- 正式气球资产逐版接入。独立膜试验已验证单个有限三角面的局部压入和回弹。下一步验证导入网格相邻三角面、跨边和法向变化。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md)
+- 独立膜试验已从USDZ回读高平台网格，验证顶部和侧面共边的法向、局部变形、释放及快速平移穿越。下一步在首次撞击后继续有限的剩余运动，验证旋转边缘及连续面接触。正式气球资产按版本接入。[试验与复跑命令](../Experiments/FiniteTriangleContact/README.md)
 - 固定机位已离屏验证HEIF深度、视差和RGB共同定向，以及近远区域的遮挡。最小接入用原照片构图作为背景，接收同机位的线性物体深度。真实照片需要核对相对深度尺度。[固定机位试验与复跑入口](../Experiments/FixedCameraDepth/README.md)
 - 摄影的写实材质、2D背景和3D场景、图像光照推断继续独立推进。VRM先核依赖tag，再验证0.x和1.0样本的骨骼、姿势、表情与视线。[VRoid Studio摄影文档](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth) · [VRMKit](https://github.com/tattn/VRMKit)
