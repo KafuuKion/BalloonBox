@@ -193,9 +193,19 @@ struct PhotoMaterial: Equatable, Sendable {
 
     fileprivate static let linearBytes = (0...255).map { Float(PhotoLighting.linear(Double($0) / 255)) }
 
+    func coversOpaqueSample(_ attributes: Attributes) -> Bool {
+        switch alphaMode {
+        case .opaque: return true
+        case .blend: return false
+        case .mask:
+            let base = baseColor(texel(baseColorTexture, attributes), attributes: attributes)
+            return base.w >= alphaCutoff
+        }
+    }
+
     func sample(attributes: Attributes, illumination: Float, brightness: Float) -> SIMD4<Float>? {
         let baseTexel = texel(baseColorTexture, attributes)
-        let base = baseTexel * baseColorFactor * (toon == nil ? attributes.tint : .one)
+        let base = baseColor(baseTexel, attributes: attributes)
         let opacity: Float
         switch alphaMode {
         case .opaque: opacity = 1
@@ -219,6 +229,10 @@ struct PhotoMaterial: Equatable, Sendable {
     private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {
         guard let texture, let uv = attributes.uv(texture.texCoord) else { return .one }
         return texture.sample(uv)
+    }
+
+    private func baseColor(_ texel: SIMD4<Float>, attributes: Attributes) -> SIMD4<Float> {
+        texel * baseColorFactor * (toon == nil ? attributes.tint : .one)
     }
 
     static func display(_ straightLinear: SIMD4<Float>) -> SIMD4<UInt8> {

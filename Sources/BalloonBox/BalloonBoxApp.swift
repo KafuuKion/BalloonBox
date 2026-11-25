@@ -67,6 +67,13 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoLightingCheck.run(output: URL(fileURLWithPath: arguments[2]),
                                                   depthPhoto: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-photo-shadow-check":
+                guard (3...4).contains(arguments.count) else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-shadow-check <output-directory> [depth.heic]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoShadowCheck.run(outputDirectory: URL(fileURLWithPath: arguments[2]),
+                                                depthPhoto: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-photo-set-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-set-check <PhotoSet.usdz> <output-directory>\n".utf8))
