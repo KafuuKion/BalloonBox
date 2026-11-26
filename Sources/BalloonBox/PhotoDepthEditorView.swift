@@ -18,6 +18,12 @@ struct PhotoDepthEditorView: View {
         case sample, paint, restore, gradient
     }
 
+    private enum SelectionTool {
+        case lasso, polygon
+    }
+
+    private static let canvasSpace = "photoDepthCanvas"
+
     private struct Sample {
         let point: SIMD2<Float>
         let value: Float
@@ -39,8 +45,12 @@ struct PhotoDepthEditorView: View {
     @State private var brushDiameter = 6.0
     @State private var edgeSoftness = 0.0
     @State private var preservesGradient = false
-    @State private var selection: PhotoDepthSelection?
+    @State private var selectionTool = SelectionTool.lasso
+    @State private var selectionHistory = PhotoDepthSelectionHistory()
     @State private var draftVertices: [SIMD2<Float>]?
+    @State private var isDrawingLasso = false
+    @State private var lassoDraft: PhotoDepthLasso?
+    @State private var lassoNeedsArea = false
     @State private var pointer: CGPoint?
     @State private var overlay: CGImage?
     @State private var overlayRevision: UUID?
@@ -48,6 +58,10 @@ struct PhotoDepthEditorView: View {
     @State private var occlusionError: String?
     @State private var strokeActive = false
     @GestureState private var gestureActive = false
+    @GestureState private var lassoGestureActive = false
+
+    private var selection: PhotoDepthSelection? { selectionHistory.current }
+    private var isDrawingSelection: Bool { draftVertices != nil || isDrawingLasso }
 
     private var brush: PhotoDepthBrush? {
         let radius = Float(brushDiameter / 200)
@@ -83,80 +97,100 @@ struct PhotoDepthEditorView: View {
         .onChange(of: gestureActive) {
             if !gestureActive { finishStroke() }
         }
-        .onDisappear(perform: finishStroke)
+        .onChange(of: lassoGestureActive) {
+            if !lassoGestureActive { lassoDraft = nil }
+        }
+        .onChange(of: photoID) {
+            cancelSelectionDraft()
+            selectionHistory = PhotoDepthSelectionHistory()
+        }
+        .onDisappear {
+            finishStroke()
+            cancelSelectionDraft()
+        }
     }
 
     private var canvas: some View {
         GeometryReader { geometry in
-            let ratio = min(geometry.size.width / CGFloat(photo.color.width),
-                            geometry.size.height / CGFloat(photo.color.height))
-            let size = CGSize(width: CGFloat(photo.color.width) * ratio, height: CGFloat(photo.color.height) * ratio)
-            let image = ZStack(alignment: .topLeading) {
-                Image(decorative: displayMode == .occlusion ? occlusionImage ?? photo.color : photo.color, scale: 1)
-                    .resizable()
-                    .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
-                    .frame(width: size.width, height: size.height)
-                if displayMode == .overlay, let overlay {
-                    Image(decorative: overlay, scale: 1)
-                        .resizable()
-                        .interpolation(.none)
-                        .frame(width: size.width, height: size.height)
-                        .opacity(0.7)
-                }
-                selectionOutline(in: size)
-                if tool == .gradient {
-                    gradientGuide(in: size)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                } else if let sample {
-                    Image(systemName: "plus.circle")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black, radius: 2)
-                        .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
-                }
-                if let pointer, brush != nil, draftVertices == nil {
-                    let diameter = min(size.width, size.height) * brushDiameter / 100
-                    Circle()
-                        .strokeBorder(.white, lineWidth: 1.5)
-                        .frame(width: diameter, height: diameter)
-                        .shadow(color: .black, radius: 2)
-                        .position(pointer)
-                }
+            if let layout = PhotoDepthCanvasLayout(
+                imageSize: CGSize(width: CGFloat(photo.color.width), height: CGFloat(photo.color.height)),
+                viewport: geometry.size
+            ) {
+                fittedImage(using: layout)
             }
-            .frame(width: size.width, height: size.height)
-            .clipped()
-            .contentShape(Rectangle())
-
-            Group {
-                if draftVertices != nil {
-                    image.gesture(SpatialTapGesture().onEnded { event in
-                        addSelectionVertex(at: event.location, in: size)
-                    })
-                } else if tool == .sample {
-                    image.gesture(SpatialTapGesture().onEnded { event in
-                        takeSample(at: event.location, in: size)
-                    })
-                } else if tool == .gradient {
-                    image.gesture(SpatialTapGesture().onEnded { event in
-                        takeGradientSample(at: event.location, in: size)
-                    })
-                } else {
-                    image.gesture(paintStroke(in: size))
-                }
-            }
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let location): pointer = location
-                case .ended: pointer = nil
-                }
-            }
-            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
+        .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
+    }
+
+    private func fittedImage(using layout: PhotoDepthCanvasLayout) -> some View {
+        let size = layout.imageFrame.size
+        let image = ZStack(alignment: .topLeading) {
+            Image(decorative: displayMode == .occlusion ? occlusionImage ?? photo.color : photo.color, scale: 1)
+                .resizable()
+                .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
+                .frame(width: size.width, height: size.height)
+            if displayMode == .overlay, let overlay {
+                Image(decorative: overlay, scale: 1)
+                    .resizable()
+                    .interpolation(.none)
+                    .frame(width: size.width, height: size.height)
+                    .opacity(0.7)
+            }
+            selectionOutline(in: size)
+            if tool == .gradient {
+                gradientGuide(in: size)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else if let sample {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black, radius: 2)
+                    .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
+            }
+            if let pointer, brush != nil, !isDrawingSelection {
+                let diameter = min(size.width, size.height) * brushDiameter / 100
+                Circle()
+                    .strokeBorder(.white, lineWidth: 1.5)
+                    .frame(width: diameter, height: diameter)
+                    .shadow(color: .black, radius: 2)
+                    .position(pointer)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+
+        return Group {
+            if isDrawingLasso {
+                image.gesture(drawLasso(using: layout))
+            } else if draftVertices != nil {
+                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                    addSelectionVertex(at: event.location, using: layout)
+                })
+            } else if tool == .sample {
+                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                    takeSample(at: event.location, using: layout)
+                })
+            } else if tool == .gradient {
+                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                    takeGradientSample(at: event.location, using: layout)
+                })
+            } else {
+                image.gesture(paintStroke(using: layout))
+            }
+        }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location): pointer = location
+            case .ended: pointer = nil
+            }
+        }
+        .position(x: layout.imageFrame.midX, y: layout.imageFrame.midY)
     }
 
     private func gradientGuide(in size: CGSize) -> some View {
@@ -196,27 +230,34 @@ struct PhotoDepthEditorView: View {
 
     @ViewBuilder
     private func selectionOutline(in size: CGSize) -> some View {
-        if let vertices = draftVertices ?? selection?.points, !vertices.isEmpty {
-            Canvas { context, _ in
-                let points = vertices.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) }
-                var outline = Path()
-                outline.addLines(points)
-                if draftVertices == nil { outline.closeSubpath() }
-                context.stroke(outline, with: .color(.black.opacity(0.8)), lineWidth: 3)
-                context.stroke(outline, with: .color(.white), style: StrokeStyle(
-                    lineWidth: 1.5, dash: draftVertices == nil ? [5, 4] : []
-                ))
-                if draftVertices != nil {
-                    for point in points {
-                        let marker = Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
-                        context.fill(marker, with: .color(.white))
-                        context.stroke(marker, with: .color(.black), lineWidth: 1)
-                    }
+        if let outline = draftVertices ?? selection?.points, !outline.isEmpty {
+            outlineView(outline, in: size, closed: draftVertices == nil, showsVertices: draftVertices != nil)
+        }
+        if let draft = lassoDraft, !draft.points.isEmpty {
+            outlineView(draft.points, in: size, closed: false, showsVertices: false)
+        }
+    }
+
+    private func outlineView(_ vertices: [SIMD2<Float>], in size: CGSize, closed: Bool, showsVertices: Bool) -> some View {
+        Canvas { context, _ in
+            let points = vertices.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) }
+            var outline = Path()
+            outline.addLines(points)
+            if closed { outline.closeSubpath() }
+            context.stroke(outline, with: .color(.black.opacity(0.8)), lineWidth: 3)
+            context.stroke(outline, with: .color(.white), style: StrokeStyle(
+                lineWidth: 1.5, dash: closed ? [5, 4] : []
+            ))
+            if showsVertices {
+                for point in points {
+                    let marker = Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
+                    context.fill(marker, with: .color(.white))
+                    context.stroke(marker, with: .color(.black), lineWidth: 1)
                 }
             }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var controls: some View {
@@ -250,7 +291,7 @@ struct PhotoDepthEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                .disabled(draftVertices != nil)
+                .disabled(isDrawingSelection)
                 Spacer()
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
                     finishStroke()
@@ -279,7 +320,7 @@ struct PhotoDepthEditorView: View {
                         .monospacedDigit()
                 }
             }
-            .disabled(draftVertices != nil)
+            .disabled(isDrawingSelection)
             HStack(spacing: 8) {
                 Slider(value: $edgeSoftness, in: 0...100, step: 1) {
                     Text("边缘柔化")
@@ -295,7 +336,7 @@ struct PhotoDepthEditorView: View {
                     .disabled(tool != .paint)
                     .help("涂写时保留局部深度差异，同时移向取样深度。")
             }
-            .disabled(draftVertices != nil)
+            .disabled(isDrawingSelection)
             HStack {
                 Text((displayMode == .occlusion ? occlusionError : nil) ?? toolInstruction)
                     .foregroundStyle(.secondary)
@@ -312,36 +353,67 @@ struct PhotoDepthEditorView: View {
 
     private var selectionControls: some View {
         HStack {
-            if let vertices = draftVertices {
-                let candidate = PhotoDepthSelection(points: vertices)
-                Button("完成选区") {
-                    guard let candidate else { return }
-                    selection = candidate
-                    draftVertices = nil
-                }
-                .disabled(candidate == nil)
-                Button("取消绘制") { draftVertices = nil }
-                Spacer()
-                Text("正在绘制选区 · \(vertices.count)个顶点")
-                    .foregroundStyle(.secondary)
-            } else {
-                Button(selection == nil ? "绘制选区" : "重绘选区", systemImage: "lasso") {
-                    finishStroke()
-                    gradientMessage = nil
-                    draftVertices = []
-                }
-                .help("在照片中依次点选顶点，限定深度涂写、恢复和渐变的范围。")
-                if selection != nil {
-                    Button("清除选区") {
-                        selection = nil
-                        gradientMessage = nil
+            if isDrawingSelection {
+                if let vertices = draftVertices {
+                    let candidate = PhotoDepthSelection(points: vertices)
+                    Button("完成选区") {
+                        guard let candidate else { return }
+                        commitSelection(candidate)
                     }
-                    Spacer()
-                    Text("选区已启用")
+                    .disabled(candidate == nil)
+                }
+                Button("取消绘制", action: cancelSelectionDraft)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if let vertices = draftVertices {
+                    Text("正在绘制选区 · \(vertices.count)个顶点")
                         .foregroundStyle(.secondary)
                 }
+            } else {
+                Picker("选区工具", selection: $selectionTool) {
+                    Text("套索").tag(SelectionTool.lasso)
+                    Text("多边形").tag(SelectionTool.polygon)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Button(selection == nil ? "绘制选区" : "重绘选区", action: beginSelectionDraft)
+                    .help("限定深度涂写、恢复和渐变的范围。")
+                if selection != nil {
+                    Button("清除选区") { commitSelection(nil) }
+                }
+                Spacer()
+                Button("撤销选区") {
+                    selectionHistory.undo()
+                    gradientMessage = nil
+                }
+                .disabled(strokeActive || !selectionHistory.canUndo)
             }
         }
+    }
+
+    private func beginSelectionDraft() {
+        finishStroke()
+        gradientMessage = nil
+        switch selectionTool {
+        case .lasso: isDrawingLasso = true
+        case .polygon: draftVertices = []
+        }
+    }
+
+    private func cancelSelectionDraft() {
+        draftVertices = nil
+        isDrawingLasso = false
+        lassoDraft = nil
+        lassoNeedsArea = false
+    }
+
+    private func commitSelection(_ selection: PhotoDepthSelection?) {
+        guard photography.photoSourceRevision == photoID else { return }
+        finishStroke()
+        selectionHistory.commit(selection)
+        gradientMessage = nil
+        cancelSelectionDraft()
     }
 
     private var gradientControls: some View {
@@ -357,7 +429,7 @@ struct PhotoDepthEditorView: View {
                     .monospacedDigit()
             }
         }
-        .disabled(draftVertices != nil)
+        .disabled(isDrawingSelection)
     }
 
     private var depthLegend: some View {
@@ -375,6 +447,9 @@ struct PhotoDepthEditorView: View {
     }
 
     private var toolInstruction: String {
+        if isDrawingLasso {
+            return lassoNeedsArea ? "请拖出能围成区域的轮廓，再试一次。" : "按住并沿轮廓拖动，松开后自动闭合。"
+        }
         if let vertices = draftVertices {
             if vertices.count >= 3, PhotoDepthSelection(points: vertices) == nil {
                 return "请点选能围成一个区域的顶点。"
@@ -406,9 +481,9 @@ struct PhotoDepthEditorView: View {
         return "\(value)（相对值）"
     }
 
-    private func takeGradientSample(at location: CGPoint, in size: CGSize) {
+    private func takeGradientSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
         guard gradientEnd == nil, photography.photoSourceRevision == photoID,
-              let point = normalized(location, in: size) else { return }
+              let point = layout.normalized(viewportPoint: location) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             gradientMessage = "此处没有有效深度，请换一处取样。"
             return
@@ -435,7 +510,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func applyGradient() {
-        guard draftVertices == nil, photography.photoSourceRevision == photoID, let selection, let gradient else { return }
+        guard !isDrawingSelection, photography.photoSourceRevision == photoID, let selection, let gradient else { return }
         finishStroke()
         let feather = Float(brushDiameter / 200) * Float(edgeSoftness / 100)
         guard photography.fillDepthGradient(gradient, selection: selection, feather: feather) else {
@@ -446,17 +521,8 @@ struct PhotoDepthEditorView: View {
         gradientMessage = "渐变已应用，可撤销一笔。"
     }
 
-    private func normalized(_ point: CGPoint, in size: CGSize) -> SIMD2<Float>? {
-        guard size.width > 0, size.height > 0 else { return nil }
-        return [clamp(Float(point.x / size.width)), clamp(Float(point.y / size.height))]
-    }
-
-    private func clamp(_ value: Float) -> Float {
-        min(Float(1).nextDown, max(0, value))
-    }
-
-    private func takeSample(at location: CGPoint, in size: CGSize) {
-        guard photography.photoSourceRevision == photoID, let point = normalized(location, in: size) else { return }
+    private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
+        guard photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             rejectedSample = true
             return
@@ -466,29 +532,56 @@ struct PhotoDepthEditorView: View {
         tool = .paint
     }
 
-    private func addSelectionVertex(at location: CGPoint, in size: CGSize) {
-        guard photography.photoSourceRevision == photoID, let point = normalized(location, in: size),
+    private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
+        guard photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location),
               draftVertices?.last != point else { return }
         draftVertices?.append(point)
     }
 
-    private func paintStroke(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+    private func drawLasso(using layout: PhotoDepthCanvasLayout) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.canvasSpace))
+            .updating($lassoGestureActive) { _, active, _ in active = true }
+            .onChanged { event in
+                guard isDrawingLasso, photography.photoSourceRevision == photoID,
+                      let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
+                if lassoDraft == nil, let start = layout.normalized(viewportPoint: event.startLocation) {
+                    lassoDraft = PhotoDepthLasso(rasterWidth: map.width, rasterHeight: map.height)
+                    lassoDraft?.append(start)
+                    lassoNeedsArea = false
+                }
+                lassoDraft?.append(point)
+            }
+            .onEnded { event in
+                guard isDrawingLasso, photography.photoSourceRevision == photoID,
+                      let point = layout.normalized(viewportPoint: event.location),
+                      var draft = lassoDraft else { return }
+                draft.append(point)
+                lassoDraft = nil
+                guard let candidate = draft.selection() else {
+                    lassoNeedsArea = true
+                    return
+                }
+                commitSelection(candidate)
+            }
+    }
+
+    private func paintStroke(using layout: PhotoDepthCanvasLayout) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.canvasSpace))
             .updating($gestureActive) { _, active, _ in active = true }
-            .onChanged { event in continueStroke(event, in: size) }
+            .onChanged { event in continueStroke(event, using: layout) }
             .onEnded { event in
                 if strokeActive, photography.photoSourceRevision == photoID,
-                   let point = normalized(event.location, in: size) {
+                   let point = layout.normalized(viewportPoint: event.location) {
                     photography.moveDepthStroke(to: point)
                 }
                 finishStroke()
             }
     }
 
-    private func continueStroke(_ event: DragGesture.Value, in size: CGSize) {
-        guard draftVertices == nil, photography.photoSourceRevision == photoID,
-              let brush, let point = normalized(event.location, in: size) else { return }
-        if !strokeActive, let start = normalized(event.startLocation, in: size) {
+    private func continueStroke(_ event: DragGesture.Value, using layout: PhotoDepthCanvasLayout) {
+        guard !isDrawingSelection, photography.photoSourceRevision == photoID,
+              let brush, let point = layout.normalized(viewportPoint: event.location) else { return }
+        if !strokeActive, let start = layout.normalized(viewportPoint: event.startLocation) {
             let edge = PhotoDepthBrushEdge(softness: Float(edgeSoftness / 100), preservesGradient: preservesGradient)
             strokeActive = photography.beginDepthStroke(brush, at: start, selection: selection, edge: edge)
         }
