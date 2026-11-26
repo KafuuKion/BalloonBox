@@ -34,7 +34,7 @@ pose_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPosePreset.XXXXXXXX")"
 
 ### 选取VRM动作的摄影时点
 
-选中人物，在「人物设置」的「动作时点」导入`.vrma`。拖动滑块选取要拍的那一刻，人物保持该时点。手动骨骼旋转叠加在动作上，表情和视线仍可独立调整。点「清除动作」回到已编辑的手动姿势。当前读取文件首段的人形骨骼旋转，支持线性和阶梯插值。动作时点保留在当前人物的编辑会话内。[VRM Animation骨骼转换规则](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm_animation-1.0/how_to_transform_human_pose.md)
+选中人物，在「人物设置」的「动作时点」导入`.vrma`。拖动滑块选取要拍的那一刻，人物保持该时点。手动骨骼旋转叠加在动作上，表情和视线仍可独立调整。点「清除动作」回到已编辑的手动姿势。当前读取文件首段的人形骨骼旋转，支持线性和阶梯插值。[VRM Animation骨骼转换规则](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm_animation-1.0/how_to_transform_human_pose.md)
 
 应用时点时一并计算人物声明的对准和滚转约束。Twist用它们让肩部、袖口等辅助骨骼跟随对应的人形骨骼。[VRM节点约束规则](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_node_constraint-1.0/README.md)
 
@@ -47,6 +47,21 @@ motion_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAnimation.XXXXXXXX")"
 motion="/path/to/success-cheer.vrma"
 "$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$twist" "$motion_run" "$motion"
 ```
+
+#### 随项目保存与重开
+
+「场景文件 → 保存项目…」记录动作原件的macOS文件书签和SHA-256、所选秒数、手动骨骼旋转及表情。重开先恢复所选动作姿势及手动调整，再恢复发束的暂停画面。动作暂不可读取时，「人物设置」显示原文件名，仍可编辑手动姿势。再次保存保留原动作的引用和时点，恢复原件后可重新打开项目。
+
+沿用上面的固定版本动作及官方Twist，在两个签名进程中分别写入和重开。只有保存进程接收VRM与VRMA路径，重开进程从存档书签读取两份资源。
+
+```sh
+project_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMMotionDocument.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$motion" "$project_run" "$twist"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$project_run/vrm-motion.balloonbox.json" "$project_run"
+cmp "$project_run/vrm-motion-selected.png" "$project_run/vrm-motion-reopened.png"
+```
+
+2026-11-26签名应用无窗口保存并从另一进程重开39,616字节项目。读取恢复了13.33秒、叠加在动作上的左手腕-17°、表情、视线、机位和发束第8步。重开前后的姿势网格哈希和960×640写实PNG完全一致。重开后修改手腕改变921个像素，所选时点和发束步数保持原值。临时动作副本被同名文件内容替换时，另一个进程仍恢复人物和手动姿势，另存项目逐字节保留原记录。恢复副本的真实字节后，新的进程从另存项目恢复同一张静帧。
 
 ### 人物视线
 

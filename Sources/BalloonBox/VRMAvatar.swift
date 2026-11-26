@@ -492,6 +492,7 @@ final class VRMPhotoStage {
 
     struct Motion {
         let name: String
+        fileprivate let resource: SceneDocument.Resource?
         fileprivate let clip: VRMAnimation
         fileprivate let joints: [String: VRMAvatar.MotionJoint]
         fileprivate(set) var time: Double
@@ -522,8 +523,15 @@ final class VRMPhotoStage {
         }
     }
 
+    fileprivate struct UnavailableMotion {
+        let record: SceneDocument.Avatar.Motion
+        var checkpoint: VRMSpringBone.Checkpoint?
+    }
+
     struct DocumentAvatarRestore {
         fileprivate var subject: VRMPhotoSubject?
+        fileprivate var motion: Motion?
+        fileprivate var unavailableMotion: UnavailableMotion?
         fileprivate var spring: SpringPlayback?
         fileprivate var springError: String?
         fileprivate var unavailable: SceneDocument.Avatar?
@@ -531,11 +539,14 @@ final class VRMPhotoStage {
 
     private(set) var subject: VRMPhotoSubject?
     private(set) var motion: Motion?
+    private var unavailableMotion: UnavailableMotion?
+    var unavailableDocumentMotion: SceneDocument.Avatar.Motion? { unavailableMotion?.record }
     private(set) var revision = UUID()
     private(set) var springError: String?
     private(set) var unavailableDocumentAvatar: SceneDocument.Avatar?
     @ObservationIgnored private var spring: SpringPlayback?
     @ObservationIgnored private var isPaused = false
+    @ObservationIgnored private var motionLoadID = UUID()
     var springStepCount: Int? { spring?.simulation.stepCount }
 
     func load(from url: URL, rightEdge: Float) async throws {
@@ -551,10 +562,21 @@ final class VRMPhotoStage {
         guard let resource = subject.avatar.sceneResource else {
             throw PhotoCheckError("无法保存「\(subject.avatar.name)」的原文件引用，请重新导入该VRM。")
         }
+        var motionRecord = unavailableMotion?.record
+        if let motion {
+            guard let reference = motion.resource else {
+                throw PhotoCheckError("无法保存「\(motion.name)」的原文件引用，请重新导入该VRM动作。")
+            }
+            motionRecord = SceneDocument.Avatar.Motion(resource: reference, time: motion.time)
+        }
+        var checkpoint: VRMSpringBone.Checkpoint?
+        if includingCheckpoint {
+            checkpoint = unavailableMotion == nil ? spring?.simulation.checkpoint : unavailableMotion?.checkpoint
+        }
         return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
                                     rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
                                     expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
-                                    springCheckpoint: includingCheckpoint ? spring?.simulation.checkpoint : nil)
+                                    springCheckpoint: checkpoint, motion: motionRecord)
     }
 
     static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar?, paused: Bool) async throws -> DocumentAvatarRestore {
@@ -569,7 +591,26 @@ final class VRMPhotoStage {
             subject.rotationDegrees = saved.rotationDegrees
             subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
             subject.lookTarget = saved.lookTarget
-            return try prepareSubject(subject, paused: paused, checkpoint: saved.springCheckpoint)
+            var motion: Motion?
+            var unavailableMotion: UnavailableMotion?
+            if let record = saved.motion {
+                do {
+                    let loaded = try await readMotion(from: record.resource.resolve(), avatar: avatar,
+                                                      sceneResource: record.resource, time: record.time)
+                    subject.motionRotations = loaded.localRotations()
+                    motion = loaded
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    unavailableMotion = UnavailableMotion(record: record, checkpoint: saved.springCheckpoint)
+                }
+            }
+            // The spring checkpoint was captured against the combined motion and manual pose.
+            let checkpoint = unavailableMotion == nil ? saved.springCheckpoint : nil
+            var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint)
+            restored.motion = motion
+            restored.unavailableMotion = unavailableMotion
+            return restored
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -580,7 +621,9 @@ final class VRMPhotoStage {
     func applyDocumentAvatar(_ restored: DocumentAvatarRestore, paused: Bool) {
         isPaused = paused
         subject = restored.subject
-        motion = nil
+        motion = restored.motion
+        unavailableMotion = restored.unavailableMotion
+        motionLoadID = UUID()
         spring = restored.spring
         springError = restored.springError
         unavailableDocumentAvatar = restored.unavailable
@@ -590,6 +633,17 @@ final class VRMPhotoStage {
     private static func readAvatar(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> VRMAvatar {
         let worker = Task.detached(priority: .userInitiated) { try VRMAvatar.load(from: url, sceneResource: sceneResource) }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func readMotion(from url: URL, avatar: VRMAvatar, sceneResource: SceneDocument.Resource? = nil,
+                                   time: Double = 0) async throws -> Motion {
+        let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url, sceneResource: sceneResource) }
+        let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        guard (0...loaded.clip.duration).contains(time) else { throw SceneDocument.DocumentError.invalidContents }
+        let joints = try avatar.motionJoints(loaded.clip.boneNames)
+        return Motion(name: loaded.resource?.filename ?? url.lastPathComponent, resource: loaded.resource,
+                      clip: loaded.clip, joints: joints, time: time)
     }
 
     private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool,
@@ -640,6 +694,7 @@ final class VRMPhotoStage {
             let posed = try playback.sample(elapsed: elapsed, paused: isPaused, refresh: false)
             spring = playback
             if let posed {
+                unavailableMotion?.checkpoint = nil
                 snapshot.springPose = posed
                 subject = snapshot
             }
@@ -651,6 +706,7 @@ final class VRMPhotoStage {
     private func applyEdit(_ edit: (inout VRMPhotoSubject) -> Void) {
         guard var snapshot = subject else { return }
         edit(&snapshot)
+        unavailableMotion?.checkpoint = nil
         if var playback = spring {
             do {
                 playback.input = try snapshot.springInput()
@@ -711,15 +767,15 @@ final class VRMPhotoStage {
     }
 
     func loadMotion(from url: URL, for id: UUID) async throws {
-        guard subject?.id == id else { throw MotionFailure.changedSubject }
-        let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url) }
-        let clip = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        try Task.checkCancellation()
         guard let subject, subject.id == id else { throw MotionFailure.changedSubject }
-        let clipMotion = try Motion(name: url.lastPathComponent, clip: clip, joints: subject.avatar.motionJoints(clip.boneNames), time: 0)
+        let loadID = UUID()
+        motionLoadID = loadID
+        let clipMotion = try await Self.readMotion(from: url, avatar: subject.avatar)
+        guard motionLoadID == loadID else { throw CancellationError() }
         let rotations = clipMotion.localRotations()
         applyEdit { $0.motionRotations = rotations }
         motion = clipMotion
+        unavailableMotion = nil
     }
 
     func setMotionTime(_ time: Double, for id: UUID) {
@@ -733,9 +789,11 @@ final class VRMPhotoStage {
     }
 
     func clearMotion(for id: UUID) {
-        guard subject?.id == id, motion != nil else { return }
-        applyEdit { $0.motionRotations = [:] }
+        guard subject?.id == id, motion != nil || unavailableMotion != nil else { return }
+        motionLoadID = UUID()
+        if motion != nil { applyEdit { $0.motionRotations = [:] } }
         motion = nil
+        unavailableMotion = nil
     }
 
     func setAngle(_ degrees: Float, axis: Int, bone: String) {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import simd
 
@@ -78,11 +79,18 @@ struct VRMAnimation: Sendable {
     let boneNames: [String]
     let duration: Double
 
-    static func load(from url: URL) throws -> Self {
-        guard url.isFileURL, url.pathExtension.lowercased() == "vrma" else { throw Failure.invalidFile }
+    static func load(from url: URL, sceneResource: SceneDocument.Resource?) throws -> (clip: Self, resource: SceneDocument.Resource?) {
+        try Task.checkCancellation()
+        guard url.isFileURL, sceneResource != nil || url.pathExtension.lowercased() == "vrma" else { throw Failure.invalidFile }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return try Self(glb: Data(contentsOf: url, options: .mappedIfSafe))
+        if sceneResource?.requiresSecurityScope == true && !scoped { throw SceneDocument.DocumentError.scopeUnavailable }
+        let data = try Data(contentsOf: url)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        if let sceneResource, sceneResource.sha256?.lowercased() != digest { throw SceneDocument.DocumentError.identityMismatch }
+        let clip = try Self(glb: data)
+        try Task.checkCancellation()
+        return (clip, sceneResource ?? (try? SceneDocument.Resource.capture(url, sha256: digest)))
     }
 
     func rotations(at time: Double) -> [String: simd_quatf] {
