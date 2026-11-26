@@ -701,11 +701,7 @@ final class PhotoBackground {
     private static func depthReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>,
                                        using editedDepth: ScreenDepth? = nil) -> Reference? {
         guard let depth = editedDepth ?? photo.depth, depth.accuracy == .relative,
-              point.x >= 0, point.x < 1, point.y >= 0, point.y < 1 else { return nil }
-        let x = Int(point.x * Float(photo.color.width))
-        let y = Int(point.y * Float(photo.color.height))
-        guard x < photo.color.width, y < photo.color.height,
-              let sample = depth.value(x: x, y: y, colorWidth: photo.color.width, colorHeight: photo.color.height) else { return nil }
+              let sample = depth.value(at: point) else { return nil }
         return Reference(point: point, depth: sample)
     }
 
