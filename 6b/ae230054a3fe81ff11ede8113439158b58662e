@@ -1,0 +1,42 @@
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_5f09ef50969b81::t_554aa8568ddc65 20,33,73-74,77-78,89
+Sources/BalloonBox/PhotoProjection.swift
+  s_5f09ef50969b81::t_184af14035fa48 430-431
+Sources/BalloonBox/PhotoPreviewDeliveryCheck.swift
+  s_5f09ef50969b81::t_554aa8568ddc65 145-148,150-151,163,183
+  s_5f09ef50969b81::t_184af14035fa48 143-144,149,152-162,164-182,184,203
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_5f09ef50969b81::t_763f2a67b101ca 1-15
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_184af14035fa48 52,134-135
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_763f2a67b101ca 290
+  s_5f09ef50969b81::t_184af14035fa48 145,204-206,228,234,291-292,294-296,412-413,438-439
+  s_5f09ef50969b81::t_554aa8568ddc65 142,227,293
+Sources/BalloonBox/PhotoPreviewDelivery.swift
+  s_5f09ef50969b81::t_184af14035fa48 93-99,131
+  s_5f09ef50969b81::t_554aa8568ddc65 130
+Sources/BalloonBox/WorkspaceHistorySlider.swift
+  s_5f09ef50969b81::t_554aa8568ddc65 10,45-46
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_5f09ef50969b81::t_554aa8568ddc65 81-82,157
+Sources/BalloonBox/VRMLimbDragOverlay.swift
+  s_5f09ef50969b81::t_554aa8568ddc65 264-265
+  s_5f09ef50969b81::t_184af14035fa48 19,40-42,80-121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "6bae230054a3fe81ff11ede8113439158b58662e",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
