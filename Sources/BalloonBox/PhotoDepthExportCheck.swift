@@ -194,8 +194,11 @@ enum PhotoDepthExportCheck {
             }
             let left = try OffscreenCheck.value(faceEdges.first, "left depth edge")
             let right = try OffscreenCheck.value(faceEdges.last, "right depth edge")
-            let predictedLeft = Int(ceil((0.5 - 0.25 * 1.28 / 1.20) * Double(map.width) - 0.5))
-            let predictedRight = Int(floor((0.5 + 0.05 * 1.28 / 1.20) * Double(map.width) - 0.5))
+            let scale: Double = 1.28 / 1.20
+            let normalizedLeft: Double = 0.5 - 0.25 * scale
+            let normalizedRight: Double = 0.5 + 0.05 * scale
+            let predictedLeft = Int(ceil(normalizedLeft * Double(map.width) - 0.5))
+            let predictedRight = Int(floor(normalizedRight * Double(map.width) - 0.5))
             let faceError = max(abs(left - predictedLeft), abs(right - predictedRight))
             try OffscreenCheck.require(faceError <= 2,
                                        "depth face edges \(left)...\(right) vs analytic \(predictedLeft)...\(predictedRight)")
