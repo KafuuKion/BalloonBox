@@ -246,6 +246,62 @@ final class SceneState {
         if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
+    /// Move along the rotation ring's signed world-axis arc, keeping the current centre.
+    @discardableResult
+    func rotateAroundFixedCenter(axis: SIMD3<Double>, radians: Double, for id: UUID) -> Double {
+        let axisScale = simd_reduce_max(simd_abs(axis))
+        guard axis.x.isFinite, axis.y.isFinite, axis.z.isFinite, axisScale > 0,
+              radians.isFinite, radians != 0, let object = workspaceObject(id) else { return 0 }
+
+        let unitAxis = simd_normalize(axis / axisScale)
+        let start = MembranePose(object)
+        var firstContact: Double?
+        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+                guard case .imported(let obstacleModel) = obstacle.kind,
+                      let stationary = obstacleModel.rigidContact else { continue }
+
+                let balloonID = object.isBalloon ? id : obstacle.id
+                guard importedMembranes[balloonID] == nil else { continue }
+                let frame = MembranePose(obstacle)
+                let pivot = frame.local(start.origin)
+                let inverse = frame.rotation.inverse
+                let orientation = inverse * start.rotation
+                guard let hit = ImportedRotationContact.firstHit(
+                    moving: moving, stationary: stationary, pivot: pivot, orientation: orientation,
+                    axis: inverse.act(unitAxis), radians: radians
+                ), hit.fraction < (firstContact ?? .infinity) else { continue }
+
+                // An overlap placed by an absolute edit must remain editable so it can be moved apart.
+                guard stationary.contact(with: moving, obstacleOrigin: pivot,
+                                         obstacleRotation: orientation) == nil else { continue }
+                firstContact = hit.fraction
+            }
+        }
+
+        var accepted = radians
+        if let firstContact {
+            let hitAngle = abs(radians * firstContact)
+            // Leave room for the scene's Float Euler storage and its quaternion round trip.
+            let angleMargin = 8 * Double(Float.ulpOfOne) * max(1, hitAngle)
+            accepted = copysign(max(0, hitAngle - angleMargin), radians)
+        }
+        guard accepted != 0 else { return 0 }
+        let rotation = simd_quatd(angle: accepted, axis: unitAxis) * start.rotation
+        setRotation(Self.rotationDegrees(for: rotation), for: id)
+        return accepted
+    }
+
+    private static func rotationDegrees(for rotation: simd_quatd) -> SIMD3<Float> {
+        let matrix = simd_double3x3(simd_normalize(rotation))
+        let cosineY = hypot(matrix[0].x, matrix[0].y)
+        let y = atan2(-matrix[0].z, cosineY)
+        let singular = cosineY < 16 * Double.ulpOfOne
+        let x = singular ? atan2(-matrix[2].y, matrix[1].y) : atan2(matrix[1].z, matrix[2].z)
+        let z = singular ? 0 : atan2(matrix[0].y, matrix[0].x)
+        return SIMD3<Float>(SIMD3<Double>(x, y, z) * (180 / Double.pi))
+    }
+
     func setFixed(_ fixed: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
               objects[index].isBalloon, objects[index].fixed != fixed else { return }

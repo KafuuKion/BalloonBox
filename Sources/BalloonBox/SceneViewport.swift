@@ -509,8 +509,9 @@ final class WorkspaceARView: ARView {
         guard didDrag || simd_length(offset) >= 3 else { return }
         didDrag = true
         switch pointerAction {
-        case .handle(let handle):
-            apply(handle, at: point, offset: offset)
+        case .handle(var handle):
+            apply(&handle, at: point, previous: previous, offset: offset)
+            self.pointerAction = .handle(handle)
         case .body(let object, let grabPoint, let normal):
             if let destination = planePoint(at: point, center: object.position, normal: normal) {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
@@ -693,12 +694,12 @@ final class WorkspaceARView: ARView {
                 closestDistance = separation
                 let units = tool == .move ? 0.76 * handleRadius : 360 / Float(segments)
                 closest = HandleDrag(object: object, axis: axis, tool: tool, direction: delta / length,
-                                     unitsPerPoint: units / length, radialStart: nil)
+                                     unitsPerPoint: units / length, lastRadialDirection: nil)
             }
         }
         if tool == .rotate, let axis = closest?.axis,
            let ray, abs(simd_dot(ray.direction, axis.direction)) >= 0.12 {
-            closest?.radialStart = radialDirection(at: point, around: object.position, axis: axis)
+            closest?.lastRadialDirection = radialDirection(at: point, around: object.position, axis: axis)
         }
         return closest
     }
@@ -718,33 +719,27 @@ final class WorkspaceARView: ARView {
         return simd_normalize(hit - center)
     }
 
-    private func apply(_ handle: HandleDrag, at point: CGPoint, offset: SIMD2<Float>) {
-        let displacement = simd_dot(offset, handle.direction) * handle.unitsPerPoint
+    private func apply(_ handle: inout HandleDrag, at point: CGPoint, previous: CGPoint, offset: SIMD2<Float>) {
         let axis = handle.axis.direction
         switch handle.tool {
         case .move:
+            let displacement = simd_dot(offset, handle.direction) * handle.unitsPerPoint
             state?.setPosition(handle.object.position + displacement * axis, for: handle.object.id)
         case .rotate:
-            let radians: Float
-            if let start = handle.radialStart {
+            let radians: Double
+            if let start = handle.lastRadialDirection {
                 guard let end = radialDirection(at: point, around: handle.object.position, axis: handle.axis) else { return }
-                radians = atan2(simd_dot(axis, simd_cross(start, end)), simd_dot(start, end))
+                // Consume pointer motion even when contact stops the object, so reversing immediately moves away.
+                handle.lastRadialDirection = end
+                radians = atan2(Double(simd_dot(axis, simd_cross(start, end))), Double(simd_dot(start, end)))
             } else {
                 // An edge-on ring becomes a line. Track pointer motion along its projected tangent.
-                radians = displacement * .pi / 180
+                let delta = SIMD2<Float>(Float(point.x - previous.x), Float(point.y - previous.y))
+                let degrees = Double(simd_dot(delta, handle.direction) * handle.unitsPerPoint)
+                radians = degrees * .pi / 180
             }
-            let result = simd_quatf(angle: radians, axis: axis) * handle.object.orientation
-            state?.setRotation(Self.degrees(for: result), for: handle.object.id)
+            state?.rotateAroundFixedCenter(axis: SIMD3<Double>(axis), radians: radians, for: handle.object.id)
         }
-    }
-
-    private static func degrees(for orientation: simd_quatf) -> SIMD3<Float> {
-        let matrix = simd_float3x3(orientation)
-        let y = asin(min(1, max(-1, -matrix[0].z)))
-        let singular = abs(cos(y)) < 0.001
-        let x = singular ? atan2(-matrix[2].y, matrix[1].y) : atan2(matrix[1].z, matrix[2].z)
-        let z: Float = singular ? 0 : atan2(matrix[0].y, matrix[0].x)
-        return SIMD3<Float>(x, y, z) * (180 / Float.pi)
     }
 
     private enum Axis: CaseIterable {
@@ -784,7 +779,7 @@ final class WorkspaceARView: ARView {
         let tool: TransformTool
         let direction: SIMD2<Float>
         let unitsPerPoint: Float
-        var radialStart: SIMD3<Float>?
+        var lastRadialDirection: SIMD3<Float>?
     }
 
     private enum PointerAction {
@@ -1017,7 +1012,7 @@ extension WorkspaceARView {
                 guard let point = ringPoint(angle), let handle = handle(at: point, objectHit: objectHit(at: point)) else {
                     return false
                 }
-                return handle.axis == axis && handle.radialStart != nil
+                return handle.axis == axis && handle.lastRadialDirection != nil
             }, "find \(axis) rotation ring")
             let start = try OffscreenCheck.value(ringPoint(startAngle), "project \(axis) rotation ring")
             try mouse(.leftMouseDown, at: start)
@@ -1125,7 +1120,7 @@ extension WorkspaceARView {
             guard let position = ringPoint(angle), let handle = self.handle(at: position, objectHit: objectHit(at: position)) else {
                 return false
             }
-            return handle.axis == .y && handle.radialStart != nil
+            return handle.axis == .y && handle.lastRadialDirection != nil
         }, "pick USDZ Y ring")
         let ringStart = try OffscreenCheck.value(ringPoint(startAngle), "project USDZ Y ring")
         let ringEnd = try OffscreenCheck.value(ringPoint(startAngle + .pi / 2), "project USDZ quarter turn")
