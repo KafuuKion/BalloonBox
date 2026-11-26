@@ -146,10 +146,11 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func renderDepthOcclusion() async throws -> CGImage {
-        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
+    private func renderDepthOcclusion(useOriginalDepth: Bool) async throws -> CGImage {
+        let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
             vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces).displayImage
+            importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
+        return try await request.render(longestEdge: 576).displayImage
     }
 
     @ViewBuilder

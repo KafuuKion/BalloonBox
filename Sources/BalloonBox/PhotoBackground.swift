@@ -845,10 +845,11 @@ final class PhotoBackground {
                        captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                        workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
-                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+                       useOriginalDepth: Bool = false) throws -> RenderRequest {
         try Task.checkCancellation()
         guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
-        let photoDepth = compositingDepth
+        let photoDepth = useOriginalDepth ? source.depth.map { PhotoDepthSnapshot(map: $0, scale: depthScale) } : compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
         let fixedPhoto = photo != nil

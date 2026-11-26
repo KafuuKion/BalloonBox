@@ -14,7 +14,7 @@ struct PhotoDepthEditorView: View {
     let photo: FixedCameraPhoto
     let photoID: UUID
     let photography: PhotoBackground
-    let renderOcclusion: @MainActor () async throws -> CGImage
+    let renderOcclusion: @MainActor (Bool) async throws -> CGImage
     let showOcclusion: () -> Void
 
     private var tools: PhotoDepthToolSession { photography.depthTools }
@@ -34,7 +34,8 @@ struct PhotoDepthEditorView: View {
     @State private var overlay: CGImage?
     @State private var overlayRevision: OverlayRevision?
     @State private var highlightsEdits = false
-    @State private var occlusionImage: CGImage?
+    @State private var comparesOriginalDepth = false
+    @State private var occlusionFrame: (image: CGImage, useOriginalDepth: Bool)?
     @State private var occlusionError: String?
     @State private var strokeActive = false
     @State private var strokeHistoryToken: UUID?
@@ -54,6 +55,7 @@ struct PhotoDepthEditorView: View {
     private struct DisplayRequest: Equatable {
         let mode: DisplayMode
         let highlightsEdits: Bool
+        let comparesOriginalDepth: Bool
     }
 
     private struct OverlayRevision: Equatable {
@@ -70,6 +72,11 @@ struct PhotoDepthEditorView: View {
 
     private var imageSize: CGSize { CGSize(width: photo.color.width, height: photo.color.height) }
 
+    private var occlusionImage: CGImage? {
+        guard let occlusionFrame, occlusionFrame.useOriginalDepth == comparesOriginalDepth else { return nil }
+        return occlusionFrame.image
+    }
+
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
         switch tools.tool {
@@ -83,7 +90,8 @@ struct PhotoDepthEditorView: View {
     }
 
     var body: some View {
-        let display = DisplayRequest(mode: tools.displayMode, highlightsEdits: tools.displayMode == .overlay && highlightsEdits)
+        let display = DisplayRequest(mode: tools.displayMode, highlightsEdits: tools.displayMode == .overlay && highlightsEdits,
+                                     comparesOriginalDepth: tools.displayMode == .occlusion && comparesOriginalDepth)
         VStack(spacing: 0) {
             canvas
             Divider()
@@ -93,7 +101,7 @@ struct PhotoDepthEditorView: View {
             switch display.mode {
             case .original: break
             case .overlay: await updateOverlay(highlightingEdits: display.highlightsEdits)
-            case .occlusion: await updateOcclusion()
+            case .occlusion: await updateOcclusion(useOriginalDepth: display.comparesOriginalDepth)
             }
         }
         .onChange(of: gestureActive) { _, active in
@@ -117,6 +125,7 @@ struct PhotoDepthEditorView: View {
         .onChange(of: photoID) {
             canvasViewport = PhotoDepthCanvasViewport()
             highlightsEdits = false
+            comparesOriginalDepth = false
             cancelTransientEdit()
         }
         .onChange(of: scene.sceneHistory?.cursor) {
@@ -395,8 +404,14 @@ struct PhotoDepthEditorView: View {
                         .fixedSize()
                         .help("将当前深度与照片原始深度不同的区域标成紫色。")
                 }
-                if tools.displayMode == .occlusion, occlusionImage == nil, occlusionError == nil {
-                    ProgressView("正在生成遮挡预览…").controlSize(.small)
+                if tools.displayMode == .occlusion {
+                    Toggle("对照原始深度", isOn: $comparesOriginalDepth)
+                        .toggleStyle(.checkbox)
+                        .fixedSize()
+                        .help("使用原始深度计算遮挡，沿用当前机位和对齐比例。取消勾选以查看修正后的遮挡。")
+                    if occlusionImage == nil, occlusionError == nil {
+                        ProgressView().controlSize(.small).accessibilityLabel("正在生成遮挡预览")
+                    }
                 }
             }
         }
@@ -1001,18 +1016,18 @@ struct PhotoDepthEditorView: View {
         }
     }
 
-    private func updateOcclusion() async {
+    private func updateOcclusion(useOriginalDepth: Bool) async {
         guard photography.depthScale != nil else { return }
-        occlusionImage = nil
+        occlusionFrame = nil
         occlusionError = nil
         // Each render reads the latest depth map. Observation coalesces edits
         // made while a frame is in flight so only one preview renders at a time.
         for await _ in Observations({ (photography.depthEditRevision, photography.revision) }) {
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
             do {
-                let image = try await renderOcclusion()
+                let image = try await renderOcclusion(useOriginalDepth)
                 guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
-                occlusionImage = image
+                occlusionFrame = (image, useOriginalDepth)
                 occlusionError = nil
             } catch is CancellationError {
                 return
