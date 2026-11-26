@@ -14,6 +14,7 @@ struct WorkspaceCamera: Equatable, Sendable {
     var yaw: Float = 0.57
     var tilt: Float = 0.31
     var distance: Float = 4.7
+    var observationPivot: SIMD3<Float>? = nil
     static let fieldOfViewDegrees: Float = 38
 
     var eye: SIMD3<Float> {

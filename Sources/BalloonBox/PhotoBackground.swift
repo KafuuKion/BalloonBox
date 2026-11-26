@@ -396,7 +396,7 @@ final class PhotoBackground {
         return PhotoMesh(positions: geometry.positions.map { $0 / (upper - lower) }, indices: geometry.indices)
     }
 
-    private static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot])
+    static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot])
         throws -> ([PhotoObject], [String]) {
         var projection: [PhotoObject] = []
         var incomplete: [String] = []

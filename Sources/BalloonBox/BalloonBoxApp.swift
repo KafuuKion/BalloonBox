@@ -152,6 +152,13 @@ struct BalloonBoxEntry {
                 try await DonutCameraCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                output: URL(fileURLWithPath: arguments[3]),
                                                depthPhoto: arguments.count == 5 ? URL(fileURLWithPath: arguments[4]) : nil)
+            case "--offscreen-surface-observation-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-surface-observation-check <Round.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SurfaceObservationCheck.run(asset: URL(fileURLWithPath: arguments[2]),
+                                                      output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))

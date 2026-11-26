@@ -61,7 +61,7 @@ struct SceneViewport: View {
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.glass)
-                    .help("聚焦选中物体")
+                    .help("聚焦选中物体。也可右键点按物体表面，设为观察中心。")
                 }
             }
             .padding(16)
@@ -117,6 +117,9 @@ final class WorkspaceARView: ARView {
     private var lastPoint: CGPoint?
     private var didDrag = false
     private var pointerAction: PointerAction?
+    private var rightClickPoint: CGPoint?
+    private var surfaceMenuTask: Task<Void, Never>?
+    private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
 
     required init(frame frameRect: NSRect) {
@@ -217,12 +220,12 @@ final class WorkspaceARView: ARView {
         gizmo.isEnabled = false
 
         setAccessibilityLabel("3D 场景视图")
-        setAccessibilityHelp("点按选择物体。移动工具下可拖动物体。拖动背景可环绕，滚动或捏合可缩放。")
+        setAccessibilityHelp("点按选择物体。移动工具下可拖动物体。拖动背景可环绕，滚动或捏合可缩放。右键点按物体表面可设为观察中心。")
     }
 
     private func addFloor() {
         let floor = ModelEntity(
-            mesh: .generatePlane(width: 16, depth: 16),
+            mesh: .generatePlane(width: Self.floorWidth, depth: Self.floorWidth),
             materials: [UnlitMaterial(color: color(0.17, 0.20, 0.24))]
         )
         anchor.addChild(floor)
@@ -458,9 +461,8 @@ final class WorkspaceARView: ARView {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
             }
         case .orbit:
-            pose.yaw -= Float(point.x - previous.x) * 0.008
             let dy = isFlipped ? Float(point.y - previous.y) : Float(previous.y - point.y)
-            pose.tilt = min(1.45, max(-0.45, pose.tilt + dy * 0.008))
+            pose.orbit(yawDelta: -Float(point.x - previous.x) * 0.008, tiltDelta: dy * 0.008)
             updateCamera()
         case .select:
             break
@@ -515,6 +517,7 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishDrag() {
+        cancelSurfaceMenu()
         if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
         mouseStart = nil
         lastPoint = nil
@@ -522,10 +525,61 @@ final class WorkspaceARView: ARView {
         pointerAction = nil
     }
 
+    override func rightMouseDown(with event: NSEvent) {
+        cancelSurfaceMenu()
+        rightClickPoint = convert(event.locationInWindow, from: nil)
+    }
+
     override func rightMouseDragged(with event: NSEvent) {
-        pose.yaw -= Float(event.deltaX) * 0.008
-        pose.tilt = min(1.45, max(-0.45, pose.tilt + Float(event.deltaY) * 0.008))
+        cancelSurfaceMenu()
+        pose.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
         updateCamera()
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        defer { rightClickPoint = nil }
+        guard let point = rightClickPoint, pointerAction == nil,
+              let state, let ray = ray(through: point) else { return }
+        let capturedPose = pose
+        let origin = capturedPose.eye
+        let direction = simd_normalize(ray.direction)
+        let forward = -simd_dot(direction, capturedPose.orbitDirection)
+        guard forward > 0 else { return }
+        let minimum = Float(PhotoCameraGeometry.nearDepth) / forward
+        let maximum = floorOcclusionDistance(eye: origin, direction: direction)
+        surfaceMenuTask = Task { [weak self] in
+            guard let hit = await WorkspaceSurfacePicker.pick(in: state, origin: origin, direction: direction,
+                                                               minimumDistance: minimum, maximumDistance: maximum),
+                  !Task.isCancelled, let self, self.state === state, self.pose == capturedPose,
+                  self.window?.isKeyWindow == true else { return }
+            self.surfaceMenuTask = nil
+            let item = NSMenuItem(title: "以此处为观察中心", action: #selector(useObservationCenter(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = hit.point
+            let menu = NSMenu()
+            menu.addItem(item)
+            menu.popUp(positioning: nil, at: point, in: self)
+        }
+    }
+
+    @objc private func useObservationCenter(_ item: NSMenuItem) {
+        guard let point = item.representedObject as? SIMD3<Float> else { return }
+        pose.observationPivot = point
+        state?.editorCamera = pose
+    }
+
+    private func cancelSurfaceMenu() {
+        rightClickPoint = nil
+        surfaceMenuTask?.cancel()
+        surfaceMenuTask = nil
+    }
+
+    private func floorOcclusionDistance(eye: SIMD3<Float>, direction: SIMD3<Float>) -> Float {
+        guard eye.y >= 0, direction.y < 0 else { return .infinity }
+        let distance = -eye.y / direction.y
+        let position = eye + distance * direction
+        let halfWidth = Self.floorWidth / 2
+        return max(abs(position.x), abs(position.z)) <= halfWidth ? distance : .infinity
     }
 
     override func scrollWheel(with event: NSEvent) {

@@ -1,0 +1,111 @@
+import Foundation
+import simd
+
+enum WorkspaceSurfacePicker {
+    struct Hit: Sendable {
+        let objectID: UUID
+        let point: SIMD3<Float>
+    }
+
+    private struct Candidate: Sendable {
+        let objectID: UUID
+        let parts: [PhotoObject]
+    }
+
+    @MainActor
+    static func pick(in scene: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                     minimumDistance: Float = 0, maximumDistance: Float = .infinity) async -> Hit? {
+        let squaredLength = simd_length_squared(direction)
+        guard squaredLength.isFinite, squaredLength > 0, maximumDistance > minimumDistance else { return nil }
+        let direction = direction / sqrt(squaredLength)
+        let membranes = scene.membraneSurfaces
+        let candidates = scene.objects.compactMap { object -> Candidate? in
+            guard !Task.isCancelled,
+                  membranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
+                      from: minimumDistance, to: maximumDistance),
+                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes) else { return nil }
+            return Candidate(objectID: object.id, parts: parts)
+        }
+        let avatar = scene.vrm.subject
+        let worker = Task.detached(priority: .userInitiated) {
+            var parts = candidates
+            if let avatar, let meshes = try? avatar.photoObjects() {
+                parts.append(Candidate(objectID: avatar.id, parts: meshes))
+            }
+            return nearest(in: parts, origin: origin, direction: direction,
+                           minimumDistance: Double(minimumDistance), maximumDistance: Double(maximumDistance))
+        }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func couldIntersect(_ object: SceneObject, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                                       from minimum: Float, to maximum: Float) -> Bool {
+        let inverse = object.orientation.inverse
+        let origin = inverse.act(origin - object.position)
+        let direction = inverse.act(direction)
+        // Pad the bounds for rounding in translated and rotated imports.
+        let padding = simd_reduce_max(simd_abs(origin)).ulp * 8
+        let halfSize = object.size / 2 + SIMD3<Float>(repeating: padding)
+        var near = minimum
+        var far = maximum
+        for axis in 0..<3 {
+            if direction[axis] == 0 {
+                if abs(origin[axis]) > halfSize[axis] { return false }
+                continue
+            }
+            let start = (-halfSize[axis] - origin[axis]) / direction[axis]
+            let end = (halfSize[axis] - origin[axis]) / direction[axis]
+            near = max(near, min(start, end))
+            far = min(far, max(start, end))
+            if near > far { return false }
+        }
+        return true
+    }
+
+    private static func nearest(in candidates: [Candidate], origin: SIMD3<Float>, direction: SIMD3<Float>,
+                                minimumDistance: Double, maximumDistance: Double) -> Hit? {
+        var bestDistance = maximumDistance
+        var owner: UUID?
+        for candidate in candidates {
+            for part in candidate.parts {
+                let inverse = part.orientation.inverse
+                let localOrigin = SIMD3<Double>(inverse.act(origin - part.position))
+                let localDirection = SIMD3<Double>(inverse.act(direction))
+                let scale = SIMD3<Double>(part.size)
+                let mesh = part.mesh
+                for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                    if face.isMultiple(of: 3072) && Task.isCancelled { return nil }
+                    let aIndex = Int(mesh.indices[face])
+                    let bIndex = Int(mesh.indices[face + 1])
+                    let cIndex = Int(mesh.indices[face + 2])
+                    guard max(aIndex, bIndex, cIndex) < mesh.positions.count else { continue }
+                    let a = SIMD3<Double>(mesh.positions[aIndex]) * scale
+                    let b = SIMD3<Double>(mesh.positions[bIndex]) * scale
+                    let c = SIMD3<Double>(mesh.positions[cIndex]) * scale
+                    if let distance = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
+                       distance >= minimumDistance, distance < bestDistance {
+                        bestDistance = distance
+                        owner = candidate.objectID
+                    }
+                }
+            }
+        }
+        return owner.map { Hit(objectID: $0, point: origin + Float(bestDistance) * direction) }
+    }
+
+    private static func intersection(origin: SIMD3<Double>, direction: SIMD3<Double>,
+                                     a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>) -> Double? {
+        let edge = b - a
+        let other = c - a
+        let perpendicular = simd_cross(direction, other)
+        let determinant = simd_dot(edge, perpendicular)
+        guard determinant != 0 else { return nil }
+        let offset = origin - a
+        let u = simd_dot(offset, perpendicular) / determinant
+        guard u >= 0, u <= 1 else { return nil }
+        let cross = simd_cross(offset, edge)
+        let v = simd_dot(direction, cross) / determinant
+        guard v >= 0, u + v <= 1 else { return nil }
+        return simd_dot(other, cross) / determinant
+    }
+}

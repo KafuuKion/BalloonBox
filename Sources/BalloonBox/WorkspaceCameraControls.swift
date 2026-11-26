@@ -3,6 +3,7 @@ import simd
 
 extension WorkspaceCamera {
     mutating func frame(_ target: SceneObject?, aspectRatio: Float) {
+        observationPivot = nil
         guard let target else {
             focus = WorkspaceCamera().focus
             distance = 3.4
@@ -22,6 +23,23 @@ extension WorkspaceCamera {
         let fit = frustumSides.map { halfExtent(of: target, along: $0) }.max() ?? 0
         focus = target.position
         distance = max(fit, halfExtent(of: target, along: back) + clearance(for: target))
+    }
+
+    mutating func orbit(yawDelta: Float, tiltDelta: Float) {
+        let nextYaw = yaw + yawDelta
+        let nextTilt = min(1.45, max(-0.45, tilt + tiltDelta))
+        guard nextYaw != yaw || nextTilt != tilt else { return }
+        if let pivot = observationPivot {
+            let turn = Self.orbitOrientation(yaw: nextYaw, tilt: nextTilt) * Self.orbitOrientation(yaw: yaw, tilt: tilt).inverse
+            // Rotate the eye and view around the same point to keep it on the same pixel.
+            focus = pivot + turn.act(focus - pivot)
+        }
+        yaw = nextYaw
+        tilt = nextTilt
+    }
+
+    private static func orbitOrientation(yaw: Float, tilt: Float) -> simd_quatf {
+        simd_quatf(angle: yaw, axis: [0, 1, 0]) * simd_quatf(angle: -tilt, axis: [1, 0, 0])
     }
 
     mutating func zoom(logarithmicDelta: Float, target: SceneObject?) {
