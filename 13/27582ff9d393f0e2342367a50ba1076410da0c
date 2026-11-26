@@ -1,0 +1,31 @@
+Sources/BalloonBox/WorkspaceNavigationSettings.swift
+  s_d5298a6d3b1e67::t_9086821fa77a1c 1-83,87-101,103-131
+  s_d5298a6d3b1e67::t_e90f45e006c860 84-86,102
+Sources/BalloonBox/WorkspaceNavigationInput.swift
+  s_d5298a6d3b1e67::t_d905cadc4fdcfc 3-10,21-29,32-33,36-51
+  s_d5298a6d3b1e67::t_804006d126cf35 11-20,30-31,34-35
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_d5298a6d3b1e67::t_4576253677d43e 590-593
+Sources/BalloonBox/SceneViewport.swift
+  s_d5298a6d3b1e67::t_b418441a207507 247-248,250,347,1044-1045,1052-1056,1116,1131,1153-1154,1157-1158,1160,1162-1164
+  s_d5298a6d3b1e67::t_f64507488e37c5 262-277,922-924,929-964,967-982,986-1014,1017-1024,1029-1034,1038-1039
+  s_d5298a6d3b1e67::t_20d41d269523ac 80-81,89
+  s_d5298a6d3b1e67::t_dbfbb72256b538 60,64-79,82-83,85-88,90-91,123-124,133,167,174-175
+  s_d5298a6d3b1e67::t_73ea6bcf5886d3 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "1327582ff9d393f0e2342367a50ba1076410da0c",
+  "prompts": {},
+  "sessions": {
+    "s_d5298a6d3b1e67": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21653-d7b7-7493-bb0b-5c7324e60da1",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
