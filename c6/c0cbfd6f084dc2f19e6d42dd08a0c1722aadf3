@@ -1,0 +1,21 @@
+Experiments/VRMProbe/README.md
+  s_fc9ec212d04b64::t_70b2da60d73e18 97-100
+Sources/BalloonBox/VRMAvatar.swift
+  s_fc9ec212d04b64::t_020b3dc2ed24da 502,542-550
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c6c0cbfd6f084dc2f19e6d42dd08a0c1722aadf3",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
