@@ -9,7 +9,7 @@
 ```sh
 depth_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-depth.XXXXXXXX")"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,LinearPhotoImage,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
+  Sources/BalloonBox/{FixedCameraPhoto,PhotoCaptureMetadata,LinearPhotoImage,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
   Experiments/FixedCameraDepth/main.swift -o "$depth_run/fixed-camera-depth"
 "$depth_run/fixed-camera-depth" "$depth_run/outputs"
 ```
@@ -96,6 +96,44 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-iphone-hdr.XXXXXXXX")"
 | 遮挡与SDR导出 | 原有432×576实拍遮挡检查中，两种模式各保留1,435处魔方的前景遮挡、1,225处灰墙前的虚拟方块。摄影棚和带深度背景的四张显式SDR PNG，经系统解码后均与相应的sRGB派生图逐像素一致。 |
 
 这里的亮度是相对于SDR白的线性亮度Y。文件独立回读、桌面实际EDR显示和iPhone「照片」实机显示分别验收。3D布置视口沿用RealityKit的系统呈现，照片的HDR/SDR预览由SwiftUI的图像动态范围设置控制。
+
+## 单文件HDR与深度
+
+在保存菜单选择「HDR HEIC（含深度）」，即可将该帧的10位BT.2100 PQ画面和最终可见表面的视差保存到同一张HEIC。预览和写实静帧沿用当前画幅及方向。写实模式使用颜色渲染的四个采样，取最靠近相机的实际可见表面；透明膜的前界面和有覆盖的半透明层参与，镂空处保留后方深度。纯3D摄影棚也可手调主光及补光。[Apple原生辅助深度格式](https://developer.apple.com/documentation/avfoundation/creating-auxiliary-depth-data-manually)
+
+实拍相对视差与场景物体同框时，先在已知距离的照片位置对齐，再导出合成深度。相机视差按该比例换算为场景米，文件仍标记相对精度。未对齐的纯照片可保留相对视差；未对齐且存在可见虚拟前景时，菜单显示「仅颜色」并提示对齐。纯3D构图按场景距离导出，有效前景外没有深度的区域以零视差表示。HEIC的视差压缩可影响孤立缺口和边缘上的个别像素。
+
+### 背景照片的EXIF
+
+原生保存面板中的「携带背景照片的拍摄信息（EXIF）」首次默认开启，切换后记入应用偏好。原片已有的相机、镜头、拍摄时间及其时区、曝光参数和GPS等拍摄信息可随HEIC和PNG导出。图像尺寸、方向及色彩描述由新成品生成，原图的缩略图和对焦区域不复制。关闭EXIF时，合成HEIC继续携带HDR和已生成的视差。纯3D构图没有相机原拍摄信息。
+
+在有本机影像服务的终端使用签名应用复跑，D84原件见本页[iPhone 15实拍照片](#iphone-15实拍照片)。以下两个深度检查在不同进程中写入和解码。EXIF的三个进程复用测试目录专用的偏好设置。
+
+```sh
+exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
+photo="/path/to/IMG_1277.HEIC"
+run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-hdr-depth-exif.XXXXXXXX")"
+"$exe" --offscreen-depth-export-write "$photo" "$run/depth"
+"$exe" --offscreen-depth-export-read "$photo" "$run/depth"
+for phase in first off on; do
+  "$exe" --offscreen-photo-exif-check "$phase" "$photo" "$run/exif"
+done
+```
+
+### 实拍与纯3D回读结果
+
+2026-11-26，签名Release以相同机位生成六张HEIC，再由另一进程从每个文件独立读取PQ主图和AVDepthData。实拍以魔方面的已知参考点设为1个场景米。下表中亮度Y以SDR白为1。
+
+| 构图 | 文件级实测 |
+| --- | --- |
+| 实拍原片加方块 | 432×576写实帧中，魔方1.0005米，新增方块1.2012米，原墙1.5081米。方块占第101至238列，左右边界相对该机位的几何预测均差0像素，照片高光Y为1.531。216×288轻量帧的边界同样差0像素。 |
+| 纯3D双物体 | 两个不同角度的前后方块使用摄影棚手调灯光。420×280写实帧核对105条解析交点，最大差9.56毫米，水平采样线上的前后轮廓误差均为0像素，181条空处射线对应原生零视差。虚拟面Y为2.708。240×160轻量帧的60个交点最大差7.36毫米。 |
+| 旋转和镜像 | EXIF6深度及EXIF7镜像视差经定向后分别输出128×192正向主图及同尺寸视差；两份成品共12个非中心颜色与深度采样通过。黄色近处标志分别位于(103,32)和(103,159)，白板在两处均约0.5米。 |
+| EXIF跨进程 | 初次开启、重启关闭、再次重启开启。两种格式仅在开启时读回Apple、iPhone 15、拍摄日期及+01:00时区、镜头、ISO40和1/50秒。三份HEIC的216×288视差逐像素相同，高光Y均为1.139。带GPS的方向6夹具按开关保留或移除定位，纯3D未写相机拍摄字段。 |
+
+锁屏验收样片将Heart P3气球放在D84原片上半幅：固定机位对准(0,1,0)，距离3米，气球中心(0.018,1.125,2.08)，尺寸(0.205,0.265,0.15)米，旋转(4,8,-9)度。关着HDR预览输出3024×4032单份HEIC后，独立进程读回10位PQ彩色画面与同尺寸视差。画幅归一化位置(0.52,0.29)读到气球0.869米，原片同处是1.603米；下方魔方仍为1.0005米。按432×576采样，高光Y为1.765。样片SHA-256为`faa3305d894da2917377ba97049c5dbd9637fb19e9b0220bdbcb2c811983fd22`。
+
+在iPhone「墙纸」中选择该HEIC，可实测系统是否提供「景深效果」，以及气球是否遮住部分时间。此项保留为真机验收。[Apple锁定屏幕指南](https://support.apple.com/zh-cn/guide/iphone/iph4d0e6c351/26/ios/26)
 
 ## 导入网格
 
