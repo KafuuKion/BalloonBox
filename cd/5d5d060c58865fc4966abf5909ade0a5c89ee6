@@ -1,0 +1,29 @@
+Experiments/FiniteTriangleContact/JointOpenSupport/original-replay-receipt.json
+  s_5f09ef50969b81::t_bfbcd0e50349dd 1-408
+Experiments/FiniteTriangleContact/JointOpenSupport/reconstruct_hold_geometry.py
+  s_5f09ef50969b81::t_bfbcd0e50349dd 1-201
+Experiments/FiniteTriangleContact/JointOpenSupport/held-state.json
+  s_5f09ef50969b81::t_bfbcd0e50349dd 1-556
+Experiments/FiniteTriangleContact/JointOpenSupport/hold-geometry-witnesses.json
+  s_5f09ef50969b81::t_bfbcd0e50349dd 1-394
+Experiments/FiniteTriangleContact/JointOpenSupport/README.md
+  s_5f09ef50969b81::t_07a0535fa1c7cd 18-31,33,51
+  s_5f09ef50969b81::t_04676b3ca6ce5b 34-50
+  s_5f09ef50969b81::t_88e645b93b554e 32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "cd5d5d060c58865fc4966abf5909ade0a5c89ee6",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
