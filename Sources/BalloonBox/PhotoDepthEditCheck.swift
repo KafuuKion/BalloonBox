@@ -277,7 +277,9 @@ enum PhotoDepthEditCheck {
 
     private static func exportDepthOverlay(_ depth: ScreenDepth, original: ScreenDepth, stage: String, output: URL) throws {
         let image = try OffscreenCheck.value(depth.depthOverlay(reference: original), "render the depth editor overlay")
-        let frame = PhotoBackground.Frame(image: image, mode: .preview, incompleteModels: [], transmission: nil, photoDepth: nil)
+        let frame = PhotoBackground.Frame(image: image, depth: nil, captureMetadata: nil, sdrImage: image,
+                                          hdrEnabled: false, sourceURL: nil, sourceResource: nil,
+                                          mode: .preview, incompleteModels: [], transmission: nil, photoDepth: nil)
         try PhotoExportSnapshot(frame: frame).writePNG(to: output.appendingPathComponent("\(stage)-depth-overlay.png"))
     }
 

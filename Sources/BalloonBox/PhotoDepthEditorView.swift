@@ -81,6 +81,7 @@ struct PhotoDepthEditorView: View {
             let image = ZStack(alignment: .topLeading) {
                 Image(decorative: displayMode == .occlusion ? occlusionImage ?? photo.color : photo.color, scale: 1)
                     .resizable()
+                    .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                     .frame(width: size.width, height: size.height)
                 if displayMode == .overlay, let overlay {
                     Image(decorative: overlay, scale: 1)
