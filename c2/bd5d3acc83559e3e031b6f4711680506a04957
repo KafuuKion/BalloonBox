@@ -1,0 +1,34 @@
+Docs/Progress.md
+  s_5f09ef50969b81::t_5153f5de7cac6c 36
+  s_5f09ef50969b81::t_c223865b492bcb 16
+Sources/BalloonBox/VRMPhotoV5Check.swift
+  s_5f09ef50969b81::t_699446ade40ede 1-36,39-66,68-83,88-91,95-135,137-207
+  s_5f09ef50969b81::t_e3893173a74796 37-38,84-87,136
+  s_5f09ef50969b81::t_050b4edb798efc 92-94
+  s_5f09ef50969b81::t_d3fe475920ca29 67
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_963a1e105fa2ee 21
+Experiments/VRMProbe/README.md
+  s_5f09ef50969b81::t_c4c631123b7903 68
+  s_5f09ef50969b81::t_c223865b492bcb 69-75
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_6b0938f08ed68d 55-60
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_5153f5de7cac6c 119-129
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c2bd5d3acc83559e3e031b6f4711680506a04957",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
