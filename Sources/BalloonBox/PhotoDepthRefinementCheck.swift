@@ -144,7 +144,7 @@ enum PhotoDepthRefinementCheck {
         [ (Float(index % size.x) + 0.5) / Float(size.x), (Float(index / size.x) + 0.5) / Float(size.y) ]
     }
 
-    private static func damagedMap(_ original: ScreenDepth, scale: Float) -> ScreenDepth {
+    static func damagedMap(_ original: ScreenDepth, scale: Float) -> ScreenDepth {
         var damaged = original
         for index in original.values.indices where original.values[index].isFinite {
             let p = center(index)
@@ -188,7 +188,7 @@ enum PhotoDepthRefinementCheck {
                       originalSlopeMetres: sourceSlope, selectedSlopeMetres: refinedSlope, interiorShiftMetres: interior, featherShiftMetres: soft)
     }
 
-    private static func makeBox(_ original: ScreenDepth) throws -> SceneObject {
+    static func makeBox(_ original: ScreenDepth) throws -> SceneObject {
         let projection = try PhotoCameraGeometry(camera: camera, intrinsics: original.intrinsics, width: size.x, height: size.y)
         let direction = projection.direction(for: SIMD2(0.36, 0.605) * projection.dimensions)
         let position = projection.eye + direction * (1.28 / simd_dot(direction, projection.forward))

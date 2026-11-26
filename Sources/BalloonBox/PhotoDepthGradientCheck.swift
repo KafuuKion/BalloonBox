@@ -222,7 +222,7 @@ enum PhotoDepthGradientCheck {
         return changed
     }
 
-    private static func makeBox(_ depth: ScreenDepth) throws -> SceneObject {
+    static func makeBox(_ depth: ScreenDepth) throws -> SceneObject {
         let projection = try PhotoCameraGeometry(camera: camera, intrinsics: depth.intrinsics, width: size.x, height: size.y)
         let front = Double(nearToFarBoxFront)
         let thickness: Double = 0.06

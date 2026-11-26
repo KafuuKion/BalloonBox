@@ -49,6 +49,19 @@ gradient_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-gradient.XXXXXXXX")"
 
 输出三张HEIC和`depth-gradient.json`，分别记原图深度、压平错误和渐变修正的回读结果。
 
+## 同项目使用选区与渐变
+
+用签名应用在D84同一构图先修魔方蓝面，再修复桌面坡度。两次操作各改动1,407和9,767个样点，各自的选区外保持原值。撤销渐变时保留上一笔蓝面修正。重新应用渐变、保存并重开版本5项目后，全部修正样点、写实HDR颜色和可见深度一致。
+
+从重开的项目导出一张576×768的10位Rec. 2100 PQ HEIC。系统回读在同一张图确认蓝面1.0465、旁侧方块1.2012、近处桌面0.9780、远侧方块1.0751和选区外桌面1.0220场景米。抽样HDR亮度达到SDR白的1.125倍。D84原片SHA-256保持一致。
+
+```sh
+combined_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-selection-gradient.XXXXXXXX")"
+"$exe" --offscreen-photo-depth-selection-gradient "$photo" "$combined_run"
+```
+
+输出包括`selection-gradient.balloonbox.json`、`selection-gradient.heic`和`selection-gradient.json`。
+
 ## 摄影合成与文件编码
 
 - `PhotoBackground.compositingDepth`提供当前已定向的照片深度和场景比例。按原图尺寸坐标或其他同画幅尺寸读取时，`PhotoDepthSnapshot.cameraDepth`返回可用于遮挡的相机深度。比例为空时，仍可显示或取样相对深度，摄影先显示照片底色。
