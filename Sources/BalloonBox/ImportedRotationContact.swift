@@ -1,34 +1,36 @@
 import simd
 
-/// Finds the first new surface contact along a fixed-centre turn that starts separated.
+/// Finds the first blocking surface contact along a fixed-centre turn.
 /// The pivot, orientation and unit axis are expressed in the stationary mesh's local frame.
 enum ImportedRotationContact {
     private typealias Point = ImportedRigidContact.Point
     private typealias Triangle = ImportedRigidContact.Triangle
 
-    struct Hit {
-        let fraction: Double
+    struct Result {
+        let blockingFraction: Double?
+        let beganAtContact: Bool
     }
 
-    static func firstHit(
+    static func sweep(
         moving: ImportedRigidContact, stationary: ImportedRigidContact,
-        pivot: SIMD3<Double>, orientation: simd_quatd, axis: SIMD3<Double>, radians: Double
-    ) -> Hit? {
-        guard radians.isFinite, radians != 0, !moving.isEmpty, !stationary.isEmpty else { return nil }
+        pivot: SIMD3<Double>, orientation: simd_quatd, axis: SIMD3<Double>, radians: Double,
+        checkingRecovery: Bool = false
+    ) -> Result {
+        guard radians.isFinite, radians != 0, !moving.isEmpty, !stationary.isEmpty else {
+            return Result(blockingFraction: nil, beganAtContact: false)
+        }
         let directedAxis = radians < 0 ? -axis : axis
         let travel = abs(radians)
         // Inverting the relative motion keeps the smaller mesh moving in the traversal.
-        let angle: Double?
         if moving.triangles.count > stationary.triangles.count {
             let inverse = orientation.inverse
             let sweep = Sweep(pivot: .zero, offset: inverse.act(-pivot), orientation: inverse,
                               axis: inverse.act(-directedAxis))
-            angle = sweep.firstAngle(moving: stationary, stationary: moving, travel: travel)
+            return sweep.test(moving: stationary, stationary: moving, travel: travel, checkingRecovery: checkingRecovery)
         } else {
             let sweep = Sweep(pivot: pivot, offset: .zero, orientation: orientation, axis: directedAxis)
-            angle = sweep.firstAngle(moving: moving, stationary: stationary, travel: travel)
+            return sweep.test(moving: moving, stationary: stationary, travel: travel, checkingRecovery: checkingRecovery)
         }
-        return angle.map { Hit(fraction: $0 / travel) }
     }
 
     private struct Sweep {
@@ -37,17 +39,24 @@ enum ImportedRotationContact {
         let orientation: simd_quatd
         let axis: Point
 
-        func firstAngle(moving: ImportedRigidContact, stationary: ImportedRigidContact, travel: Double) -> Double? {
+        func test(moving: ImportedRigidContact, stationary: ImportedRigidContact,
+                  travel: Double, checkingRecovery: Bool) -> Result {
             // Geometry is periodic. Subdivide the search only to tighten the swept bounds.
             let total = min(travel, 2 * .pi)
             let count = Int(ceil(total / (.pi / 90)))
+            var beganAtContact = false
             for part in 0..<count {
                 let start = total * Double(part) / Double(count)
                 let end = total * Double(part + 1) / Double(count)
                 let span = Span(sweep: self, start: start, end: end)
-                if let local = span.firstAngle(moving: moving, stationary: stationary) { return start + local }
+                let result = span.firstAngle(moving: moving, stationary: stationary, includesStart: part == 0,
+                                             checkingRecovery: checkingRecovery)
+                beganAtContact = beganAtContact || result.touchesStart
+                if let local = result.angle {
+                    return Result(blockingFraction: (start + local) / travel, beganAtContact: beganAtContact)
+                }
             }
-            return nil
+            return Result(blockingFraction: nil, beganAtContact: beganAtContact)
         }
     }
 
@@ -100,10 +109,12 @@ enum ImportedRotationContact {
                                upper: simd_max(firstCentre + firstExtent, lastCentre + lastExtent) + padding)
         }
 
-        func firstAngle(moving: ImportedRigidContact, stationary: ImportedRigidContact) -> Double? {
+        func firstAngle(moving: ImportedRigidContact, stationary: ImportedRigidContact,
+                        includesStart: Bool, checkingRecovery: Bool) -> (angle: Double?, touchesStart: Bool) {
             var movingBounds: [Int: SweptBounds] = [:]
             var stack = [SIMD2(0, 0)]
             var earliest: Double?
+            var touchesStart = false
             while let pair = stack.popLast() {
                 let rotating = moving.nodes[pair.x]
                 let fixed = stationary.nodes[pair.y]
@@ -129,13 +140,16 @@ enum ImportedRotationContact {
                             let face = stationary[b]
                             let second = Triangle(a: face.a - pivot, b: face.b - pivot, c: face.c - pivot)
                             let pair = Features(moving: first, stationary: second, axis: axis)
-                            if let angle = pair.firstAngle(upTo: earliest ?? length) { earliest = angle }
-                            if earliest == 0 { return 0 }
+                            let result = pair.firstAngle(upTo: earliest ?? length, includesStart: includesStart,
+                                                         checkingRecovery: checkingRecovery)
+                            touchesStart = touchesStart || result.touchesStart
+                            if let angle = result.angle { earliest = angle }
+                            if earliest == 0 { return (0, touchesStart) }
                         }
                     }
                 }
             }
-            return earliest
+            return (earliest, touchesStart)
         }
     }
 
@@ -160,13 +174,23 @@ enum ImportedRotationContact {
 
         var isIdenticallyZero: Bool { max(abs(constant), abs(cosine), abs(sine)) <= error }
 
+        var startsAtZero: Bool { abs(constant + cosine) <= error }
+
         // All roots of C + A cos(angle) + B sin(angle) on this span, including tangencies.
-        func roots(upTo limit: Double, visit: (Double) -> Void) {
+        func roots(upTo limit: Double, afterVerifiedOrigin: Bool = false, visit: (Double) -> Void) {
+            let angularError = 64 * Double.ulpOfOne
+            if afterVerifiedOrigin {
+                // The finite features meet at angle zero. Factor that root out in the
+                // half-angle form to preserve a distinct root later in this short span.
+                guard abs(cosine) > error else { return }
+                let next = 2 * atan(sine / cosine)
+                if next > 0 && next <= limit + angularError { visit(min(next, limit)) }
+                return
+            }
             let amplitude = sqrt(cosine * cosine + sine * sine)
             guard amplitude > error, abs(constant) <= amplitude + error else { return }
             let phase = atan2(sine, cosine)
             let delta = acos(simd_clamp(-constant / amplitude, -1, 1))
-            let angularError = 64 * Double.ulpOfOne
             func visitRoot(_ root: Double) {
                 var angle = root
                 if angle < -angularError { angle += 2 * .pi }
@@ -224,79 +248,178 @@ enum ImportedRotationContact {
             roundoff = 256 * Double.ulpOfOne * coordinateScale
         }
 
-        func firstAngle(upTo limit: Double) -> Double? {
+        func firstAngle(upTo limit: Double, includesStart: Bool,
+                        checkingRecovery: Bool) -> (angle: Double?, touchesStart: Bool) {
             var earliest: Double?
+            var opening: Bool?
+            func opensAtStart() -> Bool {
+                if let opening { return opening }
+                let separates = separatesImmediately()
+                opening = separates
+                return separates
+            }
+            let allowsOpening: (() -> Bool)? = includesStart ? opensAtStart : nil
+            let leaving: ((Double) -> Bool)? = checkingRecovery ? { angle in isLeaving(at: angle) } : nil
+
             for vertex in moving.vertices {
-                if let angle = vertexAngle(vertex, against: stationary, axis: axis, upTo: earliest ?? limit) {
+                if let angle = vertexAngle(vertex, against: stationary, axis: axis, upTo: earliest ?? limit,
+                                           allowsOpening: allowsOpening, leaving: leaving) {
                     earliest = angle
                 }
             }
             // In the moving frame the stationary vertex follows the inverse arc.
             for vertex in stationary.vertices {
-                if let angle = vertexAngle(vertex, against: moving, axis: -axis, upTo: earliest ?? limit) {
+                if let angle = vertexAngle(vertex, against: moving, axis: -axis, upTo: earliest ?? limit,
+                                           allowsOpening: allowsOpening, leaving: leaving) {
                     earliest = angle
                 }
             }
             for edge in moving.edges {
                 for fixed in stationary.edges {
-                    if let angle = edgeAngle(edge, against: fixed, upTo: earliest ?? limit) { earliest = angle }
+                    if let angle = edgeAngle(edge, against: fixed, upTo: earliest ?? limit,
+                                             allowsOpening: allowsOpening, leaving: leaving) {
+                        earliest = angle
+                    }
                 }
             }
-            return earliest
+            return (earliest, opening != nil)
         }
 
-        private func vertexAngle(_ vertex: Point, against face: Face, axis: Point, upTo limit: Double) -> Double? {
+        private func isLeaving(at angle: Double) -> Bool {
+            let turn = simd_quatd(angle: angle, axis: axis)
+            let start = moving.vertices.map(turn.act)
+            let movingTriangle = Triangle(a: start[0], b: start[1], c: start[2])
+            let fixed = stationary.vertices
+            let fixedTriangle = Triangle(a: fixed[0], b: fixed[1], c: fixed[2])
+            // Preserve a new entry or a grazing hit during the rounding recovery.
+            return Features(moving: movingTriangle, stationary: fixedTriangle, axis: axis).separatesImmediately() &&
+                !Features(moving: movingTriangle, stationary: fixedTriangle, axis: -axis).separatesImmediately()
+        }
+
+        /// A true support plane that opens under the signed relative rotation
+        /// separates the finite pair. Its sign does not depend on triangle winding.
+        private func separatesImmediately() -> Bool {
+            func separates(_ moving: Face, from fixed: Face, around axis: Point,
+                           normal: Point, rate: Point = .zero, acceleration: Point = .zero) -> Bool {
+                let scale = simd_length(normal)
+                guard scale > 0 else { return false }
+                let gapError = roundoff * scale
+                let rateError = roundoff * (scale + simd_length(rate))
+                let accelerationError = roundoff * (scale + 2 * simd_length(rate) + simd_length(acceleration))
+                var positive = true
+                var negative = true
+                for point in moving.vertices {
+                    let velocity = simd_cross(axis, point)
+                    let curvature = simd_cross(axis, velocity)
+                    for target in fixed.vertices {
+                        let offset = point - target
+                        let gap = simd_dot(normal, offset)
+                        let slope = simd_dot(normal, velocity) + simd_dot(rate, offset)
+                        let bend = simd_dot(normal, curvature) + 2 * simd_dot(rate, velocity) +
+                            simd_dot(acceleration, offset)
+                        // On these rotating feature axes the projected difference is
+                        // constant + sine + cosine. These terms determine the right-hand sign.
+                        let sign: Double
+                        if abs(gap) > gapError { sign = gap }
+                        else if abs(slope) > rateError { sign = slope }
+                        else { sign = abs(bend) > accelerationError ? bend : 0 }
+                        positive = positive && sign > 0
+                        negative = negative && sign < 0
+                        if !positive && !negative { return false }
+                    }
+                }
+                return positive || negative
+            }
+
+            if separates(moving, from: stationary, around: axis, normal: stationary.normal) ||
+                separates(stationary, from: moving, around: -axis, normal: moving.normal) { return true }
+
+            for edge in stationary.edges {
+                let normal = simd_cross(edge.direction, stationary.normal)
+                if separates(moving, from: stationary, around: axis, normal: normal) { return true }
+            }
+            for edge in moving.edges {
+                let normal = simd_cross(edge.direction, moving.normal)
+                if separates(stationary, from: moving, around: -axis, normal: normal) { return true }
+                let edgeRate = simd_cross(axis, edge.direction)
+                let edgeAcceleration = simd_cross(axis, edgeRate)
+                for fixed in stationary.edges {
+                    if separates(moving, from: stationary, around: axis,
+                                 normal: simd_cross(edge.direction, fixed.direction),
+                                 rate: simd_cross(edgeRate, fixed.direction),
+                                 acceleration: simd_cross(edgeAcceleration, fixed.direction)) { return true }
+                }
+            }
+            return false
+        }
+
+        private func vertexAngle(_ vertex: Point, against face: Face, axis: Point, upTo limit: Double,
+                                 allowsOpening: (() -> Bool)?, leaving: ((Double) -> Bool)?) -> Double? {
             let plane = Equation.rotatingDot(vertex, normal: face.normal, axis: axis,
                                              subtract: simd_dot(face.normal, face.vertices[0]))
+            let atOrigin = allowsOpening != nil && abs(plane.constant + plane.cosine) <= plane.error + roundoff &&
+                face.contains(vertex, roundoff: roundoff)
+            if atOrigin && allowsOpening?() == false { return 0 }
             var earliest: Double?
             func verify(_ angle: Double) {
                 guard angle <= (earliest ?? limit) else { return }
                 let point = simd_quatd(angle: angle, axis: axis).act(vertex)
-                if face.contains(point, roundoff: roundoff) { earliest = angle }
+                if face.contains(point, roundoff: roundoff), leaving?(angle) != true { earliest = angle }
             }
             if plane.isIdenticallyZero {
-                verify(0)
+                if !atOrigin { verify(0) }
                 // A vertex that stays in the plane can first enter only through a side.
                 for edge in face.edges {
                     let normal = simd_cross(edge.direction, face.normal)
                     let side = Equation.rotatingDot(vertex, normal: normal, axis: axis,
                                                     subtract: simd_dot(normal, edge.start))
-                    side.roots(upTo: earliest ?? limit, visit: verify)
+                    side.roots(upTo: earliest ?? limit, afterVerifiedOrigin: atOrigin && side.startsAtZero,
+                               visit: verify)
                 }
             } else {
-                plane.roots(upTo: limit, visit: verify)
+                plane.roots(upTo: limit, afterVerifiedOrigin: atOrigin, visit: verify)
             }
             return earliest
         }
 
-        private func edgeAngle(_ edge: Edge, against fixed: Edge, upTo limit: Double) -> Double? {
+        private func edgeAngle(_ edge: Edge, against fixed: Edge, upTo limit: Double,
+                               allowsOpening: (() -> Bool)?, leaving: ((Double) -> Bool)?) -> Double? {
             // The scalar triple product for supporting-line coplanarity has two
             // rotating terms. Rotating the cross product preserves its coefficients.
             let first = Equation.rotatingDot(edge.direction, normal: simd_cross(fixed.direction, fixed.start),
                                              axis: axis, subtract: 0)
             let second = Equation.rotatingDot(simd_cross(edge.start, edge.direction), normal: fixed.direction,
                                               axis: axis, subtract: 0)
-            var earliest: Double?
-            // Persistently coplanar segments can start meeting at an endpoint,
-            // which is also a vertex-face event above.
-            (first - second).roots(upTo: limit) { angle in
-                guard angle <= (earliest ?? limit) else { return }
-                let turn = simd_quatd(angle: angle, axis: axis)
-                let start = turn.act(edge.start)
-                let direction = turn.act(edge.direction)
+            let equation = first - second
+            let movingError = roundoff / simd_length(edge.direction)
+            let fixedError = roundoff / simd_length(fixed.direction)
+            func meets(start: Point, direction: Point) -> Bool {
                 let cross = simd_cross(direction, fixed.direction)
                 let squared = simd_length_squared(cross)
-                guard squared > 0 else { return }
+                guard squared > 0 else { return false }
                 let between = fixed.start - start
                 let alongMoving = simd_dot(simd_cross(between, fixed.direction), cross) / squared
                 let alongFixed = simd_dot(simd_cross(between, direction), cross) / squared
-                let movingError = roundoff / simd_length(direction)
-                let fixedError = roundoff / simd_length(fixed.direction)
                 guard alongMoving >= -movingError, alongMoving <= 1 + movingError,
-                      alongFixed >= -fixedError, alongFixed <= 1 + fixedError else { return }
+                      alongFixed >= -fixedError, alongFixed <= 1 + fixedError else { return false }
                 let witness = start + alongMoving * direction
                 let other = fixed.start + alongFixed * fixed.direction
-                if simd_distance(witness, other) <= roundoff { earliest = angle }
+                return simd_distance(witness, other) <= roundoff
+            }
+
+            let planeError = roundoff * simd_length(edge.direction) * simd_length(fixed.direction)
+            let atOrigin = allowsOpening != nil && abs(equation.constant + equation.cosine) <= equation.error + planeError &&
+                meets(start: edge.start, direction: edge.direction)
+            if atOrigin && allowsOpening?() == false { return 0 }
+            var earliest: Double?
+            // Persistently coplanar segments can start meeting at an endpoint,
+            // which is also a vertex-face event above.
+            equation.roots(upTo: limit, afterVerifiedOrigin: atOrigin) { angle in
+                guard angle <= (earliest ?? limit) else { return }
+                let turn = simd_quatd(angle: angle, axis: axis)
+                if meets(start: turn.act(edge.start), direction: turn.act(edge.direction)), leaving?(angle) != true {
+                    earliest = angle
+                }
             }
             return earliest
         }
