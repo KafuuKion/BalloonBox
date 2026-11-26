@@ -49,6 +49,12 @@ enum CameraLensRender {
         var weight = 0.0
     }
 
+    static func quantizedRadius(_ signed: Double) -> Int8 {
+        guard signed.isFinite else { return .min }
+        // Bound the pupil footprint for geometry very near the lens.
+        return Int8(min(40, max(-40, signed)).rounded())
+    }
+
     /// Source is premultiplied scene-linear RGBA. Relative depth is normalized
     /// inverse depth (1 nearest). An invalid depth sample retains its input pixel.
     static func apply(_ source: [SIMD4<Float>], depth: [Float], relative: Bool,
@@ -81,15 +87,19 @@ enum CameraLensRender {
                         ? lens.relativeRadiusPixels(proximity: z, x: u, y: v, width: width, height: height)
                         : lens.metricRadiusPixels(depthMeters: z, x: u, y: v, width: width, height: height)
                 }
-                guard signed.isFinite else { continue }
-                // Bound CPU and storage even for geometry very near the lens.
-                let r = Int(min(40, abs(signed)).rounded())
-                radii[index] = Int8(signed > 0 ? r : -r)
-                halo = max(halo, r)
+                let radius = quantizedRadius(signed)
+                radii[index] = radius
+                if radius != invalid { halo = max(halo, abs(Int(radius))) }
             }
         }
-        guard halo > 0 else { return source }
+        return scatter(source, radii: radii, halo: halo, width: width, height: height, lens: lens, cancelled: cancelled)
+    }
 
+    static func scatter(_ source: [SIMD4<Float>], radii: [Int8], halo: Int, width: Int, height: Int,
+                        lens: CameraLensSettings, cancelled: () -> Bool) -> [SIMD4<Float>]? {
+        guard !cancelled() else { return nil }
+        guard halo > 0 else { return source }
+        let invalid = Int8.min
         let diagonal = hypot(Double(width), Double(height))
         let useField = lens.catsEye != 0 || lens.rotationRadians != 0
         func field(_ coordinate: Int, dimension: Int) -> Int {

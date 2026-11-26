@@ -55,19 +55,21 @@ struct PhotoLensControls: View {
         }
     }
 
-    let settings: CameraLensSettings
+    let photography: PhotoBackground
+    let scene: SceneState
     let context: Context
-    let apply: (CameraLensSettings) -> Void
+    private var settings: CameraLensSettings { photography.lensSettings }
     @State private var draft: CameraLensSettings
     @State private var numbers: [NumberField: String]
     @State private var showsMetricFocus = false
     @State private var showsOptics = false
     @State private var showsBokeh = false
 
-    init(settings: CameraLensSettings, context: Context, apply: @escaping (CameraLensSettings) -> Void) {
-        self.settings = settings
+    init(photography: PhotoBackground, scene: SceneState, context: Context) {
+        self.photography = photography
+        self.scene = scene
         self.context = context
-        self.apply = apply
+        let settings = photography.lensSettings
         _draft = State(initialValue: settings)
         _numbers = State(initialValue: NumberField.strings(for: settings))
     }
@@ -75,36 +77,26 @@ struct PhotoLensControls: View {
     var body: some View {
         let candidate = validatedSettings
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("启用景深", isOn: $draft.isEnabled)
-                .font(.headline)
-
-            if draft.isEnabled {
-                ViewThatFits(in: .vertical) {
-                    editor
-                    ScrollView { editor }
-                        .defaultScrollAnchor(.top)
-                }
-                .frame(maxHeight: 440)
-                if candidate == nil {
-                    Text("请核对镜头数值。米制对焦距离须至少为焦距的1.01倍，清晰范围扩展可为0。")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
+            ViewThatFits(in: .vertical) {
+                cameraAndLensEditor
+                ScrollView { cameraAndLensEditor }
+                    .defaultScrollAnchor(.top)
             }
+            .frame(maxHeight: 540)
 
             Divider()
             HStack {
-                Button("恢复默认值") {
+                Button("恢复景深默认值") {
                     var defaults = CameraLensSettings()
                     defaults.isEnabled = draft.isEnabled
                     replaceDraft(with: defaults)
                 }
                 .disabled(!draft.isEnabled)
                 Spacer()
-                Button("应用") {
+                Button("应用景深") {
                     guard let candidate else { return }
-                    apply(candidate)
-                    replaceDraft(with: candidate)
+                    scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
+                    replaceDraft(with: settings)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(candidate == nil || candidate == settings)
@@ -113,6 +105,23 @@ struct PhotoLensControls: View {
         .padding(16)
         .frame(width: 380)
         .onChange(of: settings) { replaceDraft(with: settings) }
+    }
+
+    private var cameraAndLensEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PhotoCameraAngleControls(photography: photography, scene: scene)
+            Divider()
+            Toggle("启用景深", isOn: $draft.isEnabled)
+                .font(.headline)
+            if draft.isEnabled {
+                editor
+                if validatedSettings == nil {
+                    Text("请核对镜头数值。米制对焦距离须至少为焦距的1.01倍，清晰范围扩展可为0。")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
     }
 
     private var editor: some View {
@@ -143,13 +152,13 @@ struct PhotoLensControls: View {
                 }
             }
 
-            DisclosureGroup("焦距与传感器", isExpanded: $showsOptics) {
+            DisclosureGroup("景深焦距与传感器", isExpanded: $showsOptics) {
                 VStack(alignment: .leading, spacing: 6) {
                     numberField(.focalLength)
                     numberField(.sensorWidth)
                     numberField(.sensorHeight)
                     if context != .studio {
-                        Text("照片沿用原构图。景深处理以原图已有细节为基础。")
+                        Text("这些参数用于计算虚化。原片中已有的虚化会保留。")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -254,5 +263,162 @@ struct PhotoLensControls: View {
     private func replaceDraft(with settings: CameraLensSettings) {
         draft = settings
         numbers = NumberField.strings(for: settings)
+    }
+}
+
+private struct PhotoCameraAngleControls: View {
+    private enum EntryUnit { case focalLength, verticalAngle }
+
+    let photography: PhotoBackground
+    let scene: SceneState
+    @State private var unit = EntryUnit.focalLength
+    @State private var input = ""
+    // Preserve the value behind rounded display text while changing entry units.
+    @State private var convertedEquivalent: Double?
+    @State private var rejected = false
+
+    private var camera: WorkspaceCamera { photography.isStudio ? scene.editorCamera : photography.camera }
+    private var usesCalibration: Bool { photography.registeredCameraIntrinsics != nil }
+    private var aspect: Double? {
+        guard let frame = photography.previewPhoto?.color else { return nil }
+        return Double(frame.width) / Double(frame.height)
+    }
+
+    private var verticalAngle: Double? {
+        guard let photo = photography.previewPhoto, let aspect else { return nil }
+        let intrinsics = CameraLensFrame.intrinsics(photography.lensSettings, fixedPhoto: photography.photo != nil,
+            recorded: photography.effectivePhotoIntrinsics, width: photo.color.width, height: photo.color.height,
+            equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+        guard let intrinsics else { return camera.verticalFieldOfViewDegrees(aspectRatio: aspect) }
+        let center = Double(intrinsics.center.y), focal = Double(intrinsics.focal.y)
+        return (atan(center / focal) + atan((1 - center) / focal)) * 180 / .pi
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("取景依据") {
+                if let angle = verticalAngle {
+                    Text(photography.cameraAngleSourceLabel(for: camera) + "，垂直" + number(angle) + "°")
+                } else { Text(photography.cameraAngleSourceLabel(for: camera)) }
+            }
+            if let exif = photography.photo?.cameraExif {
+                let fields = [exif.focalLengthMM.map { "焦距" + number($0) + "毫米" },
+                              exif.equivalent35MM.map { "35mm等效" + number($0) + "毫米" },
+                              exif.fNumber.map { "f/" + number($0) }]
+                    .compactMap { $0 }
+                if !fields.isEmpty {
+                    LabeledContent(photography.photo?.isRenderedComposite == true ? "背景原片记录" : "原片镜头") {
+                        Text(fields.joined(separator: "，"))
+                    }
+                        .font(.caption)
+                }
+            }
+            if !usesCalibration {
+                HStack {
+                    Picker("取景输入单位", selection: $unit) {
+                        Text("35mm等效焦距（毫米）").tag(EntryUnit.focalLength)
+                        Text("垂直视角（度）").tag(EntryUnit.verticalAngle)
+                    }
+                    .labelsHidden()
+                    TextField("自动", text: Binding(get: { input }, set: { text in
+                        convertedEquivalent = nil
+                        input = text
+                        rejected = false
+                    }))
+                        .accessibilityLabel(unit == .focalLength ? "35mm等效焦距，毫米" : "垂直视角，度")
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 68)
+                    Button("应用取景", action: apply)
+                        .disabled(!canApply)
+                }
+                if rejected || (!trimmed.isEmpty && requestedFocalLength(in: unit) == nil) {
+                    Text("请输入当前画幅下等效焦距1至65535毫米范围内的值，或留空使用自动取景。")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            if photography.canUndoImportedCameraAdjustment {
+                Button("撤回本次EXIF相机调整") {
+                    scene.edit("撤回本次EXIF相机调整") { photography.undoImportedCameraAdjustment() }
+                    syncInput()
+                }
+            } else if photography.canRedoImportedCameraAdjustment {
+                Button("重做本次EXIF相机调整") {
+                    scene.edit("重做本次EXIF相机调整") { photography.redoImportedCameraAdjustment() }
+                    syncInput()
+                }
+            }
+        }
+        .onChange(of: camera.equivalentFocalLengthMM, initial: true) { syncInput() }
+        .onChange(of: photography.isStudio ? scene.viewCameraRevision : nil) { syncInput() }
+        .onChange(of: unit) { previous, next in
+            if trimmed.isEmpty { return }
+            guard let equivalent = requestedFocalLength(in: previous) else {
+                syncInput()
+                return
+            }
+            convertedEquivalent = equivalent
+            input = formattedInput(equivalent, unit: next)
+            rejected = false
+        }
+    }
+
+    private var trimmed: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func requestedFocalLength(in unit: EntryUnit) -> Double? {
+        if let convertedEquivalent { return convertedEquivalent }
+        if trimmed == formattedInput(camera.equivalentFocalLengthMM, unit: unit) { return camera.equivalentFocalLengthMM }
+        guard let value = Double(trimmed.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")) else { return nil }
+        switch unit {
+        case .focalLength: return WorkspaceCamera.isValidEquivalentFocalLength(value) ? value : nil
+        case .verticalAngle:
+            guard let aspect else { return nil }
+            return WorkspaceCamera.equivalentFocalLengthMM(verticalFieldOfViewDegrees: value, aspectRatio: aspect)
+        }
+    }
+
+    private var canApply: Bool {
+        let current = camera.equivalentFocalLengthMM
+        if trimmed.isEmpty { return current != nil }
+        guard let value = requestedFocalLength(in: unit) else { return false }
+        return value != current
+    }
+
+    private func number(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+    }
+
+    private func formattedInput(_ equivalent: Double?, unit: EntryUnit) -> String {
+        guard let equivalent else { return "" }
+        if unit == .focalLength { return number(equivalent) }
+        guard let aspect else { return "" }
+        var proposed = camera
+        proposed.equivalentFocalLengthMM = equivalent
+        return number(proposed.verticalFieldOfViewDegrees(aspectRatio: aspect))
+    }
+
+    private func syncInput() {
+        convertedEquivalent = nil
+        input = formattedInput(camera.equivalentFocalLengthMM, unit: unit)
+        rejected = false
+    }
+
+    private func apply() {
+        guard canApply else { return }
+        let value = requestedFocalLength(in: unit)
+        guard scene.edit(WorkspaceCameraAction.fieldOfView.rawValue, {
+            guard photography.setEquivalentFocalLengthMM(value) else { return false }
+            if photography.isStudio {
+                var camera = scene.editorCamera
+                camera.equivalentFocalLengthMM = value
+                scene.setViewCamera(camera)
+            }
+            return true
+        }) == true else {
+            rejected = true
+            return
+        }
+        syncInput()
     }
 }

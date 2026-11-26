@@ -8,10 +8,12 @@ struct PhotoExportSnapshot: Sendable {
     let mode: PhotoBackground.RenderMode
     let depth: PhotoFrameDepth?
     let captureMetadata: PhotoCaptureMetadata?
+    private let projection: PhotoIntrinsics?
     private let sourceURL: URL?
     private let sourceResource: SceneDocument.Resource?
 
     init(frame: PhotoBackground.Frame) {
+        projection = frame.projectionIntrinsics
         image = frame.image
         mode = frame.mode
         depth = frame.depth
@@ -22,7 +24,7 @@ struct PhotoExportSnapshot: Sendable {
 
     func writeHDRHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata) throws {
         try write(to: url) {
-            try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil)
+            try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil, projection: projection)
         }
     }
 
@@ -33,7 +35,9 @@ struct PhotoExportSnapshot: Sendable {
                 throw PhotoCheckError("无法开始编码PNG。")
             }
             let properties = includeCaptureMetadata ? captureMetadata?.imageProperties : nil
-            CGImageDestinationAddImage(destination, try PhotoOutput.sdrPNGImage(image), properties as CFDictionary?)
+            let metadata = try PhotoCompositionMetadata.make(projection: projection, width: image.width, height: image.height)
+            CGImageDestinationAddImageAndMetadata(destination, try PhotoOutput.sdrPNGImage(image), metadata,
+                                                  properties as CFDictionary?)
             guard CGImageDestinationFinalize(destination) else { throw PhotoCheckError("无法完成PNG编码。") }
             return encoded as Data
         }

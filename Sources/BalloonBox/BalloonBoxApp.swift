@@ -30,6 +30,10 @@ struct BalloonBoxEntry {
                 try await HistoryPlacementIntegrationCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                               rod: URL(fileURLWithPath: arguments[3]),
                                                               output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-exif-history-integration":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
+                try await ExifActionIntegrationCheck.run(source: URL(fileURLWithPath: arguments[2]),
+                                                        output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-action-history-check":
                 let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
@@ -233,6 +237,10 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要场景存档路径和HDR HEIC输出路径。") }
                 try await PhotoHDRCheck.fullResolution(projectURL: URL(fileURLWithPath: arguments[2]),
                                                        outputURL: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-camera-import-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone实拍照片和验收输出目录。") }
+                try await PhotoCameraImportCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                     outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-hdr-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-hdr-check <iPhone.heic> <output-directory>\n".utf8))

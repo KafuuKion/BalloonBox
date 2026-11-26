@@ -34,6 +34,13 @@ final class PhotoBackground {
         let photoDepth: PhotoDepthSnapshot?
         var cameraGeometry: PhotoCameraGeometry? = nil
 
+        var projectionIntrinsics: PhotoIntrinsics? {
+            cameraGeometry.map { geometry in
+                PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
+                                center: SIMD2<Float>(geometry.center / geometry.dimensions))
+            }
+        }
+
         func presentationImage(hdrEnabled: Bool) -> CGImage { hdrEnabled ? image : sdrImage }
         var displayImage: CGImage { presentationImage(hdrEnabled: hdrEnabled) }
     }
@@ -86,6 +93,12 @@ final class PhotoBackground {
     private(set) var isHDREnabled = true
     private(set) var isPhotorealistic = false
     private(set) var lensSettings = CameraLensSettings()
+    private var importedCameraAdjustment: PhotoCameraAdjustment?
+    private var manualPhotoFraming = false
+    private var usesRecordedLensScale = false
+    private var matchingRenderedProjection = false
+    @ObservationIgnored private var pendingImport: UUID?
+
     var showsPreview = false
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -174,19 +187,29 @@ final class PhotoBackground {
         refresh()
     }
 
-    func load(from url: URL, camera: WorkspaceCamera) async throws {
+    func load(from url: URL, camera: WorkspaceCamera, applyCameraExif: Bool = true,
+              beforeCameraAdjustment: (() -> Void)? = nil) async throws {
+        let request = UUID()
+        pendingImport = request
+        defer { if pendingImport == request { pendingImport = nil } }
         let loaded = try await Self.readPhoto(from: url)
         try Task.checkCancellation()
+        guard pendingImport == request else { throw CancellationError() }
         if isStudio {
             savedStudioLight = documentLighting()
             usesPhotoLighting = false
         }
         install(loaded, camera: camera)
+        usesRecordedLensScale = registeredCameraIntrinsics != nil
         showsPreview = true
         refresh()
+        if applyCameraExif {
+            applyImportedCameraAdjustment(beforeApplying: beforeCameraAdjustment)
+        }
     }
 
     func remove() {
+        pendingImport = nil
         if isStudio { savedStudioLight = documentLighting() }
         install(nil, camera: camera)
         restoreStudioLighting()
@@ -226,7 +249,8 @@ final class PhotoBackground {
                                          referencePoint: reference?.point, registeredScale: registeredScale,
                                          showsPreview: showsPreview, isPhotorealistic: isPhotorealistic,
                                          lighting: lighting, receiver: receiver, depthEdits: depthEdits,
-                                         referenceDepth: referenceDepth)
+                                         referenceDepth: referenceDepth,
+                                         matchingRenderedProjection: matchingRenderedProjection ? true : nil)
     }
 
     private func documentLighting() -> SceneDocument.Photography.Lighting? {
@@ -260,9 +284,12 @@ final class PhotoBackground {
         fileprivate let editing: PhotoDepthEditing
         fileprivate let editingID: UUID
         fileprivate let tools: PhotoDepthToolSession
+        fileprivate let cameraAdjustment: PhotoCameraAdjustment?
+        fileprivate let matchesRenderedProjection: Bool
 
         func hasSameEditingState(as other: Self) -> Bool {
-            sourceID == other.sourceID && tools == other.tools && editing.hasSameStrokeHistory(as: other.editing)
+            sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
+                matchesRenderedProjection == other.matchesRenderedProjection && editing.hasSameStrokeHistory(as: other.editing)
         }
     }
 
@@ -276,7 +303,9 @@ final class PhotoBackground {
         } else {
             restore = .none
         }
-        return HistoryState(sourceID: photoSourceRevision, restore: restore, editing: depthEditing, editingID: depthEditRevision, tools: depthTools)
+        return HistoryState(sourceID: photoSourceRevision, restore: restore, editing: depthEditing,
+                            editingID: depthEditRevision, tools: depthTools, cameraAdjustment: importedCameraAdjustment,
+                            matchesRenderedProjection: matchingRenderedProjection)
     }
 
     func restoreHistory(_ state: HistoryState, document: SceneDocument) {
@@ -284,6 +313,8 @@ final class PhotoBackground {
                                  configuration: document.checkpoint?.photoConfiguration)
         // The decoded source and edited samples retain their copy-on-write arrays.
         // Restoring the source identity keeps an open depth editor on the same photo.
+        importedCameraAdjustment = state.cameraAdjustment
+        matchingRenderedProjection = state.matchesRenderedProjection
         depthTools = state.tools
         depthEditing = state.editing
         photoSourceRevision = state.sourceID
@@ -315,7 +346,8 @@ final class PhotoBackground {
             var receiver: PhotoShadowReceiver?
             if let region = saved.receiver {
                 guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
-                      receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value) else {
+                      receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value,
+                                        matchingRenderedProjection: saved.resource.sha256 != nil && saved.matchingRenderedProjection == true) else {
                     return .unavailable(saved)
                 }
                 receiver = registered
@@ -335,17 +367,92 @@ final class PhotoBackground {
                                                 isPhotorealistic: isPhotorealistic, materials: materials, hdrEnabled: isHDREnabled,
                                                 membraneShadows: usesMembraneShadows ? true : nil,
                                                 studioLighting: isStudio ? documentLighting() : savedStudioLight,
-                                                lens: lensSettings == CameraLensSettings() ? nil : lensSettings)
+                                                lens: lensSettings == CameraLensSettings() ? nil : lensSettings,
+                                                importedCameraAdjustment: (photoResource ?? unavailableDocumentPhotography?.resource)?.sha256 != nil ? importedCameraAdjustment : nil,
+                                                usesRecordedLensScale: usesRecordedLensScale ? true : nil,
+                                                manualPhotoFraming: manualPhotoFraming ? true : nil)
     }
 
     func setLensSettings(_ settings: CameraLensSettings) {
         guard settings.isValid, settings != lensSettings else { return }
+        importedCameraAdjustment?.releaseManualEdits(from: lensSettings, to: settings)
+        if importedCameraAdjustment?.hasChanges == false { importedCameraAdjustment = nil }
         lensSettings = settings
         refresh()
     }
 
+    var registeredCameraIntrinsics: PhotoIntrinsics? {
+        guard let photo else { return nil }
+        return photo.depth?.intrinsics ?? (photo.depth != nil ? photo.renderedProjection : nil)
+    }
+
+    private static func photoIntrinsics(_ photo: FixedCameraPhoto, matchingRenderedProjection: Bool) -> PhotoIntrinsics? {
+        photo.depth?.intrinsics ?? ((photo.depth != nil || matchingRenderedProjection) ? photo.renderedProjection : nil)
+    }
+
+    var effectivePhotoIntrinsics: PhotoIntrinsics? {
+        photo.flatMap { Self.photoIntrinsics($0, matchingRenderedProjection: matchingRenderedProjection) }
+    }
+
+    func cameraAngleSourceLabel(for camera: WorkspaceCamera) -> String {
+        if photo?.depth?.intrinsics != nil { return "照片深度标定" }
+        if registeredCameraIntrinsics != nil { return "成品画面与深度的投影" }
+        if matchingRenderedProjection { return "成品渲染视角" }
+        if manualPhotoFraming { return "手动设置" }
+        if importedCameraAdjustment?.framing != nil && importedCameraAdjustment?.undone == false { return "照片EXIF" }
+        if isStudio && camera.equivalentFocalLengthMM == nil && lensSettings.isEnabled { return "景深镜头与传感器" }
+        return isStudio ? "工作区相机" : "导入时的相机"
+    }
+
+    @discardableResult
+    func setEquivalentFocalLengthMM(_ value: Double?) -> Bool {
+        guard registeredCameraIntrinsics == nil, value.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
+        guard camera.equivalentFocalLengthMM != value || matchingRenderedProjection else { return true }
+        camera.equivalentFocalLengthMM = value
+        manualPhotoFraming = photo != nil
+        matchingRenderedProjection = false
+        importedCameraAdjustment?.adoptsRenderedProjection = false
+        importedCameraAdjustment?.framing = nil
+        if importedCameraAdjustment?.hasChanges == false { importedCameraAdjustment = nil }
+        refresh()
+        return true
+    }
+
+    var canUndoImportedCameraAdjustment: Bool { photo != nil && importedCameraAdjustment?.undone == false }
+    var canRedoImportedCameraAdjustment: Bool { photo != nil && importedCameraAdjustment?.undone == true }
+
+    /// A history recorder can checkpoint the installed photograph before this single camera operation.
+    @discardableResult
+    func applyImportedCameraAdjustment(beforeApplying: (() -> Void)? = nil) -> Bool {
+        guard importedCameraAdjustment == nil, let photo,
+              let change = PhotoCameraAdjustment(photo: photo, camera: camera, lens: lensSettings) else { return false }
+        beforeApplying?()
+        change.apply(to: &camera, lens: &lensSettings, undo: false)
+        matchingRenderedProjection = change.adoptsRenderedProjection
+        importedCameraAdjustment = change
+        refresh()
+        return true
+    }
+
+    @discardableResult
+    func undoImportedCameraAdjustment() -> Bool { restoreImportedCameraAdjustment(undo: true) }
+
+    @discardableResult
+    func redoImportedCameraAdjustment() -> Bool { restoreImportedCameraAdjustment(undo: false) }
+
+    private func restoreImportedCameraAdjustment(undo: Bool) -> Bool {
+        guard photo != nil, var change = importedCameraAdjustment, change.undone != undo else { return false }
+        change.apply(to: &camera, lens: &lensSettings, undo: undo)
+        if change.adoptsRenderedProjection { matchingRenderedProjection = !undo }
+        change.undone = undo
+        importedCameraAdjustment = change
+        refresh()
+        return true
+    }
+
     func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera,
                                   configuration: SceneDocument.PhotoConfiguration? = nil) {
+        pendingImport = nil
         isHDREnabled = configuration?.hdrEnabled ?? true
         lensSettings = configuration?.lens ?? CameraLensSettings()
         usesMembraneShadows = configuration?.membraneShadows ?? false
@@ -360,6 +467,8 @@ final class PhotoBackground {
         case .available(let saved, let loaded, let reference, let receiver, let editedDepth):
             install(loaded, camera: saved.camera.value)
             depthEditing = PhotoDepthEditing(edited: editedDepth)
+            matchingRenderedProjection = saved.resource.sha256 != nil && saved.matchingRenderedProjection == true &&
+                loaded.photo.renderedProjection != nil
             self.reference = reference
             registeredScale = saved.registeredScale
             if let lighting = saved.lighting { applyLighting(lighting) }
@@ -372,6 +481,15 @@ final class PhotoBackground {
             showsPreview = saved.showsPreview
             isPhotorealistic = saved.isPhotorealistic
         }
+        if photo != nil || unavailableDocumentPhotography != nil {
+            if case .available(let saved, _, _, _, _) = restored, saved.resource.sha256 != nil {
+                importedCameraAdjustment = configuration?.importedCameraAdjustment
+            } else if case .unavailable(let saved) = restored, saved.resource.sha256 != nil {
+                importedCameraAdjustment = configuration?.importedCameraAdjustment
+            }
+            usesRecordedLensScale = configuration?.usesRecordedLensScale ?? false
+            manualPhotoFraming = configuration?.manualPhotoFraming ?? false
+        }
         membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
         if let configuration {
             if photo == nil { camera = configuration.camera.value }
@@ -383,6 +501,10 @@ final class PhotoBackground {
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
         depthTools = PhotoDepthToolSession()
+        importedCameraAdjustment = nil
+        manualPhotoFraming = false
+        usesRecordedLensScale = false
+        matchingRenderedProjection = false
         photo = loaded?.photo
         sourceURL = loaded?.sourceURL
         filename = loaded?.sourceURL.lastPathComponent ?? ""
@@ -521,7 +643,7 @@ final class PhotoBackground {
     @discardableResult
     func applyGroundShadowDirection(from contact: SIMD2<Double>, to shadow: SIMD2<Double>) -> Bool {
         guard usesPhotoLighting, let photo, let shadowReceiver, var settings = photoLighting,
-              let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
+              let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection),
                                                       width: photo.color.width, height: photo.color.height),
               simd_length_squared((contact - shadow) * geometry.dimensions) >= 1,
               let foot = shadowReceiver.groundPoint(at: contact, camera: geometry),
@@ -551,7 +673,7 @@ final class PhotoBackground {
     @discardableResult
     func setShadowReceiver(_ receiver: PhotoShadowReceiver?) -> Bool {
         if let receiver {
-            guard let photo, Self.receiverIsVisible(receiver, in: photo, camera: camera) else { return false }
+            guard let photo, Self.receiverIsVisible(receiver, in: photo, camera: camera, matchingRenderedProjection: matchingRenderedProjection) else { return false }
         }
         if shadowReceiver != receiver {
             shadowReceiver = receiver
@@ -561,8 +683,8 @@ final class PhotoBackground {
     }
 
     private static func receiverIsVisible(_ receiver: PhotoShadowReceiver, in photo: FixedCameraPhoto,
-                                          camera: WorkspaceCamera) -> Bool {
-        guard let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
+                                          camera: WorkspaceCamera, matchingRenderedProjection: Bool) -> Bool {
+        guard let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection),
                                                       width: photo.color.width, height: photo.color.height) else { return false }
         return receiver.isVisible(from: geometry)
     }
@@ -592,9 +714,12 @@ final class PhotoBackground {
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
-        let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: photo.depth?.intrinsics,
-                                                   width: width, height: height)
+        let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection),
+                                                   width: width, height: height, equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
         let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
+        // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
+        let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
+        let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
         let worker = Task.detached(priority: .userInitiated) { () async throws -> Frame in
             let avatars = try vrm?.photoObjects() ?? []
             let renderObjects = photoObjects + avatars
@@ -625,7 +750,7 @@ final class PhotoBackground {
                 let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                                       width: width, height: height, lighting: lighting)
                 linear = try CameraLensFrame.apply(to: linear, surface: surface, photoDepth: photo.depth,
-                                                   depthScale: depthScale, lens: lens, extendedOutput: true)
+                                                   depthScale: depthScale, lens: lens, extendedOutput: true, resolvedFocalPixels: focalPixels)
             }
             let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
             let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)

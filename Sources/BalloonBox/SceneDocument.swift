@@ -42,20 +42,23 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let yaw: Float
         let tilt: Float
         let distance: Float
+        let equivalentFocalLengthMM: Double?
 
         init(_ camera: WorkspaceCamera) {
             focus = camera.focus
             yaw = camera.yaw
             tilt = camera.tilt
             distance = camera.distance
+            equivalentFocalLengthMM = camera.equivalentFocalLengthMM
         }
 
         var value: WorkspaceCamera {
-            WorkspaceCamera(focus: focus, yaw: yaw, tilt: tilt, distance: distance)
+            WorkspaceCamera(focus: focus, yaw: yaw, tilt: tilt, distance: distance, equivalentFocalLengthMM: equivalentFocalLengthMM)
         }
 
         fileprivate var isValid: Bool {
-            guard focus.allFinite, yaw.isFinite, tilt.isFinite, distance.isFinite, distance > 0 else { return false }
+            guard focus.allFinite, yaw.isFinite, tilt.isFinite, distance.isFinite, distance > 0,
+                  equivalentFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
             let eye = value.eye
             return eye.allFinite && (eye.x != focus.x || eye.z != focus.z)
         }
@@ -117,10 +120,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let receiver: Receiver?
         let depthEdits: PhotoDepthEdits?
         let referenceDepth: Float?
+        let matchingRenderedProjection: Bool?
 
         init(resource: Resource, camera: Camera, referencePoint: SIMD2<Float>?, registeredScale: Float?,
              showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil,
-             depthEdits: PhotoDepthEdits? = nil, referenceDepth: Float? = nil) {
+             depthEdits: PhotoDepthEdits? = nil, referenceDepth: Float? = nil, matchingRenderedProjection: Bool? = nil) {
             self.resource = resource
             self.camera = camera
             self.referencePoint = referencePoint
@@ -129,6 +133,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.isPhotorealistic = isPhotorealistic
             self.lighting = lighting
             self.receiver = receiver
+            self.matchingRenderedProjection = matchingRenderedProjection
             self.depthEdits = depthEdits
             self.referenceDepth = referenceDepth
         }
@@ -205,10 +210,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var membraneShadows: Bool? = nil
         var studioLighting: Photography.Lighting? = nil
         var lens: CameraLensSettings? = nil
+        var importedCameraAdjustment: PhotoCameraAdjustment? = nil
+        var usesRecordedLensScale: Bool? = nil
+        var manualPhotoFraming: Bool? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
-            return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false && Set(ids).count == ids.count &&
+            return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false &&
+                importedCameraAdjustment?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
     }

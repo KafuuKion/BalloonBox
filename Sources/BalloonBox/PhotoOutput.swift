@@ -48,7 +48,7 @@ enum PhotoOutput {
     }
 
     static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
-                            exif: PhotoCaptureMetadata? = nil) throws -> Data {
+                            exif: PhotoCaptureMetadata? = nil, projection: PhotoIntrinsics? = nil) throws -> Data {
         var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
         if let exif { image = image.settingProperties(exif.imageProperties) }
@@ -61,7 +61,9 @@ enum PhotoOutput {
             options[.avDepthData] = try depth.heifDisparity()
         }
         let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
-        try depth?.verifyDisparity(in: encoded)
-        return encoded
+        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height)
+        let result = try PhotoCompositionMetadata.add(metadata, toHEIC: encoded)
+        try depth?.verifyDisparity(in: result)
+        return result
     }
 }
