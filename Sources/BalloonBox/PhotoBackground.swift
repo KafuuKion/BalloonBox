@@ -119,10 +119,11 @@ final class PhotoBackground {
         guard let photoResource else {
             throw PhotoCheckError("无法保存「\(filename)」的原文件引用，请重新导入照片背景。")
         }
+        let area = keyLightArea == PhotoKeyLightArea() ? nil : keyLightArea
         let lighting: SceneDocument.Photography.Lighting? = photoLighting.flatMap { settings in
-            guard usesPhotoLighting || settings != initialPhotoLighting else { return nil }
+            guard usesPhotoLighting || settings != initialPhotoLighting || area != nil else { return nil }
             return SceneDocument.Photography.Lighting(enabled: usesPhotoLighting, source: settings.source,
-                keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction)
+                keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction, keyLightArea: area)
         }
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
@@ -183,6 +184,7 @@ final class PhotoBackground {
             if let lighting = saved.lighting {
                 photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
                                               fillColor: lighting.fillColor, fillFraction: lighting.fillFraction)
+                keyLightArea = lighting.keyLightArea ?? PhotoKeyLightArea()
                 usesPhotoLighting = lighting.enabled
             }
             shadowReceiver = receiver

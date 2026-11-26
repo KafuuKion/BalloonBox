@@ -15,7 +15,7 @@
 - 新导入有可读取的内容时会记录可选SHA-256。手动重新关联已记录指纹的对象时核对整个文件，因此可以选择另一路径下通过原配方重建的逐字节副本。旧场景缺少指纹时，选择面板说明无法核对身份，由用户点「确认关联」来采用所选文件。
 - 背景照片的固定机位独立于工作区机位保存。相对深度记录定向后照片上的归一化参考点和对齐比例，重开重新读取辅助深度并恢复比例。照片查看状态与写实开关一并恢复。没有摄影字段的旧文档仍可打开。
 - VRM人物保存原件指纹、人物ID、位置、旋转、骨骼姿势、表情权重和看向的世界坐标。版本1的发束从恢复的姿势初始化。
-- 已应用的主光方向、主光及补光色调、补光比例、估光开关和局部接收面随照片固定机位保存。关闭估光时也保留已手调的值。接收面参数记录已应用的画幅范围和世界高度，移除接收面后保存为关闭。
+- 已应用的主光方向、主光及补光色调、补光比例、主光直径与距离、估光开关和局部接收面随照片固定机位保存。主光距离以照片对准点为起点，单位为米。关闭估光时也保留已手调的值。旧文件未记录主光尺寸时沿用直径0的方向光。接收面参数记录已应用的画幅范围和世界高度，移除接收面后保存为关闭。
 - 照片、USDZ或人物暂不可读或内容指纹不匹配时提示原文件名。其他场景对象可继续编辑，缺失资源的原引用及设置可以随项目另存。
 
 ## 从物理检查点继续
@@ -148,6 +148,19 @@ cmp "$document" "$run/output/lighting-scene-wrong-photo.balloonbox.json"
 ```
 
 同名替换触发原照片不可恢复提示，场景对象仍可编辑，后台保留原照片引用和校准以供另存。`lighting-scene-save.json`、`lighting-scene-reopened.json`和`lighting-scene-wrong-photo.json`记录独立进程、照片指纹和画面比对。
+
+### 恢复主光面积
+
+2026-11-26签名应用以原Round P、已注册的照片水平面、85毫米主光直径和280毫米主光距离保存整项目。另一进程核对原照片内容后重开，写实PNG逐字节一致，同样保留3,953个半影采样。删去面积光字段模拟旧项目时，恢复直径0，结果与保存前的方向光对照逐字节一致。将临时照片副本换为同名同尺寸的另一张图后，原灯光配置保持待恢复状态，另存文件与原项目逐字节一致。关闭估光和使用零直径时，单独修改过的距离也可保存。
+
+使用[面积光验收](../Experiments/FixedCameraDepth/README.md#主光面积与柔影)生成的`round-p-area-source.png`，将照片副本和项目文件留在同一临时目录。保存与重开使用两个进程。
+
+```sh
+area_project_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-AreaProject.XXXXXXXX")"
+cp "$area_run/round-p-area-source.png" "$area_project_run/photo.png"
+"$app/Contents/MacOS/BalloonBox" --offscreen-scene-area-light-save "$model" "$area_project_run/photo.png" "$area_project_run/round-p.balloonbox.json" "$area_project_run/output"
+"$app/Contents/MacOS/BalloonBox" --offscreen-scene-area-light-reopen "$area_project_run/round-p.balloonbox.json" "$area_project_run/output"
+```
 
 ## 恢复VRM人物与姿势
 
