@@ -37,6 +37,14 @@ struct BalloonBoxEntry {
                                                      rod: URL(fileURLWithPath: arguments[3]),
                                                      tracks: URL(fileURLWithPath: arguments[4]),
                                                      output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-donut-placement-gate-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-placement-gate-check <Donut.usdz> <rod.usdz> <output>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutPlacementGateCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                      rod: URL(fileURLWithPath: arguments[3]),
+                                                      output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-workspace-navigation-check":

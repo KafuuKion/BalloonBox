@@ -158,6 +158,7 @@ struct BalloonWorkspaceView: View {
                         systemImage: state.isPaused ? "play.fill" : "pause.fill"
                     )
                 }
+                .disabled(state.isPaused && !state.placementPenetrationIDs.isEmpty)
                 .help(physicsResumeMessage ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
             }
             ToolbarItem(placement: .primaryAction) {
@@ -332,9 +333,18 @@ private struct SceneObjectList: View {
                 switch row {
                 case .object(let object):
                     let symbol = object.isBalloon ? SceneObject.Kind.balloon.symbol : object.kind.symbol
-                    Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
-                        .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
-                        .tag(object.id)
+                    HStack {
+                        Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
+                        if state.placementPenetrationIDs.contains(object.id) {
+                            Spacer(minLength: 4)
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityLabel("与其他物体穿入")
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
+                    .tag(object.id)
                 case .unavailable(let record):
                     VStack(alignment: .leading, spacing: 4) {
                         Label(record.name, systemImage: "exclamationmark.triangle")

@@ -37,6 +37,7 @@ struct SceneViewport: View {
             membranes: state.membraneSurfaces,
             importedMembranes: state.importedMembraneSurfaces,
             enabledImportedMembranes: state.enabledImportedMembranes,
+            placementPenetrationIDs: state.placementPenetrationIDs,
             selection: state.selection,
             tool: tool,
             framingRequest: framingRequest,
@@ -91,6 +92,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let membranes: [UUID: MembraneSnapshot]
     let importedMembranes: [UUID: ImportedMembraneSurface]
     let enabledImportedMembranes: Set<UUID>
+    let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let tool: TransformTool
     let framingRequest: Int
@@ -105,7 +107,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
         view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
                     framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
-                    navigationEnabled: navigationEnabled)
+                    navigationEnabled: navigationEnabled,
+                    placementPenetrationIDs: placementPenetrationIDs)
     }
 }
 
@@ -122,6 +125,7 @@ final class WorkspaceARView: ARView {
     private let objectRoot = Entity()
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
+    private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private let avatarFrames = WorkspaceAvatarFrames()
@@ -171,7 +175,8 @@ final class WorkspaceARView: ARView {
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
         enabledImportedMembranes: Set<UUID> = [],
         cameraRevision: UUID? = nil,
-        navigationEnabled: Bool = true
+        navigationEnabled: Bool = true,
+        placementPenetrationIDs: Set<UUID> = []
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision || cameraDocumentRevision != state.viewportRevision {
@@ -210,6 +215,7 @@ final class WorkspaceARView: ARView {
             }
         }
 
+        updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         updateGizmo()
 
@@ -223,6 +229,48 @@ final class WorkspaceARView: ARView {
             state.cameraHistory.record(.frame, from: before, to: pose, in: state)
             if navigationEnabled { window?.makeFirstResponder(self) }
         }
+    }
+
+    private func updatePlacementOutlines(_ objects: [SceneObject], ids: Set<UUID>) {
+        for id in placementOutlines.keys.filter({ !ids.contains($0) }) {
+            placementOutlines.removeValue(forKey: id)?.removeFromParent()
+        }
+        for object in objects where ids.contains(object.id) {
+            let outline = placementOutlines[object.id] ?? makePlacementOutline(size: object.size)
+            if outline.parent == nil {
+                anchor.addChild(outline)
+                placementOutlines[object.id] = outline
+            }
+            outline.position = object.position
+            outline.orientation = object.orientation
+        }
+    }
+
+    private func makePlacementOutline(size: SIMD3<Float>) -> Entity {
+        // A display-only outline follows the object's local bounds and has no picking shapes.
+        let outline = Entity()
+        let width = simd_reduce_max(size) * 0.012
+        let halfSize = size * 0.5 + SIMD3<Float>(repeating: width)
+        let mesh = MeshResource.generateBox(size: 1)
+        let material = UnlitMaterial(color: .systemOrange)
+        for axis in 0..<3 {
+            let firstSide = (axis + 1) % 3
+            let secondSide = (axis + 2) % 3
+            for firstSign: Float in [-1, 1] {
+                for secondSign: Float in [-1, 1] {
+                    let edge = ModelEntity(mesh: mesh, materials: [material])
+                    var position = SIMD3<Float>.zero
+                    position[firstSide] = firstSign * halfSize[firstSide]
+                    position[secondSide] = secondSign * halfSize[secondSide]
+                    var scale = SIMD3<Float>(repeating: width)
+                    scale[axis] = 2 * halfSize[axis] + width
+                    edge.position = position
+                    edge.scale = scale
+                    outline.addChild(edge)
+                }
+            }
+        }
+        return outline
     }
 
     private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
@@ -1041,7 +1089,21 @@ extension WorkspaceARView {
         update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
                selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
-               navigationEnabled: navigationEnabled)
+               navigationEnabled: navigationEnabled,
+               placementPenetrationIDs: state.placementPenetrationIDs)
+    }
+
+    @MainActor
+    static func placementHighlightIDsForOffscreenCheck(scene: SceneState) throws -> Set<UUID> {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
+        let application = NSApplication.shared
+        try OffscreenCheck.require(application.activationPolicy() == .prohibited ||
+                                   application.setActivationPolicy(.prohibited), "activation policy")
+        let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
+        viewport.syncForOffscreenCheck(scene)
+        return Set(viewport.placementOutlines.compactMap { id, outline in
+            outline.parent === viewport.anchor && !outline.children.isEmpty ? id : nil
+        })
     }
 
     var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }

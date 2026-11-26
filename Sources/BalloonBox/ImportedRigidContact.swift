@@ -35,8 +35,8 @@ struct ImportedRigidContact: Sendable {
             upper = simd_max(upper, other.upper)
         }
 
-        func distanceSquared(to point: Point) -> Double {
-            let distance = simd_max(Point(lower) - point, simd_max(point - Point(upper), .zero))
+        func distanceSquared(to point: Point, padding: Point = .zero) -> Double {
+            let distance = simd_max(Point(lower) - padding - point, simd_max(point - Point(upper) - padding, .zero))
             return simd_length_squared(distance)
         }
 
@@ -68,9 +68,9 @@ struct ImportedRigidContact: Sendable {
             return true
         }
 
-        func crossesRay(from origin: Point, along direction: Point) -> Bool {
-            let near = (Point(lower) - origin) / direction
-            let far = (Point(upper) - origin) / direction
+        func crossesRay(from origin: Point, along direction: Point, padding: Point = .zero) -> Bool {
+            let near = (Point(lower) - padding - origin) / direction
+            let far = (Point(upper) + padding - origin) / direction
             return simd_reduce_max(simd_min(near, far)) <= simd_reduce_min(simd_max(near, far)) &&
                 simd_reduce_min(simd_max(near, far)) > 0
         }
@@ -174,6 +174,7 @@ struct ImportedRigidContact: Sendable {
     private(set) var triangles: [IndexedTriangle] = []
     private(set) var nodes: [Node] = []
     private var samples: [Point] = []
+    private var placementSampleFaces: [SIMD3<Int>] = []
     private var isClosed = false
 
     init(meshes: [PhotoMesh]) {
@@ -198,7 +199,11 @@ struct ImportedRigidContact: Sendable {
                 let bounds = Bounds(lower: simd_min(p, simd_min(q, r)), upper: simd_max(p, simd_max(q, r)))
                 triangles.append(IndexedTriangle(corners: ordered &+ SIMD3(repeating: vertexStart), bounds: bounds))
             }
-            if faceStart < triangles.count { samples.append(Point(vertices[triangles[faceStart].corners.x])) }
+            if faceStart < triangles.count {
+                let corners = triangles[faceStart].corners
+                samples.append(Point(vertices[corners.x]))
+                placementSampleFaces.append(corners)
+            }
         }
         if !triangles.isEmpty {
             isClosed = Self.hasOnlyClosedBoundaries(vertices: vertices, triangles: triangles)
@@ -303,22 +308,23 @@ struct ImportedRigidContact: Sendable {
                         c: Point(positions[corners.z] ?? vertices[corners.z]))
     }
 
-    private func nearest(to point: Point, limit: Double) -> (point: Point, normal: Point, squared: Double)? {
-        guard let root = nodes.first, root.bounds.distanceSquared(to: point) <= limit else { return nil }
+    private func nearest(to point: Point, limit: Double, positions: [Int: SIMD3<Float>] = [:],
+                         padding: Point = .zero) -> (point: Point, normal: Point, squared: Double)? {
+        guard let root = nodes.first, root.bounds.distanceSquared(to: point, padding: padding) <= limit else { return nil }
         var best: (point: Point, normal: Point, squared: Double)?
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
-            guard node.bounds.distanceSquared(to: point) <= (best?.squared ?? limit) else { continue }
+            guard node.bounds.distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
             if let children = node.children {
-                let left = nodes[children.x].bounds.distanceSquared(to: point)
-                let right = nodes[children.y].bounds.distanceSquared(to: point)
+                let left = nodes[children.x].bounds.distanceSquared(to: point, padding: padding)
+                let right = nodes[children.y].bounds.distanceSquared(to: point, padding: padding)
                 stack.append(left <= right ? children.y : children.x)
                 stack.append(left <= right ? children.x : children.y)
             } else {
                 for face in node.range {
-                    guard triangles[face].bounds.distanceSquared(to: point) <= (best?.squared ?? limit) else { continue }
-                    let triangle = self[face]
+                    guard triangles[face].bounds.distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
+                    let triangle = triangle(face, positions: positions)
                     let witness = triangle.nearest(to: point)
                     let squared = simd_length_squared(witness - point)
                     if squared < (best?.squared ?? limit) { best = (witness, triangle.normal, squared) }
@@ -328,25 +334,26 @@ struct ImportedRigidContact: Sendable {
         return best
     }
 
-    private func encloses(_ point: Point) -> Bool {
-        guard isClosed, let root = nodes.first, root.bounds.distanceSquared(to: point) == 0 else { return false }
+    private func encloses(_ point: Point, positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
+        guard isClosed, let root = nodes.first, root.bounds.distanceSquared(to: point, padding: padding) == 0 else { return false }
         let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
         // Require odd crossings on both ends of a line. An isolated open surface cannot enclose a body.
-        return oddCrossings(from: point, direction: direction) && oddCrossings(from: point, direction: -direction)
+        return oddCrossings(from: point, direction: direction, positions: positions, padding: padding) &&
+            oddCrossings(from: point, direction: -direction, positions: positions, padding: padding)
     }
 
-    private func oddCrossings(from point: Point, direction: Point) -> Bool {
+    private func oddCrossings(from point: Point, direction: Point, positions: [Int: SIMD3<Float>], padding: Point) -> Bool {
         var distances: [Double] = []
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
-            guard node.bounds.crossesRay(from: point, along: direction) else { continue }
+            guard node.bounds.crossesRay(from: point, along: direction, padding: padding) else { continue }
             if let children = node.children {
                 stack.append(children.x)
                 stack.append(children.y)
             } else {
                 for face in node.range {
-                    if let hit = self[face].intersection(from: point, direction: direction), hit > 0 { distances.append(hit) }
+                    if let hit = triangle(face, positions: positions).intersection(from: point, direction: direction), hit > 0 { distances.append(hit) }
                 }
             }
         }
@@ -419,6 +426,132 @@ struct ImportedRigidContact: Sendable {
             }
         }
         return result ?? containedContact(with: obstacle, pose: pose)
+    }
+
+    /// Detects an actual surface crossing or interior overlap at a stored pose.
+    /// Sparse positions replace the edited membrane vertices in every narrow-phase query.
+    func hasPlacementPenetration(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
+                                 positions: [Int: SIMD3<Float>] = [:]) -> Bool {
+        guard let root = nodes.first?.bounds, let otherRoot = obstacle.nodes.first?.bounds else { return false }
+        let pose = Pose(position: obstacleOrigin, orientation: obstacleRotation)
+        let inverse = pose.rotation.transpose
+        var padding = Point.zero
+        for (index, position) in positions where vertices.indices.contains(index) {
+            padding = simd_max(padding, simd_abs(Point(position) - Point(vertices[index])))
+        }
+        guard root.overlaps(otherRoot, transformedBy: pose, padding: padding) else { return false }
+
+        // Both meshes and authored transforms are stored as Float. Scale
+        // this allowance with their representable coordinate precision.
+        let scale = max(simd_reduce_max(simd_abs(obstacleOrigin)),
+                        Double(simd_reduce_max(simd_max(simd_abs(root.lower), simd_abs(root.upper)))),
+                        Double(simd_reduce_max(simd_max(simd_abs(otherRoot.lower), simd_abs(otherRoot.upper)))),
+                        simd_reduce_max(padding))
+        let tolerance = 8 * Double(Float(scale).ulp)
+        func inObstacle(_ point: Point) -> Bool {
+            obstacle.strictlyEncloses(inverse * (point - pose.position), clearance: tolerance)
+        }
+        func inSurface(_ point: Point) -> Bool {
+            strictlyEncloses(point, clearance: tolerance, positions: positions, padding: padding)
+        }
+
+        // Whole containment can occur without any intersecting surface facets.
+        for corners in placementSampleFaces where inObstacle(placementSample(corners, positions: positions)) { return true }
+        for corners in obstacle.placementSampleFaces where inSurface(pose.apply(obstacle.placementSample(corners))) { return true }
+
+        var stack = [SIMD2(0, 0)]
+        var examinedSurfaceFaces: Set<Int> = []
+        var examinedObstacleFaces: Set<Int> = []
+        while let pair = stack.popLast() {
+            let a = nodes[pair.x]
+            let b = obstacle.nodes[pair.y]
+            guard a.bounds.overlaps(b.bounds, transformedBy: pose, padding: padding) else { continue }
+            if let children = a.children, b.children == nil || a.range.count >= b.range.count {
+                stack.append([children.x, pair.y])
+                stack.append([children.y, pair.y])
+            } else if let children = b.children {
+                stack.append([pair.x, children.x])
+                stack.append([pair.x, children.y])
+            } else {
+                for aFace in a.range {
+                    let first = triangle(aFace, positions: positions)
+                    for bFace in b.range where triangles[aFace].bounds.overlaps(
+                        obstacle.triangles[bFace].bounds, transformedBy: pose, padding: padding) {
+                        let second = obstacle[bFace].transformed(by: pose)
+                        if first.crossesInterior(of: second, tolerance: tolerance) { return true }
+
+                        // A crossing can align exactly with a triangulation edge.
+                        // Confirm strict interior on a source face in this case.
+                        if obstacle.isClosed, examinedSurfaceFaces.insert(aFace).inserted,
+                           ([first.a, first.b, first.c, first.center].contains(where: inObstacle)) { return true }
+                        if isClosed, examinedObstacleFaces.insert(bFace).inserted,
+                           ([second.a, second.b, second.c, second.center].contains(where: inSurface)) { return true }
+
+                        // A sheet can cut a closed tool exactly through its
+                        // stitched edge, with no tool triangle straddling the sheet.
+                        if obstacle.isClosed, let probe = first.seamProbe(across: second, tolerance: tolerance),
+                           obstacle.hasMaterial(along: inverse * (probe.0 - pose.position),
+                                                to: inverse * (probe.1 - pose.position),
+                                                clearance: tolerance) { return true }
+                        if isClosed, let probe = second.seamProbe(across: first, tolerance: tolerance),
+                           hasMaterial(along: probe.0, to: probe.1, clearance: tolerance,
+                                       positions: positions, padding: padding) { return true }
+
+                        // Coincident facets only overlap material if both closed
+                        // meshes occupy the same side of their shared patch.
+                        if isClosed, obstacle.isClosed,
+                           let point = first.sharedFacePoint(with: second, tolerance: tolerance) {
+                            let offset = (2 * tolerance) * first.normal
+                            for probe in [point + offset, point - offset]
+                                where inSurface(probe) && inObstacle(probe) { return true }
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func placementSample(_ corners: SIMD3<Int>, positions: [Int: SIMD3<Float>] = [:]) -> Point {
+        let a = Point(positions[corners.x] ?? vertices[corners.x])
+        let b = Point(positions[corners.y] ?? vertices[corners.y])
+        let c = Point(positions[corners.z] ?? vertices[corners.z])
+        return a + ((b - a) + (c - a)) / 3
+    }
+
+    private func strictlyEncloses(_ point: Point, clearance: Double,
+                                  positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
+        encloses(point, positions: positions, padding: padding) &&
+            nearest(to: point, limit: clearance * clearance, positions: positions, padding: padding) == nil
+    }
+
+    private func hasMaterial(along start: Point, to end: Point, clearance: Double,
+                             positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
+        let direction = end - start
+        let length = simd_length(direction)
+        var cuts = [0.0, 1.0]
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.crossesSegment(from: start, along: direction, before: 1, padding: padding) else { continue }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range {
+                    if let t = triangle(face, positions: positions).intersection(from: start, direction: direction),
+                       t > 0 && t < 1 { cuts.append(t) }
+                }
+            }
+        }
+        cuts.sort()
+        // In each open segment between real surface hits, material occupancy
+        // is constant. Strict enclosure also discards segments on the surface.
+        for (lower, upper) in zip(cuts, cuts.dropFirst()) where (upper - lower) * length > 2 * clearance {
+            let midpoint = start + ((lower + upper) * 0.5) * direction
+            if strictlyEncloses(midpoint, clearance: clearance, positions: positions, padding: padding) { return true }
+        }
+        return false
     }
 
     /// Queries the deformed surface exposed to a tool approaching from its center.
@@ -601,5 +734,146 @@ struct ImportedRigidContact: Sendable {
             if distance < minimum { minimum = distance }
         }
         return minimum
+    }
+}
+
+private extension ImportedRigidContact.Triangle {
+    func crossesInterior(of other: Self, tolerance: Double) -> Bool {
+        let firstNormal = normal
+        let secondNormal = other.normal
+        let line = simd_cross(firstNormal, secondNormal)
+        let length = simd_length(line)
+        guard length > Double.ulpOfOne else { return false }
+        let axis = line / length
+
+        // An interior crossing has a positive-length section within both
+        // finite triangles. Edge-only and endpoint-only meetings do not.
+        func section(_ face: Self, on plane: ImportedRigidContact.Point, normal: ImportedRigidContact.Point) -> SIMD2<Double>? {
+            let corners = [face.a, face.b, face.c]
+            let distance = SIMD3(simd_dot(face.a - plane, normal), simd_dot(face.b - plane, normal),
+                                 simd_dot(face.c - plane, normal))
+            guard simd_reduce_min(distance) < -tolerance, simd_reduce_max(distance) > tolerance else { return nil }
+            var low = Double.infinity
+            var high = -Double.infinity
+            for i in 0..<3 {
+                let j = (i + 1) % 3
+                let first = distance[i]
+                let second = distance[j]
+                if first != second, (first <= 0 && second >= 0) || (first >= 0 && second <= 0) {
+                    let offset = corners[i] - a + (first / (first - second)) * (corners[j] - corners[i])
+                    let coordinate = simd_dot(offset, axis)
+                    low = min(low, coordinate)
+                    high = max(high, coordinate)
+                }
+            }
+            return SIMD2(low, high)
+        }
+
+        guard let first = section(self, on: other.a, normal: secondNormal),
+              let second = section(other, on: a, normal: firstNormal) else { return false }
+        return min(first.y, second.y) - max(first.x, second.x) > tolerance
+    }
+
+    /// A probe within this finite facet, across a positive-length shared seam.
+    /// A closed-volume query on this line can distinguish a cut from edge touch.
+    func seamProbe(across other: Self, tolerance: Double) -> (ImportedRigidContact.Point, ImportedRigidContact.Point)? {
+        let firstNormal = normal
+        let secondNormal = other.normal
+        let line = simd_cross(firstNormal, secondNormal)
+        let length = simd_length(line)
+        guard length > Double.ulpOfOne else { return nil }
+        let axis = line / length
+        let across = simd_cross(firstNormal, axis)
+
+        func section(_ face: Self, planePoint: ImportedRigidContact.Point, normal: ImportedRigidContact.Point) -> SIMD2<Double>? {
+            let vertices = [face.a, face.b, face.c]
+            let distances = vertices.map { point in
+                let d = simd_dot(point - planePoint, normal)
+                return abs(d) <= tolerance ? 0 : d
+            }
+            var low = Double.infinity
+            var high = -Double.infinity
+            for i in vertices.indices {
+                let j = (i + 1) % 3
+                let first = distances[i]
+                let second = distances[j]
+                let point: ImportedRigidContact.Point
+                if first == 0 {
+                    point = vertices[i]
+                } else if (first < 0 && second > 0) || (first > 0 && second < 0) {
+                    point = vertices[i] + (first / (first - second)) * (vertices[j] - vertices[i])
+                } else { continue }
+                let coordinate = simd_dot(point - a, axis)
+                low = min(low, coordinate)
+                high = max(high, coordinate)
+            }
+            return low.isFinite ? SIMD2(low, high) : nil
+        }
+
+        guard let first = section(self, planePoint: other.a, normal: secondNormal),
+              let second = section(other, planePoint: a, normal: firstNormal) else { return nil }
+        let low = max(first.x, second.x)
+        let high = min(first.y, second.y)
+        guard high - low > tolerance else { return nil }
+        let correction = simd_dot(other.a - a, secondNormal) / simd_dot(across, secondNormal)
+        let point = a + ((low + high) * 0.5) * axis + correction * across
+
+        let corners = [a, b, c]
+        var from = -Double.infinity
+        var to = Double.infinity
+        for i in corners.indices {
+            let edge = corners[(i + 1) % 3] - corners[i]
+            let normal = simd_normalize(simd_cross(firstNormal, edge))
+            let offset = simd_dot(point - corners[i], normal) - tolerance
+            let rate = simd_dot(across, normal)
+            if rate > Double.ulpOfOne {
+                from = max(from, -offset / rate)
+            } else if rate < -Double.ulpOfOne {
+                to = min(to, -offset / rate)
+            } else if offset <= 0 { return nil }
+        }
+        guard from.isFinite, to.isFinite, to - from > 2 * tolerance else { return nil }
+        return (point + from * across, point + to * across)
+    }
+
+    func sharedFacePoint(with other: Self, tolerance: Double) -> ImportedRigidContact.Point? {
+        let firstNormal = normal
+        let secondNormal = other.normal
+        guard [a, b, c].allSatisfy({ abs(simd_dot($0 - other.a, secondNormal)) <= tolerance }),
+              [other.a, other.b, other.c].allSatisfy({ abs(simd_dot($0 - a, firstNormal)) <= tolerance }) else { return nil }
+
+        // Clip one finite face to the footprint of the other. The resulting
+        // point must be strictly within both footprints, excluding shared edges.
+        var polygon = [a, b, c]
+        let edges = [other.a, other.b, other.c]
+        for i in 0..<3 {
+            let start = edges[i]
+            let inward = simd_cross(secondNormal, edges[(i + 1) % 3] - start)
+            guard let last = polygon.last else { return nil }
+            var previous = last
+            var previousDistance = simd_dot(previous - start, inward)
+            var clipped: [ImportedRigidContact.Point] = []
+            for point in polygon {
+                let distance = simd_dot(point - start, inward)
+                if (distance >= 0) != (previousDistance >= 0) {
+                    clipped.append(previous + (previousDistance / (previousDistance - distance)) * (point - previous))
+                }
+                if distance >= 0 { clipped.append(point) }
+                previous = point
+                previousDistance = distance
+            }
+            polygon = clipped
+        }
+        guard polygon.count >= 3 else { return nil }
+        let point = a + polygon.reduce(.zero) { $0 + ($1 - a) } / Double(polygon.count)
+        func strictlyContains(_ face: Self) -> Bool {
+            let corners = [face.a, face.b, face.c]
+            let normal = face.normal
+            return corners.indices.allSatisfy { i in
+                let edge = corners[(i + 1) % 3] - corners[i]
+                return simd_dot(simd_cross(edge, point - corners[i]), normal) > tolerance * simd_length(edge)
+            }
+        }
+        return strictlyContains(self) && strictlyContains(other) ? point : nil
     }
 }
