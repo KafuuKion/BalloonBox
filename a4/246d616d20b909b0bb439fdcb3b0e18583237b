@@ -1,0 +1,46 @@
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_c7257db27fd06c 122-125,127-128
+Sources/BalloonBox/VRMSpringBone.swift
+  s_a85f78a7818e6e::t_c85493c7f8ab4c 145-147
+  s_a85f78a7818e6e::t_1563b1ec98da12 11,44-45,57-76,127-144,148-197,242,251,254,581-613
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_319783124a307d 20
+Docs/BalloonBox-Requirements.md
+  s_a85f78a7818e6e::t_6a00601f88df2d 14
+Experiments/VRMProbe/make_legacy_spring_fixture.py
+  s_a85f78a7818e6e::t_2e82c83f53480b 1-35,39-40
+  s_a85f78a7818e6e::t_bd67e492f94feb 36-38
+Experiments/VRMProbe/SpringBone.md
+  s_a85f78a7818e6e::t_fd758710422e94 33
+  s_a85f78a7818e6e::t_cd687219e56c50 1,13,27-32
+  s_a85f78a7818e6e::t_d826145f4ea4a8 37-38
+  s_a85f78a7818e6e::t_66da325c8220e7 35-36,39-51
+Experiments/VRMProbe/check_legacy_spring.swift
+  s_a85f78a7818e6e::t_e294186313c401 10-12,28-30,40-42,71-72,78-79,89-91
+  s_a85f78a7818e6e::t_a9ae76de00ef4b 39,56-58,60-61,92-98
+  s_a85f78a7818e6e::t_ce0f7e7bda743b 1-9,13-27,31-38,43-55,62,80,84-86,99-102,105-125
+  s_a85f78a7818e6e::t_7ee28ff3dc3ff2 63-70,73-77,81-83,87-88,103-104
+  s_a85f78a7818e6e::t_5d81dd7dc7402f 127,132-133,135-137
+  s_a85f78a7818e6e::t_1f55c75f661c7f 126,128-131,138
+  s_a85f78a7818e6e::t_57231e1a1c00bd 134
+  s_a85f78a7818e6e::t_85375fc261f837 59
+Docs/Progress.md
+  s_a85f78a7818e6e::t_cf7ebd2b6ca4ce 130
+  s_a85f78a7818e6e::t_ad36137c3e4b25 149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "a4246d616d20b909b0bb439fdcb3b0e18583237b",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
