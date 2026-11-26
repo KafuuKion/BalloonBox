@@ -808,14 +808,22 @@ final class SceneState {
     private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
         if var prototype = importedDoublePresses[object.id] {
             var contacts: [UUID: ImportedDoublePressMembrane.ToolContact] = [:]
+            var geometries: [UUID: ImportedDoublePressMembrane.ToolContact.Geometry] = [:]
+            let frame = MembranePose(object)
             // Both pad queries see the same pre-step combined surface.
             for obstacle in obstacles where obstacle.fixed && prototype.toolIDs.contains(obstacle.id) {
+                guard case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { continue }
+                let tool = MembranePose(obstacle)
+                let geometry = ImportedDoublePressMembrane.ToolContact.Geometry(mesh: toolMesh, origin: frame.local(tool.origin),
+                    orientation: frame.rotation.inverse * tool.rotation)
+                geometries[obstacle.id] = geometry
                 let loadedPatch = prototype.presses[obstacle.id]?.loadedPressPatch
                 if let hit = importedMembraneContact(on: object, with: obstacle, loadedPatch: loadedPatch) {
-                    contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)))
+                    contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)),
+                                                  geometry: geometry)
                 }
             }
-            prototype.advance(contacts: contacts, by: Double(Self.step))
+            prototype.advance(contacts: contacts, geometries: geometries, by: Double(Self.step))
             importedDoublePresses[object.id] = prototype
             return
         }

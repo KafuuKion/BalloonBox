@@ -250,7 +250,18 @@ enum DonutNoncoaxialCheck {
             }
             let actual = try centers()
             try OffscreenCheck.require(actual == ends, "preserve both user-entered fixed pad poses")
-            return try evidence(waypoint.name, gap: gap, includeCandidate: true)
+            let sample = try evidence(waypoint.name, gap: gap, includeCandidate: true)
+            if jointOpenSupport, sample.contactingPads == 2, sample.sharedCommittedVertices > 0 {
+                scene.isPaused = true
+                let frozen = scene.importedMembraneSurfaces[balloon]
+                scene.advance(by: dt)
+                try OffscreenCheck.require(scene.importedMembraneSurfaces[balloon] == frozen,
+                                           "freeze both held pads and their membrane")
+                scene.isPaused = false
+                try OffscreenCheck.require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty,
+                                           "continue while both pads remain at their held poses")
+            }
+            return sample
         }
 
         try restart()

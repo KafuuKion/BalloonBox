@@ -74,6 +74,11 @@ var world = [
 ].map { $0 + origin }
 var joint = ImportedDoublePressMembrane(
   toolIDs: toolIDs, mesh: donut, index: exact, jointOpenSupport: true)
+func geometries() -> [UUID: ImportedDoublePressMembrane.ToolContact.Geometry] {
+  Dictionary(uniqueKeysWithValues: (0..<2).map { i in
+    (toolIDs[i], .init(mesh: pad, origin: SIMD3<Double>(world[i])-SIMD3<Double>(origin), orientation: rotations[i]))
+  })
+}
 func contacts(_ state: ImportedDoublePressMembrane) -> [UUID: ImportedDoublePressMembrane
   .ToolContact]
 {
@@ -85,7 +90,9 @@ func contacts(_ state: ImportedDoublePressMembrane) -> [UUID: ImportedDoublePres
       obstacleRotation: rotations[i], positions: state.collisionPositions,
       loadedPatch: state.presses[id]?.loadedPressPatch)
     {
-      result[id] = .init(witness: witness, supportRadius: radius)
+      result[id] = .init(witness: witness, supportRadius: radius,
+                         geometry: .init(mesh: pad, origin: SIMD3<Double>(world[i])-SIMD3<Double>(origin),
+                                         orientation: rotations[i]))
     }
   }
   return result
@@ -97,6 +104,7 @@ for i in stride(from: 0, to: triangles.count, by: 3) {
   for corner in corners { minX[corner] = min(minX[corner], lower) }
 }
 var checkedResume = false
+var heldPauseChecks = 0
 var rows = [[String: Any]]()
 for (phase, w) in path.enumerated() {
   let start = world
@@ -105,6 +113,7 @@ for (phase, w) in path.enumerated() {
   var peakShared = 0
   var sustained = 0
   var longest = 0
+  var clearHeldSteps = 0
   var last: [String: Any] = [:]
   for k in 1...(w.travelSteps + w.holdSteps) {
     if k <= w.travelSteps {
@@ -124,17 +133,23 @@ for (phase, w) in path.enumerated() {
         !blocked && !joint.collisionPositions.isEmpty,
         "clear resume with residual membrane displacement")
       var reference = joint
-      reference.advance(contacts: witnesses, by: step)
+      reference.advance(contacts: witnesses, geometries: geometries(), by: step)
       let frozen = joint.checkpoint
       joint.advance(contacts: [:], by: 0)
       precondition(joint.checkpoint == frozen)
-      joint.advance(contacts: contacts(joint), by: step)
+      joint.advance(contacts: contacts(joint), geometries: geometries(), by: step)
       precondition(
         joint.checkpoint != frozen && joint.checkpoint == reference.checkpoint
           && joint.surface == reference.surface)
       checkedResume = true
     } else {
-      joint.advance(contacts: witnesses, by: step)
+      joint.advance(contacts: witnesses, geometries: geometries(), by: step)
+    }
+    if (phase == 5 || phase == 9) && k > w.travelSteps && joint.contacts.count == 2 {
+      if !(0..<2).contains(where: { i in
+        exact.hasPlacementPenetration(with: pad, obstacleOrigin: SIMD3<Double>(world[i]) - SIMD3<Double>(origin),
+                                      obstacleRotation: rotations[i], positions: joint.collisionPositions)
+      }) { clearHeldSteps += 1 }
     }
     let local = toolIDs.map { joint.presses[$0]! }
     let edits = local.map {
@@ -146,11 +161,12 @@ for (phase, w) in path.enumerated() {
     var bestDistance = 0.0
     var example: [String: Any] = [:]
     for i in shared {
+      guard joint.collisionPositions[i] != nil else { continue }
       let actual = joint.collisionPositions[i]!
       let distance = edits.map { simd_distance(SIMD3<Double>(actual), SIMD3<Double>($0[i]!)) }
       let quantization = simd_length(
         SIMD3<Double>(Double(actual.x.ulp), Double(actual.y.ulp), Double(actual.z.ulp)))
-      if distance.min()! > quantization {
+      if !joint.finiteCorrectedVertexIDs.contains(i) && distance.min()! > quantization {
         bothEffective += 1
         if distance.min()! > bestDistance {
           bestDistance = distance.min()!
@@ -183,16 +199,16 @@ for (phase, w) in path.enumerated() {
       precondition(maxDeficit <= bound)
     }
     peakShared = max(peakShared, shared.count)
-    if witnesses.count == 2 { peakActive = max(peakActive, bothEffective) }
-    sustained = k > w.travelSteps && witnesses.count == 2 && !shared.isEmpty ? sustained + 1 : 0
+    if joint.contacts.count == 2 { peakActive = max(peakActive, bothEffective) }
+    sustained = k > w.travelSteps && joint.contacts.count == 2 && !shared.isEmpty ? sustained + 1 : 0
     longest = max(longest, sustained)
     last = [
-      "witnessExample": example, "bothLiveWitnesses": witnesses.count == 2,
+      "witnessExample": example, "bothLiveWitnesses": joint.contacts.count == 2,
       "publishedLocal": edits.map(\.count), "shared": shared.count, "bothEffective": bothEffective,
       "maxDeficitMetres": maxDeficit, "combined": joint.collisionPositions.count,
       "localDisplacement": local.map { $0.checkpoint.displacement },
     ]
-    precondition(joint.collisionPositions.count == Set(edits[0].keys).union(edits[1].keys).count)
+    precondition(joint.collisionPositions.count == Set(published.map(\.index)).count)
     precondition(
       joint.collisionPositions.allSatisfy { minX[$0.key] > 0.00672146 && $0.value.x > 0.00672146 })
   }
@@ -218,6 +234,37 @@ for (phase, w) in path.enumerated() {
     exact.hasPlacementPenetration(with: pad, obstacleOrigin: SIMD3<Double>(world[i]) - SIMD3<Double>(origin),
                                   obstacleRotation: rotations[i], positions: joint.collisionPositions)
   }
+  if phase == 5 || phase == 9 {
+    let blocked = last["placementGateBlocksPad"] as! [Bool]
+    let frozen = joint
+    joint.advance(contacts: [:], by: 0)
+    precondition(frozen.surface == joint.surface && frozen.checkpoint == joint.checkpoint)
+    var uninterrupted = frozen
+    uninterrupted.advance(contacts: contacts(frozen), geometries: geometries(), by: step)
+    var resumed = joint
+    resumed.advance(contacts: contacts(joint), geometries: geometries(), by: step)
+    let afterStepClear = !(0..<2).contains { i in
+      exact.hasPlacementPenetration(with: pad, obstacleOrigin: SIMD3<Double>(world[i])-SIMD3<Double>(origin),
+                                    obstacleRotation: rotations[i], positions: resumed.collisionPositions)
+    }
+    last["clearAfterResumedHeldStep"] = afterStepClear
+    let same = resumed.surface == uninterrupted.surface && resumed.checkpoint == uninterrupted.checkpoint &&
+               resumed.contacts.count == 2 && afterStepClear
+    last["heldResumeThroughOriginalGate"] = !blocked.contains(true) && same
+    if !blocked.contains(true) && same { heldPauseChecks += 1 }
+    let export = joint.collisionPositions.keys.sorted().map { i -> [Double] in
+      let p = joint.collisionPositions[i]!
+      return [Double(i),Double(p.x),Double(p.y),Double(p.z)]
+    }
+    let dump: [String:Any] = ["phase":phase,"positions":export,"padCenters":world.map { p in
+      let q = SIMD3<Double>(p)-SIMD3<Double>(origin); return [q.x,q.y,q.z]
+    },"padRotations":rotations.map { q in [q.vector.x,q.vector.y,q.vector.z,q.vector.w] }]
+    let dest=URL(fileURLWithPath:a[5]).deletingLastPathComponent().appendingPathComponent("hold-\(phase).json")
+    try JSONSerialization.data(withJSONObject:dump).write(to:dest)
+  }
+  last["bothClearHeldSteps"] = clearHeldSteps
+  last["finiteCorrectedVertexCount"] = joint.finiteCorrectedVertexIDs.count
+  last["finiteFaceContacts"] = joint.finiteFaceContacts.count
   last["affectedTrianglesChecked"] = affectedFaces
   last["localClearResumeCompared"] = checkedResume
   last["phase"] = phase
@@ -227,19 +274,23 @@ for (phase, w) in path.enumerated() {
   last["longestConsecutiveHeldStepsWithBothWitnesses"] = longest
   rows.append(last)
 }
+try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]).write(
+  to: URL(fileURLWithPath: a[5]))
+
 // The same pair of held poses is reached with opposite pad arrival orders.
 let heldPhases = rows.filter {
   ($0["bothEffective"] as? Int ?? 0) > 0 && $0["bothLiveWitnesses"] as? Bool == true
 }
-precondition(heldPhases.count == 2 && checkedResume)
+precondition(heldPhases.count == 2 && checkedResume && heldPauseChecks == 2)
 for hold in heldPhases {
   let index = hold["phase"] as! Int
   precondition(
     hold["longestConsecutiveHeldStepsWithBothWitnesses"] as? Int == path[index].holdSteps)
+  precondition(hold["bothClearHeldSteps"] as? Int == path[index].holdSteps)
+  precondition(hold["finiteFaceContacts"] as? Int == 2)
+  precondition(hold["heldResumeThroughOriginalGate"] as? Bool == true)
   let remaining = rows[index + 1]["publishedLocal"] as! [Int]
   let removed = heldPhases.first!["phase"] as! Int == index ? 0 : 1
   precondition(remaining[removed] == 0 && remaining[1 - removed] > 0)
   precondition(rows[index + 2]["combined"] as? Int == 0)
 }
-try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys]).write(
-  to: URL(fileURLWithPath: a[5]))
