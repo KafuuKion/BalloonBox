@@ -1,0 +1,48 @@
+Sources/BalloonBox/DonutAirChamber.swift
+  s_5f09ef50969b81::t_a7c5472a6d0c57 12,69,110-112
+  s_5f09ef50969b81::t_71dd05b41c7b0d 1-11,13-68,70-109,113-270
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_ec905ac25bdacf 142
+Tests/Fixtures/DonutWidePress.usda
+  s_5f09ef50969b81::t_615caf991283c9 1-21
+Docs/Progress.md
+  s_5f09ef50969b81::t_ec905ac25bdacf 65
+  s_5f09ef50969b81::t_d3d60866022cdd 48
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_ec905ac25bdacf 3,11
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_282af5ded2eea7 175-182
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_282af5ded2eea7 9,364-370,374,390,430
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_d3d60866022cdd 139-149
+  s_5f09ef50969b81::t_4de793085bcbb3 123-138
+Sources/BalloonBox/DonutAirChamberCheck.swift
+  s_5f09ef50969b81::t_f8e89a37400505 7-8,42,52-53,69-70,90,102,118,133
+  s_5f09ef50969b81::t_bff10d4146cc97 1-6,9-41,43-51,54-68,71-89,91-101,103-117,119-132,134-206
+Sources/BalloonBox/ImportedModel.swift
+  s_5f09ef50969b81::t_282af5ded2eea7 17,55-60
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_282af5ded2eea7 357,376-394
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_ec905ac25bdacf 318
+  s_5f09ef50969b81::t_282af5ded2eea7 296-317,319-325,597-598,655-662,693
+README.md
+  s_5f09ef50969b81::t_ec905ac25bdacf 27-28,41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "9e5c475194bc7a13e3e2df173fa30c11111a3395",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
