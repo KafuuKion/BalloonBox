@@ -131,7 +131,7 @@ struct PhotoDepthEditorView: View {
         .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
                                             onFocusLost: loseCanvasFocus, onNavigationStart: interruptForNavigation,
                                             navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
-                                            sampleDepth: sampleBrushDepth))
+                                            sampleDepth: sampleBrushDepth, invertSelection: invertSelection))
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
             if !canvasKeyboard.suppressesEditing { canvasKeyboard.takeFocus() }
@@ -252,10 +252,15 @@ struct PhotoDepthEditorView: View {
     @ViewBuilder
     private func selectionOutline(in size: CGSize) -> some View {
         if tools.draftVertices == nil, let selection = tools.selection {
-            outlineView(selection.points, in: size, closed: true, showsVertices: false)
-            ForEach(selection.excludedContours.indices, id: \.self) { index in
-                outlineView(selection.excludedContours[index], in: size, closed: true,
-                            showsVertices: false, isSubtraction: true)
+            if selection.hasInversion {
+                compositeSelectionOutline(selection, in: size)
+            } else {
+                outlineView(selection.points, in: size, closed: true, showsVertices: false)
+                ForEach(selection.operations.indices, id: \.self) { index in
+                    if case .subtract(let points) = selection.operations[index] {
+                        outlineView(points, in: size, closed: true, showsVertices: false, isSubtraction: true)
+                    }
+                }
             }
         }
         if let vertices = draftVertices, !vertices.isEmpty {
@@ -265,6 +270,30 @@ struct PhotoDepthEditorView: View {
             outlineView(draft.points, in: size, closed: false, showsVertices: false,
                         isSubtraction: isSubtractingSelection)
         }
+    }
+
+    private func compositeSelectionOutline(_ selection: PhotoDepthSelection, in size: CGSize) -> some View {
+        Canvas { context, _ in
+            func polygon(_ points: [SIMD2<Float>]) -> Path {
+                Path { path in
+                    path.addLines(points.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) })
+                    path.closeSubpath()
+                }
+            }
+            let photo = Path(CGRect(origin: .zero, size: size))
+            let region = selection.operations.reduce(polygon(selection.points)) { current, operation in
+                switch operation {
+                case .subtract(let points): current.subtracting(polygon(points), eoFill: true)
+                case .invert: photo.subtracting(current, eoFill: true)
+                }
+            }
+            context.fill(photo.subtracting(region, eoFill: true), with: .color(.black.opacity(0.22)),
+                         style: FillStyle(eoFill: true))
+            context.stroke(region, with: .color(.black.opacity(0.8)), lineWidth: 3)
+            context.stroke(region, with: .color(.white), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func outlineView(_ vertices: [SIMD2<Float>], in size: CGSize, closed: Bool, showsVertices: Bool,
@@ -458,6 +487,9 @@ struct PhotoDepthEditorView: View {
                 if tools.selection != nil {
                     Button("扣除选区") { beginSelectionDraft(subtracting: true) }
                         .help("用当前选区工具圈出要排除的区域。")
+                    Button("反选") { _ = invertSelection() }
+                        .disabled(!canApplySelectionDepthEdit)
+                        .help("交换选中区域和未选中区域。画布有焦点时也可按⌘⇧I。")
                     Button("清除选区") {
                         editTools("清除深度选区") { $0.selection = nil }
                         editMessage = nil
@@ -490,6 +522,13 @@ struct PhotoDepthEditorView: View {
                 editTools("开始绘制深度选区") { $0.draftVertices = [] }
             }
         }
+    }
+
+    private func invertSelection() -> Bool {
+        guard !canvasKeyboard.isNavigating, canApplySelectionDepthEdit,
+              photography.invertDepthSelection(in: scene, photoID: photoID) else { return false }
+        editMessage = nil
+        return true
     }
 
     private func selectionAfterDrawing(_ contour: PhotoDepthSelection) -> PhotoDepthSelection? {
@@ -946,6 +985,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let fit: () -> Void
     let samplePoint: (CGPoint, CGSize) -> SIMD2<Float>?
     let sampleDepth: (SIMD2<Float>) -> Void
+    let invertSelection: () -> Bool
 
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
@@ -957,6 +997,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.fit = fit
         view.samplePoint = samplePoint
         view.sampleDepth = sampleDepth
+        view.invertSelection = invertSelection
     }
 
     static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
@@ -967,6 +1008,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.fit = nil
         view.samplePoint = nil
         view.sampleDepth = nil
+        view.invertSelection = nil
     }
 }
 
@@ -987,6 +1029,7 @@ final class PhotoDepthCanvasKeyView: NSView {
     fileprivate var fit: (() -> Void)?
     fileprivate var samplePoint: ((CGPoint, CGSize) -> SIMD2<Float>?)?
     fileprivate var sampleDepth: ((SIMD2<Float>) -> Void)?
+    fileprivate var invertSelection: (() -> Bool)?
     private var monitor: Any?
     private var holdsSpace = false
     private var press: PointerPress?
@@ -1032,19 +1075,24 @@ final class PhotoDepthCanvasKeyView: NSView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        performFitShortcut(event) || super.performKeyEquivalent(with: event)
+        performCanvasShortcut(event) || super.performKeyEquivalent(with: event)
     }
 
-    private func performFitShortcut(_ event: NSEvent) -> Bool {
-        guard window?.firstResponder === self,
-              event.modifierFlags.intersection(Self.shortcutModifiers) == .command,
-              event.charactersIgnoringModifiers == "0", let fit else { return false }
-        if !event.isARepeat { fit() }
-        return true
+    private func performCanvasShortcut(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        let modifiers = event.modifierFlags.intersection(Self.shortcutModifiers)
+        if key == "0", modifiers == .command, let fit {
+            if !event.isARepeat { fit() }
+            return true
+        }
+        if key == "i", modifiers == [.command, .shift], let invertSelection {
+            return event.isARepeat || invertSelection()
+        }
+        return false
     }
 
     override func keyDown(with event: NSEvent) {
-        if performFitShortcut(event) { return }
+        if performCanvasShortcut(event) { return }
         if window?.firstResponder === self, event.charactersIgnoringModifiers == "\u{1b}", press?.sampleOrigin != nil {
             press?.sampleOrigin = nil
             return

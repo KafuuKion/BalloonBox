@@ -63,6 +63,14 @@ extension PhotoBackground {
         scene.edit(action) { depthTools = result }
     }
 
+    func invertDepthSelection(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.draftVertices == nil,
+              scene.sceneHistory?.isBusy != true, let selection = depthTools.selection else { return false }
+        let inverted = selection.inverted()
+        editDepthTools(in: scene, photoID: photoID, action: "反选深度选区") { $0.selection = inverted }
+        return depthTools.selection == inverted
+    }
+
     func fillSelectedWithSampledDepth(in scene: SceneState, photoID: UUID) -> Bool {
         guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .paint,
               depthTools.draftVertices == nil, let selection = depthTools.selection, let sample = depthTools.sample else { return false }

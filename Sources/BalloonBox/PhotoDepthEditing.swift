@@ -47,8 +47,15 @@ struct PhotoDepthBrushEdge {
 }
 
 struct PhotoDepthSelection: Equatable, Sendable {
+    enum Operation: Equatable, Sendable {
+        case subtract([SIMD2<Float>])
+        case invert
+    }
+
     let points: [SIMD2<Float>]
-    private(set) var excludedContours: [[SIMD2<Float>]] = []
+    private(set) var operations: [Operation] = []
+
+    var hasInversion: Bool { operations.contains(.invert) }
 
     init?(points: [SIMD2<Float>]) {
         guard points.count >= 3,
@@ -62,6 +69,16 @@ struct PhotoDepthSelection: Equatable, Sendable {
         }
         guard area != 0 else { return nil }
         self.points = points
+    }
+
+    func inverted() -> Self {
+        var result = self
+        if result.operations.last == .invert {
+            result.operations.removeLast()
+        } else {
+            result.operations.append(.invert)
+        }
+        return result
     }
 
     /// Records a cutout only when it removes at least one selected sample from the oriented depth grid.
@@ -82,7 +99,7 @@ struct PhotoDepthSelection: Equatable, Sendable {
                 let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
                 guard cutout.measure(at: center).contains, selected.weight(at: center, feather: 0) > 0 else { continue }
                 var result = self
-                result.excludedContours.append(contour.points)
+                result.operations.append(.subtract(contour.points))
                 return result
             }
         }
@@ -145,7 +162,12 @@ private struct DepthSelectionContour {
         }
     }
 
-    func measure(at point: SIMD2<Float>) -> (contains: Bool, distanceSquared: Float) {
+    func measure(at point: SIMD2<Float>, feather: Float = 0) -> (contains: Bool, distanceSquared: Float) {
+        let minimum = lower - feather
+        let maximum = upper + feather
+        guard point.x >= minimum.x, point.x <= maximum.x, point.y >= minimum.y, point.y <= maximum.y else {
+            return (false, .infinity)
+        }
         var inside = false
         var distanceSquared = Float.infinity
         for segment in segments {
@@ -157,30 +179,49 @@ private struct DepthSelectionContour {
 }
 
 private struct DepthSelectionBoundary {
-    let outer: DepthSelectionContour
-    let exclusions: [DepthSelectionContour]
-    var lower: SIMD2<Float> { outer.lower }
-    var upper: SIMD2<Float> { outer.upper }
+    private enum Operation {
+        case subtract(DepthSelectionContour)
+        case invert
+    }
+
+    private let outer: DepthSelectionContour
+    private let operations: [Operation]
+    private let hasInversion: Bool
+    let lower: SIMD2<Float>
+    let upper: SIMD2<Float>
 
     init(_ selection: PhotoDepthSelection, size: SIMD2<Float>) {
         outer = DepthSelectionContour(selection.points, size: size)
-        exclusions = selection.excludedContours.map { DepthSelectionContour($0, size: size) }
+        hasInversion = selection.hasInversion
+        lower = hasInversion ? .zero : outer.lower
+        upper = hasInversion ? size : outer.upper
+        operations = selection.operations.map { operation in
+            switch operation {
+            case .subtract(let points): .subtract(DepthSelectionContour(points, size: size))
+            case .invert: .invert
+            }
+        }
     }
 
-    /// Both the outside border and cutout borders feather toward the remaining selected samples.
+    /// Hard membership keeps the contour's edge rule even where the signed distance is zero.
     func weight(at point: SIMD2<Float>, feather: Float) -> Float {
-        let outerMeasure = outer.measure(at: point)
-        guard outerMeasure.contains else { return 0 }
-        var distanceSquared = outerMeasure.distanceSquared
-        for cutout in exclusions {
-            let minimum = cutout.lower - feather
-            let maximum = cutout.upper + feather
-            guard point.x >= minimum.x, point.x <= maximum.x, point.y >= minimum.y, point.y <= maximum.y else { continue }
-            let measure = cutout.measure(at: point)
-            if measure.contains { return 0 }
-            distanceSquared = min(distanceSquared, measure.distanceSquared)
+        let initial = outer.measure(at: point, feather: feather)
+        var contains = initial.contains
+        guard contains || hasInversion else { return 0 }
+        var distanceSquared = contains ? initial.distanceSquared : -initial.distanceSquared
+        for operation in operations {
+            switch operation {
+            case .subtract(let contour):
+                let cutout = contour.measure(at: point, feather: feather)
+                contains = contains && !cutout.contains
+                distanceSquared = min(distanceSquared, cutout.contains ? -cutout.distanceSquared : cutout.distanceSquared)
+            case .invert:
+                contains.toggle()
+                distanceSquared = -distanceSquared
+            }
         }
-        return feather > 0 ? depthEdgeWeight(distanceSquared.squareRoot() / feather) : 1
+        guard contains else { return 0 }
+        return feather > 0 ? depthEdgeWeight(max(0, distanceSquared).squareRoot() / feather) : 1
     }
 }
 
