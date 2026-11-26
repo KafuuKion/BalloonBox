@@ -367,6 +367,8 @@ struct PhotoDepthEditing {
                     target = paint
                 }
             } else {
+                // There is no original depth to blend toward at a covered hole.
+                guard original.isFinite, original > 0 else { return original }
                 target = original
             }
             return blendDepth(initial: initial, target: target, coverage: coverage)
