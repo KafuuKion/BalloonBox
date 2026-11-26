@@ -25,6 +25,7 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
 - 照片画布获得键盘焦点时，按`I`切到「取样」，已有取样值时按`B`切到「涂写深度」。在「涂写深度」中完成选区后，按`Return`填入。检查器等其他控件获得焦点时，按键由当前控件处理。
 - 涂写时按住`Option`点选照片，可直接换成当前位置的当前深度值。拖动、先松开`Option`或按`Escape`会取消这次取样。[Adobe临时吸管](https://helpx.adobe.com/uk/photoshop/desktop/adjust-color/choose-colors/choose-a-color-while-painting.html)
 - 拖动笔刷或套索时，按`Escape`或把焦点移出画布，可取消当前手势并保留先前的修正和选区。操作历史只记录已完成的手势。
+- 点「完成编辑」离开深度编辑会清除未完成的重绘。再次编辑同一张照片时，可直接使用最后一次完成的选区及其扣除区域。
 - 在深度画布上用滚轮或捏合缩放。放大后，画布有焦点时按住空格拖动，也可以在触控板上用双指滑动来平移。松开空格后继续使用当前工具，取样点和选区随原图移动。[Adobe手形工具](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/navigate-and-pan-images.html)
 - 「原照片」「深度叠加」和「遮挡」只切换当前查看方式。撤回同一张照片的深度修正时，继续使用当前查看方式。
 - 在「深度叠加」勾选「紫色标出修正」，可看到当前深度与照片原始深度不同的区域。恢复原深度的样点会回到原有的远近叠色。

@@ -136,6 +136,7 @@ private struct PhotoPreviewView: View {
             PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
                                  photography: photography, renderOcclusion: renderDepthOcclusion) {
                 photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
+                    $0.draftVertices = nil
                     $0.isEditing = false
                 }
             }
