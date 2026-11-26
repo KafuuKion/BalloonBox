@@ -26,6 +26,7 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
 - 涂写时按住`Option`点选照片，可直接换成当前位置的当前深度值。拖动、先松开`Option`或按`Escape`会取消这次取样。[Adobe临时吸管](https://helpx.adobe.com/uk/photoshop/desktop/adjust-color/choose-colors/choose-a-color-while-painting.html)
 - 拖动笔刷或套索时，按`Escape`或把焦点移出画布，可取消当前手势并保留先前的修正和选区。操作历史只记录已完成的手势。
 - 在深度画布上用滚轮或捏合缩放。放大后，画布有焦点时按住空格拖动，也可以在触控板上用双指滑动来平移。松开空格后继续使用当前工具，取样点和选区随原图移动。[Adobe手形工具](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/navigate-and-pan-images.html)
+- 「原照片」「深度叠加」和「遮挡」只切换当前查看方式。撤回同一张照片的深度修正时，继续使用当前查看方式。
 - 放大后点「适合窗口」，或在画布有焦点时按`⌘0`回到整张照片。放大时把正在拖动的笔刷或套索拉出画布，落点会停在可见边缘。[Adobe快捷键说明](https://helpx.adobe.com/ca/photoshop-elements/desktop/keyboard-shortcuts/keys-viewing-images-expert-mode.html)
 - 完成套索或多边形选区后，可在「恢复原深度」工具里点「恢复选区原深度」，一次恢复选区内的原始样点。选区外与扣除区域保留已有修正，整次操作可用「撤销一笔」撤回。
 - 点「反选」或在画布有焦点时按`⌘⇧I`，交换选中区和未选中区。画面变暗的部分受到保护。原扣除区参与反选，可再用「扣除选区」保护其中仍需保留的修正。反选本身可撤销，全图反选后的空选区会保护所有深度样点。[Adobe反选说明](https://helpx.adobe.com/photoshop/desktop/make-selections/refine-modify-selections/inverse-selection.html)

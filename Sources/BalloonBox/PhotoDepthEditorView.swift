@@ -323,7 +323,8 @@ struct PhotoDepthEditorView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Picker("显示", selection: setting(\.displayMode, action: "切换深度显示")) {
+                Picker("显示", selection: Binding(get: { tools.displayMode },
+                                                  set: { photography.setDepthDisplayMode($0, photoID: photoID) })) {
                     Text("原照片").tag(DisplayMode.original)
                     Text("深度叠加").tag(DisplayMode.overlay)
                     if photography.depthScale != nil { Text("遮挡").tag(DisplayMode.occlusion) }

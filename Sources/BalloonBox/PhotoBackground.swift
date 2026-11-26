@@ -430,8 +430,12 @@ final class PhotoBackground {
         fileprivate let cameraAdjustment: PhotoCameraAdjustment?
         fileprivate let matchesRenderedProjection: Bool
 
+        var depthDisplayMode: PhotoDepthToolSession.DisplayMode { tools.displayMode }
+
         func hasSameEditingState(as other: Self) -> Bool {
-            sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
+            var tools = self.tools
+            tools.displayMode = other.depthDisplayMode
+            return sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
                 matchesRenderedProjection == other.matchesRenderedProjection && editing.hasSameStrokeHistory(as: other.editing)
         }
     }
@@ -452,13 +456,16 @@ final class PhotoBackground {
     }
 
     func restoreHistory(_ state: HistoryState, document: SceneDocument) {
+        let displayMode = photoSourceRevision == state.sourceID ? depthTools.displayMode : state.depthDisplayMode
         applyDocumentPhotography(state.restore, workspaceCamera: document.camera.value,
                                  configuration: document.checkpoint?.photoConfiguration)
         // The decoded source and edited samples retain their copy-on-write arrays.
         // Restoring the source identity keeps an open depth editor on the same photo.
         importedCameraAdjustment = state.cameraAdjustment
         matchingRenderedProjection = state.matchesRenderedProjection
-        depthTools = state.tools
+        var tools = state.tools
+        tools.displayMode = displayMode == .occlusion && depthScale == nil ? .overlay : displayMode
+        depthTools = tools
         depthEditing = state.editing
         photoSourceRevision = state.sourceID
         depthEditRevision = state.editingID

@@ -54,6 +54,12 @@ struct PhotoDepthToolSession: Equatable {
 }
 
 extension PhotoBackground {
+    func setDepthDisplayMode(_ mode: PhotoDepthToolSession.DisplayMode, photoID: UUID) {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.displayMode != mode,
+              mode != .occlusion || depthScale != nil else { return }
+        depthTools.displayMode = mode
+    }
+
     func editDepthTools(in scene: SceneState, photoID: UUID, action: String,
                         _ update: (inout PhotoDepthToolSession) -> Void) {
         guard photoSourceRevision == photoID, depthTools.isEditing else { return }

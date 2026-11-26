@@ -116,7 +116,7 @@ final class ProjectActionHistory {
             var before = limit > 0 || needsRollback ? try snapshot() : nil
             // Coalesce identical boundary storage, while retaining intervening physics when it differs.
             if cursor > 0, let captured = before, let previous = boundaries[cursor - 1].after.projectSnapshot,
-               captured.hasSameState(as: previous) {
+               captured.canShareBoundary(as: previous) {
                 before = previous
             }
             let row = Row(id: UUID(), title: title)

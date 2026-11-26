@@ -22,6 +22,11 @@ struct ProjectHistorySnapshot {
             photoState.hasSameEditingState(as: other.photoState)
     }
 
+    func canShareBoundary(as other: Self) -> Bool {
+        // Keep the view mode of each source available when history crosses a photo import.
+        photoState.depthDisplayMode == other.photoState.depthDisplayMode && hasSameState(as: other)
+    }
+
     /// Everything is already resident. There is no suspension, live-file reread
     /// or partial publication while the workspace switches to another action.
     func restore(scene: SceneState, photography: PhotoBackground, panels: WorkspacePanelActions) throws {
