@@ -36,6 +36,22 @@ enum DonutRigidRotationCheck {
         let contact: Turn
         let repeatedTurnDegrees: Double?
         let retreatTurnDegrees: Double?
+        let contactStart: ContactStart?
+    }
+
+    private struct ContactStart: Encodable {
+        let exactYawDegrees: Double
+        let exactInwardBlockingFraction: Double
+        let exactOutwardClear: Bool
+        let outwardThenContactFraction: Double
+        let storedStart: StoredStart
+
+        struct StoredStart: Encodable {
+            let yawDegrees: Double
+            let overlapMetres: Double
+            let inwardTurnDegrees: Double
+            let outwardTurnDegrees: Double
+        }
     }
 
     static func run(donut: URL, rod: URL, tracks: URL, output: URL) async throws {
@@ -84,6 +100,7 @@ enum DonutRigidRotationCheck {
         let stoppedClear = try exactContact() == nil
         var repeated: Double?
         var retreat: Double?
+        var contactStart: ContactStart?
 #if !RIGID_ROTATION_BASELINE
         // The independently certified clear prefix ends at the lower fraction;
         // the original polygon rod has crossed a source vertex by the upper one.
@@ -101,19 +118,82 @@ enum DonutRigidRotationCheck {
         place(at: contact[0])
         let pausedTurn = command(scene, rod: rodID, from: contact[0], to: contact[1])
         try OffscreenCheck.require(pausedTurn.acceptedFraction == 1, "paused editing remains available")
+        contactStart = try checkContactStart(scene, donut: donutID, rod: rodID,
+                                             pivot: pivot, contact: contact)
 #endif
         try OffscreenCheck.require(stoppedClear, "the applied pose is clear of penetration")
 
         let report = Result(donutSHA256: donutSHA, rodSHA256: rodSHA, tracksSHA256: trackDigest,
                             donutTriangles: donutFaces, rodTriangles: rodFaces, rodPivotMetres: pivot,
                             midpointContactDepthMetres: midDepth, finalPoseClear: stoppedClear, endpointsClear: true,
-                            free: freeTurn, contact: contactTurn, repeatedTurnDegrees: repeated, retreatTurnDegrees: retreat)
+                            free: freeTurn, contact: contactTurn, repeatedTurnDegrees: repeated, retreatTurnDegrees: retreat,
+                            contactStart: contactStart)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: output.appendingPathComponent("donut-rigid-rotation.json"), options: .atomic)
         print("Donut rigid rotation replay: free=\(freeTurn.acceptedFraction), contact=\(contactTurn.acceptedFraction), stop=\(contactTurn.finalDegrees)°")
     }
+
+#if !RIGID_ROTATION_BASELINE
+    private static func checkContactStart(_ scene: SceneState, donut: UUID, rod: UUID,
+                                          pivot: SIMD3<Float>, contact: [Double]) throws -> ContactStart {
+        scene.setRotation([0, Float(contact[0]), 0], for: rod)
+        let rodObject = try OffscreenCheck.value(scene.workspaceObject(rod), "read the original rotating rod")
+        guard case .imported(let rodModel) = rodObject.kind, let moving = rodModel.rigidContact,
+              case .imported(let donutModel)? = scene.workspaceObject(donut)?.kind,
+              let stationary = donutModel.rigidContact else {
+            throw OffscreenCheck(step: "load original triangle indices for the contact boundary")
+        }
+        let axis = SIMD3<Double>(0, 1, 0)
+        let initial = MembranePose(rodObject).rotation
+        func sweep(from orientation: simd_quatd, radians: Double) -> ImportedRotationContact.Result {
+            ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: SIMD3<Double>(pivot),
+                                          orientation: orientation, axis: axis, radians: radians)
+        }
+        let travel = (contact[1] - contact[0]) * .pi / 180
+        let fraction = try OffscreenCheck.value(sweep(from: initial, radians: travel).blockingFraction,
+                                               "find the original polygon contact")
+        let exact = simd_quatd(angle: travel * fraction, axis: axis) * initial
+        let rodAxis = exact.act([0, 0, 1])
+        let yaw = atan2(rodAxis.x, rodAxis.z) * 180 / .pi
+        let command = Double.pi / 360
+        let outward = sweep(from: exact, radians: command)
+        let inward = sweep(from: exact, radians: -command)
+        try OffscreenCheck.require(outward.beganAtContact && outward.blockingFraction == nil &&
+                                   inward.beganAtContact && inward.blockingFraction == 0,
+                                   "the exact polygon contact opens outward and blocks inward")
+        let again = sweep(from: exact, radians: .pi)
+        let recontact = try OffscreenCheck.value(again.blockingFraction, "later original-mesh contact on the same pair")
+        try OffscreenCheck.require(again.beganAtContact && recontact > 0.5 && recontact < 1,
+                                   "the same pair can block again after the opening")
+
+        func placeStored(_ yaw: Float) { scene.setRotation([0, yaw, 0], for: rod) }
+        var stored = Float(yaw)
+        placeStored(stored)
+        if try rigidContact(scene, donut: donut, rod: rod) == nil {
+            stored = stored.nextDown
+            placeStored(stored)
+        }
+        scene.isPaused = false
+        let depth = try OffscreenCheck.value(rigidContact(scene, donut: donut, rod: rod)?.depth,
+                                             "read the nearest overlapped Float placement of the same contact")
+        let inwardTurn = scene.rotateAroundFixedCenter(axis: axis, radians: -command, for: rod)
+        try verifyPose(scene, rod: rod, at: Double(stored), pivot: pivot)
+        placeStored(stored)
+        let outwardTurn = scene.rotateAroundFixedCenter(axis: axis, radians: command, for: rod)
+        let cleared = try rigidContact(scene, donut: donut, rod: rod) == nil
+        try OffscreenCheck.require(inwardTurn == 0 && outwardTurn == command && cleared,
+                                   "placed contact at \(stored)° blocks inward and fully retreats")
+        try verifyPose(scene, rod: rod, at: Double(stored) + 0.5, pivot: pivot)
+        let storedStart = ContactStart.StoredStart(yawDegrees: Double(stored), overlapMetres: depth,
+                                                  inwardTurnDegrees: inwardTurn * 180 / .pi,
+                                                  outwardTurnDegrees: outwardTurn * 180 / .pi)
+        return ContactStart(exactYawDegrees: yaw, exactInwardBlockingFraction: 0,
+                            exactOutwardClear: outward.blockingFraction == nil,
+                            outwardThenContactFraction: recontact, storedStart: storedStart)
+    }
+#endif
 
     private static func verifyMesh(_ scene: SceneState, id: UUID, sha: String, expectedTriangles: Int) throws -> Int {
         guard case .imported(let model)? = scene.workspaceObject(id)?.kind else {
