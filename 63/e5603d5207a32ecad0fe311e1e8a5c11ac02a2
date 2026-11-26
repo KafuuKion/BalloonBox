@@ -1,0 +1,121 @@
+Sources/BalloonBox/PhotoLensControls.swift
+  s_5f09ef50969b81::t_105aa7c1428a9f 98-99,343,348,410-418
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 58-59,61,68-70,72,80-83,85,89,96,110-126,155,161,268-289,291-300,303-342,344-347,349-409,419-422
+  s_e9e047e147b730::t_928e341750863f 290,301-302
+Sources/BalloonBox/SceneViewport.swift
+  s_e9e047e147b730::t_b2b3a7d9ee8828 48
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 14-17,38-47,49-62,78,94-133,411,572-582,584,1016-1017
+Sources/BalloonBox/CameraLensFrame.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 13-18,24-25,33-35,56-57,62-64,69-70,72-74,77,80-81
+Experiments/FixedCameraDepth/README.md
+  s_e9e047e147b730::t_333aa0f6c88e0a 12
+Sources/BalloonBox/WorkspaceCameraControls.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 17-18,46,48,52-53
+Sources/BalloonBox/SceneDocument.swift
+  s_4519f04a09098c::t_39f7bf97ed583d 126
+  s_e9e047e147b730::t_b2b3a7d9ee8828 60
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 44,51,55,59,122,135,212-214,218-219
+Docs/Action-History.md
+  s_5f09ef50969b81::t_30b5e983f7e50f 47
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 224-227
+  s_5f09ef50969b81::t_6c92a8da7deeb6 17-20
+Sources/BalloonBox/PhotoCameraExif.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 1-159
+Experiments/FixedCameraDepth/Lens.md
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 11-51
+Sources/BalloonBox/PhotoCameraAdjustment.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 1-83
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_e9e047e147b730::t_c89160e35edbd9 118,161,163
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 119-120,124-125,158-160,162,175-176,182-183
+README.md
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 33-34,49
+Docs/Progress.md
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 66-67
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 38,110-111
+  s_5f09ef50969b81::t_105aa7c1428a9f 197
+Sources/BalloonBox/WorkspaceNavigationCheck.swift
+  s_5f09ef50969b81::t_105aa7c1428a9f 94,101,103,105,110-116
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 89-93,95-100,102,104,106
+Experiments/HistorySnapshots/PhotoExifHistory.md
+  s_5f09ef50969b81::t_875e82d6383a9c 29-37
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_ca6c349ba2826c 46
+  s_e9e047e147b730::t_2530f675038c04 1,7-8,38,125,215,272,275-295
+  s_5f09ef50969b81::t_105aa7c1428a9f 214,216-223,273
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 274
+Sources/BalloonBox/PhotoHistoryImport.swift
+  s_5f09ef50969b81::t_105aa7c1428a9f 1-12
+Docs/Scene-Document.md
+  s_e9e047e147b730::t_333aa0f6c88e0a 7-8
+Sources/BalloonBox/PhotoCompositionMetadata.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 1-88
+Sources/BalloonBox/PhotoCameraImportCheck.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 1-371
+Sources/BalloonBox/CameraLens.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 37-38,55-56,66-69,72-73,82-83
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_6c92a8da7deeb6 287-288,291-292,306-308,316-317,504-507
+  s_e9e047e147b730::t_928e341750863f 393-397
+  s_a85f78a7818e6e::t_4e0c8892663c63 722
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 37-43,96-101,190-194,197,203,206-208,212,253,349-350,370-373,378-379,384-392,398-452,455,470-471,484-491,646,676,686-687,717-718,720-721,753
+  s_4519f04a09098c::t_aa7b9e7e4b7f40 252
+Sources/BalloonBox/PhotoProjection.swift
+  s_e9e047e147b730::t_b2b3a7d9ee8828 23,25-31,33-48
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 18,20-21,24,32,49-54,182-183
+Sources/BalloonBox/PhotoExportSnapshot.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 11,16,27,38-40
+Sources/BalloonBox/PhotoOutput.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 51,64-67
+Sources/BalloonBox/CameraLensRender.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 52-57,90-92,95-96,98-102
+Sources/BalloonBox/WorkspaceCameraHistory.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 8
+Sources/BalloonBox/ExifActionIntegrationCheck.swift
+  s_5f09ef50969b81::t_105aa7c1428a9f 1-7,9-18,21-26,29-30,39-66,68-69
+  s_5f09ef50969b81::t_6c92a8da7deeb6 8,19-20,27-28,31-38,67
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_9c3fbd905c2e8b 290-297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "63e5603d5207a32ecad0fe311e1e8a5c11ac02a2",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
