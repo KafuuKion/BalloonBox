@@ -59,16 +59,19 @@ struct PhotoLensControls: View {
     let scene: SceneState
     let context: Context
     private var settings: CameraLensSettings { photography.lensSettings }
+    let sliderEditingChanged: (Bool) -> Void
     @State private var draft: CameraLensSettings
     @State private var numbers: [NumberField: String]
     @State private var showsMetricFocus = false
     @State private var showsOptics = false
     @State private var showsBokeh = false
 
-    init(photography: PhotoBackground, scene: SceneState, context: Context) {
+    init(photography: PhotoBackground, scene: SceneState, context: Context,
+         sliderEditingChanged: @escaping (Bool) -> Void) {
         self.photography = photography
         self.scene = scene
         self.context = context
+        self.sliderEditingChanged = sliderEditingChanged
         let settings = photography.lensSettings
         _draft = State(initialValue: settings)
         _numbers = State(initialValue: NumberField.strings(for: settings))
@@ -222,7 +225,7 @@ struct PhotoLensControls: View {
             ? value.wrappedValue.formatted(.number.precision(.fractionLength(0))) + "°"
             : value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
         return HStack {
-            Slider(value: value, in: range, step: step) { Text(title) }
+            Slider(value: value, in: range, step: step, onEditingChanged: sliderEditingChanged) { Text(title) }
                 .accessibilityValue(Text(display))
             Text(display)
                 .monospacedDigit()

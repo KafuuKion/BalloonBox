@@ -71,6 +71,8 @@ private struct PhotoPreviewView: View {
     private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
     @State private var showsLensControls = false
+    @State private var adjustingLightingSlider = false
+    @State private var adjustingLensSlider = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
 
@@ -161,7 +163,9 @@ private struct PhotoPreviewView: View {
                                     if let lighting = photography.photoLighting {
                                         PhotoLightingControls(scene: scene, photography: photography, lighting: lighting,
                                             canCalibrateGroundShadow: canCalibrateGroundShadow && !isEditingReceiver,
+                                            sliderEditingChanged: { adjustingLightingSlider = $0 },
                                             startGroundShadowCalibration: beginGroundShadowEdit)
+                                            .onDisappear { adjustingLightingSlider = false }
                                             .id(photography.photoSourceRevision)
                                     } else {
                                         Text("照片中没有明显的主亮区。")
@@ -184,7 +188,9 @@ private struct PhotoPreviewView: View {
                         Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
                             .disabled(isSelectingOnPhoto)
                             .popover(isPresented: $showsLensControls) {
-                                PhotoLensControls(photography: photography, scene: scene, context: lensContext)
+                                PhotoLensControls(photography: photography, scene: scene, context: lensContext,
+                                                  sliderEditingChanged: { adjustingLensSlider = $0 })
+                                    .onDisappear { adjustingLensSlider = false }
                                     .id(photography.photoSourceRevision)
                             }
                         refreshControl
@@ -308,7 +314,9 @@ private struct PhotoPreviewView: View {
                         if fullSize || still || (step == nil && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
-                        while vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision {
+                        // Draft controls update locally. Resume with the newest simulation sample on release.
+                        while adjustingLensSlider || adjustingLightingSlider ||
+                                (vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision) {
                             try await Task.sleep(for: .milliseconds(16))
                         }
                     } while !Task.isCancelled
@@ -672,15 +680,17 @@ private struct PhotoLightingControls: View {
     let scene: SceneState
     let photography: PhotoBackground
     let canCalibrateGroundShadow: Bool
+    let sliderEditingChanged: (Bool) -> Void
     let startGroundShadowCalibration: () -> Void
     @State private var draft: PhotoLighting
     @State private var areaDraft: AreaDraft
 
     init(scene: SceneState, photography: PhotoBackground, lighting: PhotoLighting, canCalibrateGroundShadow: Bool,
-         startGroundShadowCalibration: @escaping () -> Void) {
+         sliderEditingChanged: @escaping (Bool) -> Void, startGroundShadowCalibration: @escaping () -> Void) {
         self.scene = scene
         self.photography = photography
         self.canCalibrateGroundShadow = canCalibrateGroundShadow
+        self.sliderEditingChanged = sliderEditingChanged
         self.startGroundShadowCalibration = startGroundShadowCalibration
         _draft = State(initialValue: lighting)
         _areaDraft = State(initialValue: AreaDraft(photography.keyLightArea))
@@ -717,8 +727,8 @@ private struct PhotoLightingControls: View {
                         draft.source.x = $0
                         draft.groundDirection = nil
                     }
-                )) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
-                Slider(value: $draft.source.y) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }
+                ), onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
+                Slider(value: $draft.source.y, onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }
                 LabeledContent("主光相对强度") {
                     TextField("主光相对强度", value: $draft.keyExposure, format: .number)
                         .labelsHidden()
@@ -726,7 +736,7 @@ private struct PhotoLightingControls: View {
                 }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
-                Slider(value: $draft.fillFraction) { Text("补光比例") }
+                Slider(value: $draft.fillFraction, onEditingChanged: sliderEditingChanged) { Text("补光比例") }
                 LabeledContent("主光直径（米）") {
                     TextField("主光直径（米）", text: $areaDraft.diameter)
                         .labelsHidden()
