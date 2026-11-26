@@ -106,6 +106,15 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 "$app/Contents/MacOS/BalloonBox" --offscreen-import-check "$sample_dir/ContactPads.usdz" "$sample_dir/contact.png"
 ```
 
+静态USDZ气球可单件无窗口复验。将签名应用路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有与网格同级的独立 `MouthAnchor`，局部+Y朝内。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-static-balloon-import-check \
+  "$asset" "$reference" "$out"
+```
+
+该入口调用「导入USDZ气球…」使用的产品导入路径，核对米制尺寸、居中枢轴、自动选中、默认固定和气嘴锚位姿，成功后写出 `static-balloon-import.json` 并退出。检查不创建窗口、不渲染、不推进模拟。产品导入仍会构建碰撞索引。
+
 ## 现场验收清单
 
 1. 在获准进行可见验收时打开应用。检查初始选中的气球、检查器的「固定几何中心」以及工具栏的「暂停物理」。分别调整两侧面板的显示状态和宽度，重新打开应用确认恢复。
