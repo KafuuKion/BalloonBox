@@ -37,6 +37,14 @@ struct BalloonBoxEntry {
                                                      rod: URL(fileURLWithPath: arguments[3]),
                                                      tracks: URL(fileURLWithPath: arguments[4]),
                                                      output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-donut-placement-gate-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-placement-gate-check <Donut.usdz> <rod.usdz> <output>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutPlacementGateCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                      rod: URL(fileURLWithPath: arguments[3]),
+                                                      output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-workspace-navigation-check":
@@ -69,6 +77,14 @@ struct BalloonBoxEntry {
                                                model: URL(fileURLWithPath: arguments[3]),
                                                motion: URL(fileURLWithPath: arguments[4]),
                                                output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-vrm-arm-pose-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
+                try await VRMArmPoseCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
+                                              output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-leg-pose-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
+                try await VRMLegPoseCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
+                                              output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))
@@ -137,6 +153,10 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度渐变输出目录。") }
                 try await PhotoDepthGradientCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                        output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-corrected-alignment-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要已修正的D84项目和重对齐输出目录。") }
+                try await PhotoDepthGradientCheck.runRealignedProject(project: URL(fileURLWithPath: arguments[2]),
+                                                                      output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-depth-selection-gradient":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度联合验收目录。") }
                 try await PhotoDepthSelectionGradientCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),

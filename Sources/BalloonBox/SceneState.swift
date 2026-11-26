@@ -78,7 +78,10 @@ final class SceneState {
     }
 
     let vrm = VRMPhotoStage()
-    private(set) var objects: [SceneObject] = []
+    private(set) var objects: [SceneObject] = [] {
+        didSet { schedulePlacementValidation() }
+    }
+    private(set) var placementPenetrationIDs: Set<UUID> = []
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
@@ -91,7 +94,12 @@ final class SceneState {
         get { paused }
         set {
             guard newValue != paused, newValue || physicsResumeBlockers.isEmpty else { return }
+            if !newValue {
+                refreshPlacementPenetrations()
+                guard placementPenetrationIDs.isEmpty else { return }
+            }
             paused = newValue
+            if newValue { schedulePlacementValidation() }
             simulationClockRevision = UUID()
             if !isPaused && preservesRestoredStep {
                 preservesRestoredStep = false
@@ -110,6 +118,7 @@ final class SceneState {
         unavailableResources.filter { requiredPhysicsResources.contains($0.id) }
     }
 
+    @ObservationIgnored private var placementValidationScheduled = false
     @ObservationIgnored private var documentOperationInProgress = false
     @ObservationIgnored private var preservesRestoredStep = false
     @ObservationIgnored private var simulationRemainder: Float = 0
@@ -215,6 +224,55 @@ final class SceneState {
         if selection == id { selection = nil }
         if manipulatedID == id { manipulatedID = nil }
         if unavailableSelection == id { unavailableSelection = nil }
+    }
+
+    private func schedulePlacementValidation() {
+        guard paused, !placementValidationScheduled else { return }
+        placementValidationScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.placementValidationScheduled = false
+            if self.paused { self.refreshPlacementPenetrations() }
+        }
+    }
+
+    private func refreshPlacementPenetrations() {
+        let props = objects.compactMap { object -> (UUID, MembranePose, ImportedRigidContact)? in
+            guard !object.isBalloon, case .imported(let model) = object.kind, let shape = model.rigidContact else {
+                return nil
+            }
+            return (object.id, MembranePose(object), shape)
+        }
+        var affected: Set<UUID> = []
+        if !props.isEmpty {
+            for balloon in objects where balloon.importedAsBalloon {
+                guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
+                let frame = MembranePose(balloon)
+                let positions = importedMembranes[balloon.id]?.collisionPositions ?? [:]
+                for (id, prop, shape) in props {
+                    if shell.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(prop.origin),
+                                                     obstacleRotation: frame.rotation.inverse * prop.rotation,
+                                                     positions: positions) {
+                        affected.insert(balloon.id)
+                        affected.insert(id)
+                    }
+                }
+            }
+        }
+        if placementPenetrationIDs != affected { placementPenetrationIDs = affected }
+    }
+
+    /// Call after all poses and restored membrane geometry are in the scene.
+    @discardableResult
+    func revalidatePlacementAfterHistoryRestore() -> Set<UUID> {
+        refreshPlacementPenetrations()
+        if !placementPenetrationIDs.isEmpty, !paused {
+            // Freeze the restored state without clearing its saved step remainder.
+            paused = true
+            simulationClockRevision = UUID()
+            vrm.setPaused(true)
+        }
+        return placementPenetrationIDs
     }
 
     func setViewCamera(_ camera: WorkspaceCamera) {
@@ -507,6 +565,7 @@ final class SceneState {
             membraneGeometryRevision = UUID()
         }
         membraneMembershipRevision = UUID()
+        schedulePlacementValidation()
     }
 
     func importedAirChamberIsSealed(for id: UUID) -> Bool {
@@ -536,6 +595,7 @@ final class SceneState {
         importedMembraneSurfaces[id] = membrane.surface
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
+        schedulePlacementValidation()
         return true
     }
 
@@ -869,6 +929,7 @@ extension SceneState {
             }
             preservesRestoredStep = true
         }
+        revalidatePlacementAfterHistoryRestore()
     }
 
     private static func restoreImportedMembrane(_ saved: ImportedLocalMembrane.Checkpoint,

@@ -60,6 +60,22 @@ struct VRMAvatar: Sendable {
     var version: VRMDocument.Version { document.version }
     var bones: [String] { document.humanoid.keys.sorted() }
     var expressions: [String] { document.expressions.keys.filter { document.expressions[$0]?.bindings.isEmpty == false }.sorted() }
+    fileprivate func limbJointIndices(_ limb: VRMLimbPose.Limb) -> (root: Int, bend: Int, endpoint: Int)? {
+        let bones = limb.bones
+        guard let root = document.humanoid[bones.root], let bend = document.humanoid[bones.bend],
+              let endpoint = document.humanoid[bones.endpoint] else { return nil }
+        func contains(_ node: Int, below parent: Int) -> Bool {
+            var pending = document.nodes[parent].children
+            while let index = pending.popLast() {
+                if index == node { return true }
+                pending.append(contentsOf: document.nodes[index].children)
+            }
+            return false
+        }
+        guard contains(bend, below: root), contains(endpoint, below: bend) else { return nil }
+        return (root, bend, endpoint)
+    }
+
     var supportsLookAt: Bool {
         guard let lookAt = document.lookAt, let head = document.humanoid["head"], restPose.matrices[head] != nil else { return false }
         switch lookAt.kind {
@@ -178,17 +194,29 @@ struct VRMAvatar: Sendable {
                 expressions = gazeExpressions(lookAt.expressionWeights(angles), manual: expressions)
             }
         }
-        if !motionRotations.isEmpty && !document.motionConstraints.isEmpty {
-            pose = try applyMotionConstraints(to: pose, rotations: rotations)
+        if !document.motionConstraints.isEmpty {
+            if !motionRotations.isEmpty {
+                pose = try applyMotionConstraints(to: pose, rotations: rotations)
+            } else {
+                let editedSources = VRMLimbPose.Limb.allCases.flatMap { limb -> [Int] in
+                    let bones = limb.bones
+                    guard edit.angles[bones.root] != nil || edit.angles[bones.bend] != nil,
+                          let joints = limbJointIndices(limb) else { return [] }
+                    return [joints.root, joints.bend, joints.endpoint]
+                }
+                if !editedSources.isEmpty {
+                    pose = try applyMotionConstraints(to: pose, rotations: rotations, sources: Set(editedSources))
+                }
+            }
         }
         return SkinPose(pose: pose, expressions: expressions)
     }
 
-    private func applyMotionConstraints(to pose: Pose, rotations: [Int: simd_quatf]) throws -> Pose {
+    private func applyMotionConstraints(to pose: Pose, rotations: [Int: simd_quatf], sources: Set<Int>? = nil) throws -> Pose {
         let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         var matrices = pose.matrices
         var deltas = rotations
-        for constraint in document.motionConstraints {
+        for constraint in document.motionConstraints where sources?.contains(constraint.source) != false {
             let index = constraint.destination
             guard let destination = matrices[index], let source = matrices[constraint.source] else { continue }
             let parent = constraint.parent.flatMap { matrices[$0] } ?? matrix_identity_float4x4
@@ -764,6 +792,44 @@ final class VRMPhotoStage {
     func setExpression(_ name: String, weight: Float) {
         guard weight.isFinite, subject?.avatar.expressions.contains(name) == true else { return }
         applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
+    }
+
+    func supportsLimbPose(_ limb: VRMLimbPose.Limb) -> Bool { subject?.avatar.limbJointIndices(limb) != nil }
+
+    func limbPoseSnapshot(_ limb: VRMLimbPose.Limb) -> VRMLimbPose.Snapshot? {
+        guard let subject, let indices = subject.avatar.limbJointIndices(limb), let input = try? subject.springInput() else { return nil }
+        func joint(_ index: Int, _ name: String, needsRotation: Bool = true) -> VRMLimbPose.Joint? {
+            guard let matrix = input.worldMatrices[index] else { return nil }
+            let rotation = needsRotation ? try? VRMAnimation.restOrientation(matrix) : workspaceOrientation(.zero)
+            guard let rotation else { return nil }
+            let origin = matrix.columns.3
+            return VRMLimbPose.Joint(position: SIMD3(origin.x, origin.y, origin.z), rotation: rotation,
+                                     manualAngles: subject.edit.angles[name] ?? .zero)
+        }
+        let bones = limb.bones
+        guard let root = joint(indices.root, bones.root), let bend = joint(indices.bend, bones.bend),
+              let endpoint = joint(indices.endpoint, bones.endpoint, needsRotation: limb.isLeg) else { return nil }
+        let chain = VRMLimbPose.Chain(root: root, bend: bend, endpoint: endpoint, keepsEndpointOrientation: limb.isLeg)
+        return VRMLimbPose.Snapshot(subjectID: subject.id, revision: revision, limb: limb, chain: chain,
+                                    forward: subject.orientation.act([0, 0, 1]))
+    }
+
+    @discardableResult
+    func applyLimbPose(_ snapshot: VRMLimbPose.Snapshot, solution: VRMLimbPose.Solution) -> Bool {
+        guard let subject, snapshot.subjectID == subject.id, snapshot.revision == revision else { return false }
+        let bones = snapshot.limb.bones
+        var angles = subject.edit.angles
+        if solution.rootAngles != snapshot.chain.root.manualAngles {
+            angles[bones.root] = solution.rootAngles == .zero ? nil : solution.rootAngles
+        }
+        if solution.bendAngles != snapshot.chain.bend.manualAngles {
+            angles[bones.bend] = solution.bendAngles == .zero ? nil : solution.bendAngles
+        }
+        if let foot = solution.endpointAngles, foot != snapshot.chain.endpoint.manualAngles {
+            angles[bones.endpoint] = foot == .zero ? nil : foot
+        }
+        if angles != subject.edit.angles { applyEdit { $0.edit.angles = angles } }
+        return true
     }
 
     func makePosePreset(for id: UUID) throws -> VRMPosePreset {
