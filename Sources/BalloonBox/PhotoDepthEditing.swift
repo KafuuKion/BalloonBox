@@ -266,6 +266,7 @@ struct PhotoDepthEditing {
         let brush: PhotoDepthBrush
         let boundary: DepthSelectionBoundary?
         let edge: PhotoDepthBrushEdge
+        let hadEditedDepth: Bool
         var lastPoint: SIMD2<Float>
         var depthOffset: Float?
         var touched: [Int: Sample] = [:]
@@ -313,7 +314,7 @@ struct PhotoDepthEditing {
         guard brush.isValid, edge.isValid, Self.contains(point) else { return false }
         let size = SIMD2(Float(source.width), Float(source.height))
         let boundary = selection.map { DepthSelectionBoundary($0, size: size) }
-        stroke = Stroke(brush: brush, boundary: boundary, edge: edge, lastPoint: point)
+        stroke = Stroke(brush: brush, boundary: boundary, edge: edge, hadEditedDepth: edited != nil, lastPoint: point)
         _ = move(to: point, source: source)
         return true
     }
@@ -381,6 +382,17 @@ struct PhotoDepthEditing {
     mutating func finish() {
         defer { stroke = nil }
         if let stroke { remember(stroke.touched.mapValues(\.before)) }
+    }
+
+    mutating func cancel() -> Bool {
+        defer { stroke = nil }
+        guard let stroke, !stroke.touched.isEmpty else { return false }
+        if stroke.hadEditedDepth {
+            for (index, sample) in stroke.touched { edited?.replaceSample(at: index, with: sample.before) }
+        } else {
+            edited = nil
+        }
+        return true
     }
 
     mutating func restoreOriginal(in selection: PhotoDepthSelection, source: ScreenDepth) -> Bool {

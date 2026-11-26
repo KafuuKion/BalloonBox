@@ -258,6 +258,12 @@ final class PhotoBackground {
 
     func finishDepthStroke() { depthEditing.finish() }
 
+    func cancelDepthStroke(in scene: SceneState, photoID: UUID, historyToken: UUID?) {
+        guard scene.sceneHistory?.owns(historyToken) ?? true else { return }
+        if photoSourceRevision == photoID, depthEditing.cancel() { updateDepthEdits() }
+        scene.sceneHistory?.end(historyToken, changed: false)
+    }
+
     func fillDepth(_ value: Float, in selection: PhotoDepthSelection) -> Bool {
         guard let source = photo?.depth, depthEditing.fill(value, in: selection, source: source) else { return false }
         updateDepthEdits()

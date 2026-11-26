@@ -81,37 +81,31 @@ struct PhotoDepthEditorView: View {
             case .occlusion: await updateOcclusion()
             }
         }
-        .onChange(of: gestureActive) {
-            if !gestureActive {
-                finishStroke()
+        .onChange(of: gestureActive) { _, active in
+            guard !active else { return }
+            let token = strokeHistoryToken
+            // A normal release also resets GestureState. Let its onEnded finish first.
+            Task { @MainActor in
+                guard !gestureActive, strokeHistoryToken == token else { return }
+                cancelStroke()
                 ignoresRestOfStroke = false
             }
         }
-        .onChange(of: lassoGestureActive) {
-            if !lassoGestureActive {
-                if isSubtractingSelection && isDrawingLasso {
-                    cancelTransientSelection()
-                } else {
-                    finishLassoDraft()
-                }
+        .onChange(of: lassoGestureActive) { _, active in
+            guard !active else { return }
+            let token = lassoHistoryToken
+            Task { @MainActor in
+                guard !lassoGestureActive, lassoHistoryToken == token, lassoDraft != nil else { return }
+                cancelTransientSelection()
             }
         }
-        .onChange(of: photoID) { cancelTransientSelection() }
+        .onChange(of: photoID) { cancelTransientEdit() }
         .onChange(of: scene.sceneHistory?.cursor) {
             if (isDrawingLasso || isSubtractingSelection), !lassoGestureActive { cancelTransientSelection() }
         }
-        .onDisappear {
-            finishStroke()
-            cancelTransientSelection()
-        }
+        .onDisappear(perform: cancelTransientEdit)
         .onChange(of: appearsActive) {
-            if !appearsActive {
-                cancelTransientSelection()
-                if strokeActive {
-                    finishStroke()
-                    ignoresRestOfStroke = true
-                }
-            }
+            if !appearsActive { cancelTransientEdit() }
         }
     }
 
@@ -126,7 +120,8 @@ struct PhotoDepthEditorView: View {
         }
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
-        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey))
+        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
+                                            onFocusLost: cancelTransientEdit))
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { canvasKeyboard.takeFocus() })
         .accessibilityElement(children: .ignore)
@@ -293,8 +288,7 @@ struct PhotoDepthEditorView: View {
                 .fixedSize()
                 Spacer()
                 Button(photography.depthScale == nil ? "返回并对齐深度" : "完成编辑") {
-                    finishStroke()
-                    cancelTransientSelection()
+                    cancelTransientEdit()
                     showOcclusion()
                 }
                 .help(photography.depthScale == nil
@@ -317,7 +311,7 @@ struct PhotoDepthEditorView: View {
                 .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
                 Spacer()
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
-                    finishStroke()
+                    cancelStroke()
                     guard photography.canUndoDepthStroke, scene.sceneHistory?.isBusy != true else { return }
                     let token = scene.sceneHistory?.begin("撤销一笔深度修正")
                     guard canEdit(with: token) else { return }
@@ -460,7 +454,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func beginSelectionDraft(subtracting: Bool = false) {
-        finishStroke()
+        cancelStroke()
         editMessage = nil
         guard tools.isEditing, photography.photoSourceRevision == photoID,
               scene.sceneHistory?.isBusy != true,
@@ -490,6 +484,11 @@ struct PhotoDepthEditorView: View {
         lassoNeedsArea = false
         isSubtractingSelection = false
         subtractionVertices = nil
+    }
+
+    private func cancelTransientEdit() {
+        cancelStroke()
+        cancelTransientSelection()
     }
 
     private func finishLassoDraft(changed: Bool = false) {
@@ -618,7 +617,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func applyGradient() {
-        finishStroke()
+        cancelStroke()
         guard !isDrawingSelection else { return }
         guard photography.applySelectedDepthGradient(in: scene, photoID: photoID) else {
             editMessage = "选区内没有可应用的深度变化。"
@@ -628,6 +627,10 @@ struct PhotoDepthEditorView: View {
     }
 
     private func handleCanvasKey(_ key: String) -> Bool {
+        if key == "\u{1b}", strokeActive || isDrawingLasso || isSubtractingSelection {
+            cancelTransientEdit()
+            return true
+        }
         guard canApplySelectionDepthEdit else { return false }
         switch key {
         case "i":
@@ -665,7 +668,7 @@ struct PhotoDepthEditorView: View {
     private func applySoftening() {
         guard tools.tool == .soften, !isDrawingSelection, tools.selection != nil,
               photography.photoSourceRevision == photoID, scene.sceneHistory?.isBusy != true else { return }
-        finishStroke()
+        cancelStroke()
         if photography.applySelectedDepthSoftening(in: scene, photoID: photoID) {
             editMessage = "柔化已应用，可撤销一笔。"
         } else {
@@ -781,10 +784,8 @@ struct PhotoDepthEditorView: View {
         if !strokeActive, let start = layout.normalized(viewportPoint: event.startLocation) {
             canvasKeyboard.takeFocus()
             let edge = PhotoDepthBrushEdge(softness: Float(tools.edgeSoftness / 100), preservesGradient: tools.preservesGradient)
-            strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度") {
-                finishStroke()
-                ignoresRestOfStroke = true
-            }
+            strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度",
+                                                           onInterrupt: cancelStroke)
             guard canEdit(with: strokeHistoryToken) else {
                 ignoresRestOfStroke = true
                 return
@@ -804,12 +805,24 @@ struct PhotoDepthEditorView: View {
 
     private func finishStroke() {
         guard strokeActive else { return }
+        guard photography.photoSourceRevision == photoID else {
+            cancelStroke()
+            return
+        }
         strokeActive = false
         defer { strokeHistoryToken = nil }
-        guard canEdit(with: strokeHistoryToken), photography.photoSourceRevision == photoID else { return }
+        guard canEdit(with: strokeHistoryToken) else { return }
         let changed = photography.activeStrokeChangesDepth
         photography.finishDepthStroke()
         scene.sceneHistory?.end(strokeHistoryToken, changed: changed)
+    }
+
+    private func cancelStroke() {
+        guard strokeActive else { return }
+        strokeActive = false
+        ignoresRestOfStroke = true
+        photography.cancelDepthStroke(in: scene, photoID: photoID, historyToken: strokeHistoryToken)
+        strokeHistoryToken = nil
     }
 
     private func updateOverlay() async {
@@ -857,20 +870,24 @@ struct PhotoDepthEditorView: View {
 private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let view: PhotoDepthCanvasKeyView
     let handleKey: (String) -> Bool
+    let onFocusLost: () -> Void
 
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
     func updateNSView(_ view: PhotoDepthCanvasKeyView, context: Context) {
         view.handleKey = handleKey
+        view.onFocusLost = onFocusLost
     }
 
     static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
         view.handleKey = nil
+        view.onFocusLost = nil
     }
 }
 
 final class PhotoDepthCanvasKeyView: NSView {
     fileprivate var handleKey: ((String) -> Bool)?
+    fileprivate var onFocusLost: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -880,6 +897,12 @@ final class PhotoDepthCanvasKeyView: NSView {
     func takeFocus() {
         guard let window, window.firstResponder !== self else { return }
         window.makeFirstResponder(self)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        onFocusLost?()
+        return true
     }
 
     override func keyDown(with event: NSEvent) {
