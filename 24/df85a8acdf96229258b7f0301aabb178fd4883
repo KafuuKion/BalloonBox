@@ -1,0 +1,25 @@
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_dd6c21387f5de1 40-41
+Sources/BalloonBox/PhotoCompositionMetadata.swift
+  s_fc9ec212d04b64::t_dd6c21387f5de1 19,23-26,67-68,78-84,86-88
+Sources/BalloonBox/PhotoLighting.swift
+  s_fc9ec212d04b64::t_dd6c21387f5de1 163
+Sources/BalloonBox/PhotoProjection.swift
+  s_fc9ec212d04b64::t_dd6c21387f5de1 2,70-116,209,227,249-253,257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "24df85a8acdf96229258b7f0301aabb178fd4883",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
