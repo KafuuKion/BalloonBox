@@ -1,0 +1,38 @@
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_b4c3703067fa50 85-86
+Sources/BalloonBox/VRMPoseLibraryCheck.swift
+  s_5f09ef50969b81::t_5d0f5bc1046d87 1-143
+Experiments/VRMProbe/PoseLibrary.md
+  s_a85f78a7818e6e::t_c97e8b32f08c5e 18-19
+  s_a85f78a7818e6e::t_b4c3703067fa50 1-17
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_b4c3703067fa50 120-123
+Sources/BalloonBox/VRMPoseLibraryControls.swift
+  s_5f09ef50969b81::t_de33d497fe8b3f 1-169
+Sources/BalloonBox/VRMPoseLibrary.swift
+  s_5f09ef50969b81::t_5d0f5bc1046d87 1-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "5471ebb78b980d7f90d890770a108a0ee4fb7cc8",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
