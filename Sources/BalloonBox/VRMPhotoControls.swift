@@ -80,6 +80,8 @@ struct VRMPhotoControls: View {
                 }
             }
             if !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty {
+                VRMPoseLibraryControls(stage: stage, subjectID: subject.id, library: .local)
+                    .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 Section("姿势文件") {
                     HStack {
                         Button("保存姿势…", systemImage: "square.and.arrow.down", action: savePose)
