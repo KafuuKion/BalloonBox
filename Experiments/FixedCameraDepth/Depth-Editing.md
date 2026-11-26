@@ -70,6 +70,8 @@ transition_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-transition.XXXXXXX
 
 输出含`hard-step.heic`、`softened.heic`、`without-color-guide.heic`和`depth-transition.json`。
 
+合流签名版用同一命令复跑。首次柔化、套索更换选区和第二次柔化各占一步。连续撤回再重做后，两次改写的深度逐位恢复，选区也恢复对应轮廓。
+
 ## 两点渐变
 
 同一表面的一块深度失去过渡时，可在「两点渐变」里取样两端的可靠深度，沿要修正的范围画选区，再点「应用渐变」。两个取样点可以在选区外，编号和箭头标出过渡方向。沿箭头方向按相机深度的倒数插值，让坡度随透视变化，超过两端的部分沿用对应端点。在选区边沿可使用向内柔化。一次应用可用一笔撤销，项目保存修正后的样点。

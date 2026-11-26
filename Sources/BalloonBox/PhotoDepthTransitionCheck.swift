@@ -145,12 +145,24 @@ enum PhotoDepthTransitionCheck {
         let objects = [box, plate.box]
         let hardStep = try await export(background, objects: objects, name: "hard-step", output: output, size: size)
         let softSelection = try selection(softRegion)
-        try OffscreenCheck.require(background.softenDepthTransition(in: softSelection, width: featherWidth),
+        let scene = SceneState()
+        background.depthTools.isEditing = true
+        background.depthTools.tool = .soften
+        background.depthTools.softenWidth = Double(featherWidth) * 100
+        background.depthTools.selection = softSelection
+        scene.installActionHistory(photography: background, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install the depth editor workspace timeline")
+        let photoID = background.photoSourceRevision
+        try OffscreenCheck.require(background.applySelectedDepthSoftening(in: scene, photoID: photoID),
                                    "soften the depth surrounding the real defocused wall/table transition")
         let afterSoft = try activeMap(background)
         let softCount = try checkIsolation(before: before, after: afterSoft, inside: softRegion, size: size)
-        let hardSelection = try selection(hardRegion)
-        try OffscreenCheck.require(background.softenDepthTransition(in: hardSelection, width: featherWidth),
+        let hardContour = try selection(hardRegion)
+        var lasso = PhotoDepthLasso(rasterWidth: size.x, rasterHeight: size.y)
+        for point in hardContour.points { lasso.append(point) }
+        let hardSelection = try OffscreenCheck.value(lasso.selection(), "close the lasso across the real cube edge")
+        background.editDepthTools(in: scene, photoID: photoID, action: "完成套索选区") { $0.selection = hardSelection }
+        try OffscreenCheck.require(background.applySelectedDepthSoftening(in: scene, photoID: photoID),
                                    "apply the same tool across the real cube edge")
         let softenedMap = try activeMap(background)
         let hardCount = try checkIsolation(before: afterSoft, after: softenedMap, inside: hardRegion, size: size)
@@ -202,12 +214,23 @@ enum PhotoDepthTransitionCheck {
                                    tableControl.colorDelta(from: edgeAfter[0]) > 0.07,
                                    "constant color weights expose the tabletop in native HEIC; the color guide keeps the virtual surface: \(comparison)")
 
-        background.undoDepthStroke()
+        try OffscreenCheck.require(history.rows.map(\.title) == ["应用深度柔化", "完成套索选区", "应用深度柔化"],
+                                   "record each edit and the selection change once in workspace history")
+        try await history.undo()
         let undoHard = try activeMap(background)
-        try OffscreenCheck.require(sameDepth(undoHard, afterSoft), "one undo restores just the last depth softening")
-        background.undoDepthStroke()
+        try OffscreenCheck.require(sameDepth(undoHard, afterSoft) && background.depthTools.selection == hardSelection,
+                                   "one undo restores just the last depth softening")
+        try await history.undo()
+        let undoSelection = try activeMap(background)
+        try OffscreenCheck.require(sameDepth(undoSelection, afterSoft) && background.depthTools.selection == softSelection,
+                                   "undo the selection while preserving the first softened depth map")
+        try await history.undo()
         let undoSoft = try activeMap(background)
         try OffscreenCheck.require(sameDepth(undoSoft, before), "undo the soft-edge edit back to the complete fixture")
+        for _ in 0..<3 { try await history.redo() }
+        let redone = try activeMap(background)
+        try OffscreenCheck.require(sameDepth(redone, softenedMap) && background.depthTools.selection == hardSelection,
+                                   "redo restores both edits and the selected region bit for bit")
         let endingSHA = try await SceneDocument.Resource.fingerprint(of: photoURL)
         try OffscreenCheck.require(endingSHA == sha, "keep the original HEIC byte-identical")
 
@@ -219,6 +242,7 @@ enum PhotoDepthTransitionCheck {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(receipt).write(to: output.appendingPathComponent("depth-transition.json"), options: .atomic)
         print("D84 depth transition: original crossing rows \(crossings.map(\.hardStepRow)), softened \(crossings.map(\.softenedRow)); verified hard cube edge and HEIC color/depth")
+        print("D84 depth transition history restored both edits and both selections bit for bit.")
     }
 
     private static func checkSlantedPlate(_ plate: Plate, size: SIMD2<Int>, old: Frame, new: Frame) throws -> [Crossing] {

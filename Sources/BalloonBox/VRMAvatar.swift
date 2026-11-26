@@ -538,8 +538,12 @@ struct VRMPhotoSubject: Sendable {
         return copy
     }
 
-    func photoObjects() throws -> [PhotoObject] {
-        try geometry.parts.withLock { parts in
+    func photoObjects(photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
+        if followsPhotoCamera, let photographyEye, photographyEye != lookTarget {
+            return try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
+                                           objectID: id, lookTarget: lookTarget, springPose: springPose, photographyEye: photographyEye)
+        }
+        return try geometry.parts.withLock { parts in
             if let parts { return parts }
             let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, objectID: id,
                                                lookTarget: lookTarget, springPose: springPose)

@@ -17,3 +17,5 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPoseLibrary.XXXXXXXX")"
 ```
 
 2026-11-26签名应用无窗口读取Twist在13.33秒叠加的36个手调骨骼和表情。保存后复制并改名，原条目和副本均可从磁盘重新读取，复制与改名期间当前画面保持原姿势。试用另一组骨骼和表情后，从列表应用命名副本，腕、脚踝和膝盖坐标回到原值，24,951个顶点、表情和静帧完全一致。原条目与副本逐字节一致，均沿用版本1的`angles`和`expressions`。输出含`pose-library-saved.png`、`pose-library-reapplied.png`和`vrm-pose-library-check.json`。
+
+主线合流的签名应用用同一入口验证全局历史。应用命名姿势和开启「看向摄影镜头」各出现一项。姿势撤回和重做保持动作时点；视线跟随撤回和重做保留原手动目标、姿势和动作时点。
