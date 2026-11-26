@@ -22,7 +22,9 @@ enum VRMPhotoCheck {
                 return
             }
             let source = try OffscreenCheck.value(depthPhoto, "provide a photo or a VRM animation for the Twist check")
-            if source.pathExtension.lowercased() == "vrma" {
+            if source.lastPathComponent == "--hand-poses" {
+                try await VRMHandPoseCheck.run(model: fixtures, output: output)
+            } else if source.pathExtension.lowercased() == "vrma" {
                 try await VRMAnimationCheck.run(model: fixtures, motion: source, output: output)
             } else {
                 try await VRMPosePresetCheck.run(model: fixtures, photo: source, output: output)
