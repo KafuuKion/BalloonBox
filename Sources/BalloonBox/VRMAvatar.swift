@@ -499,6 +499,7 @@ struct VRMAvatar: Sendable {
 struct VRMPhotoSubject: Sendable {
     private final class Geometry: Sendable {
         let parts = Mutex<[PhotoObject]?>(nil)
+        let photography = Mutex<(eye: SIMD3<Float>, parts: [PhotoObject])?>(nil)
     }
 
     let id: UUID
@@ -538,8 +539,15 @@ struct VRMPhotoSubject: Sendable {
 
     func photoObjects(photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
         if followsPhotoCamera, let photographyEye, photographyEye != lookTarget {
-            return try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
-                                           objectID: id, lookTarget: lookTarget, springPose: springPose, photographyEye: photographyEye)
+            if let cached = geometry.photography.withLock({ $0 }), cached.eye == photographyEye {
+                return cached.parts
+            }
+            let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
+                                               objectID: id, lookTarget: lookTarget, springPose: springPose, photographyEye: photographyEye)
+            try Task.checkCancellation()
+            // A fixed photograph keeps the same eye while its exposure, focus or depth is edited.
+            geometry.photography.withLock { $0 = (photographyEye, posed) }
+            return posed
         }
         return try geometry.parts.withLock { parts in
             if let parts { return parts }
