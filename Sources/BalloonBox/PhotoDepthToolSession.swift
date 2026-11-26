@@ -14,7 +14,7 @@ struct PhotoDepthToolSession: Equatable {
         }
     }
 
-    enum Tool { case sample, paint, restore, gradient }
+    enum Tool { case sample, paint, restore, gradient, soften }
 
     enum SelectionTool { case lasso, polygon }
 
@@ -31,6 +31,7 @@ struct PhotoDepthToolSession: Equatable {
     var gradientEnd: Sample?
     var brushDiameter = 6.0
     var edgeSoftness = 0.0
+    var softenWidth = 3.0
     var preservesGradient = false
     var selectionTool = SelectionTool.lasso
     var selectionHistory = PhotoDepthSelectionHistory()
@@ -71,6 +72,17 @@ extension PhotoBackground {
         let feather = Float(depthTools.brushDiameter / 200) * Float(depthTools.edgeSoftness / 100)
         let changed = fillDepthGradient(gradient, selection: selection, feather: feather)
         if changed { depthTools.clearGradientSamples() }
+        let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
+        return changed && committed
+    }
+
+    @discardableResult
+    func applySelectedDepthSoftening(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .soften,
+              depthTools.draftVertices == nil, let selection = depthTools.selection else { return false }
+        let token = scene.sceneHistory?.begin("应用深度柔化")
+        if let history = scene.sceneHistory, !history.owns(token) { return false }
+        let changed = softenDepthTransition(in: selection, width: Float(depthTools.softenWidth / 100))
         let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
         return changed && committed
     }

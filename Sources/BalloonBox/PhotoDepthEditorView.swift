@@ -18,15 +18,15 @@ struct PhotoDepthEditorView: View {
 
     private var tools: PhotoDepthToolSession { photography.depthTools }
     @State private var rejectedSample = false
-    @State private var gradientFeedback: (message: String, tools: PhotoDepthToolSession, depth: UUID)?
-    private var gradientMessage: String? {
+    @State private var editFeedback: (message: String, tools: PhotoDepthToolSession, depth: UUID)?
+    private var editMessage: String? {
         get {
-            guard let feedback = gradientFeedback, feedback.tools == tools,
+            guard let feedback = editFeedback, feedback.tools == tools,
                   feedback.depth == photography.depthEditRevision else { return nil }
             return feedback.message
         }
         nonmutating set {
-            gradientFeedback = newValue.map { ($0, tools, photography.depthEditRevision) }
+            editFeedback = newValue.map { ($0, tools, photography.depthEditRevision) }
         }
     }
     @State private var pointer: CGPoint?
@@ -50,7 +50,7 @@ struct PhotoDepthEditorView: View {
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
         switch tools.tool {
-        case .sample, .gradient:
+        case .sample, .gradient, .soften:
             return nil
         case .paint:
             return tools.sample.map { .paint(value: $0.value, radius: radius) }
@@ -135,7 +135,7 @@ struct PhotoDepthEditorView: View {
                 gradientGuide(in: size)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
-            } else if let sample = tools.sample {
+            } else if tools.tool != .soften, let sample = tools.sample {
                 Image(systemName: "plus.circle")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
@@ -170,6 +170,8 @@ struct PhotoDepthEditorView: View {
                 image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
                     takeGradientSample(at: event.location, using: layout)
                 })
+            } else if tools.tool == .soften {
+                image
             } else {
                 image.gesture(paintStroke(using: layout))
             }
@@ -278,6 +280,7 @@ struct PhotoDepthEditorView: View {
                         .disabled(tools.sample == nil)
                     Text("恢复原深度").tag(Tool.restore)
                     Text("两点渐变").tag(Tool.gradient)
+                    Text("柔化深度").tag(Tool.soften)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -291,44 +294,17 @@ struct PhotoDepthEditorView: View {
                     guard canEdit(with: token) else { return }
                     photography.undoDepthStroke()
                     scene.sceneHistory?.end(token, changed: true)
-                    gradientMessage = nil
+                    editMessage = nil
                 }
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
             }
             selectionControls
             if tools.tool == .gradient { gradientControls }
-            HStack(spacing: 8) {
-                WorkspaceHistorySlider(scene: scene, value: sliderValue(\.brushDiameter), range: 1...20,
-                                       title: "笔刷直径", action: "调整深度笔刷直径", step: 1)
-                .frame(maxWidth: 200)
-                .accessibilityValue("\(Int(tools.brushDiameter))%")
-                .help(tools.tool == .gradient ? "笔刷半径与柔化百分比共同决定渐变的边缘过渡宽度。"
-                                        : "直径占照片短边的百分比。")
-                Text("\(Int(tools.brushDiameter))%")
-                    .monospacedDigit()
-                    .accessibilityHidden(true)
-                Spacer()
-                if tools.tool != .gradient, let sample = tools.sample {
-                    Text("取样深度 \(depthDescription(sample))")
-                        .monospacedDigit()
-                }
+            if tools.tool == .soften {
+                softenControls
+            } else {
+                brushControls
             }
-            .disabled(isDrawingSelection)
-            HStack(spacing: 8) {
-                WorkspaceHistorySlider(scene: scene, value: sliderValue(\.edgeSoftness), range: 0...100,
-                                       title: "边缘柔化", action: "调整深度笔刷边缘柔化", step: 1)
-                .frame(maxWidth: 200)
-                .accessibilityValue("\(Int(tools.edgeSoftness))%")
-                .help("让深度在笔刷和选区的边缘向内过渡。")
-                Text("\(Int(tools.edgeSoftness))%")
-                    .monospacedDigit()
-                    .accessibilityHidden(true)
-                Spacer()
-                Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
-                    .disabled(tools.tool != .paint)
-                    .help("涂写时保留局部深度差异，同时移向取样深度。")
-            }
-            .disabled(isDrawingSelection)
             HStack {
                 Text((tools.displayMode == .occlusion ? occlusionError : nil) ?? toolInstruction)
                     .foregroundStyle(.secondary)
@@ -343,6 +319,42 @@ struct PhotoDepthEditorView: View {
         .padding(12)
     }
 
+    @ViewBuilder
+    private var brushControls: some View {
+        HStack(spacing: 8) {
+            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.brushDiameter), range: 1...20,
+                                   title: "笔刷直径", action: "调整深度笔刷直径", step: 1)
+            .frame(maxWidth: 200)
+            .accessibilityValue("\(Int(tools.brushDiameter))%")
+            .help(tools.tool == .gradient ? "笔刷半径与柔化百分比共同决定渐变的边缘过渡宽度。"
+                                    : "直径占照片短边的百分比。")
+            Text("\(Int(tools.brushDiameter))%")
+                .monospacedDigit()
+                .accessibilityHidden(true)
+            Spacer()
+            if tools.tool != .gradient, let sample = tools.sample {
+                Text("取样深度 \(depthDescription(sample))")
+                    .monospacedDigit()
+            }
+        }
+        .disabled(isDrawingSelection)
+        HStack(spacing: 8) {
+            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.edgeSoftness), range: 0...100,
+                                   title: "边缘柔化", action: "调整深度笔刷边缘柔化", step: 1)
+            .frame(maxWidth: 200)
+            .accessibilityValue("\(Int(tools.edgeSoftness))%")
+            .help("让深度在笔刷和选区的边缘向内过渡。")
+            Text("\(Int(tools.edgeSoftness))%")
+                .monospacedDigit()
+                .accessibilityHidden(true)
+            Spacer()
+            Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
+                .disabled(tools.tool != .paint)
+                .help("涂写时保留局部深度差异，同时移向取样深度。")
+        }
+        .disabled(isDrawingSelection)
+    }
+
     private var selectionControls: some View {
         HStack {
             if let vertices = tools.draftVertices {
@@ -353,7 +365,7 @@ struct PhotoDepthEditorView: View {
                         $0.selection = candidate
                         $0.draftVertices = nil
                     }
-                    gradientMessage = nil
+                    editMessage = nil
                 }
                 .disabled(candidate == nil)
                 Button("取消绘制") { editTools("取消绘制深度选区") { $0.draftVertices = nil } }
@@ -374,17 +386,17 @@ struct PhotoDepthEditorView: View {
                 .labelsHidden()
                 .fixedSize()
                 Button(tools.selection == nil ? "绘制选区" : "重绘选区", action: beginSelectionDraft)
-                    .help("限定深度涂写、恢复和渐变的范围。")
+                    .help("限定深度涂写、恢复、渐变和柔化的范围。")
                 if tools.selection != nil {
                     Button("清除选区") {
                         editTools("清除深度选区") { $0.selection = nil }
-                        gradientMessage = nil
+                        editMessage = nil
                     }
                 }
                 Spacer()
                 Button("撤销选区") {
                     editTools("撤销深度选区") { $0.selectionHistory.undo() }
-                    gradientMessage = nil
+                    editMessage = nil
                 }
                 .disabled(strokeActive || !tools.selectionHistory.canUndo)
             }
@@ -393,7 +405,7 @@ struct PhotoDepthEditorView: View {
 
     private func beginSelectionDraft() {
         finishStroke()
-        gradientMessage = nil
+        editMessage = nil
         guard tools.isEditing, photography.photoSourceRevision == photoID,
               scene.sceneHistory?.isBusy != true else { return }
         switch tools.selectionTool {
@@ -426,6 +438,25 @@ struct PhotoDepthEditorView: View {
                      ?? depthDescription(gradientStart))
                     .monospacedDigit()
             }
+        }
+        .disabled(isDrawingSelection)
+    }
+
+    private var softenControls: some View {
+        let widthLabel = (tools.softenWidth / 100).formatted(.percent.precision(.fractionLength(0...1)))
+        return HStack(spacing: 8) {
+            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.softenWidth), range: 1...12,
+                                   title: "过渡宽度", action: "调整深度过渡宽度", step: 0.5)
+            .frame(maxWidth: 200)
+            .accessibilityValue(widthLabel)
+            .help("宽度占深度图短边的百分比。")
+            Text(widthLabel)
+                .monospacedDigit()
+                .accessibilityHidden(true)
+            Spacer()
+            Button("应用柔化", action: applySoftening)
+                .disabled(tools.selection == nil || strokeActive || scene.sceneHistory?.isBusy == true ||
+                          photography.photoSourceRevision != photoID)
         }
         .disabled(isDrawingSelection)
     }
@@ -463,11 +494,15 @@ struct PhotoDepthEditorView: View {
         case .restore:
             return "拖过需要恢复的区域，取回照片原有的深度。"
         case .gradient:
-            if let gradientMessage { return gradientMessage }
+            if let editMessage { return editMessage }
             if tools.selection == nil { return "应用渐变前须先绘制选区。可在照片任意位置取样。" }
             if tools.gradientEnd != nil { return "确认两点的方向和深度后，点「应用渐变」。" }
             if tools.gradientStart != nil { return "点选渐变终点，取样该处深度。" }
             return "点选渐变起点，取样该处深度。"
+        case .soften:
+            if let editMessage { return editMessage }
+            if tools.selection == nil { return "应用柔化前须先绘制选区。" }
+            return "按照片颜色柔化选区内的深度过渡。"
         }
     }
 
@@ -484,7 +519,7 @@ struct PhotoDepthEditorView: View {
         guard tools.gradientEnd == nil, photography.photoSourceRevision == photoID,
               let point = layout.normalized(viewportPoint: location) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
-            gradientMessage = "此处没有有效深度，请换一处取样。"
+            editMessage = "此处没有有效深度，请换一处取样。"
             return
         }
         let picked = Sample(point: point, value: value)
@@ -492,29 +527,40 @@ struct PhotoDepthEditorView: View {
             guard let map = photo.depth, map.sampleCoordinate(at: gradientStart.point) != map.sampleCoordinate(at: picked.point),
                   PhotoDepthGradient(start: gradientStart.point, startDepth: gradientStart.value,
                                      end: picked.point, endDepth: picked.value) != nil else {
-                gradientMessage = "请点选与起点分开的渐变终点。"
+                editMessage = "请点选与起点分开的渐变终点。"
                 return
             }
             editTools("选取深度渐变终点") { $0.gradientEnd = picked }
         } else {
             editTools("选取深度渐变起点") { $0.gradientStart = picked }
         }
-        gradientMessage = nil
+        editMessage = nil
     }
 
     private func resetGradient() {
         editTools("清除深度渐变取样点") { $0.clearGradientSamples() }
-        gradientMessage = nil
+        editMessage = nil
     }
 
     private func applyGradient() {
         finishStroke()
         guard !isDrawingSelection else { return }
         guard photography.applySelectedDepthGradient(in: scene, photoID: photoID) else {
-            gradientMessage = "选区内没有可应用的深度变化。"
+            editMessage = "选区内没有可应用的深度变化。"
             return
         }
-        gradientMessage = "渐变已应用，可撤销一笔。"
+        editMessage = "渐变已应用，可撤销一笔。"
+    }
+
+    private func applySoftening() {
+        guard tools.tool == .soften, !isDrawingSelection, tools.selection != nil,
+              photography.photoSourceRevision == photoID, scene.sceneHistory?.isBusy != true else { return }
+        finishStroke()
+        if photography.applySelectedDepthSoftening(in: scene, photoID: photoID) {
+            editMessage = "柔化已应用，可撤销一笔。"
+        } else {
+            editMessage = "选区内没有可柔化的深度变化。"
+        }
     }
 
     private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
@@ -589,7 +635,7 @@ struct PhotoDepthEditorView: View {
                 photography.depthTools.selection = candidate
                 finishLassoDraft(changed: changed)
                 cancelLasso()
-                gradientMessage = nil
+                editMessage = nil
             }
     }
 
