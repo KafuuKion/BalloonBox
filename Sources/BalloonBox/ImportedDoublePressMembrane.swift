@@ -100,18 +100,38 @@ struct ImportedDoublePressMembrane {
     }
 
     mutating func advance(contacts: [UUID: ToolContact], by seconds: Double) {
-        guard seconds.isFinite, seconds > 0, !hasOverlappingEdits else { return }
+        guard seconds.isFinite, seconds > 0 else { return }
         var updated = presses
-        var changed = false
         for id in toolIDs {
             guard var press = updated[id] else { continue }
-            let previous = press.checkpoint
             let contact = contacts[id]
             press.advance(contact: contact?.witness, supportRadius: contact?.supportRadius ?? 0, by: seconds)
-            changed = changed || !press.checkpoint.hasSamePressGeometry(as: previous)
             updated[id] = press
         }
 
+        if commit(presses: updated, contacts: contacts, by: seconds) {
+            hasOverlappingEdits = false
+            chamberStepRejected = false
+            return
+        }
+        hasOverlappingEdits = sealedChamber == nil
+        chamberStepRejected = sealedChamber != nil
+
+        // A conflicting load cannot keep an independently withdrawn tool's
+        // residual shape frozen. Commit only those unloading channels if valid.
+        let unloaded = toolIDs.filter { contacts[$0] == nil && updated[$0]?.checkpoint != presses[$0]?.checkpoint }
+        guard !unloaded.isEmpty else { return }
+        var releasing = presses
+        for id in unloaded { releasing[id] = updated[id] }
+        _ = commit(presses: releasing, contacts: contacts, by: seconds)
+    }
+
+    private mutating func commit(presses updated: [UUID: ImportedLocalMembrane], contacts: [UUID: ToolContact],
+                                 by seconds: Double) -> Bool {
+        let changed = toolIDs.contains { id in
+            guard let previous = presses[id], let next = updated[id] else { return false }
+            return !next.checkpoint.hasSamePressGeometry(as: previous.checkpoint)
+        }
         var nextChamber = sealedChamber
         if let before = sealedChamber {
             let geometry = before.geometry
@@ -120,28 +140,18 @@ struct ImportedDoublePressMembrane {
             guard let function, function.x.isFinite, function.x > 0, function.y.isFinite,
                   let parameters = ImportedLocalMembrane.stepChamber(before.parameters, in: geometry,
                                                                      function: function, amplitudeLimit: limit,
-                                                                     by: seconds) else {
-                chamberStepRejected = true
-                return
-            }
+                                                                     by: seconds) else { return false }
             nextChamber = SealedChamber(geometry: geometry, parameters: parameters, volumeFunction: function)
         }
 
         if changed || nextChamber?.parameters.amplitude != sealedChamber?.parameters.amplitude {
-            guard let snapshot = makeSurface(presses: updated, chamber: nextChamber) else {
-                if nextChamber == nil {
-                    hasOverlappingEdits = true
-                } else {
-                    chamberStepRejected = true
-                }
-                return
-            }
+            guard let snapshot = makeSurface(presses: updated, chamber: nextChamber) else { return false }
             publish(snapshot)
         }
         presses = updated
         self.contacts = contacts
         sealedChamber = nextChamber
-        chamberStepRejected = false
+        return true
     }
 
     private func makeChamber(_ geometry: DonutAirChamber,

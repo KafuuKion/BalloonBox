@@ -89,6 +89,15 @@ struct BalloonBoxEntry {
                                                     pad: URL(fileURLWithPath: arguments[3]),
                                                     positions: URL(fileURLWithPath: arguments[4]),
                                                     output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-donut-noncoaxial-check":
+                guard (6...7).contains(arguments.count) else {
+                    throw OffscreenCheck(step: "expected --offscreen-donut-noncoaxial-check <Donut.usdz> <press.usdz> <ObliquePoses.json> <output> [<trajectory.json>]")
+                }
+                try await DonutNoncoaxialCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                   pad: URL(fileURLWithPath: arguments[3]),
+                                                   positions: URL(fileURLWithPath: arguments[4]),
+                                                   output: URL(fileURLWithPath: arguments[5]),
+                                                   trajectory: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-donut-sealed-opposed-check":
                 guard (6...7).contains(arguments.count) else {
                     throw OffscreenCheck(step: "expected --offscreen-donut-sealed-opposed-check <Donut.usdz> <press.usdz> <OpposedPadPoses.json> <output> [<version4-project>]")
@@ -98,6 +107,11 @@ struct BalloonBoxEntry {
                                                      positions: URL(fileURLWithPath: arguments[4]),
                                                      output: URL(fileURLWithPath: arguments[5]),
                                                      legacy: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-donut-sealed-resume-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要V8封闭试验项目、原回执和输出目录。") }
+                try await DonutSealedResumeCheck.run(project: URL(fileURLWithPath: arguments[2]),
+                                                     receipt: URL(fileURLWithPath: arguments[3]),
+                                                     output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-donut-placement-gate-check":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-placement-gate-check <Donut.usdz> <rod.usdz> <output>\n".utf8))
