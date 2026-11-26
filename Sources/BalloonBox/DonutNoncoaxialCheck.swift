@@ -55,6 +55,9 @@ enum DonutNoncoaxialCheck {
         let supportVertices: [Int]
         let sharedCommittedVertices: Int
         let editedVertices: [Int]
+        var jointlyDeterminedVertices: Int?
+        var projectedSharedVertices: Int?
+        var contactingPads: Int?
         let sharedCandidateEditedVertices: Int?
         let candidateAnchorDistanceMetres: Double?
         let localDisplacementsMetres: [Double]
@@ -72,7 +75,7 @@ enum DonutNoncoaxialCheck {
         let samples: [Sample]
     }
 
-    static func run(donut: URL, pad: URL, positions: URL, output: URL, trajectory: URL?) async throws {
+    static func run(donut: URL, pad: URL, positions: URL, output: URL, trajectory: URL?, jointOpenSupport: Bool = false) async throws {
         let poseData = try Data(contentsOf: positions)
         let input = try JSONDecoder().decode(Input.self, from: poseData)
         let donutDigest = try sha(Data(contentsOf: donut))
@@ -136,7 +139,7 @@ enum DonutNoncoaxialCheck {
             scene.isPaused = true
             scene.setImportedMembrane(false, for: balloon)
             scene.setImportedMembrane(true, for: balloon)
-            try OffscreenCheck.require(scene.enableDoublePressPrototype(for: balloon, tools: pads), "enable two local open press channels")
+            try OffscreenCheck.require(scene.enableDoublePressPrototype(for: balloon, tools: pads, jointOpenSupport: jointOpenSupport), "enable two local open press channels")
             place(submitted[0].map { center + $0 })
             scene.isPaused = false
             try OffscreenCheck.require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty,
@@ -171,7 +174,7 @@ enum DonutNoncoaxialCheck {
             }
             let poses = try centers()
             let apertureMeasurement = bore.measure(actual)
-            let result = Sample(action: action, localCentersMetres: poses.map { $0 - center },
+            var result = Sample(action: action, localCentersMetres: poses.map { $0 - center },
                                 padSeparationLowerBoundMetres: gap,
                                 heldAnchorDistanceMetres: anchors.count == 2 ? simd_distance(anchors[0], anchors[1]) : nil,
                                 supportVertices: supports.map(\.count), sharedCommittedVertices: edits[0].intersection(edits[1]).count,
@@ -180,6 +183,20 @@ enum DonutNoncoaxialCheck {
                                 localDisplacementsMetres: states.map { $0.checkpoint.displacement },
                                 overlapStepRejected: prototype.hasOverlappingEdits, combinedEditedVertices: actual?.edits.count ?? 0,
                                 padApertureXMarginMetres: apertureMargin(poses), bore: apertureMeasurement)
+            if jointOpenSupport {
+                let singles = states.map { state in
+                    Dictionary(uniqueKeysWithValues: (state.surface?.edits ?? []).map { ($0.index, $0.position) })
+                }
+                result.contactingPads = prototype.contacts.count
+                result.projectedSharedVertices = prototype.sharedOpenSupportVertexCount
+                result.jointlyDeterminedVertices = (actual?.edits ?? []).filter { edit in
+                    guard let first = singles[0][edit.index], let second = singles[1][edit.index] else { return false }
+                    let p = edit.position
+                    let precision = simd_length(SIMD3<Double>(Double(p.x.ulp), Double(p.y.ulp), Double(p.z.ulp)))
+                    return min(simd_distance(SIMD3<Double>(p), SIMD3<Double>(first)),
+                               simd_distance(SIMD3<Double>(p), SIMD3<Double>(second))) > precision
+                }.count
+            }
             try OffscreenCheck.require(result.combinedEditedVertices == edits[0].union(edits[1]).count,
                                        "publish the edited source membrane vertices once")
             samples.append(result)
@@ -188,7 +205,7 @@ enum DonutNoncoaxialCheck {
                                 samples: samples)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(report).write(to: output.appendingPathComponent("donut-noncoaxial.json"), options: .atomic)
+            try encoder.encode(report).write(to: output.appendingPathComponent(jointOpenSupport ? "donut-joint-support.json" : "donut-noncoaxial.json"), options: .atomic)
             try OffscreenCheck.require(apertureMeasurement.apertureRayIntersections == 0 &&
                                        apertureMeasurement.shellControlRayIntersections > 0 && result.padApertureXMarginMetres > 0 &&
                                        (apertureMeasurement.nearestEditedTriangleXMetres ?? .infinity) > aperture[1].x,
@@ -197,7 +214,7 @@ enum DonutNoncoaxialCheck {
         }
 
         @discardableResult
-        @MainActor func move(_ waypoint: Waypoint) throws -> Sample {
+        @MainActor func move(_ waypoint: Waypoint, pauseOnArrival: Bool = false) throws -> Sample {
             let starts = try centers()
             let ends = waypoint.centers.map { center + $0 }
             try OffscreenCheck.require(ends.count == 2 && waypoint.travelSteps > 0 && waypoint.holdSteps >= 0 &&
@@ -211,6 +228,17 @@ enum DonutNoncoaxialCheck {
                 if frame <= waypoint.travelSteps {
                     let time = Float(frame) / Float(waypoint.travelSteps)
                     place(zip(starts, ends).map { start, end in frame == waypoint.travelSteps ? end : start + time * (end - start) })
+                }
+                if pauseOnArrival && frame == waypoint.travelSteps {
+                    scene.isPaused = true
+                    let pausedSurface = scene.importedMembraneSurfaces[balloon]
+                    let pausedState = scene.doublePressPrototype(for: balloon)?.checkpoint
+                    scene.advance(by: dt)
+                    try OffscreenCheck.require(scene.importedMembraneSurfaces[balloon] == pausedSurface &&
+                                               scene.doublePressPrototype(for: balloon)?.checkpoint == pausedState,
+                                               "freeze the actual membrane during pause")
+                    scene.isPaused = false
+                    try OffscreenCheck.require(!scene.isPaused, "resume after both pads are withdrawn")
                 }
                 scene.advance(by: dt)
                 try OffscreenCheck.require(bore.preservesProjectedAperture(scene.importedMembraneSurfaces[balloon]),
@@ -238,8 +266,18 @@ enum DonutNoncoaxialCheck {
             let path = try JSONDecoder().decode([Waypoint].self, from: Data(contentsOf: trajectory))
             try restart()
             let start = samples.count
-            for waypoint in path { try move(waypoint) }
+            for (i, waypoint) in path.enumerated() {
+                try move(waypoint, pauseOnArrival: jointOpenSupport && i == path.count - 1)
+            }
             let closer = samples[start...]
+            if jointOpenSupport {
+                try OffscreenCheck.require(closer.contains { ($0.jointlyDeterminedVertices ?? 0) > 0 && $0.contactingPads == 2 && !$0.overlapStepRejected } &&
+                                           closer.contains { $0.editedVertices[0] > 0 && $0.editedVertices[1] == 0 } &&
+                                           closer.contains { $0.editedVertices[1] > 0 && $0.editedVertices[0] == 0 } &&
+                                           closer.last?.combinedEditedVertices == 0,
+                                           "commit joint support, preserve independent release and settle both pads")
+                return
+            }
             let conflict = try OffscreenCheck.value(closer.firstIndex {
                 $0.overlapStepRejected && ($0.sharedCandidateEditedVertices ?? 0) > 0
             }, "find an actual shared candidate step on the closer path")

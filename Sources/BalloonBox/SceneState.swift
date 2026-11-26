@@ -601,7 +601,7 @@ final class SceneState {
     }
 
     /// Opt-in two-pad prototype used by the isolated diagnostics.
-    func enableDoublePressPrototype(for balloonID: UUID, tools: [UUID]) -> Bool {
+    func enableDoublePressPrototype(for balloonID: UUID, tools: [UUID], jointOpenSupport: Bool = false) -> Bool {
         guard isPaused, let membrane = importedMembranes[balloonID], membrane.checkpoint == .rest,
               importedDoublePresses[balloonID]?.checkpoint.chamber == nil,
               tools.count == 2, Set(tools).count == tools.count,
@@ -611,7 +611,8 @@ final class SceneState {
             guard let tool = workspaceObject(id), tool.fixed, !tool.isBalloon,
                   case .imported(let prop) = tool.kind, prop.rigidContact != nil else { return false }
         }
-        importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index)
+        importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
+                                                                  jointOpenSupport: jointOpenSupport)
         importedMembraneSurfaces.removeValue(forKey: balloonID)
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()

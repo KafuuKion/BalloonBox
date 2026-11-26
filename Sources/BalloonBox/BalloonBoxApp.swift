@@ -89,15 +89,17 @@ struct BalloonBoxEntry {
                                                     pad: URL(fileURLWithPath: arguments[3]),
                                                     positions: URL(fileURLWithPath: arguments[4]),
                                                     output: URL(fileURLWithPath: arguments[5]))
-            case "--offscreen-donut-noncoaxial-check":
-                guard (6...7).contains(arguments.count) else {
-                    throw OffscreenCheck(step: "expected --offscreen-donut-noncoaxial-check <Donut.usdz> <press.usdz> <ObliquePoses.json> <output> [<trajectory.json>]")
+            case "--offscreen-donut-noncoaxial-check", "--offscreen-donut-joint-support-check":
+                let jointOpenSupport = arguments[1] == "--offscreen-donut-joint-support-check"
+                guard (6...7).contains(arguments.count), !jointOpenSupport || arguments.count == 7 else {
+                    throw OffscreenCheck(step: "expected \(arguments[1]) <Donut.usdz> <press.usdz> <ObliquePoses.json> <output> <trajectory.json>")
                 }
                 try await DonutNoncoaxialCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                    pad: URL(fileURLWithPath: arguments[3]),
                                                    positions: URL(fileURLWithPath: arguments[4]),
                                                    output: URL(fileURLWithPath: arguments[5]),
-                                                   trajectory: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) })
+                                                   trajectory: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) },
+                                                   jointOpenSupport: jointOpenSupport)
             case "--offscreen-donut-sealed-opposed-check":
                 guard (6...7).contains(arguments.count) else {
                     throw OffscreenCheck(step: "expected --offscreen-donut-sealed-opposed-check <Donut.usdz> <press.usdz> <OpposedPadPoses.json> <output> [<version4-project>]")
