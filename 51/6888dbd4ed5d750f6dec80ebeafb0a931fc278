@@ -1,0 +1,23 @@
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_b2a37e481efda0 490-497,511-512,523-524,544-545,588,595-596
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_b2a37e481efda0 1115-1116,1264-1265
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_b2a37e481efda0 13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "516888dbd4ed5d750f6dec80ebeafb0a931fc278",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
