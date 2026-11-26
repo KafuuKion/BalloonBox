@@ -90,6 +90,14 @@ struct BalloonBoxEntry {
                 }
                 try await DonutPlacementGateCheck.runHistoryPlacement(
                     donut: URL(fileURLWithPath: arguments[2]), rod: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-donut-component-containment-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-component-containment-check <Donut.usdz> <two-components.usdz> <output>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutComponentContainmentCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                             fixture: URL(fileURLWithPath: arguments[3]),
+                                                             output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-workspace-navigation-check":
@@ -133,6 +141,14 @@ struct BalloonBoxEntry {
                 guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
                 try await VRMLegPoseCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
                                               output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-pose-library-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
+                try await VRMPoseLibraryCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
+                                                  output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-photo-camera-look-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要Twist原件和输出目录。") }
+                try await VRMPhotoCameraLookCheck.run(model: URL(fileURLWithPath: arguments[2]),
+                                                     output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))
@@ -193,9 +209,22 @@ struct BalloonBoxEntry {
                 }
                 try await CameraLensCheck.run(depthURL: URL(fileURLWithPath: arguments[2]),
                                              outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-lasso":
+                guard (4...5).contains(arguments.count) else {
+                    throw PhotoCheckError("需要D84原片、套索输出目录，以及可选的镜像视差夹具。")
+                }
+                try await PhotoDepthLassoCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                    output: URL(fileURLWithPath: arguments[3]))
+                if arguments.count == 5 {
+                    try await PhotoDepthLassoCheck.checkOriented(photoURL: URL(fileURLWithPath: arguments[4]))
+                }
             case "--offscreen-photo-depth-refinement":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度编辑输出目录。") }
                 try await PhotoDepthRefinementCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                        output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-transition":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度柔化输出目录。") }
+                try await PhotoDepthTransitionCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                         output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-depth-gradient":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度渐变输出目录。") }

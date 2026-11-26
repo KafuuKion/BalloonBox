@@ -373,6 +373,68 @@ struct PhotoDepthEditing {
         return !previous.isEmpty
     }
 
+    mutating func softenTransition(in selection: PhotoDepthSelection, width: Float, source: ScreenDepth,
+                                   color: LinearPhotoImage) -> Bool {
+        guard width.isFinite, width > 0, width <= 1,
+              color.width == source.width, color.height == source.height else { return false }
+        finish()
+        let before = edited ?? source
+        let size = SIMD2(Float(source.width), Float(source.height))
+        let boundary = DepthSelectionBoundary(selection, size: size)
+        let left = Int(floor(boundary.lower.x))
+        let right = min(source.width - 1, Int(floor(boundary.upper.x)))
+        let top = Int(floor(boundary.lower.y))
+        let bottom = min(source.height - 1, Int(floor(boundary.upper.y)))
+        guard left <= right, top <= bottom else { return false }
+
+        let columns = right - left + 1
+        let rows = bottom - top + 1
+        let area = columns * rows
+        let radius = max(1, width * min(size.x, size.y))
+        var inverse = [Float](repeating: 0, count: area)
+        var coverage = [Float](repeating: 0, count: area)
+        var guidance = [SIMD3<Float>](repeating: .zero, count: area)
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let x = left + column
+                let y = top + row
+                let index = y * source.width + x
+                let depth = before.values[index]
+                guard depth.isFinite, depth > 0 else { continue }
+                let reciprocal = 1 / depth
+                guard reciprocal.isFinite else { continue }
+                let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
+                let weight = boundary.weight(at: center, feather: radius)
+                guard weight > 0 else { continue }
+                let local = row * columns + column
+                inverse[local] = reciprocal
+                coverage[local] = weight
+                guidance[local] = PhotoDepthTransition.guideColor(color[index])
+            }
+        }
+        let filtered = PhotoDepthTransition(width: columns, height: rows, radius: radius, guidance: guidance).smooth(inverse)
+        var result = before
+        var previous: [Int: Float] = [:]
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let local = row * columns + column
+                let initial = inverse[local]
+                let target = initial + (filtered[local] - initial) * coverage[local]
+                guard initial > 0, target != initial, target > 0 else { continue }
+                let replacement = 1 / target
+                let index = (top + row) * source.width + left + column
+                let original = before.values[index]
+                guard replacement.isFinite, replacement > 0, replacement != original else { continue }
+                previous[index] = original
+                result.replaceSample(at: index, with: replacement)
+            }
+        }
+        guard !previous.isEmpty else { return false }
+        edited = result
+        remember(previous)
+        return true
+    }
+
     private mutating func remember(_ previous: [Int: Float]) {
         guard !previous.isEmpty, let edited else { return }
         undoHistoryID = UUID()

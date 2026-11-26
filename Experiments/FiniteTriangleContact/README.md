@@ -144,7 +144,7 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
 
 暂停时可继续摆位。导入USDZ气球与道具真实穿模时，场景层级标记相关物体，视口描出轮廓，「继续物理」停用。摆位保持原样，移动到无穿模的位置后自动解除标记。启用局部试验膜时，检查使用当下变形的膜面。
 
-签名应用用原Donut P r866和4毫米圆头杆复跑。干净相切、开放或封闭气室的净空、贯通孔均可继续。两件保持固定，从外侧干净贴合恢复物理，再推进压具0.12毫米，第一步产生局部膜形变。真实穿模的项目重开及共用历史恢复入口都会保持原姿态并标记涉及物体。多个断开成分共用同一网格且其中一个完全被包含时，包含判定仍有取样边界。
+签名应用用原Donut P r866和4毫米圆头杆复跑。干净相切、开放或封闭气室的净空、贯通孔均可继续。两件保持固定，从外侧干净贴合恢复物理，再推进压具0.12毫米，第一步产生局部膜形变。真实穿模的项目重开及共用历史恢复入口都会保持原姿态并标记涉及物体。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-donut-placement-gate-check \
@@ -152,6 +152,17 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
 ```
 
 `donut-placement-gate.json`记录轮廓、清除、可继续状态及运行施压值。
+
+#### 同一网格的闭合部件包埋
+
+暂停摆位检查逐个判断导入网格中分开的闭合部件。签名应用导入原Donut P r866和一个双部件网格，较大部件始终在外，边长50微米的小部件完全埋入膜材时，两个物体会同时被标记，保持原姿态和暂停。将小部件移到气室或贯通孔，可继续物理。
+
+从仓库根目录运行。使用签名实测的[双部件夹具](../../Tests/Fixtures/DisconnectedPressFixture.usdz)，几何见[USDA源文件](../../Tests/Fixtures/DisconnectedPressFixture.usda)。`donut-component-containment.json`记录两件资产的哈希及三个摆位的继续状态。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-donut-component-containment-check \
+  "$donut" Tests/Fixtures/DisconnectedPressFixture.usdz "$run/component-containment"
+```
 
 ### 局部外膜形变
 
