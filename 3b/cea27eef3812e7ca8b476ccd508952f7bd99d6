@@ -1,0 +1,31 @@
+Sources/BalloonBox/WorkspaceNavigationCheck.swift
+  s_d5298a6d3b1e67::t_740fe87b4b2155 268-270,308-319,331-332
+README.md
+  s_d5298a6d3b1e67::t_ad76a080af8366 11-13,107
+Docs/Action-History.md
+  s_d5298a6d3b1e67::t_ad76a080af8366 14-16,20
+Docs/Progress.md
+  s_d5298a6d3b1e67::t_ad76a080af8366 21
+Sources/BalloonBox/WorkspaceMouseNavigation.swift
+  s_d5298a6d3b1e67::t_10f26bf87da08c 17-24
+Sources/BalloonBox/SceneViewport.swift
+  s_d5298a6d3b1e67::t_10f26bf87da08c 265,810,932,970,972,992,1034,1132
+Sources/BalloonBox/WorkspaceNavigationSettings.swift
+  s_d5298a6d3b1e67::t_10f26bf87da08c 91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "3bcea27eef3812e7ca8b476ccd508952f7bd99d6",
+  "prompts": {},
+  "sessions": {
+    "s_d5298a6d3b1e67": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21653-d7b7-7493-bb0b-5c7324e60da1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
