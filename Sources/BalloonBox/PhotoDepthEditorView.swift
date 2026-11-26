@@ -130,7 +130,8 @@ struct PhotoDepthEditorView: View {
         .background(.black)
         .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
                                             onFocusLost: loseCanvasFocus, onNavigationStart: interruptForNavigation,
-                                            navigate: moveCanvas, fit: fitCanvas))
+                                            navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
+                                            sampleDepth: sampleBrushDepth))
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
             if !canvasKeyboard.suppressesEditing { canvasKeyboard.takeFocus() }
@@ -606,7 +607,7 @@ struct PhotoDepthEditorView: View {
         case .sample:
             return rejectedSample ? "此处没有有效深度，请换一处取样。" : "点选深度可靠的表面，采样后可涂写到其他区域。"
         case .paint:
-            return editMessage ?? "在需要修正的区域拖动，写入采样的深度。"
+            return editMessage ?? "拖动以涂写深度。按住Option点选照片可更换取样。"
         case .restore:
             return editMessage ?? "拖过需要恢复的区域，取回照片原有的深度。"
         case .gradient:
@@ -722,8 +723,20 @@ struct PhotoDepthEditorView: View {
     private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
         guard !canvasKeyboard.suppressesEditing, layout.visibleFrame.contains(location),
               photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location) else { return }
+        sampleBrushDepth(at: point)
+    }
+
+    private func temporarySamplePoint(at location: CGPoint, viewport: CGSize) -> SIMD2<Float>? {
+        guard tools.isEditing, tools.tool == .paint, canApplySelectionDepthEdit,
+              let layout = canvasViewport.layout(imageSize: imageSize, viewport: viewport),
+              layout.visibleFrame.contains(location) else { return nil }
+        return layout.normalized(viewportPoint: location)
+    }
+
+    private func sampleBrushDepth(at point: SIMD2<Float>) {
         guard let value = photography.sampleEditedDepth(at: point) else {
             rejectedSample = true
+            if tools.tool == .paint { editMessage = "此处没有有效深度，请换一处取样。" }
             return
         }
         editTools("采样笔刷深度") { tools in
@@ -731,6 +744,7 @@ struct PhotoDepthEditorView: View {
             tools.tool = .paint
         }
         rejectedSample = false
+        editMessage = nil
     }
 
     private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
@@ -930,6 +944,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let onNavigationStart: () -> Void
     let navigate: (PhotoDepthCanvasViewport.Motion, CGSize) -> Void
     let fit: () -> Void
+    let samplePoint: (CGPoint, CGSize) -> SIMD2<Float>?
+    let sampleDepth: (SIMD2<Float>) -> Void
 
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
@@ -939,6 +955,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.onNavigationStart = onNavigationStart
         view.navigate = navigate
         view.fit = fit
+        view.samplePoint = samplePoint
+        view.sampleDepth = sampleDepth
     }
 
     static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
@@ -947,13 +965,19 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.onNavigationStart = nil
         view.navigate = nil
         view.fit = nil
+        view.samplePoint = nil
+        view.sampleDepth = nil
     }
 }
 
 final class PhotoDepthCanvasKeyView: NSView {
+    private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    private static let clickTolerance: CGFloat = 3
+
     private struct PointerPress {
         var location: CGPoint
         let forwardedDown: Bool
+        var sampleOrigin: CGPoint?
     }
 
     fileprivate var handleKey: ((String) -> Bool)?
@@ -961,6 +985,8 @@ final class PhotoDepthCanvasKeyView: NSView {
     fileprivate var onNavigationStart: (() -> Void)?
     fileprivate var navigate: ((PhotoDepthCanvasViewport.Motion, CGSize) -> Void)?
     fileprivate var fit: (() -> Void)?
+    fileprivate var samplePoint: ((CGPoint, CGSize) -> SIMD2<Float>?)?
+    fileprivate var sampleDepth: ((SIMD2<Float>) -> Void)?
     private var monitor: Any?
     private var holdsSpace = false
     private var press: PointerPress?
@@ -1011,7 +1037,7 @@ final class PhotoDepthCanvasKeyView: NSView {
 
     private func performFitShortcut(_ event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
-              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+              event.modifierFlags.intersection(Self.shortcutModifiers) == .command,
               event.charactersIgnoringModifiers == "0", let fit else { return false }
         if !event.isARepeat { fit() }
         return true
@@ -1019,8 +1045,12 @@ final class PhotoDepthCanvasKeyView: NSView {
 
     override func keyDown(with event: NSEvent) {
         if performFitShortcut(event) { return }
+        if window?.firstResponder === self, event.charactersIgnoringModifiers == "\u{1b}", press?.sampleOrigin != nil {
+            press?.sampleOrigin = nil
+            return
+        }
         guard window?.firstResponder === self,
-              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              event.modifierFlags.intersection(Self.shortcutModifiers).isEmpty,
               let characters = event.charactersIgnoringModifiers else {
             super.keyDown(with: event)
             return
@@ -1037,6 +1067,11 @@ final class PhotoDepthCanvasKeyView: NSView {
         super.keyDown(with: event)
     }
 
+    override func flagsChanged(with event: NSEvent) {
+        if event.modifierFlags.intersection(Self.shortcutModifiers) != .option { press?.sampleOrigin = nil }
+        super.flagsChanged(with: event)
+    }
+
     override func keyUp(with event: NSEvent) {
         if holdsSpace, event.charactersIgnoringModifiers == " " {
             holdsSpace = false
@@ -1048,11 +1083,13 @@ final class PhotoDepthCanvasKeyView: NSView {
 
     func releaseSpace() {
         holdsSpace = false
+        press?.sampleOrigin = nil
         if press != nil { suppressesEditing = true }
         window?.invalidateCursorRects(for: self)
     }
 
     private func interruptPress() {
+        press?.sampleOrigin = nil
         if press != nil { suppressesEditing = true }
         onNavigationStart?()
     }
@@ -1064,13 +1101,19 @@ final class PhotoDepthCanvasKeyView: NSView {
         case .leftMouseDown:
             press = nil
             guard bounds.contains(point) else { return event }
-            suppressesEditing = holdsSpace
-            press = PointerPress(location: point, forwardedDown: !holdsSpace)
-            if !holdsSpace { return event }
-            window.invalidateCursorRects(for: self)
+            let sampling = !holdsSpace && event.modifierFlags.intersection(Self.shortcutModifiers) == .option &&
+                samplePoint?(point, bounds.size) != nil
+            suppressesEditing = holdsSpace || sampling
+            press = PointerPress(location: point, forwardedDown: !suppressesEditing, sampleOrigin: sampling ? point : nil)
+            if !suppressesEditing { return event }
+            if sampling { takeFocus() }
+            if holdsSpace { window.invalidateCursorRects(for: self) }
         case .leftMouseDragged:
             guard let previous = press?.location else { return event }
             press?.location = point
+            if let origin = press?.sampleOrigin, hypot(point.x - origin.x, point.y - origin.y) > Self.clickTolerance {
+                press?.sampleOrigin = nil
+            }
             if holdsSpace { navigate(.pan(CGSize(width: point.x - previous.x, height: point.y - previous.y)), bounds.size) }
             if !suppressesEditing { return event }
         case .leftMouseUp:
@@ -1079,6 +1122,12 @@ final class PhotoDepthCanvasKeyView: NSView {
             if holdsSpace { window.invalidateCursorRects(for: self) }
             // A press that reached SwiftUI needs its release to close the old recognizer.
             if completed.forwardedDown { return event }
+            if let origin = completed.sampleOrigin, window.firstResponder === self,
+               event.modifierFlags.intersection(Self.shortcutModifiers) == .option,
+               hypot(point.x - origin.x, point.y - origin.y) <= Self.clickTolerance,
+               let sample = samplePoint?(point, bounds.size) {
+                sampleDepth?(sample)
+            }
         case .scrollWheel:
             return scrollCanvas(with: event, at: point) ? nil : event
         case .magnify:

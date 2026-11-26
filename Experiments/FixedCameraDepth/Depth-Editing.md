@@ -23,6 +23,7 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
 - 选「多边形」并点「绘制选区」，沿要修正的区域依次点选顶点，再点「完成选区」。可重绘或清除。涂写和局部恢复都遵守当前选区，选区外的深度保持原样。取样可以来自画面任一可信位置。
 - 取样并完成选区后，可在「涂写深度」点「填入选区」，将选区样点统一设为取样深度。扣除区域和选区外的修正保留，整次填入可用「撤销一笔」撤回。
 - 照片画布获得键盘焦点时，按`I`切到「取样」，已有取样值时按`B`切到「涂写深度」。在「涂写深度」中完成选区后，按`Return`填入。检查器等其他控件获得焦点时，按键由当前控件处理。
+- 涂写时按住`Option`点选照片，可直接换成当前位置的当前深度值。拖动、先松开`Option`或按`Escape`会取消这次取样。[Adobe临时吸管](https://helpx.adobe.com/uk/photoshop/desktop/adjust-color/choose-colors/choose-a-color-while-painting.html)
 - 拖动笔刷或套索时，按`Escape`或把焦点移出画布，可取消当前手势并保留先前的修正和选区。操作历史只记录已完成的手势。
 - 在深度画布上用滚轮或捏合缩放。放大后，画布有焦点时按住空格拖动，也可以在触控板上用双指滑动来平移。松开空格后继续使用当前工具，取样点和选区随原图移动。[Adobe手形工具](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/navigate-and-pan-images.html)
 - 放大后点「适合窗口」，或在画布有焦点时按`⌘0`回到整张照片。放大时把正在拖动的笔刷或套索拉出画布，落点会停在可见边缘。[Adobe快捷键说明](https://helpx.adobe.com/ca/photoshop-elements/desktop/keyboard-shortcuts/keys-viewing-images-expert-mode.html)
