@@ -75,6 +75,16 @@ combined_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-selection-gradient.X
 
 实拍D84通过同一「两点渐变」验收入口补验修正后再选点对齐，以及对齐样点的保存字段。[实拍复跑命令](#两点渐变)
 
+主线签名应用另从[已做选区和渐变的版本5项目](#同项目使用选区与渐变)选择修过的桌面样点并输入2场景米。保存成版本6、重开后，项目保留原有两处修正和场景对象。单独拍摄背景以看清该样点，帧内距离为2.0000场景米，导出的10位HDR HEIC回读为2.0010场景米。
+
+```sh
+reference_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-corrected-reference.XXXXXXXX")"
+"$exe" --offscreen-photo-corrected-alignment-check \
+  "/path/to/selection-gradient.balloonbox.json" "$reference_run"
+```
+
+直接复用上面已修正的项目，输出`corrected-reference.balloonbox.json`、`corrected-reference.heic`和`corrected-reference.json`。
+
 ## 摄影合成与文件编码
 
 - `PhotoBackground.compositingDepth`提供当前已定向的照片深度和场景比例。按原图尺寸坐标或其他同画幅尺寸读取时，`PhotoDepthSnapshot.cameraDepth`返回可用于遮挡的相机深度。比例为空时，仍可显示或取样相对深度，摄影先显示照片底色。

@@ -169,6 +169,51 @@ enum PhotoDepthGradientCheck {
         print("D84: \(changed) tabletop depths follow the two-point gradient; one undo restores the defect; display and HDR HEIC agree on both visible surfaces")
     }
 
+    static func runRealignedProject(project: URL, output: URL) async throws {
+        let source = try SceneDocument.read(from: project)
+        let savedPhoto = try OffscreenCheck.value(source.photography, "read the edited D84 project photo")
+        try OffscreenCheck.require(source.version == 5 && savedPhoto.resource.sha256 == sourceSHA && savedPhoto.depthEdits != nil,
+                                   "load the earlier signed D84 brush and gradient project")
+        let scene = SceneState()
+        try await scene.open(source)
+        let background = PhotoBackground()
+        background.applyDocumentPhotography(try await PhotoBackground.prepareDocumentPhotography(savedPhoto),
+            workspaceCamera: scene.editorCamera, configuration: source.checkpoint?.photoConfiguration)
+        let pixel = slopePixels[slopePixels.count - 1], point = normalized(pixel)
+        let raw = try OffscreenCheck.value(background.photo?.depth?.value(at: point), "embedded tabletop sample")
+        let edited = try OffscreenCheck.value(background.sampleEditedDepth(at: point), "repaired tabletop sample")
+        try OffscreenCheck.require(raw != edited && background.selectReference(at: point) && background.alignDepth(referenceMetres: 2),
+                                   "select an already repaired tabletop point and align it to two scene metres")
+        let scale = try OffscreenCheck.value(background.depthScale, "scale using the repaired point")
+
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let url = output.appendingPathComponent("corrected-reference.balloonbox.json")
+        try scene.makeProjectDocument(photography: background).write(to: url)
+        let read = try SceneDocument.read(from: url)
+        try OffscreenCheck.require(read.version == 6 && read.photography?.referenceDepth == edited &&
+                                   read.photography?.depthEdits == savedPhoto.depthEdits && read.objects == source.objects,
+                                   "the new project retains both previous edits, the new reference and the scene objects")
+        let reopened = SceneState()
+        try await reopened.open(read)
+        let restored = PhotoBackground()
+        restored.applyDocumentPhotography(try await PhotoBackground.prepareDocumentPhotography(read.photography),
+            workspaceCamera: reopened.editorCamera, configuration: read.checkpoint?.photoConfiguration)
+        try OffscreenCheck.require(restored.depthScale == scale && restored.sampleEditedDepth(at: point) == edited,
+                                   "reopen with the same repaired sample and registered scale")
+        // Isolate the photographed surface so a virtual object cannot hide the reference point.
+        let frame = try await render(restored, box: nil, name: "corrected-reference", output: output)
+        let witness = try frame.witness(pixel)
+        try OffscreenCheck.require(abs(witness.displayDepth - 2) < 0.015 && abs(witness.heicDepth - 2) < 0.015,
+                                   "the repaired reference is two scene metres in the reopened HDR frame and the exported HEIC")
+        let result: [String: Any] = ["projectVersion": read.version, "sourcePhotoSHA256": sourceSHA,
+            "referencePixel": [pixel.x, pixel.y], "embeddedSample": raw, "correctedSample": edited,
+            "requestedSceneMetres": 2, "registeredScale": scale, "embeddedAtCurrentScale": raw * scale,
+            "frameSceneMetres": witness.displayDepth, "heicSceneMetres": witness.heicDepth]
+        let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: output.appendingPathComponent("corrected-reference.json"), options: .atomic)
+        print("Corrected D84 reference in reopened v\(read.version): frame \(witness.displayDepth), HDR HEIC \(witness.heicDepth) scene metres")
+    }
+
     private static func currentDepth(_ background: PhotoBackground) throws -> ScreenDepth {
         try OffscreenCheck.value(background.compositingDepth?.map, "read the active photographic surface")
     }
@@ -244,8 +289,8 @@ enum PhotoDepthGradientCheck {
                            size: [Float(extent.x), Float(extent.y), Float(thickness)])
     }
 
-    private static func render(_ photo: PhotoBackground, box: SceneObject, name: String, output: URL) async throws -> RenderedFrame {
-        let frame = try await photo.render(objects: [box], longestEdge: size.y, mode: photo.renderMode)
+    private static func render(_ photo: PhotoBackground, box: SceneObject?, name: String, output: URL) async throws -> RenderedFrame {
+        let frame = try await photo.render(objects: box.map { [$0] } ?? [], longestEdge: size.y, mode: photo.renderMode)
         let depth = try OffscreenCheck.value(frame.depth, "render visible camera depths for \(name)")
         try OffscreenCheck.require(depth.isRelative && frame.incompleteModels.isEmpty &&
                                    SIMD2(depth.width, depth.height) == size, "render registered depth and the complete virtual box")
