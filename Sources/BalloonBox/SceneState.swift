@@ -143,7 +143,9 @@ final class SceneState {
     @ObservationIgnored private var manipulatedID: UUID?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
+    @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
     @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
+    @ObservationIgnored private var unavailableImportedDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
@@ -264,7 +266,8 @@ final class SceneState {
             for balloon in objects where balloon.importedAsBalloon {
                 guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
                 let frame = MembranePose(balloon)
-                let positions = importedMembranes[balloon.id]?.collisionPositions ?? [:]
+                let positions = importedDoublePresses[balloon.id]?.collisionPositions ??
+                    importedMembranes[balloon.id]?.collisionPositions ?? [:]
                 for (id, prop, shape) in props {
                     if shell.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(prop.origin),
                                                      obstacleRotation: frame.rotation.inverse * prop.rotation,
@@ -544,6 +547,12 @@ final class SceneState {
     func setFixed(_ fixed: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
               objects[index].supportsFixing, objects[index].fixed != fixed else { return }
+        // The two designated tools belong to a fixed-pad experiment. Ordinary props
+        // can still be unfixed, including in a project that contains the experiment.
+        guard fixed || (!importedDoublePresses.values.contains(where: { $0.toolIDs.contains(id) }) &&
+            !unavailableImportedDoublePresses.values.contains(where: { state in
+                state.presses.contains { $0.toolID == id }
+            })) else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
@@ -583,6 +592,7 @@ final class SceneState {
             importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
         } else {
             importedMembranes.removeValue(forKey: id)
+            importedDoublePresses.removeValue(forKey: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             membraneGeometryRevision = UUID()
         }
@@ -590,21 +600,45 @@ final class SceneState {
         schedulePlacementValidation()
     }
 
+    /// Opt-in two-pad prototype used by the isolated diagnostics.
+    func enableDoublePressPrototype(for balloonID: UUID, tools: [UUID]) -> Bool {
+        guard isPaused, let membrane = importedMembranes[balloonID], membrane.checkpoint == .rest,
+              importedDoublePresses[balloonID]?.checkpoint.chamber == nil,
+              tools.count == 2, Set(tools).count == tools.count,
+              let balloon = workspaceObject(balloonID), case .imported(let model) = balloon.kind,
+              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return false }
+        for id in tools {
+            guard let tool = workspaceObject(id), tool.fixed, !tool.isBalloon,
+                  case .imported(let prop) = tool.kind, prop.rigidContact != nil else { return false }
+        }
+        importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index)
+        importedMembraneSurfaces.removeValue(forKey: balloonID)
+        membraneGeometryRevision = UUID()
+        schedulePlacementValidation()
+        return true
+    }
+
+    func doublePressPrototype(for balloonID: UUID) -> ImportedDoublePressMembrane? {
+        importedDoublePresses[balloonID]
+    }
+
     func importedAirChamberIsSealed(for id: UUID) -> Bool {
         _ = membraneMembershipRevision
+        if let prototype = importedDoublePresses[id] { return prototype.checkpoint.chamber != nil }
         return importedMembranes[id]?.checkpoint.chamber != nil
     }
 
     func importedAirState(for id: UUID) -> ImportedLocalMembrane.AirState? {
         _ = importedMembraneSurfaces[id]
         _ = membraneMembershipRevision
+        if let prototype = importedDoublePresses[id] { return prototype.airState }
         return importedMembranes[id]?.airState
     }
 
     @discardableResult
     func setImportedAirChamberSealed(_ sealed: Bool, for id: UUID) -> Bool {
         guard var membrane = importedMembranes[id] else { return false }
-        guard (membrane.checkpoint.chamber != nil) != sealed else { return true }
+        guard importedAirChamberIsSealed(for: id) != sealed else { return true }
         var chamber: DonutAirChamber?
         if sealed {
             guard case .imported(let model)? = workspaceObject(id)?.kind,
@@ -612,9 +646,21 @@ final class SceneState {
             chamber = geometry
         }
 
-        guard membrane.setAirChamber(chamber) else { return false }
-        importedMembranes[id] = membrane
-        importedMembraneSurfaces[id] = membrane.surface
+        if var prototype = importedDoublePresses[id] {
+            guard !sealed || prototype.toolIDs.allSatisfy({ toolID in
+                if case .imported(let tool)? = workspaceObject(toolID)?.kind {
+                    return tool.sceneResource?.sha256 != nil
+                }
+                return unavailableResources.contains { $0.id == toolID && $0.resource?.sha256 != nil }
+            }) else { return false }
+            guard prototype.setAirChamber(chamber) else { return false }
+            importedDoublePresses[id] = prototype
+            importedMembraneSurfaces[id] = prototype.surface
+        } else {
+            guard membrane.setAirChamber(chamber) else { return false }
+            importedMembranes[id] = membrane
+            importedMembraneSurfaces[id] = membrane.surface
+        }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -743,7 +789,7 @@ final class SceneState {
             if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
             membraneSurfaces[id] = snapshot
         }
-        let importedSurfaces = importedMembranes.compactMapValues(\.surface)
+        let importedSurfaces = currentImportedMembraneSurfaces()
         if importedSurfaces != importedMembraneSurfaces {
             importedMembraneSurfaces = importedSurfaces
             membraneChanged = true
@@ -752,7 +798,26 @@ final class SceneState {
         if updated != objects { objects = updated }
     }
 
+    private func currentImportedMembraneSurfaces() -> [UUID: ImportedMembraneSurface] {
+        var surfaces = importedMembranes.compactMapValues(\.surface)
+        for (id, prototype) in importedDoublePresses { surfaces[id] = prototype.surface }
+        return surfaces
+    }
+
     private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
+        if var prototype = importedDoublePresses[object.id] {
+            var contacts: [UUID: ImportedDoublePressMembrane.ToolContact] = [:]
+            // Both pad queries see the same pre-step combined surface.
+            for obstacle in obstacles where obstacle.fixed && prototype.toolIDs.contains(obstacle.id) {
+                let loadedPatch = prototype.presses[obstacle.id]?.loadedPressPatch
+                if let hit = importedMembraneContact(on: object, with: obstacle, loadedPatch: loadedPatch) {
+                    contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)))
+                }
+            }
+            prototype.advance(contacts: contacts, by: Double(Self.step))
+            importedDoublePresses[object.id] = prototype
+            return
+        }
         guard var membrane = importedMembranes[object.id] else { return }
         var press: ImportedRigidContact.SurfaceContact?
         var supportRadius: Double = 0
@@ -776,7 +841,8 @@ final class SceneState {
         let tool = MembranePose(obstacle)
         return shape.exteriorContact(with: toolMesh, obstacleOrigin: pose.local(tool.origin),
                                      obstacleRotation: pose.rotation.inverse * tool.rotation,
-                                     positions: membrane.collisionPositions, loadedPatch: loadedPatch)
+                                     positions: importedDoublePresses[object.id]?.collisionPositions ??
+                                         membrane.collisionPositions, loadedPatch: loadedPatch)
     }
 }
 
@@ -788,6 +854,7 @@ extension SceneState {
         fileprivate let missing: [SceneDocument.Object]
         fileprivate let missingBodies: [UUID: SceneDocument.Checkpoint.Body]
         fileprivate let missingMembranes: [UUID: ImportedLocalMembrane.Checkpoint]
+        fileprivate let missingDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint]
         fileprivate let missingProps: Set<UUID>
         fileprivate let requiredResources: Set<UUID>
         fileprivate let order: [UUID]
@@ -796,6 +863,7 @@ extension SceneState {
         fileprivate let tool: TransformTool
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
+        fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
         fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
         fileprivate let platforms: [UUID: MembranePose]
         fileprivate let avatar: VRMPhotoStage.DocumentAvatarRestore
@@ -811,16 +879,19 @@ extension SceneState {
                 platforms == other.platforms && order == other.order &&
                 selection == other.selection && missingSelection == other.missingSelection && tool == other.tool &&
                 missingAvatar == other.missingAvatar && missingMotion == other.missingMotion &&
-                springError == other.springError && retainsStep == other.retainsStep
+                springError == other.springError && retainsStep == other.retainsStep &&
+                missingDoublePresses == other.missingDoublePresses &&
+                doublePresses.mapValues(\.checkpoint) == other.doublePresses.mapValues(\.checkpoint)
         }
     }
 
     func historyState() -> HistoryState {
         HistoryState(objects: objects, missing: unavailableResources, missingBodies: unavailableBodies,
-                     missingMembranes: unavailableImportedMembranes, missingProps: unavailableImportedMembraneProps,
+                     missingMembranes: unavailableImportedMembranes, missingDoublePresses: unavailableImportedDoublePresses,
+                     missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
                      selection: selection, missingSelection: unavailableSelection, tool: transformTool,
-                     membranes: membranes, importedMembranes: importedMembranes,
+                     membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      solids: membraneSolids, platforms: membranePlatformPoses,
                      avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
                      missingMotion: vrm.unavailableDocumentMotion, springError: vrm.springError,
@@ -842,6 +913,7 @@ extension SceneState {
         unavailableResources = state.missing
         unavailableBodies = state.missingBodies
         unavailableImportedMembranes = state.missingMembranes
+        unavailableImportedDoublePresses = state.missingDoublePresses
         unavailableImportedMembraneProps = state.missingProps
         requiredPhysicsResources = state.requiredResources
         documentOrder = state.order
@@ -852,12 +924,13 @@ extension SceneState {
         transformTool = state.tool
         membranes = state.membranes
         importedMembranes = state.importedMembranes
+        importedDoublePresses = state.doublePresses
         membraneSolids = state.solids
         membranePlatformPoses = state.platforms
         // Rebuild the visible Heart mesh from its original binding and saved points.
         // Keeping this derived mesh for every advancing step would pin every frame.
         membraneSurfaces = membranes.mapValues { $0.snapshot() }
-        importedMembraneSurfaces = importedMembranes.compactMapValues(\.surface)
+        importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         simulationClockRevision = UUID()
@@ -938,9 +1011,15 @@ extension SceneState {
             if isPaused && !preservesRestoredStep, let object = live[record.id] { pose = MembranePose(object) }
             return SceneDocument.Checkpoint.Platform(objectID: record.id, origin: pose.origin, rotation: pose.rotation.vector)
         }
-        let imported = records.compactMap { record in
-            (importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id]).map {
-                SceneDocument.Checkpoint.ImportedMembrane(objectID: record.id, state: $0)
+        var imported: [SceneDocument.Checkpoint.ImportedMembrane] = []
+        var doublePresses: [SceneDocument.Checkpoint.ImportedDoublePress] = []
+        for record in records {
+            // The open two-pad diagnostic keeps the existing single-membrane save behavior.
+            if let saved = importedDoublePresses[record.id]?.checkpoint ?? unavailableImportedDoublePresses[record.id],
+               saved.chamber != nil {
+                doublePresses.append(.init(objectID: record.id, state: saved))
+            } else if let saved = importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id] {
+                imported.append(.init(objectID: record.id, state: saved))
             }
         }
         let requiredProps = imported.isEmpty ? [] : records.filter { record in
@@ -952,7 +1031,8 @@ extension SceneState {
         return SceneDocument.Checkpoint(remainder: simulationRemainder, bodies: bodies, membranes: savedMembranes,
             platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout,
             importedMembranes: imported.isEmpty ? nil : imported,
-            importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps)
+            importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps,
+            importedDoublePresses: doublePresses.isEmpty ? nil : doublePresses)
     }
 
     func open(_ document: SceneDocument) async throws {
@@ -963,11 +1043,15 @@ extension SceneState {
         let bodies = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0) })
         let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
         let importedStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedMembranes ?? []).map { ($0.objectID, $0.state) })
-        let importedProps = Set(checkpoint?.importedMembraneProps ?? [])
+        let doublePressStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedDoublePresses ?? []).map {
+            ($0.objectID, $0.state)
+        })
+        let importedProps = checkpoint?.requiredImportedPropIDs ?? []
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
         var restoredMembranes: [UUID: ExperimentalMembrane] = [:]
         var restoredImportedMembranes: [UUID: ImportedLocalMembrane] = [:]
+        var restoredDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -1002,6 +1086,15 @@ extension SceneState {
                 guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
                 restoredImportedMembranes[record.id] = membrane
             }
+            if let saved = doublePressStates[record.id] {
+                guard case .imported(let model) = kind,
+                      let (rest, prototype) = try Self.restoreImportedDoublePress(saved, model: model) else {
+                    missing.append(record)
+                    continue
+                }
+                restoredImportedMembranes[record.id] = rest
+                restoredDoublePresses[record.id] = prototype
+            }
             restored.append(restoredObject(record, kind: kind, size: size, body: bodies[record.id]))
             if let saved = membraneStates[record.id] {
                 var membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(size)) / 2, size: size)
@@ -1016,6 +1109,7 @@ extension SceneState {
         let missingIDs = Set(missing.map(\.id))
         unavailableBodies = bodies.filter { missingIDs.contains($0.key) }
         unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedDoublePresses = doublePressStates.filter { missingIDs.contains($0.key) }
         unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
         requiredPhysicsResources = checkpoint.map {
             Self.missingPhysicsResources(missing, in: $0, records: document.objects)
@@ -1031,7 +1125,8 @@ extension SceneState {
         preservesRestoredStep = false
         membranes = restoredMembranes
         importedMembranes = restoredImportedMembranes
-        importedMembraneSurfaces = restoredImportedMembranes.compactMapValues(\.surface)
+        importedDoublePresses = restoredDoublePresses
+        importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
         membraneSurfaces = restoredMembranes.mapValues { $0.snapshot() }
@@ -1064,12 +1159,26 @@ extension SceneState {
         return ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved, chamber: chamber)
     }
 
+    private static func restoreImportedDoublePress(_ saved: ImportedDoublePressMembrane.Checkpoint,
+                                                    model: ImportedModel) throws
+        -> (ImportedLocalMembrane, ImportedDoublePressMembrane)? {
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
+              let chamber = model.localAirChamber() else { return nil }
+        guard let prototype = ImportedDoublePressMembrane(mesh: mesh, index: index, checkpoint: saved,
+                                                          chamber: chamber) else {
+            throw SceneDocument.DocumentError.invalidContents
+        }
+        // Register the local membrane so the existing scene loop advances the two-pad prototype.
+        return (ImportedLocalMembrane(mesh: mesh, indexedBy: index), prototype)
+    }
+
     private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint,
                                                 records: [SceneDocument.Object]) -> Set<UUID> {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
         let platformIDs = Set(checkpoint.platforms.map(\.objectID))
-        let importedIDs = Set((checkpoint.importedMembranes ?? []).map(\.objectID))
-        let importedProps = Set(checkpoint.importedMembraneProps ?? [])
+        let importedIDs = Set((checkpoint.importedMembranes ?? []).map(\.objectID) +
+                              (checkpoint.importedDoublePresses ?? []).map(\.objectID))
+        let importedProps = checkpoint.requiredImportedPropIDs
         let hasFreeProp = records.contains { !$0.fixed && !$0.kind.isBalloon }
         // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.
         return Set(missing.lazy.filter { object in
@@ -1103,6 +1212,18 @@ extension SceneState {
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface
             unavailableImportedMembranes.removeValue(forKey: id)
+            membraneMembershipRevision = UUID()
+            membraneGeometryRevision = UUID()
+        }
+
+        if let saved = unavailableImportedDoublePresses[id] {
+            guard let (rest, prototype) = try Self.restoreImportedDoublePress(saved, model: model) else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            importedMembranes[id] = rest
+            importedDoublePresses[id] = prototype
+            importedMembraneSurfaces[id] = prototype.surface
+            unavailableImportedDoublePresses.removeValue(forKey: id)
             membraneMembershipRevision = UUID()
             membraneGeometryRevision = UUID()
         }
