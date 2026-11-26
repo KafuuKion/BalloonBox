@@ -2,20 +2,6 @@ import SwiftUI
 
 private typealias MouseNavigation = WorkspaceMouseNavigation
 
-private extension MouseNavigation.Modifiers {
-    var keyNames: [String] {
-        var names: [String] = []
-        if contains(.control) { names.append("Control") }
-        if contains(.option) { names.append("Option") }
-        if contains(.shift) { names.append("Shift") }
-        return names
-    }
-}
-
-private extension MouseNavigation.Chord {
-    var displayName: String { (modifiers.keyNames + [button.label]).joined(separator: "+") }
-}
-
 struct WorkspaceNavigationSettings: View {
     private let navigation: MouseNavigation
     @AppStorage(TransformTool.combinedControlsPreference) private var combinesMoveAndRotate = false
@@ -41,7 +27,12 @@ struct WorkspaceNavigationSettings: View {
             try draft.validate()
             return nil
         } catch {
-            return error.localizedDescription
+            let message = error.localizedDescription
+            guard case let .duplicate(chord, _, _)? = error as? MouseNavigation.BindingError else { return message }
+            if let applied = navigation.action(for: chord) {
+                return "\(message)当前生效的操作是「\(applied.label)」。"
+            }
+            return "\(message)该组合当前空闲。"
         }
     }
 
