@@ -162,12 +162,15 @@ private struct PhotoPreviewView: View {
                         groundShadowControls
                     } else if photography.needsDepthScale {
                         HStack {
-                            Text("点选照片上的参考点")
+                            Text("点选前景或背景的表面内部")
+                                .help("避开轮廓。参考点被虚拟物体盖住时，可先移开该物体。")
                             TextField("相机深度（米）", value: $referenceMetres, format: .number)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 126)
+                                .help("输入沿相机朝向到参考点的深度。试排时可指定一个场景距离。")
                             Button("对齐深度") { photography.alignDepth(referenceMetres: referenceMetres) }
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
+                                .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
                     }
                     if let models = frame?.incompleteModels, !models.isEmpty {
