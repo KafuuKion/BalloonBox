@@ -16,12 +16,12 @@ struct VRMAvatar: Sendable {
         let material: PhotoMaterial?
     }
 
-    fileprivate struct Pose: Sendable {
+    fileprivate struct Pose: Equatable, Sendable {
         let matrices: [simd_float4x4?]
         let meshNodes: [Int]
     }
 
-    fileprivate struct SkinPose: Sendable {
+    fileprivate struct SkinPose: Equatable, Sendable {
         let pose: Pose
         let expressions: [String: Float]
     }
@@ -792,6 +792,8 @@ final class VRMPhotoStage {
             spring = playback
             if let posed {
                 unavailableMotion?.checkpoint = nil
+                // Physics checkpoints advance even when the skeleton presented to both views is identical.
+                guard posed != snapshot.springPose else { return }
                 snapshot.springPose = posed
                 subject = snapshot
             }

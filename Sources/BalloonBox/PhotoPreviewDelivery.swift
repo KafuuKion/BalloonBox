@@ -72,6 +72,28 @@ final class PhotoPreviewDelivery {
         }
     }
 
+    @MainActor
+    struct SimulationSample {
+        let springStep: Int?
+        private let avatarPose: UUID?
+        private let membraneGeometry: UUID
+        private let objects: [SceneObject]
+
+        init(scene: SceneState, vrm: VRMPhotoStage) {
+            springStep = vrm.springStepCount
+            avatarPose = vrm.subject?.poseID
+            membraneGeometry = scene.membraneGeometryRevision
+            objects = scene.objects
+        }
+
+        func hasChanged(scene: SceneState, vrm: VRMPhotoStage) -> Bool {
+            if scene.membraneGeometryRevision != membraneGeometry { return true }
+            guard vrm.springStepCount != springStep else { return false }
+            // A spring tick also used to refresh other moving objects in the same photo.
+            return vrm.subject?.poseID != avatarPose || scene.objects != objects
+        }
+    }
+
     enum Presentation {
         case developingLens(PhotoBackground.LensInput)
         case complete(PhotoBackground.Frame, PhotoPreviewOutput)

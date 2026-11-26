@@ -314,16 +314,15 @@ private struct PhotoPreviewView: View {
                     let still = photography.isPhotorealistic
                     let fullSize = outputSizeRevision == revision
                     repeat {
-                        let step = vrm.springStepCount
-                        let membraneRevision = scene.membraneGeometryRevision
+                        let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
                         try await delivery.render(scene: scene, photography: photography, vrm: vrm,
                                                   revision: revision, useOutputSize: fullSize)
-                        if fullSize || still || (step == nil && !scene.hasActiveMembranes) { break }
+                        if fullSize || still || (sample.springStep == nil && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         // Draft controls update locally. Resume with the newest simulation sample on release.
                         while adjustingLensSlider || adjustingLightingSlider ||
-                                (vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision) {
+                                !sample.hasChanged(scene: scene, vrm: vrm) {
                             try await Task.sleep(for: .milliseconds(16))
                         }
                     } while !Task.isCancelled
