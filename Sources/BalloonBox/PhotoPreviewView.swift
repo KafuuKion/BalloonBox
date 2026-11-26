@@ -292,6 +292,10 @@ private struct PhotoPreviewView: View {
                                 .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
                     }
+                    if photo.auxiliaryCropUnregistered {
+                        Text("当前按平面合成。重新导入未裁切原图可恢复照片深度。")
+                            .foregroundStyle(.secondary)
+                    }
                     if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
                         Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
                             .foregroundStyle(.secondary)

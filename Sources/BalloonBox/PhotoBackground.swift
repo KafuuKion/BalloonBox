@@ -297,6 +297,7 @@ final class PhotoBackground {
             }
             return "使用照片深度"
         }
+        if photo?.auxiliaryCropUnregistered == true { return "裁切深度未配准" }
         return photo?.auxiliaryUnavailable == true ? "辅助图无法使用，按平面显示" : "平面背景"
     }
 

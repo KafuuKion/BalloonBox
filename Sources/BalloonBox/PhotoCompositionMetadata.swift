@@ -4,7 +4,14 @@ import ImageIO
 
 /// Camera geometry of BalloonBox's rendered pixels. The background's capture EXIF has a different meaning.
 struct PhotoCompositionMetadata: Sendable {
+    enum DepthRegistration: Sendable {
+        case asStored
+        case originalCrop(width: Int, height: Int, pixels: CGRect)
+        case unresolvedCrop
+    }
+
     let intrinsics: PhotoIntrinsics?
+    let depthRegistration: DepthRegistration
 
     private static let namespace = "urn:balloonbox:photography:1.0"
     private static let name = "RenderedFrame"
@@ -53,7 +60,7 @@ struct PhotoCompositionMetadata: Sendable {
         return output as Data
     }
 
-    static func read(from metadata: CGImageMetadata?, properties: [String: Any]?,
+    static func read(from metadata: CGImageMetadata?, framing: PhotoFramingMetadata, properties: [String: Any]?,
                      orientation: CGImagePropertyOrientation, width: Int, height: Int) -> Self? {
         guard let metadata, let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag],
               let marker = tags.first(where: {
@@ -62,29 +69,60 @@ struct PhotoCompositionMetadata: Sendable {
               }) else { return nil }
 
         // Even a stale or newer-version record identifies a composite: EXIF still describes its source photo.
-        let uncalibrated = Self(intrinsics: nil)
+        let unresolved = Self(intrinsics: nil, depthRegistration: .unresolvedCrop)
+        let uncalibrated = Self(intrinsics: nil, depthRegistration: .asStored)
         guard let json = CGImageMetadataTagCopyValue(marker) as? String,
               let record = try? JSONDecoder().decode(Record.self, from: Data(json.utf8)),
               record.version == 1 || record.version == 2,
-              width > 0, height > 0,
-              let f = record.focal, let c = record.center,
-              f.x.isFinite, f.y.isFinite, f.x > 0, f.y > 0, c.x.isFinite, c.y.isFinite else { return uncalibrated }
+              width > 0, height > 0, record.width > 0, record.height > 0 else {
+            return framing.hasCropEvidence ? unresolved : uncalibrated
+        }
         let swapsAxes = orientation.rawValue >= 5
-        guard record.width == (swapsAxes ? height : width), record.height == (swapsAxes ? width : height)
-        else { return uncalibrated }
-        guard !PhotoFramingMetadata.hasCropEvidence(metadata) else { return uncalibrated }
-        if let rawWidth = properties?[kCGImagePropertyPixelWidth as String] as? Int, rawWidth != record.width { return uncalibrated }
-        if let rawHeight = properties?[kCGImagePropertyPixelHeight as String] as? Int, rawHeight != record.height { return uncalibrated }
+        let rawWidth = swapsAxes ? height : width
+        let rawHeight = swapsAxes ? width : height
+        if let stored = properties?[kCGImagePropertyPixelWidth as String] as? Int, stored != rawWidth { return unresolved }
+        if let stored = properties?[kCGImagePropertyPixelHeight as String] as? Int, stored != rawHeight { return unresolved }
+
+        let registration: DepthRegistration
+        let crop: CGRect?
+        if framing.hasCropEvidence {
+            // The external rectangle and the original record must use the same upright pixel axes.
+            guard orientation == .up, let pixels = framing.bakedPixelCrop(originalWidth: record.width, originalHeight: record.height,
+                                                                          width: rawWidth, height: rawHeight) else { return unresolved }
+            registration = .originalCrop(width: record.width, height: record.height, pixels: pixels)
+            crop = pixels
+        } else {
+            guard record.width == rawWidth, record.height == rawHeight else { return unresolved }
+            registration = .asStored
+            crop = nil
+        }
+
         let savedOrientation: CGImagePropertyOrientation
         if record.version == 2 {
             guard let rawOrientation = record.screenOrientation,
-                  let decoded = CGImagePropertyOrientation(rawValue: rawOrientation) else { return uncalibrated }
+                  let decoded = CGImagePropertyOrientation(rawValue: rawOrientation) else {
+                return Self(intrinsics: nil, depthRegistration: registration)
+            }
             savedOrientation = decoded
         } else {
             savedOrientation = .up
         }
+        guard let f = record.focal, let c = record.center,
+              f.x.isFinite, f.y.isFinite, f.x > 0, f.y > 0, c.x.isFinite, c.y.isFinite else {
+            return Self(intrinsics: nil, depthRegistration: registration)
+        }
+        if let crop {
+            let oldSize = SIMD2<Double>(Double(record.width), Double(record.height))
+            let newSize = SIMD2<Double>(Double(rawWidth), Double(rawHeight))
+            let origin = SIMD2<Double>(crop.minX, crop.minY)
+            let focal = SIMD2<Float>(SIMD2<Double>(f) * oldSize / newSize)
+            let center = SIMD2<Float>((SIMD2<Double>(c) * oldSize - origin) / newSize)
+            return Self(intrinsics: PhotoIntrinsics(focal: focal, center: center, screenOrientation: savedOrientation),
+                        depthRegistration: registration)
+        }
         let center = SIMD2<Float>(orientation.orientPhotoOffset(SIMD2<Double>(c) - 0.5) + 0.5)
         return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center,
-                                               screenOrientation: savedOrientation.followedByPhotoOrientation(orientation)))
+                                               screenOrientation: savedOrientation.followedByPhotoOrientation(orientation)),
+                    depthRegistration: registration)
     }
 }
