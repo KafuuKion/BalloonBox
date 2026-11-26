@@ -1,0 +1,23 @@
+Experiments/FiniteTriangleContact/DualFree/signed-receipts.json
+  s_5f09ef50969b81::t_8d52de15e4bdb7 1-21
+Experiments/FiniteTriangleContact/DualFree/v10-signed-continuation.json
+  s_5f09ef50969b81::t_8d52de15e4bdb7 1-18
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_8d52de15e4bdb7 151,168-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "cfe6240b3a0fb58d193e37dae40d16fd69d4b1ea",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
