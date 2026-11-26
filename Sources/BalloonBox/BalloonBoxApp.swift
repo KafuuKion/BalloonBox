@@ -127,6 +127,14 @@ struct BalloonBoxEntry {
                 } else {
                     try await PhotoDepthExportCheck.read(photoURL: photo, outputDirectory: output)
                 }
+            case "--offscreen-depth-only-write", "--offscreen-depth-only-read":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要深度对照片的输出目录。") }
+                let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
+                if arguments[1] == "--offscreen-depth-only-write" {
+                    try await PhotoDepthOnlyControl.write(to: output)
+                } else {
+                    try PhotoDepthOnlyControl.read(from: output)
+                }
             case "--offscreen-photo-exif-check":
                 guard arguments.count == 5 else { throw PhotoCheckError("需要检查阶段、照片原件和导出目录。") }
                 try await PhotoExifCheck.run(phase: arguments[2], photoURL: URL(fileURLWithPath: arguments[3]),

@@ -144,6 +144,26 @@ done
 
 在iPhone「墙纸」中选择该HEIC，可实测系统是否提供「景深效果」，以及气球是否遮住部分时间。此项保留为真机验收。[Apple锁定屏幕指南](https://support.apple.com/zh-cn/guide/iphone/iph4d0e6c351/26/ios/26)
 
+### 仅辅助深度不同的锁屏对照
+
+签名应用离屏渲染一次1080×1920纯3D画面。近处方块跨过画幅上半部，后方平面覆盖全幅。两张HEIC使用同一HDR主图和同一导出路径，均为正向、10位Rec. 2100 PQ，带全尺寸绝对视差。`A-native-depth.heic`保留可见表面的原生深度，`B-far-depth.heic`把近处方块的辅助深度改为后方平面的值。两张都由内置几何生成，无实拍输入或拍摄EXIF。
+
+```sh
+app="/path/to/BalloonBox.app"
+out="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-only.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-depth-only-write "$out"
+"$app/Contents/MacOS/BalloonBox" --offscreen-depth-only-read "$out"
+```
+
+第二条命令用ImageIO和AVFoundation从文件独立回读，将主图像素和视差对比写入`depth-only-control.json`。签名应用核对2,073,600个主图像素，全部一致，共用前景亮度Y为3.631（SDR白为1）。另按HEIC文件结构核对，主图的12个HEVC图块、色彩和高光属性及其余非深度项目均逐字节一致，改动位于辅助视差及其关联元数据。
+
+| 回读位置或范围 | A原生深度 | B后移深度 |
+| --- | --- | --- |
+| 前景采样(0.60, 0.32) | 1.4504场景米 | 2.5006场景米 |
+| 背景采样(0.30, 0.25) | 2.5006场景米 | 2.5006场景米 |
+
+源视差的改动覆盖方块的280,376个像素。系统压缩使轮廓外另有1,524个回读样点微变，均在轮廓3像素内，最大差1.37场景厘米。真机验收时用两份原始HEIC，在同一台iPhone保留相同的墙纸裁切、时钟样式和位置，核对「景深效果」开关及方块与时间的叠放关系。
+
 ## 导入网格
 
 摄影首次使用导入对象时，读取RealityKit原生网格的顶点与三角索引，把节点和实例变换合成到编辑中心。后续刷新沿用缓存的局部网格以及当前物体的移动和旋转。颜色采用可读取的材质基础色，三角面使用不透明预览着色。缺少可读三角面的部件在预览中标记，场景中其他对象仍可合成。[Apple模型与网格接口](https://developer.apple.com/documentation/realitykit/scene-content-models-and-meshes)

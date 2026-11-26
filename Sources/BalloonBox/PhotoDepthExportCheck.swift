@@ -92,15 +92,15 @@ enum PhotoDepthExportCheck {
     }
 
     // Read only ImageIO and AVFoundation's decoded auxiliary data, independent of the renderer's frame depth.
-    private struct DecodedMap {
+    struct DecodedMap {
         let width: Int
         let height: Int
         let values: [Float]
         let disparities: [Float]
         let accuracy: AVDepthData.Accuracy
 
-        init?(_ source: CGImageSource, index: Int) throws {
-            let types = [kCGImageAuxiliaryDataTypeDepth, kCGImageAuxiliaryDataTypeDisparity]
+        init?(_ source: CGImageSource, index: Int,
+              types: [CFString] = [kCGImageAuxiliaryDataTypeDepth, kCGImageAuxiliaryDataTypeDisparity]) throws {
             guard let dictionary = types.lazy.compactMap({
                 CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, $0) as? [AnyHashable: Any]
             }).first else { return nil }
