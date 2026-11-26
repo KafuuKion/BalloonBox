@@ -1,0 +1,26 @@
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_fc9ec212d04b64::t_5f8e98be1cb757 269,317,387-395
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_fc9ec212d04b64::t_5fdd4784557a68 808-811,814
+  s_fc9ec212d04b64::t_5f8e98be1cb757 84-90,94-99,102,106,108,123-124,291,314,457,489-493,620,630-633,671,787-788,820-827,873,879,884,890,902-905
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_5f8e98be1cb757 261-266
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_fc9ec212d04b64::t_5fdd4784557a68 26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "186428d5f91a7d5e9abdef158a4d4ff7aebe5236",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
