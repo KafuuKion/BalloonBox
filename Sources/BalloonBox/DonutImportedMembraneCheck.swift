@@ -12,7 +12,9 @@ enum DonutImportedMembraneCheck {
     private static let remoteRod: SIMD3<Float> = [3, 1.15, 0]
     private static let step: Float = 1 / 120
     private nonisolated static let trackSteps = 120
-    private static let heldSample = 45
+    private static let heldSample = 56
+    private static let twoStageSHA256 = "e36b60c91c386246969b7fd8c6ef6c382a693ef48bec3b2f1b07daab3d8e3c9e"
+    private static let sourceFaceSHA256 = "5ebcda4c748e4d802ca9ea8179c47dd6ca6c83d2633f8db0c89d9ccc2e6c069c"
 
     private struct TrackDocument: Decodable {
         struct Track: Decodable {
@@ -27,6 +29,48 @@ enum DonutImportedMembraneCheck {
         }
 
         let tracks: [String: Track]
+    }
+
+    private struct TwoStageEvidence: Decodable {
+        struct Sample: Decodable {
+            let rodCenterMetres: [Double]
+            let touchingOutsideFaceIDs: [Int]
+            let touchingCavityFaceIDs: [Int]
+            let outsideOldHaloOuterFaceIDs: [Int]
+        }
+
+        struct PairedWitness: Decodable {
+            let outerFace: Int
+            let insideFace: Int
+            let outerSourceTriangleXYZ_m: [[Double]]
+            let insideSourceTriangleXYZ_m: [[Double]]
+            let signedDistancesMetresFrame43: [Double]
+            let signedDistancesMetresFrame44: [Double]
+        }
+
+        let samples: [String: Sample]
+        let sameBarycentricWitnessOutsideOldHalo: PairedWitness
+    }
+
+    private struct SourceFaces {
+        let outer: [SIMD3<Int>: Int]
+        let inner: Set<SIMD3<Int>>
+        let outsideEarlierHalo: Set<SIMD3<Int>>
+    }
+
+    private struct PressSample: Encodable {
+        let sample: Int
+        let rodLocalMetres: SIMD3<Float>
+        let anchorLocalMetres: SIMD3<Double>
+        let displacementMetres: Double
+        let witnessAtRestLocalMetres: SIMD3<Double>?
+        let witnessDeformedLocalMetres: SIMD3<Double>?
+        let overlapMetres: Double?
+        let nativeVertexIndices: SIMD3<Int>?
+        let sourceOuterFace: Int?
+        let sourceFaceOutsideEarlierHalo: Bool?
+        let usesDeformedTriangle: Bool?
+        let replayedWitnessErrorMetres: Double?
     }
 
     private struct MeshStats: Encodable {
@@ -50,12 +94,16 @@ enum DonutImportedMembraneCheck {
         let donutSHA256: String
         let rodSHA256: String
         let trackInputSHA256: String
+        let twoStageInputSHA256: String?
+        let nativeSourceIndicesSHA256: String
         let triangleCount: Int
         let centreMetres: SIMD3<Float>
         let centredSamples: Int
         let firstOffsetResponseSample: Int
         let heldOffsetSample: Int
         let heldRodPositionMetres: SIMD3<Float>
+        let lateHoldAnchorSpreadMetres: Double
+        let activePress: [PressSample]
         let held: MeshStats
         let recovered: MeshStats
         let pairedWalls: WallPair
@@ -67,7 +115,7 @@ enum DonutImportedMembraneCheck {
         let frameSize: SIMD2<Int>
     }
 
-    static func run(donut: URL, rod: URL, tracks: URL, output: URL) async throws {
+    static func run(donut: URL, rod: URL, tracks: URL, output: URL, evidence: URL? = nil) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let data = try Data(contentsOf: tracks)
         let trackDigest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -86,6 +134,8 @@ enum DonutImportedMembraneCheck {
         let body = try object(scene, id: donutID)
         let rest = try sourceMesh(body, sha: donutSHA256, faces: 911_240, balloon: true)
         _ = try sourceMesh(object(scene, id: rodID), sha: rodSHA256, faces: 3_072, balloon: false)
+        let indexDigest = rest.indices.withUnsafeBytes { sha256(Data($0)) }
+        let sourceFaces = try evidence.map { try verifiedSourceFaces($0, mesh: rest, offset: offset, indexDigest: indexDigest) }
 
         let camera = WorkspaceCamera(focus: centre + [0.00727786, 0.01200251, -0.00349742],
                                      yaw: -0.52, tilt: -0.18, distance: 0.075)
@@ -108,16 +158,59 @@ enum DonutImportedMembraneCheck {
         try OffscreenCheck.require(restFrame.bytes == centredFrame.bytes,
                                    "every balloon-only pixel remains identical after the full centred track")
 
-        var response: Int?
+        var activePress: [PressSample] = []
         for sample in 0...heldSample {
             scene.setPosition(offset.point(at: sample), for: rodID)
+            let tool = try object(scene, id: rodID)
+            let previous = scene.importedMembraneSurfaces[donutID]
+            let contact = scene.importedMembraneContact(on: body, with: tool)
             scene.advance(by: step)
-            if response == nil && scene.importedMembraneSurfaces[donutID] != nil { response = sample }
+            if let surface = scene.importedMembraneSurfaces[donutID] {
+                let key = contact.map { triangleKey($0.vertexIndices) }
+                let mapped = key.flatMap { sourceFaces?.outer[$0] }
+                if let key, let sourceFaces {
+                    try OffscreenCheck.require(!sourceFaces.inner.contains(key),
+                                               "a source-paired inner triangle is never selected as the force witness")
+                }
+                let witnessError = contact.map { replayedWitnessError($0, before: previous, source: rest) }
+                if let contact, let witnessError {
+                    let largest = simd_reduce_max(simd_abs(contact.contact.point))
+                    let rounding = Double(Float(largest).ulp) * 64
+                    try OffscreenCheck.require(witnessError <= rounding,
+                                               "the chosen witness reconstructs on the current deformed source triangle")
+                }
+                activePress.append(PressSample(sample: sample, rodLocalMetres: tool.position - centre,
+                    anchorLocalMetres: surface.anchor, displacementMetres: surface.amplitude,
+                    witnessAtRestLocalMetres: contact?.restPoint, witnessDeformedLocalMetres: contact?.contact.point,
+                    overlapMetres: contact?.contact.depth, nativeVertexIndices: contact?.vertexIndices,
+                    sourceOuterFace: mapped,
+                    sourceFaceOutsideEarlierHalo: key.flatMap { sourceFaces?.outsideEarlierHalo.contains($0) },
+                    usesDeformedTriangle: contact?.usesDeformedTriangle, replayedWitnessErrorMetres: witnessError))
+            }
         }
-        let responseSample = try OffscreenCheck.value(response, "the offset rod first presses the real membrane")
-        try OffscreenCheck.require(responseSample >= 42 && responseSample <= heldSample,
-                                   "real original-mesh overlap precedes deformation at sample \(responseSample)")
-        for _ in 0..<24 { scene.advance(by: step) }
+        let first = try OffscreenCheck.value(activePress.first, "the offset rod first presses the real membrane")
+        let last = try OffscreenCheck.value(activePress.last, "the offset rod maintains the active press")
+        let responseSample = first.sample
+        try OffscreenCheck.require((42...44).contains(responseSample) && activePress.map(\.sample) == Array(responseSample...heldSample),
+                                   "the original rod path maintains one loaded patch across its slide")
+        try OffscreenCheck.require(last.anchorLocalMetres != first.anchorLocalMetres && activePress.contains {
+            $0.sample > responseSample && $0.usesDeformedTriangle == true &&
+                $0.witnessDeformedLocalMetres != $0.witnessAtRestLocalMetres
+        }, "the anchor moves during the press and actual deformed exterior triangles supply contact")
+        if sourceFaces != nil {
+            try OffscreenCheck.require(activePress.contains {
+                $0.sample >= 43 && $0.sourceOuterFace != nil && $0.sourceFaceOutsideEarlierHalo == true
+            }, "the moving exterior witness reaches a source triangle beyond the earlier halo")
+        }
+        var heldAnchors: [SIMD3<Double>] = []
+        for _ in 0..<24 {
+            scene.advance(by: step)
+            let surface = try OffscreenCheck.value(scene.importedMembraneSurfaces[donutID],
+                                                   "holding the rod keeps the contact region loaded")
+            heldAnchors.append(surface.anchor)
+        }
+        let finalAnchor = heldAnchors[heldAnchors.count - 1]
+        let holdSpread = heldAnchors.suffix(12).map { simd_distance($0, finalAnchor) }.max() ?? 0
         let heldRodPosition = try object(scene, id: rodID).position
         try OffscreenCheck.require(heldRodPosition == offset.point(at: heldSample),
                                    "keep the original fixed rod in the held offset pose")
@@ -153,31 +246,36 @@ enum DonutImportedMembraneCheck {
                                    "reopening the project preserves the actual pressed geometry")
 
         for state in [scene, reopened] {
-            state.setPosition(remoteRod, for: rodID)
+            state.setPosition(offset.point(at: heldSample + 1), for: rodID)
             state.isPaused = false
             state.advance(by: 0.5 * step)
         }
         let continuous = currentMesh(scene, id: donutID, rest: rest)
         let fromFile = currentMesh(reopened, id: donutID, rest: reopenedRest)
-        try OffscreenCheck.require(continuous.positions != heldMesh.positions && continuous.positions == fromFile.positions,
-                                   "the first real release step after reopening matches the uninterrupted scene")
+        try OffscreenCheck.require(continuous.positions != heldMesh.positions && continuous.positions == fromFile.positions &&
+                                   scene.importedMembraneSurfaces[donutID] != nil,
+                                   "the first real pressed movement after reopening matches the uninterrupted scene")
 
+        scene.setPosition(remoteRod, for: rodID)
         for _ in 0..<120 { scene.advance(by: step) }
         let recovered = try meshStats(from: rest, to: currentMesh(scene, id: donutID, rest: rest))
         let recoveredFrame = try await render(photo, scene: scene, id: donutID, output: output, name: "membrane-recovered.png")
         let recoveredChanged = changedPixels(restFrame, recoveredFrame)
-        try OffscreenCheck.require(recovered.maxDisplacementMetres < held.maxDisplacementMetres &&
-                                   recoveredChanged < heldChanged,
-                                   "withdrawal rebounds the original mesh and balloon-only photographic pixels towards rest")
+        try OffscreenCheck.require(recovered.movedVertices == 0 && recoveredChanged == 0 &&
+                                   scene.importedMembraneSurfaces[donutID] == nil,
+                                   "withdrawal restores the original mesh and balloon-only pixels")
         let finalObject = try object(scene, id: donutID)
         let reopenedObject = try object(reopened, id: donutID)
         try OffscreenCheck.require(finalObject == body && reopenedObject.position == centre && reopenedObject.fixed,
                                    "the fixed Donut centre, pose, and original model survive the view deformation")
 
         let report = Report(donutSHA256: donutSHA256, rodSHA256: rodSHA256, trackInputSHA256: trackDigest,
-                            triangleCount: rest.indices.count / 3, centreMetres: centre, centredSamples: trackSteps + 1,
+                            twoStageInputSHA256: sourceFaces == nil ? nil : twoStageSHA256,
+                            nativeSourceIndicesSHA256: indexDigest, triangleCount: rest.indices.count / 3,
+                            centreMetres: centre, centredSamples: trackSteps + 1,
                             firstOffsetResponseSample: responseSample, heldOffsetSample: heldSample,
-                            heldRodPositionMetres: heldRodPosition, held: held, recovered: recovered,
+                            heldRodPositionMetres: heldRodPosition, lateHoldAnchorSpreadMetres: holdSpread,
+                            activePress: activePress, held: held, recovered: recovered,
                             pairedWalls: pair, restAndCentredPixelsIdentical: true, heldChangedPixels: heldChanged,
                             recoveredChangedPixels: recoveredChanged, pausedPixelsIdentical: true,
                             checkpointNextFrameIdentical: true, frameSize: [restFrame.width, restFrame.height])
@@ -185,6 +283,74 @@ enum DonutImportedMembraneCheck {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: output.appendingPathComponent("donut-imported-membrane.json"), options: .atomic)
         print("Donut fixed centre. \(held.movedVertices) moved vertices and \(heldChanged) changed pixels under load, \(recoveredChanged) after withdrawal.")
+    }
+
+    private static func sha256(_ bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func triangleKey(_ indices: SIMD3<Int>) -> SIMD3<Int> {
+        let sorted = [indices.x, indices.y, indices.z].sorted()
+        return SIMD3(sorted[0], sorted[1], sorted[2])
+    }
+
+    private static func verifiedSourceFaces(_ url: URL, mesh: PhotoMesh, offset: TrackDocument.Track,
+                                             indexDigest: String) throws -> SourceFaces {
+        let data = try Data(contentsOf: url)
+        try OffscreenCheck.require(sha256(data) == twoStageSHA256 && indexDigest == sourceFaceSHA256,
+                                   "authenticate the two-stage evidence and prove original native triangle order")
+        let evidence = try JSONDecoder().decode(TwoStageEvidence.self, from: data)
+        let earlier = try OffscreenCheck.value(evidence.samples["43"], "source support at sample 43")
+        let later = try OffscreenCheck.value(evidence.samples["44"], "source support at sample 44")
+        let pair = evidence.sameBarycentricWitnessOutsideOldHalo
+        func indices(_ face: Int) -> SIMD3<Int> {
+            SIMD3(Int(mesh.indices[3 * face]), Int(mesh.indices[3 * face + 1]), Int(mesh.indices[3 * face + 2]))
+        }
+        func matches(_ face: Int, coordinates: [[Double]]) -> Bool {
+            let ids = indices(face)
+            return zip([ids.x, ids.y, ids.z], coordinates).allSatisfy { index, point in
+                let source = SIMD3(Float(point[0]), Float(point[1]), Float(point[2]))
+                return simd_distance(mesh.positions[index], source) < 4 * Float(0.015).ulp
+            }
+        }
+        try OffscreenCheck.require(matches(pair.outerFace, coordinates: pair.outerSourceTriangleXYZ_m) &&
+                                   matches(pair.insideFace, coordinates: pair.insideSourceTriangleXYZ_m),
+                                   "read back the source outer and inner triangles beyond the earlier halo")
+        for (frame, sample) in [(43, earlier), (44, later)] {
+            let rod = SIMD3(sample.rodCenterMetres[0], sample.rodCenterMetres[1], sample.rodCenterMetres[2])
+            try OffscreenCheck.require(simd_distance(SIMD3<Double>(offset.point(at: frame) - centre), rod) < 1e-7,
+                                       "the signed run and source support use the same original rod poses")
+        }
+        try OffscreenCheck.require(earlier.touchingCavityFaceIDs.isEmpty &&
+                                   later.touchingCavityFaceIDs.contains(pair.insideFace) &&
+                                   later.outsideOldHaloOuterFaceIDs.contains(pair.outerFace) &&
+                                   pair.signedDistancesMetresFrame43[1] > 0 && pair.signedDistancesMetresFrame44[1] < 0,
+                                   "the supplied two-stage geometry covers both walls beyond the previous halo")
+        let outer = Set(earlier.touchingOutsideFaceIDs + later.touchingOutsideFaceIDs)
+        return SourceFaces(outer: Dictionary(uniqueKeysWithValues: outer.map { (triangleKey(indices($0)), $0) }),
+                           inner: Set(later.touchingCavityFaceIDs.map { triangleKey(indices($0)) }),
+                           outsideEarlierHalo: Set((earlier.outsideOldHaloOuterFaceIDs + later.outsideOldHaloOuterFaceIDs)
+                            .map { triangleKey(indices($0)) }))
+    }
+
+    private static func replayedWitnessError(_ witness: ImportedRigidContact.SurfaceContact,
+                                              before: ImportedMembraneSurface?, source: PhotoMesh) -> Double {
+        let ids = witness.vertexIndices
+        let a = SIMD3<Double>(source.positions[ids.x])
+        let b = SIMD3<Double>(source.positions[ids.y])
+        let c = SIMD3<Double>(source.positions[ids.z])
+        let edge = b - a
+        let other = c - a
+        let relative = witness.restPoint - a
+        let dotAA = simd_dot(edge, edge), dotAB = simd_dot(edge, other), dotBB = simd_dot(other, other)
+        let denominator = dotAA * dotBB - dotAB * dotAB
+        let u = (dotBB * simd_dot(relative, edge) - dotAB * simd_dot(relative, other)) / denominator
+        let v = (dotAA * simd_dot(relative, other) - dotAB * simd_dot(relative, edge)) / denominator
+        func moved(_ index: Int) -> SIMD3<Double> {
+            SIMD3<Double>(before?.edits.first { $0.index == index }?.position ?? source.positions[index])
+        }
+        let expected = (1 - u - v) * moved(ids.x) + u * moved(ids.y) + v * moved(ids.z)
+        return simd_distance(expected, witness.contact.point)
     }
 
     private static func object(_ scene: SceneState, id: UUID) throws -> SceneObject {

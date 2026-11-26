@@ -282,8 +282,9 @@ final class SceneState {
         guard enabled != (importedMembranes[id] != nil) else { return }
         if enabled {
             guard let object = objects.first(where: { $0.id == id }), object.importedAsBalloon, object.fixed,
-                  case .imported(let model) = object.kind, let mesh = model.localMembraneMesh else { return }
-            importedMembranes[id] = ImportedLocalMembrane(mesh: mesh)
+                  case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
+                  let index = model.rigidContact else { return }
+            importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
         } else {
             importedMembranes.removeValue(forKey: id)
             importedMembraneSurfaces.removeValue(forKey: id)
@@ -418,23 +419,29 @@ final class SceneState {
     }
 
     private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
-        guard var membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
-              let shape = model.rigidContact else { return }
-        let pose = MembranePose(object)
-        var press: ImportedRigidContact.Contact?
+        guard var membrane = importedMembranes[object.id] else { return }
+        var press: ImportedRigidContact.SurfaceContact?
         var supportRadius: Double = 0
         for obstacle in obstacles {
-            guard case .imported(let prop) = obstacle.kind, let surface = prop.rigidContact else { continue }
-            let tool = MembranePose(obstacle)
-            if let contact = shape.contact(with: surface, obstacleOrigin: pose.local(tool.origin),
-                                           obstacleRotation: pose.rotation.inverse * tool.rotation),
-               contact.depth > (press?.depth ?? 0) {
+            if let contact = importedMembraneContact(on: object, with: obstacle),
+               contact.contact.depth > (press?.contact.depth ?? 0) {
                 press = contact
                 supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
             }
         }
         membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step))
         importedMembranes[object.id] = membrane
+    }
+
+    func importedMembraneContact(on object: SceneObject, with obstacle: SceneObject) -> ImportedRigidContact.SurfaceContact? {
+        guard let membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
+              let shape = model.rigidContact, !obstacle.isBalloon,
+              case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { return nil }
+        let pose = MembranePose(object)
+        let tool = MembranePose(obstacle)
+        return shape.exteriorContact(with: toolMesh, obstacleOrigin: pose.local(tool.origin),
+                                     obstacleRotation: pose.rotation.inverse * tool.rotation,
+                                     positions: membrane.collisionPositions)
     }
 }
 
@@ -557,11 +564,12 @@ extension SceneState {
                 }
             }
             if let saved = importedStates[record.id] {
-                guard case .imported(let model) = kind, let mesh = model.localMembraneMesh else {
+                guard case .imported(let model) = kind, let mesh = model.localMembraneMesh,
+                      let index = model.rigidContact else {
                     missing.append(record)
                     continue
                 }
-                let membrane = ImportedLocalMembrane(mesh: mesh, checkpoint: saved)
+                let membrane = ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved)
                 guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
                 restoredImportedMembranes[record.id] = membrane
             }
@@ -645,8 +653,10 @@ extension SceneState {
             throw SceneDocument.DocumentError.invalidContents
         }
         if let saved = unavailableImportedMembranes[id] {
-            guard let mesh = model.localMembraneMesh else { throw SceneDocument.DocumentError.invalidContents }
-            let membrane = ImportedLocalMembrane(mesh: mesh, checkpoint: saved)
+            guard let mesh = model.localMembraneMesh, let index = model.rigidContact else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            let membrane = ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved)
             guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface

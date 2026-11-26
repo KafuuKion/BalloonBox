@@ -22,7 +22,7 @@
 
 选中内置气球后可在检查器开启「试验膜碰撞」。试验膜直接用导入USDZ中可识别的闭合凸面求接触，保留分离网格之间的空间。完整通过校验的导入物体也为自由气球的中心球形代理提供实际接触面。固定中心时，试验膜仍可被移动的平台压弯；全局暂停允许继续布置。3D视口和摄影共用同一份Heart P3形变网格。[范围与无窗口复跑](Experiments/FiniteTriangleContact/README.md#scenestate试验膜)
 
-把已校验的Donut P r866作为USDZ气球导入，固定中心时可在检查器开启「局部试验膜」。移动USDZ道具压到原网格表面，会带动局部内外膜形变，移开后回弹。3D视口和摄影使用同一份形变。[Donut双膜复跑](Experiments/FiniteTriangleContact/README.md#donut-局部试验膜)
+把已校验的Donut P r866作为USDZ气球导入，固定中心时可在检查器开启「局部试验膜」。用闭合USDZ道具压住并沿外膜移动，局部形变随接触点迁移，内外膜一起移动，撤去道具后回弹。3D视口和摄影使用同一份形变。[Donut双膜复跑](Experiments/FiniteTriangleContact/README.md#donut-局部试验膜)
 
 ## 摄影背景
 

@@ -163,14 +163,15 @@ struct BalloonBoxEntry {
                                                     platform: URL(fileURLWithPath: arguments[5]),
                                                     output: URL(fileURLWithPath: arguments[6]))
             case "--offscreen-donut-imported-membrane-check":
-                guard arguments.count == 6 else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-imported-membrane-check <Donut.usdz> <rod.usdz> <ExactTracks.json> <output-directory>\n".utf8))
+                guard arguments.count == 6 || arguments.count == 7 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-imported-membrane-check <Donut.usdz> <rod.usdz> <ExactTracks.json> <output-directory> [TwoStage-r866.json]\n".utf8))
                     exit(EXIT_FAILURE)
                 }
                 try await DonutImportedMembraneCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                          rod: URL(fileURLWithPath: arguments[3]),
                                                          tracks: URL(fileURLWithPath: arguments[4]),
-                                                         output: URL(fileURLWithPath: arguments[5]))
+                                                         output: URL(fileURLWithPath: arguments[5]),
+                                                         evidence: arguments.count == 7 ? URL(fileURLWithPath: arguments[6]) : nil)
             case "--offscreen-surface-observation-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-surface-observation-check <Round.usdz> <output-directory>\n".utf8))

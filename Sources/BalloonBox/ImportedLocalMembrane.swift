@@ -58,13 +58,16 @@ struct ImportedLocalMembrane {
 
     private static let responseRate = 30.0
     private let mesh: PhotoMesh
+    private let index: ImportedRigidContact
     private var patch: [PatchVertex] = []
     private(set) var checkpoint: Checkpoint
     private(set) var surface: ImportedMembraneSurface?
+    private(set) var collisionPositions: [Int: SIMD3<Float>] = [:]
     var isBoundToMesh: Bool { checkpoint.anchor == nil || !patch.isEmpty }
 
-    init(mesh: PhotoMesh, checkpoint: Checkpoint = .rest) {
+    init(mesh: PhotoMesh, indexedBy index: ImportedRigidContact, checkpoint: Checkpoint = .rest) {
         self.mesh = mesh
+        self.index = index
         self.checkpoint = checkpoint.isValid ? checkpoint : .rest
         if let anchor = self.checkpoint.anchor {
             patch = makePatch(at: anchor, radius: self.checkpoint.supportRadius)
@@ -72,34 +75,38 @@ struct ImportedLocalMembrane {
         }
     }
 
-    mutating func advance(contact: ImportedRigidContact.Contact?, supportRadius: Double, by seconds: Double) {
+    mutating func advance(contact: ImportedRigidContact.SurfaceContact?, supportRadius: Double, by seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
-        if checkpoint.anchor == nil, let contact {
-            let norm = simd_length(contact.normal)
-            guard norm.isFinite, norm > 0, contact.depth.isFinite, contact.depth > 0 else { return }
-            let first = Checkpoint(anchor: contact.point, axis: contact.normal / norm, supportRadius: supportRadius,
-                                   displacement: 0, velocity: 0)
-            guard first.isValid else { return }
-            patch = makePatch(at: contact.point, radius: supportRadius)
-            guard !patch.isEmpty else { return }
-            checkpoint = first
+        let rate = Self.responseRate
+        let decay = exp(-rate * seconds)
+        var anchor = checkpoint.anchor
+        var axis = checkpoint.axis
+        var radius = checkpoint.supportRadius
+        var target = 0.0
+        if let witness = contact {
+            let hit = witness.contact
+            let length = simd_length(hit.normal)
+            if length.isFinite, length > 0, hit.depth.isFinite, hit.depth >= 0,
+               Float(supportRadius).isFinite, Float(supportRadius) > 0 {
+                let normal = hit.normal / length
+                let follow = 1 - decay
+                anchor = anchor.map { $0 + follow * (witness.supportPoint - $0) } ?? witness.supportPoint
+                radius = radius > 0 ? radius + follow * (supportRadius - radius) : supportRadius
+                let blended = axis.map { $0 + follow * (witness.supportAxis - $0) } ?? witness.supportAxis
+                let blendedLength = simd_length(blended)
+                let direction = blendedLength > 0 ? blended / blendedLength : witness.supportAxis
+                axis = direction
+
+                // Residual penetration is measured on the displaced mesh. Add its already-applied motion at the same source point.
+                let required = hit.point - witness.restPoint + hit.depth * normal
+                target = min(radius / 2, max(0, simd_dot(required, direction)))
+            }
         }
-        guard let anchor = checkpoint.anchor, let axis = checkpoint.axis else { return }
-        let radius = checkpoint.supportRadius
-        // A press belongs to one patch. Let this patch release before starting a separate one.
-        let target: Double
-        if let contact, contact.depth.isFinite, simd_distance(contact.point, anchor) <= radius {
-            let alignment = max(0, min(1, simd_dot(contact.normal, axis)))
-            target = min(radius / 2, max(0, contact.depth * alignment))
-        } else {
-            target = 0
-        }
+        guard let anchor, let axis else { return }
 
         // The closed-form critically damped spring keeps velocity in the checkpoint.
-        let rate = Self.responseRate
         let offset = checkpoint.displacement - target
         let slope = checkpoint.velocity + rate * offset
-        let decay = exp(-rate * seconds)
         let next = target + (offset + slope * seconds) * decay
         let velocity = (checkpoint.velocity - rate * slope * seconds) * decay
         guard next.isFinite, velocity.isFinite else {
@@ -115,20 +122,32 @@ struct ImportedLocalMembrane {
         }
         let updated = Checkpoint(anchor: anchor, axis: axis, supportRadius: radius, displacement: displacement,
                                  velocity: displacement == next ? velocity : 0)
-        let changed = updated.displacement != checkpoint.displacement
+        guard updated.isValid else {
+            settle()
+            return
+        }
+        let patchMoved = anchor != checkpoint.anchor || radius != checkpoint.supportRadius
+        if patchMoved {
+            patch = makePatch(at: anchor, radius: radius)
+            guard !patch.isEmpty else {
+                settle()
+                return
+            }
+        }
+        let changed = patchMoved || axis != checkpoint.axis || displacement != checkpoint.displacement
         checkpoint = updated
         if changed { rebuildSurface() }
     }
 
     private func makePatch(at anchor: SIMD3<Double>, radius: Double) -> [PatchVertex] {
         let sourceNormals = mesh.normals
-        return mesh.positions.enumerated().compactMap { index, point in
-            let position = SIMD3<Double>(point)
+        return index.vertexIndices(near: anchor, radius: radius).compactMap { vertexIndex in
+            let position = SIMD3<Double>(mesh.positions[vertexIndex])
             let relative = (position - anchor) / radius
             let remaining = 1 - simd_length_squared(relative)
             guard remaining > 0 else { return nil }
-            let normal = sourceNormals.flatMap { $0.indices.contains(index) ? SIMD3<Double>($0[index]) : nil }
-            return PatchVertex(index: index, position: position, normal: normal,
+            let normal = sourceNormals.flatMap { $0.indices.contains(vertexIndex) ? SIMD3<Double>($0[vertexIndex]) : nil }
+            return PatchVertex(index: vertexIndex, position: position, normal: normal,
                                weight: remaining * remaining, gradient: (-4 * remaining / radius) * relative)
         }
     }
@@ -137,12 +156,14 @@ struct ImportedLocalMembrane {
         checkpoint = .rest
         patch = []
         surface = nil
+        collisionPositions = [:]
     }
 
     private mutating func rebuildSurface() {
         guard let anchor = checkpoint.anchor, let axis = checkpoint.axis, checkpoint.displacement > 0,
               !patch.isEmpty else {
             surface = nil
+            collisionPositions = [:]
             return
         }
         let push = checkpoint.displacement * axis
@@ -160,5 +181,6 @@ struct ImportedLocalMembrane {
         }
         surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: anchor, amplitude: checkpoint.displacement,
                                                                supportRadius: checkpoint.supportRadius, edits: edits)
+        collisionPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
     }
 }
