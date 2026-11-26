@@ -1,0 +1,28 @@
+Docs/Progress.md
+  s_5f09ef50969b81::t_9d029f7f39bc09 56
+  s_5f09ef50969b81::t_56df9ccd15f4bc 34,104
+Experiments/FixedCameraDepth/Lens.md
+  s_5f09ef50969b81::t_9d029f7f39bc09 28
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_5f09ef50969b81::t_9d029f7f39bc09 22-34
+Experiments/VRMProbe/README.md
+  s_5f09ef50969b81::t_56df9ccd15f4bc 45-46
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_56df9ccd15f4bc 107,111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "cb743f7f290538952c7c8b1ce0c565fcac92146b",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
