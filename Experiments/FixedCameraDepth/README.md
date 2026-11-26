@@ -9,7 +9,7 @@
 ```sh
 depth_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-depth.XXXXXXXX")"
 swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
+  Sources/BalloonBox/{FixedCameraPhoto,LinearPhotoImage,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
   Experiments/FixedCameraDepth/main.swift -o "$depth_run/fixed-camera-depth"
 "$depth_run/fixed-camera-depth" "$depth_run/outputs"
 ```
@@ -22,7 +22,7 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modul
 
 ## 应用接入
 
-应用的「摄影」菜单可导入普通照片和含辅助深度的HEIF。读取器和`composite`与实验共用一份源码。CPU投影使用当前场景的Heart P3网格、球体、方块和静态USDZ网格，按导入时的机位及原图画幅求每像素线性深度。相对图先作为平面背景，选一个具有有效深度的参考点并输入相机深度后，才用该比例进行照片遮挡。无效深度像素按普通背景处理。
+应用的「摄影」菜单可导入普通照片和含辅助深度的HEIF。应用和实验共用照片读取及深度合成代码。CPU投影使用当前场景的Heart P3网格、球体、方块和静态USDZ网格，按导入时的机位及原图画幅求每像素线性深度。相对图先作为平面背景，选一个具有有效深度的参考点并输入相机深度后，才用该比例进行照片遮挡。无效深度像素按普通背景处理。
 
 构建签名应用后，用上面生成的夹具复跑应用的实际导入、投影和合成。
 
@@ -33,7 +33,7 @@ app="/path/to/BalloonBox.app"
 
 Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`disparity-photo.png`。普通PNG和普通HEIF各有6,193个像素显示实际气球投影。EXIF 6深度图挡住4,635个近区投影像素，保留1,558个远区像素。EXIF 7视差图对应1,558和4,635个像素。检查同时覆盖机位锁定、无效比例、导入失败保留原背景及移除操作。这些计数只适用于本组夹具。
 
-这组夹具回读的`AVDepthData`均为相对精度。应用采用单比例对齐。预览使用RGBA8和不透明几何表面。
+这组夹具回读的`AVDepthData`均为相对精度。应用采用单比例对齐。首轮预览使用RGBA8和不透明几何表面。现行宽色域浮点流程见[iPhone HDR摄影](#iphone-hdr摄影)。
 
 ## iPhone 15实拍照片
 
@@ -56,7 +56,7 @@ real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
 
 ## 保存摄影PNG
 
-摄影界面显示当前完成帧的像素尺寸，并按模式提供保存按钮。点击时锁定完整合成图，随后用macOS保存面板选文件路径。轻量预览保存实际预览尺寸，写实静帧保存定向后的原画幅。ImageIO直接编码合成像素，保留帧的sRGB色彩描述。
+摄影界面显示当前完成帧的像素尺寸，并按模式提供保存按钮。点击时锁定完整合成图，随后用macOS保存面板选文件路径。轻量预览保存实际预览尺寸，写实静帧保存定向后的原画幅。选择「SDR PNG」时，从所选帧生成SDR副本，由ImageIO编码并嵌入sRGB色彩描述。
 
 用本页生成的`depth.heic`执行同一签名应用，输出只写入临时目录。
 
@@ -65,6 +65,37 @@ real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
 ```
 
 2026-11-26无窗口实测生成四张可回读PNG。默认摄影棚的轻量预览与写实静帧均为960×640。深度夹具的输入方向为EXIF 6，写实PNG保留定向后的128×192，轻量检查指定96像素长边并得到64×96。四张重读图的RGBA像素和ICC色彩描述数据与点击保存时所用的帧逐项一致。对齐后的轻量帧保留1,157个近区遮挡与408个可见像素。验收在保存前移动气球并切回轻量模式，导出仍匹配先前捕获的帧。尺寸、证据和SHA-256记录在`photo-export.json`。
+
+## iPhone HDR摄影
+
+轻量预览和写实静帧从同一份摄影主画面计算。导入时，Core Image按主图索引请求展开HDR增益并应用EXIF方向，再转为扩展线性Display P3。像素缓存使用每通道16位浮点，光照和透明合成在线性空间计算。照片的辅助深度或视差由ImageIO定位，再经AVDepthData解码和定向。[Apple的HDR读写示例](https://developer.apple.com/documentation/uikit/supporting-hdr-images-in-your-app) · [原片来源与指纹](#iphone-15实拍照片)
+
+「HDR渲染」默认开启。在摄影画面关闭HDR时，以Display P3显示SDR映射，切换时沿用当前合成帧。照片估光与手调主光使用同一份宽色域数据。关闭后也可编辑，保存和重开恢复原片、深度对齐、开关以及已应用的灯光设置。未记录HDR字段的旧场景使用开启状态。
+
+导出时固定点击时的帧。「HDR HEIC」从合成后的浮点主画面生成10位BT.2100 PQ文件；「SDR PNG」从同一帧生成8位sRGB副本。原HEIC的增益图随源文件保留。选择源文件或其别名作为输出位置时，应用会提示另选文件名。[Apple关于编辑后HDR与增益图的说明](https://developer.apple.com/videos/play/wwdc2024/10177/)
+
+用上节D84的原始iPhone 15 HEIC，在可访问系统影像服务的签名应用中复跑。第一个进程校验两种摄影、编辑、存档和重开。第二个进程以原画幅写出重开后的写实静帧，第三个进程独立解码该文件。
+
+```sh
+exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
+photo="/path/to/IMG_1277.HEIC"
+run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-iphone-hdr.XXXXXXXX")"
+"$exe" --offscreen-photo-hdr-check "$photo" "$run"
+"$exe" --offscreen-photo-hdr-full "$run/hdr-off.balloonbox.json" "$run/full.heic"
+"$exe" --offscreen-photo-hdr-read "$run/full.heic"
+```
+
+2026-11-26的Apple Silicon Mac签名离屏实测使用同一张399,772字节原片。旧路径在请求主图时取到增益图照片的默认SDR表示；预览合成、写实背景和估光缩图随后分别使用8位sRGB画布。现行两个摄影入口都直接读取展开后的照片。
+
+| 实测项目 | 结果 |
+| --- | --- |
+| 原片和深度 | 原片指纹在导入、编辑、存档和导出后均为`fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。保留3024×4032颜色画幅及576×768相对视差。在216×288的无虚拟物体摄影帧中，独立测得3,863个像素的线性sRGB通道低于-0.003。 |
+| 底照和虚拟高光 | 在HDR关闭时把同场方块的主光色调调为Display P3红，主光相对强度设为16。216×288写实帧中，与空帧完全相同的原照片区域最高亮度为SDR白的1.140倍；中心光线和相邻光线均命中方块的内部像素达到1.364倍。关闭HDR导出后，系统解码仍在同一照片位置(108,182)测到1.137倍，在方块位置(62,109)的轻量预览和写实静帧分别测到1.353和1.334倍。 |
+| 切换与存档 | 两种摄影的HDR主画面在开和关时逐像素一致。关着保存后重开，宽色域灯色、主光强度、透明膜投影设置、相对深度对齐和SDR显示选择恢复。再次开启，两种模式均逐像素复现。删去测试存档中的HDR字段重开时默认开启。 |
+| 文件交付 | 在关闭状态重开的同一场景生成3024×4032写实静帧。把全画幅缩至432×576计量，HDR主画面峰值为1.771，SDR呈现为0.953。另一进程用ImageIO解码10位HDR HEIC，峰值为1.765，248,832个采样中有15,588个像素的线性sRGB通道低于-0.003。 |
+| 遮挡与SDR导出 | 原有432×576实拍遮挡检查中，两种模式各保留1,435处魔方的前景遮挡、1,225处灰墙前的虚拟方块。摄影棚和带深度背景的四张显式SDR PNG，经系统解码后均与相应的sRGB派生图逐像素一致。 |
+
+这里的亮度是相对于SDR白的线性亮度Y。文件独立回读、桌面实际EDR显示和iPhone「照片」实机显示分别验收。3D布置视口沿用RealityKit的系统呈现，照片的HDR/SDR预览由SwiftUI的图像动态范围设置控制。
 
 ## 导入网格
 
@@ -134,9 +165,9 @@ pink_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-RoundPink.XXXXXXXX")"
 
 ## 照片估光
 
-写实静帧可选择使用导入照片的光照初估，默认关闭。应用分析已定向照片的小幅副本，在线性sRGB中选一个连续主亮区，从亮区估主光色调，从全图综合色估柔和补光。主亮区位置用固定机位映射为相对方向。单张照片只提供画面线索，绝对亮度、光源深度和完整环境分布仍需独立标定。未找到明显亮区时保留原着色。
+两种摄影模式都可选择使用导入照片的光照初估，默认关闭。应用分析已定向照片的小幅副本，在线性sRGB中选一个连续主亮区，从亮区估主光色调，从全图综合色估柔和补光。主亮区位置用固定机位映射为相对方向。单张照片只提供画面线索，绝对亮度、光源深度和完整环境分布仍需独立标定。未找到明显亮区时保留原着色。
 
-「照片估光」可编辑主亮区的左右和上下位置、主光和补光色调及补光比例。点「应用」才重新渲染调整后的设置。关闭会恢复原静帧着色，轻量预览使用原路径。估光作用于虚拟表面，照片背景、已配准深度和界面光路沿用原流程。
+「照片估光」可编辑主亮区的位置、主光相对强度、主光和补光色调及补光比例。点「应用」后重新渲染。关闭估光可恢复默认着色。估光作用于虚拟表面，照片背景、已配准深度和界面光路沿用原流程。
 
 构建签名应用后执行下列命令。`depth.heic`用本页开头的深度夹具生成，可省略以只运行四组平面照片对照。PNG与JSON仅写入系统临时目录。
 
