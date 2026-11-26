@@ -1,0 +1,40 @@
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 13,251-255,275,279-280,289-297,304,310-313,328,330-333,450,475,506-507,512
+Sources/BalloonBox/DonutDoublePressCheck.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 1-250
+Sources/BalloonBox/DonutOpposedVolumeAudit.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 1-163
+Sources/BalloonBox/DonutSealedOpposedCheck.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 1-199
+Sources/BalloonBox/DonutAirChamber.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 20-24,76-79,135-137,148-152,191,240-243,264-311
+Sources/BalloonBox/ImportedDoublePressMembrane.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 1-216
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 146,148,269-270,550-555,595,603-624,627,634,641,649-663,792,801-806,808-820,844-845,857,866,882-884,890-891,894,916,927,933,1014-1022,1034-1035,1046-1049,1054,1089-1097,1112,1128-1129,1162-1174,1179-1181,1219-1226
+Experiments/FiniteTriangleContact/Sealed-Opposed.md
+  s_5f09ef50969b81::t_852e750e0d666b 1-2,4-19
+  s_5f09ef50969b81::t_b36b7d67170cc0 3
+  s_5f09ef50969b81::t_7b2e503c9f4756 20
+  s_5f09ef50969b81::t_42be51d6e597c1 21
+Sources/BalloonBox/ImportedLocalMembrane.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 93,125-136,193-194,282-283,298-300,346,409-410,444-472
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_0b8961033e79f8 79-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d68d82936557167e5f803bbf6c65682ee1a51837",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
