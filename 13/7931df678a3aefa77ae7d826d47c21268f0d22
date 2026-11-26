@@ -1,0 +1,30 @@
+Sources/BalloonBox/PhotoDepthOnlyControl.swift
+  s_5f09ef50969b81::t_84ffc77959c19c 53,69-70,72-74,108-109
+  s_5f09ef50969b81::t_bb2b3f68cd0fdd 1-52,54-68,71,75-76,79-80,93-97,102-105,110-119
+  s_5f09ef50969b81::t_008f0818c9a31f 77-78,81-92,98-101,106-107
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_358847e4204bca 147-157,166
+  s_5f09ef50969b81::t_24d970ec5b4ded 158-165
+Docs/Progress.md
+  s_5f09ef50969b81::t_24d970ec5b4ded 61
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_bb2b3f68cd0fdd 130-137
+Sources/BalloonBox/PhotoDepthExportCheck.swift
+  s_5f09ef50969b81::t_bb2b3f68cd0fdd 95,102-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "137931df678a3aefa77ae7d826d47c21268f0d22",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
