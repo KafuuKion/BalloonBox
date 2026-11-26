@@ -267,7 +267,7 @@ final class SceneState {
                 let pivot = frame.local(start.origin)
                 let inverse = frame.rotation.inverse
                 let orientation = inverse * start.rotation
-                if let fraction = Self.rigidRotationLimit(moving: moving, stationary: stationary,
+                if let fraction = Self.rigidMotionLimit(moving: moving, stationary: stationary,
                                                           pivot: pivot, orientation: orientation,
                                                           axis: inverse.act(unitAxis), radians: radians) {
                     firstContact = min(firstContact ?? fraction, fraction)
@@ -310,6 +310,12 @@ final class SceneState {
         guard axis.indices.allSatisfy({ axis[$0].isFinite }), axisScale > 0 else { return 0 }
         let unitAxis = simd_normalize(axis / axisScale)
 
+        let radius = simd_length(SIMD3<Double>(object.size)) * 0.5
+        let extent = simd_length(translation) + radius * abs(radians)
+        let storageError = Self.rotationStorageMargin(0) *
+            (max(simd_length(start.origin), simd_length(destination)) + radius)
+        let storageFraction = storageError / extent
+
         var firstContact: Double?
         var indexedObstacles: [(mesh: ImportedRigidContact, frame: MembranePose)] = []
         var movingMesh: ImportedRigidContact?
@@ -323,13 +329,12 @@ final class SceneState {
                 let inverse = frame.rotation.inverse
                 let origin = frame.local(start.origin)
                 let orientation = inverse * start.rotation
-                guard stationary.contact(with: moving, obstacleOrigin: origin, obstacleRotation: orientation) == nil
-                else { return 0 }
                 indexedObstacles.append((stationary, frame))
-                let hit = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: origin,
-                                                        orientation: orientation, axis: inverse.act(unitAxis),
-                                                        radians: radians, translation: inverse.act(translation))
-                if let fraction = hit.blockingFraction {
+                if let fraction = Self.rigidMotionLimit(moving: moving, stationary: stationary,
+                                                        pivot: origin, orientation: orientation,
+                                                        axis: inverse.act(unitAxis), radians: radians,
+                                                        translation: inverse.act(translation),
+                                                        storageFraction: storageFraction) {
                     if fraction == 0 { return 0 }
                     firstContact = min(firstContact ?? fraction, fraction)
                 }
@@ -347,11 +352,7 @@ final class SceneState {
 
         var accepted = 1.0
         if let fraction = firstContact, let moving = movingMesh {
-            let radius = simd_length(SIMD3<Double>(object.size)) * 0.5
-            let extent = simd_length(translation) + radius * abs(radians)
-            let storageError = Self.rotationStorageMargin(0) *
-                (max(simd_length(start.origin), simd_length(destination)) + radius)
-            accepted = max(0, fraction - storageError / extent)
+            accepted = max(0, fraction - storageFraction)
 
             func storedPoseIsClear(_ fraction: Double) -> Bool {
                 let pose = MembranePose(candidate(fraction))
@@ -389,44 +390,50 @@ final class SceneState {
         8 * Double(Float.ulpOfOne) * max(1, angle)
     }
 
-    private static func rigidRotationLimit(moving: ImportedRigidContact, stationary: ImportedRigidContact,
-                                           pivot: SIMD3<Double>, orientation: simd_quatd,
-                                           axis: SIMD3<Double>, radians: Double) -> Double? {
-        let arc = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
-                                               orientation: orientation, axis: axis, radians: radians)
+    private static func rigidMotionLimit(moving: ImportedRigidContact, stationary: ImportedRigidContact,
+                                         pivot: SIMD3<Double>, orientation: simd_quatd,
+                                         axis: SIMD3<Double>, radians: Double,
+                                         translation: SIMD3<Double> = .zero, storageFraction: Double? = nil) -> Double? {
+        func pose(at fraction: Double) -> MembranePose {
+            MembranePose(origin: pivot + fraction * translation,
+                         rotation: simd_quatd(angle: fraction * radians, axis: axis) * orientation)
+        }
+        func sweep(from start: Double, by amount: Double, checkingRecovery: Bool = false) -> ImportedRotationContact.Result {
+            let initial = pose(at: start)
+            return ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: initial.origin,
+                                                 orientation: initial.rotation, axis: axis, radians: amount * radians,
+                                                 checkingRecovery: checkingRecovery, translation: amount * translation)
+        }
+        let arc = sweep(from: 0, by: 1)
         if arc.beganAtContact { return arc.blockingFraction }
         guard let touch = stationary.contact(with: moving, obstacleOrigin: pivot, obstacleRotation: orientation)
         else { return arc.blockingFraction }
 
-        // A stored Float pose can land just inside the surface. Stay within
-        // the same representable-angle margin used to store a clear stop.
-        let margin = rotationStorageMargin(0)
+        // Recover only overlap within the existing pose-storage margin.
+        let margin = storageFraction ?? rotationStorageMargin(0) / abs(radians)
         let radius = simd_length(simd_cross(axis, touch.point - pivot))
-        guard touch.depth <= radius * margin else { return nil }
-
-        // Locate the actual exit by sweeping backwards from a verified clear
-        // pose. Only a direction that clears this very small overlap qualifies.
-        let probeTurn = copysign(min(abs(radians), margin), radians)
-        let clearPose = simd_quatd(angle: probeTurn, axis: axis) * orientation
-        guard stationary.contact(with: moving, obstacleOrigin: pivot, obstacleRotation: clearPose) == nil else {
-            return 0
+        let pointTravel = simd_length(translation) + radius * abs(radians)
+        guard touch.depth <= pointTravel * margin else {
+            // Fixed-centre manual edits retain their existing overlap escape.
+            return storageFraction == nil ? nil : 0
         }
-        let returnArc = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
-                                                     orientation: clearPose, axis: axis, radians: -probeTurn)
-        guard let entry = returnArc.blockingFraction else { return 0 }
-        let exitTurn = probeTurn * (1 - entry)
-        // A reverse query reaches the last boundary on this short prefix.
-        // Keep any genuine entry or graze on the way to it.
-        let recovery = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
-                                                     orientation: orientation, axis: axis, radians: exitTurn,
-                                                     checkingRecovery: true)
+
+        let probe = min(1, margin)
+        let clearPose = pose(at: probe)
+        guard stationary.contact(with: moving, obstacleOrigin: clearPose.origin,
+                                 obstacleRotation: clearPose.rotation) == nil else { return 0 }
+        let reverse = sweep(from: probe, by: -probe)
+        guard let boundary = reverse.blockingFraction else { return 0 }
+        let exit = probe * (1 - boundary)
+
+        // The reverse query finds the last boundary in the prefix. Check for
+        // any new entry or graze before it with the same finite features.
+        let recovery = sweep(from: 0, by: exit, checkingRecovery: true)
         guard recovery.blockingFraction == nil else { return 0 }
-        let exitFraction = exitTurn / radians
-        let atSurface = simd_quatd(angle: exitTurn, axis: axis) * orientation
-        let remaining = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
-                                                     orientation: atSurface, axis: axis, radians: radians - exitTurn)
-        guard remaining.beganAtContact else { return 0 }
-        return remaining.blockingFraction.map { exitFraction + (1 - exitFraction) * $0 }
+
+        let rest = sweep(from: exit, by: 1 - exit)
+        guard rest.beganAtContact else { return 0 }
+        return rest.blockingFraction.map { exit + (1 - exit) * $0 }
     }
 
     private static func rotationDegrees(for rotation: simd_quatd) -> SIMD3<Float> {

@@ -127,6 +127,17 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
   "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" "$run/combined"
 ```
 
+### 从真实贴合处起步
+
+组合操作从原三角面已经贴合的位置开始时，按平移与转动共同产生的运动判断开合。沿当前接触面退开时继续检测之后的接触，向内压入时保留起始位置和角度。
+
+主线签名复跑使用同一对原件，Donut为911,240个三角面，圆头杆为3,072个。精确贴合和相邻的实际可保存姿态均完整接受后退0.15毫米并转动0.5°，反向压入均接受0。退开后反向走两倍行程，在50%处再次接触。回执`donut-combined-contact-start.json`记录两件原件的哈希、贴合姿态和每段实际结果。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-donut-combined-contact-start-check \
+  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" "$run/combined-contact-start"
+```
+
 ## Donut 局部试验膜
 
 将已核验的Donut P r866作为USDZ气球导入。在固定中心时开启检查器的「局部试验膜」，取消固定会退出局部试验膜并恢复常规刚体操作。每步复用原网格空间索引，在变形后的外膜上定位实际接触。压入量来自外膜采样到闭合道具真实表面的距离。由相连的外膜采样共同定位单个局部区域，内膜跟随外膜形变。原三角面连接、贯孔和锚点保留。撤去道具后形变回到原网格。视口复用原索引缓冲，只修改局部顶点与法线。
