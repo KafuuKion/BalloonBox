@@ -434,7 +434,16 @@ enum CameraLensCheck {
                                                                      width: width, height: height, lens: lens),
                                              "finish metric defocus pass")
         var pixels = RGBAImage(width: width, height: height)
-        for index in linear.indices { pixels[index] = PhotoMaterial.displayPremultiplied(linear[index]) }
+        for index in linear.indices {
+            let pixel = linear[index]
+            let alpha = min(1, max(0, pixel.w))
+            guard alpha > 0 else { continue }
+            func channel(_ value: Float) -> UInt8 {
+                let encoded = (255 * PhotoLighting.srgb(Double(min(1, max(0, value / alpha))))).rounded()
+                return UInt8((encoded * Double(alpha)).rounded())
+            }
+            pixels[index] = [channel(pixel.x), channel(pixel.y), channel(pixel.z), UInt8((255 * alpha).rounded())]
+        }
         return pixels
     }
 
