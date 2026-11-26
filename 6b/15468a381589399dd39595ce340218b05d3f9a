@@ -1,0 +1,27 @@
+Experiments/FixedCameraDepth/OrderedFilm/Pair/native.json
+  s_fc9ec212d04b64::t_f0bb2e7aecf599 1-1349
+Experiments/FixedCameraDepth/OrderedFilm/Pair/README.md
+  s_fc9ec212d04b64::t_f0bb2e7aecf599 1-20
+Experiments/FixedCameraDepth/OrderedFilm/Pair/check.sh
+  s_fc9ec212d04b64::t_35d705403b8e08 1-24
+Experiments/FixedCameraDepth/OrderedFilm/Pair/reference.json
+  s_fc9ec212d04b64::t_f0bb2e7aecf599 1-108
+Experiments/FixedCameraDepth/OrderedFilm/Pair/provenance.json
+  s_fc9ec212d04b64::t_f0bb2e7aecf599 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "6b15468a381589399dd39595ce340218b05d3f9a",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
