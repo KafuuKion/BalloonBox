@@ -1,0 +1,19 @@
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_5a7c622efcbe84 17,45,53-69,147,159,164-169,179-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "e04ecd729dd62cb9064a358f5385b394eca32016",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
