@@ -9,9 +9,14 @@ final class ProjectActionHistory {
         let title: String
     }
 
+    private struct LayoutBoundary {
+        let window: WorkspacePanelActions.Layout
+        let startup: WorkspacePanelActions.Layout?
+    }
+
     private enum Boundary {
         case project(ProjectHistorySnapshot)
-        case layout(WorkspacePanelActions.Layout)
+        case layout(LayoutBoundary)
         /// A view change only. Restoring it leaves objects, membranes, springs and physics running on.
         /// Without a background photo the studio projection camera follows the view, so it is kept alongside.
         case camera(WorkspaceCamera, studio: WorkspaceCamera?)
@@ -42,10 +47,15 @@ final class ProjectActionHistory {
             }
         }
 
+        var layoutBoundary: LayoutBoundary? {
+            guard case let .layout(layout) = self else { return nil }
+            return layout
+        }
+
         @MainActor var panelLayout: WorkspacePanelActions.Layout? {
             switch self {
             case let .project(snapshot): snapshot.document.checkpoint?.panelLayout
-            case let .layout(layout): layout
+            case let .layout(layout): layout.window
             case .camera: nil
             }
         }
@@ -126,17 +136,19 @@ final class ProjectActionHistory {
         try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
     }
 
-    private func restore(project: ProjectHistorySnapshot?, namedLayout: WorkspacePanelActions.Layout? = nil) throws {
+    private func restore(project: ProjectHistorySnapshot?, windowLayout: WorkspacePanelActions.Layout? = nil,
+                         rememberedLayout: LayoutBoundary? = nil) throws {
         isRestoring = true
         defer { isRestoring = false }
         try project?.restore(scene: scene, photography: photography, panels: panels)
-        if let namedLayout { panels.restorePanelLayoutInHistory(namedLayout) }
+        if let windowLayout { panels.restoreHistoryLayout(windowLayout) }
+        if let rememberedLayout { panels.restoreStartupLayoutInHistory(rememberedLayout.startup) }
     }
 
     private func restore(_ boundary: Boundary) throws {
         switch boundary {
         case let .project(snapshot): try restore(project: snapshot)
-        case let .layout(layout): try restore(project: nil, namedLayout: layout)
+        case let .layout(layout): try restore(project: nil, windowLayout: layout.window, rememberedLayout: layout)
         case let .camera(camera, studio): restore(camera: camera, studio: studio)
         }
     }
@@ -273,12 +285,15 @@ final class ProjectActionHistory {
         guard !isBusy else { return }
         finishGesture()
         let before = panels.layout
+        let startupBefore = panels.startupLayout
         lastErrorMessage = nil
         inSynchronousAction = true
         action()
         inSynchronousAction = false
         guard limit > 0, let before, let after = panels.layout, before != after else { return }
-        append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
+        append(Row(id: UUID(), title: title),
+               before: .layout(LayoutBoundary(window: before, startup: startupBefore)),
+               after: .layout(LayoutBoundary(window: after, startup: panels.startupLayout)))
     }
 
     /// A single undoable authoring action, whether picking, changing parameters, or clearing.
@@ -558,22 +573,24 @@ final class ProjectActionHistory {
 
         let crossed = boundaries[min(position, cursor)..<max(position, cursor)]
         let project: ProjectHistorySnapshot?
+        let rememberedLayout: LayoutBoundary?
         if position > cursor {
             project = crossed.reversed().lazy.compactMap { $0.after.projectSnapshot }.first
+            rememberedLayout = crossed.reversed().lazy.compactMap { $0.after.layoutBoundary }.first
         } else {
             let firstUndone = crossed.lazy.compactMap { $0.before.projectSnapshot }.first
             project = firstUndone.map { target.projectSnapshot ?? $0 }
+            rememberedLayout = crossed.lazy.compactMap { $0.before.layoutBoundary }.first
         }
-        // Layout and camera rows keep no physical checkpoint. Restore at most one project
-        // boundary, then apply the destination layout and view.
-        let crossedLayout = crossed.contains { $0.before.isLayout }
-        let namedLayout: WorkspacePanelActions.Layout?
-        if crossedLayout || target.isLayout {
-            namedLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
+        // A project snapshot can restore this window without changing the
+        // startup preference. Only crossed layout actions restore that preference.
+        let windowLayout: WorkspacePanelActions.Layout?
+        if rememberedLayout != nil || target.isLayout {
+            windowLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
         } else {
-            namedLayout = nil
+            windowLayout = nil
         }
-        try restore(project: project, namedLayout: namedLayout)
+        try restore(project: project, windowLayout: windowLayout, rememberedLayout: rememberedLayout)
         let crossesCamera = crossed.contains { boundary in
             if case .camera = boundary.before { return true }
             return false
