@@ -74,6 +74,14 @@ struct BalloonBoxEntry {
                 }
                 try await DonutPlacementGateCheck.runHistoryPlacement(
                     donut: URL(fileURLWithPath: arguments[2]), rod: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-donut-component-containment-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-component-containment-check <Donut.usdz> <two-components.usdz> <output>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutComponentContainmentCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                             fixture: URL(fileURLWithPath: arguments[3]),
+                                                             output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-workspace-navigation-check":

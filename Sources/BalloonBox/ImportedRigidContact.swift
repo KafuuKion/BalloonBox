@@ -92,8 +92,22 @@ struct ImportedRigidContact: Sendable {
     }
 
     struct IndexedTriangle: Sendable {
-        let corners: SIMD3<Int>
+        // SIMD3 already reserves four lanes. Keep the placement flag here
+        // so it follows BVH partitioning without increasing triangle stride.
+        private var cornerStorage: SIMD4<Int>
         let bounds: Bounds
+
+        init(corners: SIMD3<Int>, bounds: Bounds) {
+            cornerStorage = SIMD4(corners.x, corners.y, corners.z, 0)
+            self.bounds = bounds
+        }
+
+        var corners: SIMD3<Int> { SIMD3(cornerStorage.x, cornerStorage.y, cornerStorage.z) }
+
+        var isClosedPlacementFace: Bool {
+            get { cornerStorage.w != 0 }
+            set { cornerStorage.w = newValue ? 1 : 0 }
+        }
     }
 
     struct Node: Sendable {
@@ -176,6 +190,7 @@ struct ImportedRigidContact: Sendable {
     private var samples: [Point] = []
     private var placementSampleFaces: [SIMD3<Int>] = []
     private var isClosed = false
+    private var hasClosedPlacementComponents = false
 
     init(meshes: [PhotoMesh]) {
         vertices.reserveCapacity(meshes.reduce(0) { $0 + $1.positions.count })
@@ -202,11 +217,10 @@ struct ImportedRigidContact: Sendable {
             if faceStart < triangles.count {
                 let corners = triangles[faceStart].corners
                 samples.append(Point(vertices[corners.x]))
-                placementSampleFaces.append(corners)
             }
         }
         if !triangles.isEmpty {
-            isClosed = Self.hasOnlyClosedBoundaries(vertices: vertices, triangles: triangles)
+            classifyPlacementTopology()
             nodes.reserveCapacity(triangles.count / 3 + 1)
             _ = build(0..<triangles.count)
         }
@@ -239,35 +253,102 @@ struct ImportedRigidContact: Sendable {
         return indices.sorted()
     }
 
-    private static func hasOnlyClosedBoundaries(vertices: [SIMD3<Float>], triangles: [IndexedTriangle]) -> Bool {
-        guard vertices.count <= Int(UInt32.max), triangles.count >= 4 else { return false }
-        // Weld exact position duplicates at material/UV seams before counting shared edges.
-        var indicesByPosition: [SIMD3<Float>: UInt32] = [:]
-        indicesByPosition.reserveCapacity(vertices.count)
-        let welded = vertices.enumerated().map { index, point in
-            if let previous = indicesByPosition[point] { return previous }
-            let id = UInt32(index)
-            indicesByPosition[point] = id
-            return id
+    private mutating func classifyPlacementTopology() {
+        guard vertices.count <= Int(UInt32.max) else { return }
+        // Exact welding crosses authored material and UV seams. Faces only
+        // join by a shared edge, so shells touching at a single vertex stay distinct.
+        let welded: [UInt32] = {
+            var indicesByPosition: [SIMD3<Float>: UInt32] = [:]
+            indicesByPosition.reserveCapacity(vertices.count)
+            return vertices.enumerated().map { index, point in
+                if let previous = indicesByPosition[point] { return previous }
+                let id = UInt32(index)
+                indicesByPosition[point] = id
+                return id
+            }
+        }()
+
+        struct EdgeIncidence {
+            let edge: UInt64
+            let face: Int
         }
-        var edges: [UInt64] = []
+        var edges: [EdgeIncidence] = []
         edges.reserveCapacity(triangles.count * 3)
-        for triangle in triangles {
+        func addEdge(_ a: UInt32, _ b: UInt32, face: Int) {
+            let edge = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
+            edges.append(EdgeIncidence(edge: edge, face: face))
+        }
+        for (face, triangle) in triangles.enumerated() {
             let a = welded[triangle.corners.x]
             let b = welded[triangle.corners.y]
             let c = welded[triangle.corners.z]
-            for edge in [SIMD2(a, b), SIMD2(b, c), SIMD2(c, a)] {
-                let lower = UInt64(min(edge.x, edge.y))
-                let upper = UInt64(max(edge.x, edge.y))
-                edges.append((lower << 32) | upper)
+            addEdge(a, b, face: face)
+            addEdge(b, c, face: face)
+            addEdge(c, a, face: face)
+        }
+        edges.sort { $0.edge < $1.edge }
+
+        // A root stores its negative component size; other entries store
+        // their parent. One array is enough for path compression and union by size.
+        var forest = [Int](repeating: -1, count: triangles.count)
+        var hasUnpairedEdge = [Bool](repeating: false, count: triangles.count)
+        func representative(of face: Int) -> Int {
+            var current = face
+            while forest[current] >= 0 {
+                let parent = forest[current]
+                let grandparent = forest[parent]
+                if grandparent >= 0 {
+                    forest[current] = grandparent
+                    current = grandparent
+                } else {
+                    current = parent
+                }
+            }
+            return current
+        }
+        func join(_ first: Int, _ second: Int) {
+            var left = representative(of: first)
+            var right = representative(of: second)
+            guard left != right else { return }
+            if forest[left] > forest[right] { swap(&left, &right) }
+            forest[left] += forest[right]
+            forest[right] = left
+        }
+
+        var allEdgesPaired = true
+        var start = 0
+        while start < edges.count {
+            let incidence = edges[start]
+            var end = start + 1
+            while end < edges.count && edges[end].edge == incidence.edge {
+                join(incidence.face, edges[end].face)
+                end += 1
+            }
+            if end - start != 2 {
+                hasUnpairedEdge[incidence.face] = true
+                allEdgesPaired = false
+            }
+            start = end
+        }
+        edges.removeAll()
+        // Retain the aggregate closure policy for the existing running solver.
+        isClosed = triangles.count >= 4 && allEdgesPaired
+
+        var openComponents = [Bool](repeating: false, count: triangles.count)
+        for face in triangles.indices where hasUnpairedEdge[face] {
+            openComponents[representative(of: face)] = true
+        }
+        var sampled = [Bool](repeating: false, count: triangles.count)
+        for face in triangles.indices {
+            let component = representative(of: face)
+            let closed = forest[component] <= -4 && !openComponents[component]
+            triangles[face].isClosedPlacementFace = closed
+            hasClosedPlacementComponents = hasClosedPlacementComponents || closed
+            if !sampled[component] {
+                placementSampleFaces.append(triangles[face].corners)
+                sampled[component] = true
             }
         }
-        edges.sort()
-        guard edges.count.isMultiple(of: 2) else { return false }
-        for position in stride(from: 0, to: edges.count, by: 2) {
-            guard edges[position] == edges[position + 1], position == 0 || edges[position - 1] != edges[position] else { return false }
-        }
-        return true
     }
 
     private mutating func build(_ range: Range<Int>) -> Int {
@@ -309,7 +390,8 @@ struct ImportedRigidContact: Sendable {
     }
 
     private func nearest(to point: Point, limit: Double, positions: [Int: SIMD3<Float>] = [:],
-                         padding: Point = .zero) -> (point: Point, normal: Point, squared: Double)? {
+                         padding: Point = .zero, placementMaterialOnly: Bool = false)
+        -> (point: Point, normal: Point, squared: Double)? {
         guard let root = nodes.first, root.bounds.distanceSquared(to: point, padding: padding) <= limit else { return nil }
         var best: (point: Point, normal: Point, squared: Double)?
         var stack = [0]
@@ -323,6 +405,7 @@ struct ImportedRigidContact: Sendable {
                 stack.append(left <= right ? children.x : children.y)
             } else {
                 for face in node.range {
+                    guard !placementMaterialOnly || triangles[face].isClosedPlacementFace else { continue }
                     guard triangles[face].bounds.distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
                     let triangle = triangle(face, positions: positions)
                     let witness = triangle.nearest(to: point)
@@ -334,15 +417,22 @@ struct ImportedRigidContact: Sendable {
         return best
     }
 
-    private func encloses(_ point: Point, positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
-        guard isClosed, let root = nodes.first, root.bounds.distanceSquared(to: point, padding: padding) == 0 else { return false }
+    private func encloses(_ point: Point, positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero,
+                          placementMaterialOnly: Bool = false) -> Bool {
+        let hasClosedMaterial = placementMaterialOnly ? hasClosedPlacementComponents : isClosed
+        guard hasClosedMaterial, let root = nodes.first,
+              root.bounds.distanceSquared(to: point, padding: padding) == 0 else { return false }
         let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
-        // Require odd crossings on both ends of a line. An isolated open surface cannot enclose a body.
-        return oddCrossings(from: point, direction: direction, positions: positions, padding: padding) &&
-            oddCrossings(from: point, direction: -direction, positions: positions, padding: padding)
+        // Require odd crossings on both ends of a line. Take parity across
+        // all closed components together, so a nested inner shell stays a cavity.
+        return oddCrossings(from: point, direction: direction, positions: positions, padding: padding,
+                            placementMaterialOnly: placementMaterialOnly) &&
+            oddCrossings(from: point, direction: -direction, positions: positions, padding: padding,
+                         placementMaterialOnly: placementMaterialOnly)
     }
 
-    private func oddCrossings(from point: Point, direction: Point, positions: [Int: SIMD3<Float>], padding: Point) -> Bool {
+    private func oddCrossings(from point: Point, direction: Point, positions: [Int: SIMD3<Float>], padding: Point,
+                              placementMaterialOnly: Bool) -> Bool {
         var distances: [Double] = []
         var stack = [0]
         while let index = stack.popLast() {
@@ -352,7 +442,7 @@ struct ImportedRigidContact: Sendable {
                 stack.append(children.x)
                 stack.append(children.y)
             } else {
-                for face in node.range {
+                for face in node.range where !placementMaterialOnly || triangles[face].isClosedPlacementFace {
                     if let hit = triangle(face, positions: positions).intersection(from: point, direction: direction), hit > 0 { distances.append(hit) }
                 }
             }
@@ -482,24 +572,24 @@ struct ImportedRigidContact: Sendable {
 
                         // A crossing can align exactly with a triangulation edge.
                         // Confirm strict interior on a source face in this case.
-                        if obstacle.isClosed, examinedSurfaceFaces.insert(aFace).inserted,
+                        if obstacle.hasClosedPlacementComponents, examinedSurfaceFaces.insert(aFace).inserted,
                            ([first.a, first.b, first.c, first.center].contains(where: inObstacle)) { return true }
-                        if isClosed, examinedObstacleFaces.insert(bFace).inserted,
+                        if hasClosedPlacementComponents, examinedObstacleFaces.insert(bFace).inserted,
                            ([second.a, second.b, second.c, second.center].contains(where: inSurface)) { return true }
 
                         // A sheet can cut a closed tool exactly through its
                         // stitched edge, with no tool triangle straddling the sheet.
-                        if obstacle.isClosed, let probe = first.seamProbe(across: second, tolerance: tolerance),
+                        if obstacle.hasClosedPlacementComponents, let probe = first.seamProbe(across: second, tolerance: tolerance),
                            obstacle.hasMaterial(along: inverse * (probe.0 - pose.position),
                                                 to: inverse * (probe.1 - pose.position),
                                                 clearance: tolerance) { return true }
-                        if isClosed, let probe = second.seamProbe(across: first, tolerance: tolerance),
+                        if hasClosedPlacementComponents, let probe = second.seamProbe(across: first, tolerance: tolerance),
                            hasMaterial(along: probe.0, to: probe.1, clearance: tolerance,
                                        positions: positions, padding: padding) { return true }
 
                         // Coincident facets only overlap material if both closed
                         // meshes occupy the same side of their shared patch.
-                        if isClosed, obstacle.isClosed,
+                        if triangles[aFace].isClosedPlacementFace, obstacle.triangles[bFace].isClosedPlacementFace,
                            let point = first.sharedFacePoint(with: second, tolerance: tolerance) {
                             let offset = (2 * tolerance) * first.normal
                             for probe in [point + offset, point - offset]
@@ -521,8 +611,9 @@ struct ImportedRigidContact: Sendable {
 
     private func strictlyEncloses(_ point: Point, clearance: Double,
                                   positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
-        encloses(point, positions: positions, padding: padding) &&
-            nearest(to: point, limit: clearance * clearance, positions: positions, padding: padding) == nil
+        encloses(point, positions: positions, padding: padding, placementMaterialOnly: true) &&
+            nearest(to: point, limit: clearance * clearance, positions: positions, padding: padding,
+                    placementMaterialOnly: true) == nil
     }
 
     private func hasMaterial(along start: Point, to end: Point, clearance: Double,
@@ -538,7 +629,7 @@ struct ImportedRigidContact: Sendable {
                 stack.append(children.x)
                 stack.append(children.y)
             } else {
-                for face in node.range {
+                for face in node.range where triangles[face].isClosedPlacementFace {
                     if let t = triangle(face, positions: positions).intersection(from: start, direction: direction),
                        t > 0 && t < 1 { cuts.append(t) }
                 }
