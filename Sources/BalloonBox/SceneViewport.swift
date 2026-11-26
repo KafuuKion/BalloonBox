@@ -140,6 +140,7 @@ final class WorkspaceARView: ARView {
     ) {
         if self.state !== state {
             self.state = state
+            self.framingRequest = framingRequest
             pose = state.editorCamera
             updateCamera()
         }
@@ -164,8 +165,8 @@ final class WorkspaceARView: ARView {
 
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
-            pose.focus = selectedObject?.position ?? WorkspaceCamera().focus
-            pose.distance = max(3.4, handleRadius * 4.7)
+            let aspectRatio = bounds.height > 0 ? Float(bounds.width / bounds.height) : 1
+            pose.frame(selectedObject, aspectRatio: aspectRatio)
             updateCamera()
         }
     }
@@ -537,7 +538,7 @@ final class WorkspaceARView: ARView {
     }
 
     private func zoom(logarithmicDelta: Float) {
-        pose.distance = min(24, max(0.9, pose.distance * exp(logarithmicDelta)))
+        pose.zoom(logarithmicDelta: logarithmicDelta, target: selectedObject)
         updateCamera()
     }
 

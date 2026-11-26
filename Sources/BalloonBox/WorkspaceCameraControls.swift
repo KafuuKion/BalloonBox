@@ -1,0 +1,53 @@
+import Foundation
+import simd
+
+extension WorkspaceCamera {
+    mutating func frame(_ target: SceneObject?, aspectRatio: Float) {
+        guard let target else {
+            focus = WorkspaceCamera().focus
+            distance = 3.4
+            return
+        }
+
+        let back = orbitDirection
+        let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
+        let up = simd_cross(back, right)
+        let aspect = aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : 1
+        let verticalSlope = 0.74 * tan(Self.fieldOfViewDegrees * .pi / 360)
+        let horizontalSlope = verticalSlope * aspect
+        let horizontal = right / horizontalSlope
+        let vertical = up / verticalSlope
+        // Fit the rotated box inside the view with room on every edge.
+        let frustumSides = [back + horizontal, back - horizontal, back + vertical, back - vertical]
+        let fit = frustumSides.map { halfExtent(of: target, along: $0) }.max() ?? 0
+        focus = target.position
+        distance = max(fit, halfExtent(of: target, along: back) + clearance(for: target))
+    }
+
+    mutating func zoom(logarithmicDelta: Float, target: SceneObject?) {
+        guard logarithmicDelta.isFinite else { return }
+        var nearest: Float = 0.9
+        var farthest: Float = 24
+        if let target {
+            let offset = target.position - focus
+            let radius = simd_length(target.size / 2)
+            if simd_length(offset) <= radius {
+                let back = orbitDirection
+                nearest = max(Self.clipClearance, simd_dot(offset, back) + halfExtent(of: target, along: back) + clearance(for: target))
+                farthest = max(farthest, simd_reduce_max(target.size) * 12)
+            }
+        }
+        // A target change or restored pose may lie outside the current limits. Zoom starts at that pose.
+        distance = min(max(farthest, distance), max(min(nearest, distance), distance * exp(logarithmicDelta)))
+    }
+
+    private func halfExtent(of object: SceneObject, along direction: SIMD3<Float>) -> Float {
+        simd_dot(simd_abs(object.orientation.inverse.act(direction)), object.size / 2)
+    }
+
+    private func clearance(for object: SceneObject) -> Float {
+        max(Self.clipClearance, 0.04 * simd_reduce_max(object.size))
+    }
+
+    private static let clipClearance = 2 * Float(PhotoCameraGeometry.nearDepth)
+}

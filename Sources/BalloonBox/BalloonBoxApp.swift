@@ -144,6 +144,14 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoMembraneShadowCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                        outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-donut-camera-check":
+                guard arguments.count == 4 || arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-camera-check <Donut.usdz> <output-directory> [<depth.heic>]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutCameraCheck.run(asset: URL(fileURLWithPath: arguments[2]),
+                                               output: URL(fileURLWithPath: arguments[3]),
+                                               depthPhoto: arguments.count == 5 ? URL(fileURLWithPath: arguments[4]) : nil)
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))

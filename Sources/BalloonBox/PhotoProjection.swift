@@ -17,7 +17,11 @@ struct WorkspaceCamera: Equatable, Sendable {
     static let fieldOfViewDegrees: Float = 38
 
     var eye: SIMD3<Float> {
-        focus + distance * [sin(yaw) * cos(tilt), sin(tilt), cos(yaw) * cos(tilt)]
+        focus + distance * orbitDirection
+    }
+
+    var orbitDirection: SIMD3<Float> {
+        [sin(yaw) * cos(tilt), sin(tilt), cos(yaw) * cos(tilt)]
     }
 }
 
