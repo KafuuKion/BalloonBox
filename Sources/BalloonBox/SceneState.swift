@@ -288,6 +288,103 @@ final class SceneState {
         return accepted
     }
 
+    /// Advance one straight centre path and one signed world-axis turn by
+    /// the same fraction, then publish the accepted pose together.
+    @discardableResult
+    func transformRigidly(translation: SIMD3<Double>, axis: SIMD3<Double>, radians: Double, for id: UUID) -> Double {
+        guard translation.indices.allSatisfy({ translation[$0].isFinite }), radians.isFinite,
+              let object = workspaceObject(id) else { return 0 }
+        if translation == .zero {
+            guard radians != 0 else { return 1 }
+            return rotateAroundFixedCenter(axis: axis, radians: radians, for: id) / radians
+        }
+
+        let start = MembranePose(object)
+        let destination = start.origin + translation
+        guard destination.indices.allSatisfy({ Float(destination[$0]).isFinite }) else { return 0 }
+        if radians == 0 {
+            setPosition(SIMD3<Float>(destination), for: id)
+            return 1
+        }
+        let axisScale = simd_reduce_max(simd_abs(axis))
+        guard axis.indices.allSatisfy({ axis[$0].isFinite }), axisScale > 0 else { return 0 }
+        let unitAxis = simd_normalize(axis / axisScale)
+
+        var firstContact: Double?
+        var indexedObstacles: [(mesh: ImportedRigidContact, frame: MembranePose)] = []
+        var movingMesh: ImportedRigidContact?
+        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            movingMesh = moving
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+                let balloonID = object.isBalloon ? id : obstacle.id
+                guard importedMembranes[balloonID] == nil, case .imported(let model) = obstacle.kind,
+                      let stationary = model.rigidContact else { continue }
+                let frame = MembranePose(obstacle)
+                let inverse = frame.rotation.inverse
+                let origin = frame.local(start.origin)
+                let orientation = inverse * start.rotation
+                guard stationary.contact(with: moving, obstacleOrigin: origin, obstacleRotation: orientation) == nil
+                else { return 0 }
+                indexedObstacles.append((stationary, frame))
+                let hit = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: origin,
+                                                        orientation: orientation, axis: inverse.act(unitAxis),
+                                                        radians: radians, translation: inverse.act(translation))
+                if let fraction = hit.blockingFraction {
+                    if fraction == 0 { return 0 }
+                    firstContact = min(firstContact ?? fraction, fraction)
+                }
+            }
+        }
+
+        func candidate(_ fraction: Double) -> SceneObject {
+            var moved = object
+            moved.position = SIMD3<Float>(start.origin + fraction * translation)
+            let rotation = simd_quatd(angle: fraction * radians, axis: unitAxis) * start.rotation
+            moved.rotationDegrees = Self.rotationDegrees(for: rotation)
+            moved.velocity = .zero
+            return moved
+        }
+
+        var accepted = 1.0
+        if let fraction = firstContact, let moving = movingMesh {
+            let radius = simd_length(SIMD3<Double>(object.size)) * 0.5
+            let extent = simd_length(translation) + radius * abs(radians)
+            let storageError = Self.rotationStorageMargin(0) *
+                (max(simd_length(start.origin), simd_length(destination)) + radius)
+            accepted = max(0, fraction - storageError / extent)
+
+            func storedPoseIsClear(_ fraction: Double) -> Bool {
+                let pose = MembranePose(candidate(fraction))
+                return indexedObstacles.allSatisfy { obstacle in
+                    obstacle.mesh.contact(with: moving, obstacleOrigin: obstacle.frame.local(pose.origin),
+                                          obstacleRotation: obstacle.frame.rotation.inverse * pose.rotation) == nil
+                }
+            }
+            if !storedPoseIsClear(accepted) {
+                var lower = 0.0
+                var upper = accepted
+                // Search only the already cleared prefix for a representable pose.
+                while upper - lower > Double(Float.ulpOfOne) {
+                    let middle = (lower + upper) * 0.5
+                    if storedPoseIsClear(middle) { lower = middle }
+                    else { upper = middle }
+                }
+                accepted = lower
+            }
+        }
+        guard accepted > 0 else { return 0 }
+        let moved = candidate(accepted)
+        if let index = objects.firstIndex(where: { $0.id == id }) {
+            objects[index] = moved
+            rememberEditedPlatform(moved)
+            if membranes[id] != nil { membraneGeometryRevision = UUID() }
+        } else {
+            setPosition(moved.position, for: id)
+            setRotation(moved.rotationDegrees, for: id)
+        }
+        return accepted
+    }
+
     private static func rotationStorageMargin(_ angle: Double) -> Double {
         8 * Double(Float.ulpOfOne) * max(1, angle)
     }
