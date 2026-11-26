@@ -1,0 +1,33 @@
+Sources/BalloonBox/VRMLimbDragOverlay.swift
+  s_a85f78a7818e6e::t_aa1a185dd364a3 32,52,63,104,154-165
+  s_a85f78a7818e6e::t_7ca118e98c90fb 4,6-9,14,18,26-30,37,39-41,47,60-61,70,78-92,95,101,108-112,117,120-121,130-131,133-153,166-174
+  s_a85f78a7818e6e::t_7c1037e476a613 2
+Sources/BalloonBox/VRMLegPoseCheck.swift
+  s_a85f78a7818e6e::t_69674bad05f10c 80
+  s_a85f78a7818e6e::t_75589fbec90cfa 1-23,25-26,28-79,81-139,156-161,163,167-172,175-288
+  s_a85f78a7818e6e::t_3e6c9d3b4cf134 24,27,140-155,162,164-166,173-174
+Sources/BalloonBox/VRMArmPoseCheck.swift
+  s_a85f78a7818e6e::t_31338f9f7a1fc6 76-77,83-84,88-89,94-95,99-102,104,111,114-117,121,138-139,141-142,146,149-152,159,171-172,179,185,192-193,212-213,216,218-221,223-228,235,241-242,245-247
+Experiments/VRMProbe/ArmPosing.md
+  s_a85f78a7818e6e::t_9759ea3e1f6715 3
+Experiments/VRMProbe/LegPosing.md
+  s_a85f78a7818e6e::t_3e6c9d3b4cf134 3
+  s_a85f78a7818e6e::t_c691aded956d88 18-21
+  s_a85f78a7818e6e::t_9759ea3e1f6715 1-2,4-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "bf8177c28f2fc79d6a7b9a5bcc7bbd13f2c9230e",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
