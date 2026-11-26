@@ -130,7 +130,7 @@ struct PhotoDepthEditorView: View {
         .background(.black)
         .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
                                             onFocusLost: loseCanvasFocus, onNavigationStart: interruptForNavigation,
-                                            navigate: moveCanvas))
+                                            navigate: moveCanvas, fit: fitCanvas))
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
             if !canvasKeyboard.suppressesEditing { canvasKeyboard.takeFocus() }
@@ -138,7 +138,7 @@ struct PhotoDepthEditorView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tools.displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
-        .help("滚轮或捏合缩放。放大后，按住空格拖动或用触控板双指滑动可平移。")
+        .help("滚轮或捏合缩放。放大后可按住空格拖动或双指滑动平移。按⌘0回到整张照片。")
     }
 
     private func fittedImage(using layout: PhotoDepthCanvasLayout) -> some View {
@@ -167,7 +167,7 @@ struct PhotoDepthEditorView: View {
                     .shadow(color: .black, radius: 2)
                     .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
             }
-            if let pointer, layout.imageFrame.contains(pointer), brush != nil, !isDrawingSelection,
+            if let pointer, layout.visibleFrame.contains(pointer), brush != nil, !isDrawingSelection,
                !canvasKeyboard.isNavigating {
                 let diameter = min(size.width, size.height) * tools.brushDiameter / 100
                 Circle()
@@ -302,6 +302,10 @@ struct PhotoDepthEditorView: View {
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
+                if canvasViewport.zoom > 1 {
+                    Button("适合窗口", action: fitCanvas)
+                        .help("回到整张照片。画布有焦点时也可按⌘0。")
+                }
                 Button(photography.depthScale == nil ? "返回并对齐深度" : "完成编辑") {
                     cancelTransientEdit()
                     showOcclusion()
@@ -521,6 +525,13 @@ struct PhotoDepthEditorView: View {
         canvasViewport.move(motion, imageSize: imageSize, viewport: viewport)
     }
 
+    private func fitCanvas() {
+        guard canvasViewport.zoom > 1 else { return }
+        canvasKeyboard.releaseSpace()
+        interruptForNavigation()
+        canvasViewport = PhotoDepthCanvasViewport()
+    }
+
     private func finishLassoDraft(changed: Bool = false) {
         lassoDraft = nil
         scene.sceneHistory?.end(lassoHistoryToken, changed: changed)
@@ -620,7 +631,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func takeGradientSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard !canvasKeyboard.suppressesEditing, layout.imageFrame.contains(location),
+        guard !canvasKeyboard.suppressesEditing, layout.visibleFrame.contains(location),
               tools.gradientEnd == nil, photography.photoSourceRevision == photoID,
               let point = layout.normalized(viewportPoint: location) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
@@ -708,7 +719,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard !canvasKeyboard.suppressesEditing, layout.imageFrame.contains(location),
+        guard !canvasKeyboard.suppressesEditing, layout.visibleFrame.contains(location),
               photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             rejectedSample = true
@@ -722,7 +733,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard !canvasKeyboard.suppressesEditing, layout.imageFrame.contains(location),
+        guard !canvasKeyboard.suppressesEditing, layout.visibleFrame.contains(location),
               photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location),
               let vertices = draftVertices, vertices.last != point else { return }
         if isSubtractingSelection {
@@ -754,7 +765,7 @@ struct PhotoDepthEditorView: View {
             .onChanged { event in
                 guard !canvasKeyboard.suppressesEditing, isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
                       let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
-                if lassoDraft == nil, layout.imageFrame.contains(event.startLocation),
+                if lassoDraft == nil, layout.visibleFrame.contains(event.startLocation),
                    let start = layout.normalized(viewportPoint: event.startLocation) {
                     canvasKeyboard.takeFocus()
                     let action = isSubtractingSelection ? "扣除深度选区" : "完成套索选区"
@@ -816,7 +827,7 @@ struct PhotoDepthEditorView: View {
         guard !canvasKeyboard.suppressesEditing, !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection,
               photography.photoSourceRevision == photoID,
               let brush, let point = layout.normalized(viewportPoint: event.location) else { return }
-        if !strokeActive, layout.imageFrame.contains(event.startLocation),
+        if !strokeActive, layout.visibleFrame.contains(event.startLocation),
            let start = layout.normalized(viewportPoint: event.startLocation) {
             canvasKeyboard.takeFocus()
             let edge = PhotoDepthBrushEdge(softness: Float(tools.edgeSoftness / 100), preservesGradient: tools.preservesGradient)
@@ -909,6 +920,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let onFocusLost: () -> Void
     let onNavigationStart: () -> Void
     let navigate: (PhotoDepthCanvasViewport.Motion, CGSize) -> Void
+    let fit: () -> Void
 
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
@@ -917,6 +929,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.onFocusLost = onFocusLost
         view.onNavigationStart = onNavigationStart
         view.navigate = navigate
+        view.fit = fit
     }
 
     static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
@@ -924,6 +937,7 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.onFocusLost = nil
         view.onNavigationStart = nil
         view.navigate = nil
+        view.fit = nil
     }
 }
 
@@ -937,6 +951,7 @@ final class PhotoDepthCanvasKeyView: NSView {
     fileprivate var onFocusLost: (() -> Void)?
     fileprivate var onNavigationStart: (() -> Void)?
     fileprivate var navigate: ((PhotoDepthCanvasViewport.Motion, CGSize) -> Void)?
+    fileprivate var fit: (() -> Void)?
     private var monitor: Any?
     private var holdsSpace = false
     private var press: PointerPress?
@@ -981,7 +996,20 @@ final class PhotoDepthCanvasKeyView: NSView {
         return true
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        performFitShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+
+    private func performFitShortcut(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+              event.charactersIgnoringModifiers == "0", let fit else { return false }
+        if !event.isARepeat { fit() }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
+        if performFitShortcut(event) { return }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
               let characters = event.charactersIgnoringModifiers else {

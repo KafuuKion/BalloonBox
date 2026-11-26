@@ -4,6 +4,7 @@ import simd
 /// The viewport and the editor share the frame of the decoded, oriented photograph.
 struct PhotoDepthCanvasLayout {
     let imageFrame: CGRect
+    let visibleFrame: CGRect
 
     init?(imageSize: CGSize, viewport: CGSize, zoom: CGFloat = 1, center: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
         let sizes = [imageSize.width, imageSize.height, viewport.width, viewport.height, zoom]
@@ -19,12 +20,13 @@ struct PhotoDepthCanvasLayout {
         imageFrame = CGRect(x: origin(width, in: viewport.width, centeredAt: center.x),
                             y: origin(height, in: viewport.height, centeredAt: center.y),
                             width: width, height: height)
+        visibleFrame = imageFrame.intersection(CGRect(origin: .zero, size: viewport))
     }
 
     func normalized(viewportPoint point: CGPoint) -> SIMD2<Float>? {
         guard point.x.isFinite, point.y.isFinite else { return nil }
-        let x = (point.x - imageFrame.minX) / imageFrame.width
-        let y = (point.y - imageFrame.minY) / imageFrame.height
+        let x = (max(visibleFrame.minX, min(visibleFrame.maxX, point.x)) - imageFrame.minX) / imageFrame.width
+        let y = (max(visibleFrame.minY, min(visibleFrame.maxY, point.y)) - imageFrame.minY) / imageFrame.height
         return SIMD2(clamp(x), clamp(y))
     }
 
