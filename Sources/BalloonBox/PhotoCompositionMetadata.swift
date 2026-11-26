@@ -16,11 +16,14 @@ struct PhotoCompositionMetadata: Sendable {
         let height: Int
         let focal: SIMD2<Float>?
         let center: SIMD2<Float>?
+        let screenOrientation: UInt32?
     }
 
     static func make(projection: PhotoIntrinsics?, width: Int, height: Int) throws -> CGImageMetadata {
-        let record = Record(version: 1, width: width, height: height, focal: projection?.focal,
-                            center: projection?.center)
+        let orientation = projection?.screenOrientation ?? .up
+        let record = Record(version: orientation == .up ? 1 : 2, width: width, height: height,
+                            focal: projection?.focal, center: projection?.center,
+                            screenOrientation: orientation == .up ? nil : orientation.rawValue)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = String(decoding: try encoder.encode(record), as: UTF8.self)
@@ -61,7 +64,8 @@ struct PhotoCompositionMetadata: Sendable {
         // Even a stale or newer-version record identifies a composite: EXIF still describes its source photo.
         let uncalibrated = Self(intrinsics: nil)
         guard let json = CGImageMetadataTagCopyValue(marker) as? String,
-              let record = try? JSONDecoder().decode(Record.self, from: Data(json.utf8)), record.version == 1,
+              let record = try? JSONDecoder().decode(Record.self, from: Data(json.utf8)),
+              record.version == 1 || record.version == 2,
               width > 0, height > 0,
               let f = record.focal, let c = record.center,
               f.x.isFinite, f.y.isFinite, f.x > 0, f.y > 0, c.x.isFinite, c.y.isFinite else { return uncalibrated }
@@ -71,18 +75,16 @@ struct PhotoCompositionMetadata: Sendable {
         guard !PhotoFramingMetadata.hasCropEvidence(metadata) else { return uncalibrated }
         if let rawWidth = properties?[kCGImagePropertyPixelWidth as String] as? Int, rawWidth != record.width { return uncalibrated }
         if let rawHeight = properties?[kCGImagePropertyPixelHeight as String] as? Int, rawHeight != record.height { return uncalibrated }
-        let center: SIMD2<Float>
-        switch orientation {
-        case .up: center = c
-        case .upMirrored: center = [1 - c.x, c.y]
-        case .down: center = [1 - c.x, 1 - c.y]
-        case .downMirrored: center = [c.x, 1 - c.y]
-        case .leftMirrored: center = [c.y, c.x]
-        case .right: center = [1 - c.y, c.x]
-        case .rightMirrored: center = [1 - c.y, 1 - c.x]
-        case .left: center = [c.y, 1 - c.x]
-        @unknown default: return uncalibrated
+        let savedOrientation: CGImagePropertyOrientation
+        if record.version == 2 {
+            guard let rawOrientation = record.screenOrientation,
+                  let decoded = CGImagePropertyOrientation(rawValue: rawOrientation) else { return uncalibrated }
+            savedOrientation = decoded
+        } else {
+            savedOrientation = .up
         }
-        return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center))
+        let center = SIMD2<Float>(orientation.orientPhotoOffset(SIMD2<Double>(c) - 0.5) + 0.5)
+        return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center,
+                                               screenOrientation: savedOrientation.followedByPhotoOrientation(orientation)))
     }
 }

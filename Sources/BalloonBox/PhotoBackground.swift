@@ -37,7 +37,8 @@ final class PhotoBackground {
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
                 PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                center: SIMD2<Float>(geometry.center / geometry.dimensions))
+                                center: SIMD2<Float>(geometry.center / geometry.dimensions),
+                                screenOrientation: geometry.screenOrientation)
             }
         }
 

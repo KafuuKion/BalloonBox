@@ -160,7 +160,7 @@ struct PhotoLighting: Equatable, Sendable {
         private let fill: SIMD3<Double>
 
         init(_ settings: PhotoLighting, camera: PhotoCameraGeometry) {
-            let offset = (settings.source * camera.dimensions - camera.center) / camera.focal
+            let offset = camera.cameraOffset(for: settings.source * camera.dimensions)
             // The photo supplies an image offset. The camera-facing component is a lighting prior.
             let estimated = simd_normalize(SIMD3(offset.x, -offset.y, -0.55))
             let world = simd_normalize(estimated.x * camera.right + estimated.y * camera.up + estimated.z * camera.forward)
