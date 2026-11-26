@@ -131,6 +131,24 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoHDRCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                             outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-integration-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
+                try await CameraPhotoIntegrationCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                          outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-edit-save":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-depth-edit-save <photo.heic> <project.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoDepthEditCheck.save(photoURL: URL(fileURLWithPath: arguments[2]),
+                    sceneFile: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-photo-depth-edit-reopen":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-depth-edit-reopen <project.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoDepthEditCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                    output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-export-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-export-check <depth.heic> <output-directory>\n".utf8))

@@ -81,6 +81,7 @@ private struct PhotoPreviewView: View {
     @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
+    @State private var depthEditorPhotoID: UUID?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -91,6 +92,10 @@ private struct PhotoPreviewView: View {
         canCalibrateGroundShadow && groundShadowDraft?.photoID == photography.photoSourceRevision
     }
     private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
+    private var canEditDepth: Bool { photography.photo?.depth != nil }
+    private var isEditingDepth: Bool {
+        canEditDepth && depthEditorPhotoID == photography.photoSourceRevision
+    }
 
     private var lensContext: PhotoLensControls.Context {
         guard let photo = photography.photo else { return .studio }
@@ -105,6 +110,36 @@ private struct PhotoPreviewView: View {
     }
 
     var body: some View {
+        previewContent
+            .onChange(of: photography.photoSourceRevision, initial: true) {
+                depthEditorPhotoID = nil
+                receiverDraft = nil
+                groundShadowDraft = nil
+                referenceMetres = photography.alignedReferenceMetres
+            }
+    }
+
+    @ViewBuilder
+    private var previewContent: some View {
+        if isEditingDepth, let photo = photography.photo {
+            PhotoDepthEditorView(photo: photo, photoID: photography.photoSourceRevision,
+                                 photography: photography, renderOcclusion: renderDepthOcclusion) {
+                depthEditorPhotoID = nil
+            }
+            .id(photography.photoSourceRevision)
+        } else {
+            compositionPreview
+        }
+    }
+
+    private func renderDepthOcclusion() async throws -> CGImage {
+        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
+            vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces).image
+    }
+
+    @ViewBuilder
+    private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
@@ -165,6 +200,10 @@ private struct PhotoPreviewView: View {
                                 .controlSize(.small)
                         }
                         Spacer()
+                        if canEditDepth {
+                            Button("编辑深度", systemImage: "paintbrush.pointed", action: beginDepthEdit)
+                                .disabled(isSelectingOnPhoto)
+                        }
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存照片")
@@ -192,12 +231,15 @@ private struct PhotoPreviewView: View {
                         groundShadowControls
                     } else if photography.needsDepthScale {
                         HStack {
-                            Text("点选照片上的参考点")
+                            Text("点选前景或背景的表面内部")
+                                .help("避开轮廓。参考点被虚拟物体盖住时，可先移开该物体。")
                             TextField("相机深度（米）", value: $referenceMetres, format: .number)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 126)
+                                .help("输入沿相机朝向到参考点的深度。试排时可指定一个场景距离。")
                             Button("对齐深度") { photography.alignDepth(referenceMetres: referenceMetres) }
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
+                                .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
                     }
                     if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
@@ -217,11 +259,6 @@ private struct PhotoPreviewView: View {
                 }
                 .font(.callout)
                 .padding(12)
-            }
-            .onChange(of: photography.photoSourceRevision, initial: true) {
-                receiverDraft = nil
-                groundShadowDraft = nil
-                referenceMetres = photography.alignedReferenceMetres
             }
             .onChange(of: photography.isPhotorealistic) {
                 if !photography.isPhotorealistic { receiverDraft = nil }
@@ -261,6 +298,14 @@ private struct PhotoPreviewView: View {
                 }
             }
         }
+    }
+
+    private func beginDepthEdit() {
+        guard canEditDepth, !isSelectingOnPhoto else { return }
+        showsLensControls = false
+        showsLightingControls = false
+        showsVRMControls = false
+        depthEditorPhotoID = photography.photoSourceRevision
     }
 
     private func save(_ snapshot: PhotoExportSnapshot, format: ExportFormat) {

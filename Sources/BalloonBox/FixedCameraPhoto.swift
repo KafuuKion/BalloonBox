@@ -14,7 +14,7 @@ struct PhotoCheckError: LocalizedError {
 struct ScreenDepth: Sendable {
     let width: Int
     let height: Int
-    let values: [Float]
+    private(set) var values: [Float]
     let accuracy: AVDepthData.Accuracy
     let intrinsics: PhotoIntrinsics?
 
@@ -95,12 +95,15 @@ struct ScreenDepth: Sendable {
     }
 
     func value(x: Int, y: Int, colorWidth: Int, colorHeight: Int) -> Float? {
+        guard x >= 0, y >= 0, x < colorWidth, y < colorHeight else { return nil }
         // Nearest center sampling keeps the foreground/background discontinuity sharp.
         let column = (2 * x + 1) * width / (2 * colorWidth)
         let row = (2 * y + 1) * height / (2 * colorHeight)
         let sample = values[row * width + column]
         return sample.isFinite && sample > 0 ? sample : nil
     }
+
+    mutating func replaceSample(at index: Int, with value: Float) { values[index] = value }
 }
 
 struct FixedCameraPhoto: Sendable {
@@ -112,6 +115,11 @@ struct FixedCameraPhoto: Sendable {
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
     private(set) var captureMetadata: PhotoCaptureMetadata? = nil
+
+    func replacingDepth(_ depth: ScreenDepth?) -> Self {
+        Self(color: color, depth: depth, auxiliaryKind: auxiliaryKind, orientation: orientation,
+             auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata)
+    }
 
     private static let decodeContext = CIContext(options: [
         .workingColorSpace: LinearPhotoImage.colorSpace,
