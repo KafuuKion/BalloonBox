@@ -373,15 +373,40 @@ private struct PhotoPreviewView: View {
 }
 
 private struct PhotoLightingControls: View {
+    private struct AreaDraft {
+        var diameter: String
+        var distance: String
+
+        init(_ area: PhotoKeyLightArea) {
+            let separator = Locale.current.decimalSeparator ?? "."
+            diameter = String(area.diameter).replacingOccurrences(of: ".", with: separator)
+            distance = String(area.distance).replacingOccurrences(of: ".", with: separator)
+        }
+
+        var area: PhotoKeyLightArea? {
+            let separator = Locale.current.decimalSeparator ?? "."
+            func number(_ text: String) -> Double? {
+                Double(text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: separator, with: "."))
+            }
+            guard let diameter = number(diameter), let distance = number(distance) else { return nil }
+            let area = PhotoKeyLightArea(diameter: diameter, distance: distance)
+            return area.isValid ? area : nil
+        }
+    }
+
     let photography: PhotoBackground
     @State private var draft: PhotoLighting
+    @State private var areaDraft: AreaDraft
 
     init(photography: PhotoBackground, lighting: PhotoLighting) {
         self.photography = photography
         _draft = State(initialValue: lighting)
+        _areaDraft = State(initialValue: AreaDraft(photography.keyLightArea))
     }
 
     var body: some View {
+        let area = areaDraft.area
         VStack(alignment: .leading, spacing: 12) {
             Toggle("使用照片估光", isOn: Binding(
                 get: { photography.usesPhotoLighting },
@@ -400,14 +425,32 @@ private struct PhotoLightingControls: View {
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
                 Slider(value: $draft.fillFraction) { Text("补光比例") }
+                LabeledContent("主光直径（米）") {
+                    TextField("主光直径（米）", text: $areaDraft.diameter)
+                        .labelsHidden()
+                        .frame(width: 80)
+                }
+                LabeledContent("主光距离（米）") {
+                    TextField("主光距离（米）", text: $areaDraft.distance)
+                        .labelsHidden()
+                        .frame(width: 80)
+                }
+                Text("距离从相机对准点量起。直径为0时使用硬光。")
+                    .foregroundStyle(.secondary)
                 HStack {
                     Button("还原初估") {
                         photography.resetPhotoLighting()
                         if let lighting = photography.photoLighting { draft = lighting }
+                        areaDraft = AreaDraft(photography.keyLightArea)
                     }
                     Spacer()
-                    Button("应用") { photography.setPhotoLighting(draft) }
-                        .disabled(draft == photography.photoLighting)
+                    Button("应用") {
+                        guard let area else { return }
+                        photography.setPhotoLighting(draft)
+                        photography.setKeyLightArea(area)
+                        areaDraft = AreaDraft(photography.keyLightArea)
+                    }
+                    .disabled(area == nil || (draft == photography.photoLighting && area == photography.keyLightArea))
                 }
             }
             .disabled(!photography.usesPhotoLighting)
@@ -416,6 +459,9 @@ private struct PhotoLightingControls: View {
         .frame(width: 292)
         .onChange(of: photography.photoLighting) {
             if let lighting = photography.photoLighting { draft = lighting }
+        }
+        .onChange(of: photography.keyLightArea) {
+            areaDraft = AreaDraft(photography.keyLightArea)
         }
     }
 

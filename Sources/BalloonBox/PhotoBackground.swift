@@ -55,6 +55,7 @@ final class PhotoBackground {
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
+    private(set) var keyLightArea = PhotoKeyLightArea()
     private(set) var usesMembraneShadows = false
     private(set) var shadowReceiver: PhotoShadowReceiver?
     private(set) var revision = UUID()
@@ -211,6 +212,7 @@ final class PhotoBackground {
         reference = nil
         registeredScale = nil
         shadowReceiver = nil
+        keyLightArea = PhotoKeyLightArea()
         initialPhotoLighting = loaded?.lighting
         photoLighting = loaded?.lighting
         usesPhotoLighting = usesPhotoLighting && photoLighting != nil
@@ -319,6 +321,17 @@ final class PhotoBackground {
 
     func resetPhotoLighting() {
         if let initialPhotoLighting { setPhotoLighting(initialPhotoLighting) }
+        setKeyLightArea(PhotoKeyLightArea())
+    }
+
+    @discardableResult
+    func setKeyLightArea(_ area: PhotoKeyLightArea) -> Bool {
+        guard area.isValid else { return false }
+        if keyLightArea != area {
+            keyLightArea = area
+            refresh()
+        }
+        return true
     }
 
     @discardableResult
@@ -349,6 +362,7 @@ final class PhotoBackground {
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
+        let keyLightArea = keyLightArea
         let membraneShadows = usesMembraneShadows
         let receiver = self.photo != nil ? shadowReceiver : nil
         let sourceEdge = max(photo.color.width, photo.color.height)
@@ -368,7 +382,7 @@ final class PhotoBackground {
                 let (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                     width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
-                    receiver: receiver, membraneShadows: membraneShadows
+                    receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea
                 )
                 try Task.checkCancellation()
                 return (try image.cgImage(), evidence)
