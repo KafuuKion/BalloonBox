@@ -32,6 +32,7 @@ final class PhotoBackground {
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
+    private(set) var usesMembraneShadows = false
     private(set) var shadowReceiver: PhotoShadowReceiver?
     private(set) var revision = UUID()
     private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
@@ -155,6 +156,12 @@ final class PhotoBackground {
         refresh()
     }
 
+    func setMembraneShadowsEnabled(_ enabled: Bool) {
+        guard usesMembraneShadows != enabled else { return }
+        usesMembraneShadows = enabled
+        refresh()
+    }
+
     func setPhotoLighting(_ settings: PhotoLighting) {
         guard photoLighting != nil, let settings = settings.clamped(), settings != photoLighting else { return }
         photoLighting = settings
@@ -186,6 +193,7 @@ final class PhotoBackground {
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
+        let membraneShadows = usesMembraneShadows
         let receiver = self.photo != nil ? shadowReceiver : nil
         let sourceEdge = max(photo.color.width, photo.color.height)
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
@@ -203,7 +211,8 @@ final class PhotoBackground {
             case .photorealistic(let membranes):
                 let (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
-                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting, receiver: receiver
+                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
+                    receiver: receiver, membraneShadows: membraneShadows
                 )
                 try Task.checkCancellation()
                 return (try image.cgImage(), evidence)

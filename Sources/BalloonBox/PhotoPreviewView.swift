@@ -77,7 +77,7 @@ private struct PhotoPreviewView: View {
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
                                         PhotoLightingControls(photography: photography, lighting: lighting)
-                                            .id(photography.revision)
+                                            .id(photography.photoID)
                                     } else {
                                         Text("照片中没有明显的主亮区。")
                                             .padding()
@@ -325,6 +325,11 @@ private struct PhotoLightingControls: View {
             ))
             Text("按主亮区初估相对方向与色调。")
                 .foregroundStyle(.secondary)
+            Toggle("透明膜投下阴影", isOn: Binding(
+                get: { photography.usesMembraneShadows },
+                set: { photography.setMembraneShadowsEnabled($0) }
+            ))
+            .disabled(!photography.usesPhotoLighting)
             Group {
                 Slider(value: $draft.source.x) { Text("主亮区左右") }
                 Slider(value: $draft.source.y) { Text("主亮区上下") }
@@ -332,7 +337,10 @@ private struct PhotoLightingControls: View {
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
                 Slider(value: $draft.fillFraction) { Text("补光比例") }
                 HStack {
-                    Button("还原初估", action: photography.resetPhotoLighting)
+                    Button("还原初估") {
+                        photography.resetPhotoLighting()
+                        if let lighting = photography.photoLighting { draft = lighting }
+                    }
                     Spacer()
                     Button("应用") { photography.setPhotoLighting(draft) }
                         .disabled(draft == photography.photoLighting)
@@ -342,6 +350,9 @@ private struct PhotoLightingControls: View {
         }
         .padding(16)
         .frame(width: 292)
+        .onChange(of: photography.photoLighting) {
+            if let lighting = photography.photoLighting { draft = lighting }
+        }
     }
 
     private func tint(_ key: WritableKeyPath<PhotoLighting, SIMD3<Double>>) -> Binding<Color> {

@@ -131,15 +131,15 @@ struct PhotoLighting: Equatable, Sendable {
 
         var hasKeyLight: Bool { simd_reduce_max(key) > 0 }
 
-        func color(_ surface: SIMD4<UInt8>, facing normal: SIMD3<Double>, shadowed: Bool = false) -> SIMD4<UInt8> {
+        func color(_ surface: SIMD4<UInt8>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one) -> SIMD4<UInt8> {
             let albedo = SIMD3(Self.byteToLinear[Int(surface.x)], Self.byteToLinear[Int(surface.y)],
                                Self.byteToLinear[Int(surface.z)])
-            let rgb = linearColor(albedo, facing: normal, shadowed: shadowed)
+            let rgb = linearColor(albedo, facing: normal, keyTransmission: keyTransmission)
             return [Self.channel(rgb.x), Self.channel(rgb.y), Self.channel(rgb.z), .max]
         }
 
-        func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>, shadowed: Bool = false) -> SIMD3<Double> {
-            let light = shadowed ? fill : fill + key * max(0, simd_dot(normal, direction))
+        func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one) -> SIMD3<Double> {
+            let light = fill + key * max(0, simd_dot(normal, direction)) * keyTransmission
             return simd_clamp(albedo * light, .zero, .init(repeating: 1))
         }
 
