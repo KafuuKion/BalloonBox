@@ -32,6 +32,22 @@ pose_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPosePreset.XXXXXXXX")"
 "$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$twist" "$pose_run" "$photo"
 ```
 
+### 选取VRM动作的摄影时点
+
+选中人物，在「人物设置」的「动作时点」导入`.vrma`。拖动滑块选取要拍的那一刻，人物保持该时点。手动骨骼旋转叠加在动作上，表情和视线仍可独立调整。点「清除动作」回到已编辑的手动姿势。当前读取文件首段的人形骨骼旋转，支持线性和阶梯插值。动作时点保留在当前人物的编辑会话内。[VRM Animation骨骼转换规则](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm_animation-1.0/how_to_transform_human_pose.md)
+
+应用时点时一并计算人物声明的对准和滚转约束。Twist用它们让肩部、袖口等辅助骨骼跟随对应的人形骨骼。[VRM节点约束规则](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_node_constraint-1.0/README.md)
+
+复验使用下文固定哈希的pixiv Twist原件，以及固定版本公开转存的`success-cheer.vrma`。转存清单标注作者为へすい（rerofumi），链接到作者以CC0发布的动作包。下载文件559,496字节，SHA-256为`88123be97c20633b926b911c1904aae3cdc790c5416b39788b753749ba087afb`，与转存清单一致。模型、动作文件和验收静帧放在系统临时目录。[作者发布及许可](https://booth.pm/ja/items/5527394) · [固定版本动作文件](https://github.com/SanHsien/voxavatar/blob/b73a9ac7eeda4059d29714473877f799ad1d5041/public/assets/animations/success-cheer.vrma) · [固定版本作者及许可清单](https://github.com/SanHsien/voxavatar/blob/b73a9ac7eeda4059d29714473877f799ad1d5041/public/assets/manifest.json)
+
+2026-11-26签名应用在无窗口模式下读取了21.5秒、51条骨骼旋转轨道。Twist在3.87秒和13.33秒的576×384静帧相差14,425个像素，两张图中的袖口随上臂转动。暂停期间发束步数为0，保持时点的PNG逐字节一致。在13.33秒微调手腕改变341个像素，时点保持原值。清除动作后，手动姿势、表情和静帧与导入前一致，人物摆位、朝向、视线和机位保持一致。输出含静帧与`vrm-animation-check.json`。
+
+```sh
+motion_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAnimation.XXXXXXXX")"
+motion="/path/to/success-cheer.vrma"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$twist" "$motion_run" "$motion"
+```
+
 ### 人物视线
 
 支持模型声明的眼骨和网格表情两种视线。「人物设置」中开启「看向场景目标」并调整世界坐标XYZ。新导入人物默认沿用原姿势与表情，关闭后恢复手动设置。眼骨分内转和外转，表情按上下左右映射。1.0采用当前头骨、静止旋转与模型内偏移计算方向，并支持`overrideLookAt`；0.x沿用UniVRM的头骨原点和范围曲线。依赖眼部纹理或材质变化的表情还需相应渲染支持。[VRM 1.0视线](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/lookAt.md) · [VRM 1.0表情覆盖](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/expressions.md#procedural-override) · [UniVRM 0.x视线原点](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/VRMLookAtHead.cs#L190-L201) · [UniVRM 0.x范围曲线](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/CurveMapper.cs#L37-L62)
