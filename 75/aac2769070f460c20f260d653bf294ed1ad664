@@ -1,0 +1,22 @@
+Sources/BalloonBox/PhotoPreviewNativeExportCheck.swift
+  s_5f09ef50969b81::t_9fdd712a2f0f5b 1-30,32-33,36,43-180
+  s_5f09ef50969b81::t_401152f2021157 31,34-35,37-42
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_251a607ebb9ef4 30-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "75aac2769070f460c20f260d653bf294ed1ad664",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
