@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
-        case model, balloon, photo, vrm, vrmPhoto
+        case model, balloon, vrm, vrmPhoto
+        case photo(applyCameraExif: Bool)
 
         var contentTypes: [UTType] {
             switch self {
@@ -24,6 +26,7 @@ struct BalloonWorkspaceView: View {
     @State private var photography = PhotoBackground()
     private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
+    @State private var photoPickerVisible = false
     @State private var importKind: ImportKind = .model
     @State private var importRequest: ImportRequest?
     @State private var importError: String?
@@ -66,13 +69,13 @@ struct BalloonWorkspaceView: View {
                     Button { chooseFile(.model) } label: {
                         Label("导入3D物体…", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(importRequest != nil)
+                    .disabled(fileOperationInProgress)
                     Button { chooseFile(.balloon) } label: {
                         Label("导入USDZ气球…", systemImage: SceneObject.Kind.balloon.symbol)
                     }
-                    .disabled(importRequest != nil)
+                    .disabled(fileOperationInProgress)
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
-                        .disabled(importRequest != nil)
+                        .disabled(fileOperationInProgress)
                 } label: {
                     Label("添加对象", systemImage: "plus")
                 }
@@ -84,14 +87,14 @@ struct BalloonWorkspaceView: View {
                 } label: {
                     Label("场景文件", systemImage: "doc")
                 }
-                .disabled(sceneFileBusy || filePickerVisible || importRequest != nil)
+                .disabled(fileOperationInProgress)
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("导入照片背景…", systemImage: "photo.badge.plus") { chooseFile(.photo) }
-                        .disabled(importRequest != nil)
+                    Button("导入照片背景…", systemImage: "photo.badge.plus") { choosePhoto() }
+                        .disabled(fileOperationInProgress)
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
-                        .disabled(importRequest != nil)
+                        .disabled(fileOperationInProgress)
                     Toggle(photography.photo == nil ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
                         get: { photography.showsPreview },
                         set: { visible in
@@ -174,7 +177,10 @@ struct BalloonWorkspaceView: View {
                 case .balloon:
                     try await state.importModel(from: request.url, asBalloon: true)
                     if photography.showsPreview { photography.refresh() }
-                case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
+                case .photo(let applyCameraExif):
+                    try await photography.load(from: request.url, camera: state.editorCamera, applyCameraExif: false)
+                    try Task.checkCancellation()
+                    if applyCameraExif { photography.applyImportedCameraAdjustment() }
                 case .vrm, .vrmPhoto:
                     try await state.importVRM(from: request.url)
                     if request.kind == .vrmPhoto { photography.presentVRM(camera: state.editorCamera) }
@@ -223,8 +229,39 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private var fileOperationInProgress: Bool {
+        sceneFileBusy || photoPickerVisible || filePickerVisible || importRequest != nil
+    }
+
+    private func choosePhoto() {
+        guard !fileOperationInProgress else { return }
+        photoPickerVisible = true
+        let panel = NSOpenPanel()
+        panel.title = "导入照片背景"
+        panel.prompt = "导入"
+        panel.allowedContentTypes = [.image]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        let adjustCamera = NSButton(checkboxWithTitle: "按照片EXIF调整相机", target: nil, action: nil)
+        adjustCamera.state = .on
+        adjustCamera.toolTip = "普通照片使用可核对的拍摄参数，BalloonBox成品使用导出时记录的取景。"
+        adjustCamera.sizeToFit()
+        panel.accessoryView = adjustCamera
+        panel.isAccessoryViewDisclosed = true
+        let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            defer { photoPickerVisible = false }
+            guard response == .OK, let url = panel.url else { return }
+            importRequest = ImportRequest(kind: .photo(applyCameraExif: adjustCamera.state == .on), url: url)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: complete)
+        } else {
+            panel.begin(completionHandler: complete)
+        }
+    }
+
     private func chooseFile(_ kind: ImportKind) {
-        guard !sceneFileBusy else { return }
+        guard !fileOperationInProgress else { return }
         importKind = kind
         filePickerVisible = true
     }
@@ -237,7 +274,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func saveScene() async {
-        guard !sceneFileBusy, importRequest == nil else { return }
+        guard !fileOperationInProgress else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -254,7 +291,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func openScene() async {
-        guard !sceneFileBusy, importRequest == nil else { return }
+        guard !fileOperationInProgress else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -293,7 +330,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkResource(_ record: SceneDocument.Object) async {
-        guard !sceneFileBusy, !filePickerVisible, importRequest == nil else { return }
+        guard !fileOperationInProgress else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {

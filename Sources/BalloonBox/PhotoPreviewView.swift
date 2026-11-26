@@ -184,8 +184,7 @@ private struct PhotoPreviewView: View {
                         Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
                             .disabled(isSelectingOnPhoto)
                             .popover(isPresented: $showsLensControls) {
-                                PhotoLensControls(settings: photography.lensSettings, context: lensContext,
-                                                  apply: photography.setLensSettings)
+                                PhotoLensControls(photography: photography, scene: scene, context: lensContext)
                                     .id(photography.photoSourceRevision)
                             }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",

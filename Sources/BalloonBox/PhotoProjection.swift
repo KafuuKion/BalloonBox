@@ -15,7 +15,42 @@ struct WorkspaceCamera: Equatable, Sendable {
     var tilt: Float = 0.31
     var distance: Float = 4.7
     var observationPivot: SIMD3<Float>? = nil
+    var equivalentFocalLengthMM: Double? = nil
     static let fieldOfViewDegrees: Float = 38
+    private static let fullFrameDiagonalMM = hypot(36.0, 24.0)
+
+    static func isValidEquivalentFocalLength(_ focalLength: Double) -> Bool {
+        focalLength.isFinite && (1...2000).contains(focalLength)
+    }
+
+    static func equivalentFocalLengthMM(verticalFieldOfViewDegrees degrees: Double, aspectRatio: Double) -> Double? {
+        guard degrees.isFinite, degrees > 0, degrees < 180, aspectRatio.isFinite, aspectRatio > 0 else { return nil }
+        let sensorHeight = fullFrameDiagonalMM / hypot(1, aspectRatio)
+        let focal = (sensorHeight * 0.5) / tan(degrees * .pi / 360)
+        // An angle computed from an endpoint can be a few ulps beyond it on inversion.
+        let lower = 1.0, upper = 2000.0
+        if abs(focal - lower) <= 32 * lower.ulp { return lower }
+        if abs(focal - upper) <= 32 * upper.ulp { return upper }
+        return isValidEquivalentFocalLength(focal) ? focal : nil
+    }
+
+    func verticalFieldOfViewDegrees(aspectRatio: Double) -> Double {
+        guard let focal = equivalentFocalLengthMM, Self.isValidEquivalentFocalLength(focal) else {
+            return Double(Self.fieldOfViewDegrees)
+        }
+        let aspect = aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : 1
+        let sensorHeight = Self.fullFrameDiagonalMM / hypot(1, aspect)
+        return 2 * atan((sensorHeight * 0.5) / focal) * 180 / .pi
+    }
+
+    static func intrinsics(equivalentFocalLengthMM focal: Double, width: Int, height: Int) -> PhotoIntrinsics? {
+        guard isValidEquivalentFocalLength(focal), width > 0, height > 0 else { return nil }
+        let diagonal = hypot(Double(width), Double(height))
+        let normalized = SIMD2(Float(focal * (diagonal / Double(width)) / fullFrameDiagonalMM),
+                               Float(focal * (diagonal / Double(height)) / fullFrameDiagonalMM))
+        guard normalized.x.isFinite, normalized.y.isFinite, normalized.x > 0, normalized.y > 0 else { return nil }
+        return PhotoIntrinsics(focal: normalized, center: .init(repeating: 0.5))
+    }
 
     var eye: SIMD3<Float> {
         focus + distance * orbitDirection
@@ -143,7 +178,8 @@ struct PhotoCameraGeometry: Sendable {
             focal = SIMD2<Double>(intrinsics.focal) * dimensions
             center = SIMD2<Double>(intrinsics.center) * dimensions
         } else {
-            let focalLength = dimensions.y * 0.5 / tan(Double(WorkspaceCamera.fieldOfViewDegrees) * .pi / 360)
+            let verticalAngle = camera.verticalFieldOfViewDegrees(aspectRatio: dimensions.x / dimensions.y)
+            let focalLength = dimensions.y * 0.5 / tan(verticalAngle * .pi / 360)
             focal = SIMD2<Double>(repeating: focalLength)
             center = dimensions * 0.5
         }

@@ -14,7 +14,8 @@ extension WorkspaceCamera {
         let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
         let up = simd_cross(back, right)
         let aspect = aspectRatio.isFinite && aspectRatio > 0 ? aspectRatio : 1
-        let verticalSlope = 0.74 * tan(Self.fieldOfViewDegrees * .pi / 360)
+        let verticalAngle = Float(verticalFieldOfViewDegrees(aspectRatio: Double(aspect)))
+        let verticalSlope = 0.74 * tan(verticalAngle * .pi / 360)
         let horizontalSlope = verticalSlope * aspect
         let horizontal = right / horizontalSlope
         let vertical = up / verticalSlope

@@ -34,7 +34,8 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
     }
 
     // Rotate the sensor with the frame. Crop the sensor to fill the raster.
-    func focalPixels(width: Int, height: Int) -> Double {
+    func focalPixels(width: Int, height: Int, resolvedFocalPixels: Double? = nil) -> Double {
+        if let resolvedFocalPixels, resolvedFocalPixels.isFinite, resolvedFocalPixels > 0 { return resolvedFocalPixels }
         let longSide = max(0.1, max(sensorWidthMM, sensorHeightMM))
         let shortSide = max(0.1, min(sensorWidthMM, sensorHeightMM))
         let scale = max(Double(max(width, height)) / longSide, Double(min(width, height)) / shortSide)
@@ -51,7 +52,8 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
 
     // A positive CoC radius belongs to the foreground. Apply the sharp interval
     // before scaling by aperture so its two boundaries remain independently editable.
-    func metricRadiusPixels(depthMeters: Double, x: Double, y: Double, width: Int, height: Int) -> Double {
+    func metricRadiusPixels(depthMeters: Double, x: Double, y: Double, width: Int, height: Int,
+                            resolvedFocalPixels: Double? = nil) -> Double {
         guard isEnabled, depthMeters > 0, width > 0, height > 0 else { return 0 }
         let focalMeters = max(0.1, focalLengthMM) / 1000
         let minimumFocus = focalMeters * 1.01
@@ -61,10 +63,14 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         let boundary = min(far, max(near, depthMeters))
         let inverseDepthError = 1 / depthMeters - 1 / boundary
         let apertureRadius = focalMeters / (2 * max(0.1, fNumber))
-        return apertureRadius * focalPixels(width: width, height: height) * focus / (focus - focalMeters) * inverseDepthError
+        // Entrance pupil in metres from the physical lens. The independent projected focal
+        // length converts angular blur to pixels, including any known sensor crop.
+        let fx = focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
+        return apertureRadius * fx * focus / (focus - focalMeters) * inverseDepthError
     }
 
-    func relativeRadiusPixels(proximity: Double, x: Double, y: Double, width: Int, height: Int) -> Double {
+    func relativeRadiusPixels(proximity: Double, x: Double, y: Double, width: Int, height: Int,
+                              resolvedFocalPixels: Double? = nil) -> Double {
         guard isEnabled, proximity.isFinite, width > 0, height > 0 else { return 0 }
         let focus = min(1, max(0, relativeFocus + 0.5 * curvature(x: x, y: y, width: width, height: height)))
         let near = min(1, focus + max(0, relativeNearClear))
@@ -73,6 +79,7 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         let error = p - min(near, max(far, p))
         // Artistic image-space gain for the full relative range at f/1.
         // No conversion of relative photograph depths into scene meters.
-        return error * 0.04 * focalPixels(width: width, height: height) / max(0.1, fNumber)
+        let fx = focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
+        return error * 0.04 * fx / max(0.1, fNumber)
     }
 }

@@ -166,6 +166,10 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要场景存档路径和HDR HEIC输出路径。") }
                 try await PhotoHDRCheck.fullResolution(projectURL: URL(fileURLWithPath: arguments[2]),
                                                        outputURL: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-camera-import-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone实拍照片和验收输出目录。") }
+                try await PhotoCameraImportCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                     outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-hdr-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-hdr-check <iPhone.heic> <output-directory>\n".utf8))
