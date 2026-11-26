@@ -35,6 +35,18 @@ Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`dispa
 
 这组夹具回读的`AVDepthData`均为相对精度。应用采用单比例对齐。首轮预览使用RGBA8和不透明几何表面。现行宽色域浮点流程见[iPhone HDR摄影](#iphone-hdr摄影)。
 
+## 同画幅编辑预览
+
+「编辑预览质量」提供标准、均衡和流畅。轻量摄影三档使用同一画幅、实际投影和深度遮挡。标准保留完整景深，均衡分别柔化前景和背景，流畅省略景深以便看清构图。写实编辑三档采用每像素四、二、一次采样，保留实际光路。档位可撤回并随项目保存。保存照片使用点击时锁定的构图、姿态和深度，再以该摄影模式的完整光学和采样出图。
+
+D84实拍V5项目的三档均为720×960，691,200个可见深度值和六个摆姿控点一致。签名Release同场四次中位时间为476、356和309毫秒，状态撤回与重做分别为0.172和0.145毫秒，单独计时。从流畅档锁定后继续改场景，导出的PNG与10位PQ HDR HEIC及辅助视差均与锁定构图的标准档一致。写实摄影棚的流畅档仍有实际投影阴影，并可生成标准完整画面。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-preview-quality-check "$d84_project" "$run/preview-quality"
+```
+
+复跑需要含D84实拍、修正深度、Twist人物和VRMA动作的V5项目及可访问的原资产。`preview-quality.json`分别记录工作区恢复、各档出图和诊断读回的测值。
+
 ## iPhone 15实拍照片
 
 使用作者公开的D84中`D84_iPhone_15/IMG_1277.HEIC`，文件为399,772字节，SHA-256为`fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。作者发布前已移除GPS字段。媒体项53是主图49的视差，媒体项54提供视差标定，媒体项51是单独的HDR增益图。[作者数据说明](https://github.com/dvazquezpadin/apple-sdnp#image-dataset) · [D84下载](https://drive.google.com/file/d/1Cl88pPRD9AFHJroI4n-NiQhILKXuk844/view) · [媒体项复核](https://drive.google.com/file/d/1J6yuNWbl44aCmS5EzXQl6MBQYdglzR2g/view)

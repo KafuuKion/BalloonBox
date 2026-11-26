@@ -39,6 +39,10 @@ struct BalloonBoxEntry {
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
                 try await ProjectActionHistoryCheck.run(modelURL: model, photoURL: photo)
                 if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+            case "--offscreen-preview-quality-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要V5项目和输出目录。") }
+                try await PhotoPreviewDeliveryCheck.runQuality(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                               output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-history-benchmark":
                 guard arguments.count == 6 else {
                     throw PhotoCheckError("需要V5项目、碰撞压具USDZ、保留模式和输出目录。")

@@ -22,7 +22,7 @@ enum CameraLensFrame {
 
     static func apply(to image: CGImage, surface: ProjectedSurface, photoDepth: ScreenDepth?, depthScale: Float?,
                       lens: CameraLensSettings, extendedOutput: Bool = false,
-                      resolvedFocalPixels: Double? = nil) throws -> CGImage {
+                      resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false) throws -> CGImage {
         guard lens.isEnabled else { return image }
         let width = image.width, height = image.height
         let count = width * height
@@ -77,10 +77,14 @@ enum CameraLensFrame {
         guard halo > 0 else { return image }
 
         let source = try readLinear(image)
-        guard let blurred = CameraLensRender.scatter(source, radii: radii, halo: halo, width: width, height: height,
-                                                     lens: lens, cancelled: { Task.isCancelled }) else {
-            throw CancellationError()
+        let blurred = if simplifiedBokeh {
+            CameraLensRender.approximateBokeh(source, radii: radii, halo: halo, width: width, height: height,
+                                              lens: lens, cancelled: { Task.isCancelled })
+        } else {
+            CameraLensRender.scatter(source, radii: radii, halo: halo, width: width, height: height,
+                                     lens: lens, cancelled: { Task.isCancelled })
         }
+        guard let blurred else { throw CancellationError() }
         let master = try makeLinearImage(blurred, width: width, height: height)
         if extendedOutput { return master }
         return try RGBAImage(master).cgImage()

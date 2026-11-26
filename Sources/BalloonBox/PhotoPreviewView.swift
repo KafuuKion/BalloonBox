@@ -25,26 +25,13 @@ private struct PhotoPreviewView: View {
     private enum ExportFormat: String {
         case heic, png
 
-        func label(hasDepth: Bool) -> String {
+        func label(hasDepth: Bool?) -> String {
             switch self {
-            case .heic: hasDepth ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）"
+            case .heic: hasDepth.map { $0 ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）" } ?? "HDR HEIC"
             case .png: "SDR PNG"
             }
         }
         var type: UTType { self == .heic ? .heic : .png }
-    }
-
-    private struct Revision: Equatable {
-        let studioCamera: UUID?
-        let background: UUID
-        let avatar: UUID
-        let membraneMembership: UUID
-        let camera: WorkspaceCamera
-    }
-
-    private struct RenderedFrame {
-        let revision: Revision
-        let frame: PhotoBackground.Frame
     }
 
     private struct ReceiverDraft {
@@ -73,7 +60,8 @@ private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
-    @State private var rendered: RenderedFrame?
+    @State private var delivery = PhotoPreviewDelivery()
+    @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
     @State private var exportError: String?
     @State private var referenceMetres: Double?
@@ -107,11 +95,8 @@ private struct PhotoPreviewView: View {
         return photography.depthScale == nil ? .unalignedRelativePhoto : .alignedRelativePhoto
     }
 
-    private var renderRevision: Revision {
-        Revision(studioCamera: photography.isStudio ? scene.viewCameraRevision : nil,
-                 background: photography.revision, avatar: vrm.revision,
-                 membraneMembership: scene.membraneMembershipRevision,
-                 camera: photography.renderingCamera(workspaceCamera: scene.editorCamera))
+    private var renderRevision: PhotoPreviewDelivery.Revision {
+        .init(scene: scene, photography: photography, vrm: vrm)
     }
 
     var body: some View {
@@ -152,10 +137,11 @@ private struct PhotoPreviewView: View {
     private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
-            let frame = rendered?.revision == revision ? rendered?.frame : nil
+            let visible = delivery.visible(for: revision)
+            let frame = delivery.finished(for: revision)
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : frame?.presentationImage(hdrEnabled: photography.isHDREnabled) ?? photo.color,
-                           poseCamera: frame?.cameraGeometry)
+                photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
+                           poseCamera: visible?.cameraGeometry)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -200,13 +186,25 @@ private struct PhotoPreviewView: View {
                                 PhotoLensControls(photography: photography, scene: scene, context: lensContext)
                                     .id(photography.photoSourceRevision)
                             }
-                        Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
-                               systemImage: "arrow.clockwise", action: photography.refresh)
+                        refreshControl
                     }
                     HStack {
+                        Picker("编辑预览质量", selection: Binding(get: { photography.editingPreviewQuality }, set: { quality in
+                            guard quality != photography.editingPreviewQuality else { return }
+                            scene.edit("调整编辑预览质量") { photography.editingPreviewQuality = quality }
+                        })) {
+                            ForEach(PhotoPreviewQuality.allCases, id: \.self) { quality in
+                                Text(quality.label).tag(quality)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
                         if let frame {
                             Text("\(frame.image.width)×\(frame.image.height)")
                                 .foregroundStyle(.secondary)
+                        } else if rendering && delivery.isDevelopingLens(for: revision) {
+                            ProgressView("正在计算景深…").controlSize(.small)
                         } else if rendering {
                             ProgressView("正在生成\(photography.renderMode.label)…")
                                 .controlSize(.small)
@@ -222,13 +220,18 @@ private struct PhotoPreviewView: View {
                         }
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
                             ForEach([ExportFormat.heic, .png], id: \.self) { format in
-                                Button("\(format.label(hasDepth: frame?.depth != nil))…") {
-                                    guard let frame, revision == renderRevision else { return }
-                                    save(PhotoExportSnapshot(frame: frame), format: format)
+                                Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
+                                    guard revision == renderRevision, let frame = delivery.finished(for: revision),
+                                          let output = delivery.output(for: revision) else { return }
+                                    save(output, displayed: frame, format: format)
                                 }
                             }
                         }
                         .disabled(frame == nil || exporting || isSelectingOnPhoto)
+                    }
+                    if outputSizeRevision != revision, let note = revision.quality.displayNote(
+                        lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
+                        Text(note).foregroundStyle(.secondary)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -281,24 +284,18 @@ private struct PhotoPreviewView: View {
                 if !canCalibrateGroundShadow { groundShadowDraft = nil }
             }
             .task(id: revision) {
-                if rendered?.revision != revision { rendered = nil }
                 renderingError = nil
                 rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
                 do {
                     let still = photography.isPhotorealistic
-                    let mode = photography.renderMode
+                    let fullSize = outputSizeRevision == revision
                     repeat {
                         let step = vrm.springStepCount
                         let membraneRevision = scene.membraneGeometryRevision
-                        let snapshot = vrm.subject
-                        let frame = try await photography.render(objects: scene.objects,
-                            longestEdge: still ? nil : 960, mode: mode,
-                            vrm: snapshot, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
-                            importedMembranes: scene.importedMembraneSurfaces)
-                        try Task.checkCancellation()
-                        rendered = RenderedFrame(revision: revision, frame: frame)
-                        if still || (step == nil && !scene.hasActiveMembranes) { break }
+                        try await delivery.render(scene: scene, photography: photography, vrm: vrm,
+                                                  revision: revision, useOutputSize: fullSize)
+                        if fullSize || still || (step == nil && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         while vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision {
@@ -314,6 +311,28 @@ private struct PhotoPreviewView: View {
         }
     }
 
+    @ViewBuilder
+    private var refreshControl: some View {
+        let title = photography.isPhotorealistic ? "重新渲染" : "更新预览"
+        if photography.editingPreviewQuality == .standard {
+            Button(title, systemImage: "arrow.clockwise", action: photography.refresh)
+        } else {
+            Menu {
+                Button("更新编辑预览", action: photography.refresh)
+                Button("生成完整画面", action: requestOutputSize)
+            } label: {
+                Label(title, systemImage: "arrow.clockwise")
+            } primaryAction: {
+                if photography.isPhotorealistic { requestOutputSize() } else { photography.refresh() }
+            }
+        }
+    }
+
+    private func requestOutputSize() {
+        photography.refresh()
+        outputSizeRevision = renderRevision
+    }
+
     private func beginDepthEdit() {
         guard canEditDepth, !isSelectingOnPhoto else { return }
         showsLensControls = false
@@ -322,18 +341,18 @@ private struct PhotoPreviewView: View {
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
-    private func save(_ snapshot: PhotoExportSnapshot, format: ExportFormat) {
+    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: ExportFormat) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
-        panel.title = "保存\(snapshot.mode.label) · \(format.label(hasDepth: snapshot.depth != nil))"
+        panel.title = "保存\(frame.mode.label) · \(format.label(hasDepth: output.knownDepth))"
         panel.allowedContentTypes = [format.type]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        let metadataOption = PhotoExportMetadataOption(hasMetadata: snapshot.captureMetadata != nil)
+        let metadataOption = PhotoExportMetadataOption(hasMetadata: frame.captureMetadata != nil)
         panel.accessoryView = metadataOption
-        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).\(format.rawValue)"
+        panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
@@ -344,6 +363,7 @@ private struct PhotoPreviewView: View {
             Task { @MainActor in
                 defer { exporting = false }
                 do {
+                    let snapshot = try await output.snapshot()
                     try await Task.detached(priority: .userInitiated) {
                         switch format {
                         case .heic: try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata)

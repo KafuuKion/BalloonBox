@@ -45,6 +45,112 @@ final class PhotoBackground {
         var displayImage: CGImage { presentationImage(hdrEnabled: hdrEnabled) }
     }
 
+    struct LensInput: Sendable {
+        let hdr: CGImage
+        let sdr: CGImage
+        let camera: PhotoCameraGeometry
+    }
+
+    typealias LensInputHandler = @MainActor @Sendable (LensInput) -> Void
+
+    struct RenderRequest: Sendable {
+        fileprivate let photo: FixedCameraPhoto
+        fileprivate let photoDepth: PhotoDepthSnapshot?
+        fileprivate let photoObjects: [PhotoObject]
+        fileprivate let incompleteModels: [String]
+        fileprivate let camera: WorkspaceCamera
+        fileprivate let vrm: VRMPhotoSubject?
+        fileprivate let mode: RenderMode
+        fileprivate let captureEvidence: Bool
+        fileprivate let lighting: PhotoLighting?
+        fileprivate let keyLightArea: PhotoKeyLightArea
+        fileprivate let membraneShadows: Bool
+        fileprivate let receiver: PhotoShadowReceiver?
+        fileprivate let sourceURL: URL?
+        fileprivate let sourceResource: SceneDocument.Resource?
+        fileprivate let hdrEnabled: Bool
+        fileprivate let lens: CameraLensSettings
+        fileprivate let fixedPhoto: Bool
+        fileprivate let recordedIntrinsics: PhotoIntrinsics?
+        fileprivate let useProjectionScale: Bool
+
+        var nativeLongestEdge: Int { max(photo.color.width, photo.color.height) }
+
+        var outputLongestEdge: Int? {
+            switch mode {
+            case .preview: 960
+            case .photorealistic: nil
+            }
+        }
+
+        func render(longestEdge: Int?, editingQuality: PhotoPreviewQuality = .standard,
+                    onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
+            try Task.checkCancellation()
+            let depthScale = photoDepth?.scale
+            let edge = min(nativeLongestEdge, max(1, longestEdge ?? nativeLongestEdge))
+            let ratio = Double(edge) / Double(nativeLongestEdge)
+            let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
+            let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
+            let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
+                                                       width: width, height: height,
+                                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+            let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
+            let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
+            let developsLens = lens.isEnabled && editingQuality != .fast
+            let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
+                let avatars = try vrm?.photoObjects(photographyEye: camera.eye) ?? []
+                let renderObjects = photoObjects + avatars
+                let image: LinearPhotoImage
+                let depth: PhotoFrameDepth?
+                let evidence: PhotoTransmissionEvidence?
+                var lensSurface: ProjectedSurface?
+                switch mode {
+                case .preview:
+                    let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
+                                                          width: width, height: height, lighting: lighting)
+                    try Task.checkCancellation()
+                    image = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale)
+                    depth = try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface)
+                    if developsLens { lensSurface = surface }
+                    evidence = nil
+                case .photorealistic(let membranes):
+                    (image, evidence, depth) = try await renderPhotoTransmission(
+                        renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
+                        width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
+                        receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
+                        intrinsics: intrinsics, editingQuality: editingQuality
+                    )
+                }
+                try Task.checkCancellation()
+                var linear = try image.cgImage()
+                if developsLens {
+                    if case .preview = mode, let onPreviewLensInput {
+                        // Show the actual occlusion composite while the lens is processing
+                        // this same image. Failure to present the interim cannot fail a photo.
+                        if let hdr = try? PhotoOutput.presentationImage(linear, hdrEnabled: true),
+                           let sdr = try? PhotoOutput.presentationImage(hdr, hdrEnabled: false) {
+                            try Task.checkCancellation()
+                            await onPreviewLensInput(LensInput(hdr: hdr, sdr: sdr, camera: cameraGeometry))
+                        }
+                        try Task.checkCancellation()
+                    }
+                    let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
+                                                                          width: width, height: height, lighting: lighting)
+                    linear = try CameraLensFrame.apply(to: linear, surface: surface, photoDepth: photo.depth,
+                                                       depthScale: depthScale, lens: lens, extendedOutput: true,
+                                                       resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced)
+                }
+                let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
+                let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
+                return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
+                             hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
+                             incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
+                             cameraGeometry: cameraGeometry)
+            }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        }
+    }
+
     struct Reference {
         let point: SIMD2<Float>
         let depth: Float
@@ -99,6 +205,11 @@ final class PhotoBackground {
     private var matchingRenderedProjection = false
     @ObservationIgnored private var pendingImport: UUID?
 
+    var editingPreviewQuality: PhotoPreviewQuality = .standard {
+        didSet {
+            if editingPreviewQuality != oldValue { refresh() }
+        }
+    }
     var showsPreview = false
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -379,7 +490,8 @@ final class PhotoBackground {
                                                 lens: lensSettings == CameraLensSettings() ? nil : lensSettings,
                                                 importedCameraAdjustment: (photoResource ?? unavailableDocumentPhotography?.resource)?.sha256 != nil ? importedCameraAdjustment : nil,
                                                 usesRecordedLensScale: usesRecordedLensScale ? true : nil,
-                                                manualPhotoFraming: manualPhotoFraming ? true : nil)
+                                                manualPhotoFraming: manualPhotoFraming ? true : nil,
+                                                editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality)
     }
 
     func setLensSettings(_ settings: CameraLensSettings) {
@@ -464,6 +576,7 @@ final class PhotoBackground {
         pendingImport = nil
         isHDREnabled = configuration?.hdrEnabled ?? true
         lensSettings = configuration?.lens ?? CameraLensSettings()
+        editingPreviewQuality = configuration?.editingPreviewQuality ?? .standard
         usesMembraneShadows = configuration?.membraneShadows ?? false
         usesPhotoLighting = false
         savedStudioLight = configuration?.studioLighting
@@ -702,77 +815,43 @@ final class PhotoBackground {
         photo == nil ? workspaceCamera ?? camera : camera
     }
 
+    func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
+                       captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
+                       workspaceCamera: WorkspaceCamera? = nil,
+                       membraneSurfaces: [UUID: MembraneSnapshot] = [:],
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+        try Task.checkCancellation()
+        guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
+        let photoDepth = compositingDepth
+        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
+                                                                    importedMembranes: importedMembranes)
+        let fixedPhoto = photo != nil
+        let photo = source.replacingDepth(photoDepth?.map)
+        let camera = renderingCamera(workspaceCamera: workspaceCamera)
+        let recordedIntrinsics = Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection)
+        // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
+        let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
+        return RenderRequest(photo: photo, photoDepth: photoDepth,
+                             photoObjects: photoObjects, incompleteModels: incompleteModels,
+                             camera: camera, vrm: vrm, mode: mode,
+                             captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
+                             keyLightArea: keyLightArea, membraneShadows: usesMembraneShadows,
+                             receiver: fixedPhoto ? shadowReceiver : nil, sourceURL: sourceURL,
+                             sourceResource: photoResource, hdrEnabled: isHDREnabled, lens: lensSettings,
+                             fixedPhoto: fixedPhoto, recordedIntrinsics: recordedIntrinsics,
+                             useProjectionScale: useProjectionScale)
+    }
+
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                 workspaceCamera: WorkspaceCamera? = nil,
                 membraneSurfaces: [UUID: MembraneSnapshot] = [:],
-                importedMembranes: [UUID: ImportedMembraneSurface] = [:]) async throws -> Frame {
-        guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
-        let photoDepth = compositingDepth
-        let photo = source.replacingDepth(photoDepth?.map)
-        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
-                                                                    importedMembranes: importedMembranes)
-        let camera = renderingCamera(workspaceCamera: workspaceCamera)
-        let depthScale = photoDepth?.scale
-        let lighting = usesPhotoLighting ? photoLighting : nil
-        let keyLightArea = keyLightArea
-        let membraneShadows = usesMembraneShadows
-        let receiver = self.photo != nil ? shadowReceiver : nil
-        let sourceURL = self.sourceURL
-        let sourceResource = photoResource
-        let hdrEnabled = isHDREnabled
-        let lens = lensSettings
-        let fixedPhoto = self.photo != nil
-        let sourceEdge = max(photo.color.width, photo.color.height)
-        let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
-        let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
-        let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
-        let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection),
-                                                   width: width, height: height, equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
-        let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
-        // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
-        let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
-        let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
-        let worker = Task.detached(priority: .userInitiated) { () async throws -> Frame in
-            let avatars = try vrm?.photoObjects(photographyEye: camera.eye) ?? []
-            let renderObjects = photoObjects + avatars
-            let image: LinearPhotoImage
-            let depth: PhotoFrameDepth?
-            let evidence: PhotoTransmissionEvidence?
-            var lensSurface: ProjectedSurface?
-            switch mode {
-            case .preview:
-                let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                      width: width, height: height, lighting: lighting)
-                try Task.checkCancellation()
-                image = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale)
-                depth = try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface)
-                if lens.isEnabled { lensSurface = surface }
-                evidence = nil
-            case .photorealistic(let membranes):
-                (image, evidence, depth) = try await renderPhotoTransmission(
-                    renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
-                    width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
-                    receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
-                    intrinsics: intrinsics
-                )
-            }
-            try Task.checkCancellation()
-            var linear = try image.cgImage()
-            if lens.isEnabled {
-                let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                                      width: width, height: height, lighting: lighting)
-                linear = try CameraLensFrame.apply(to: linear, surface: surface, photoDepth: photo.depth,
-                                                   depthScale: depthScale, lens: lens, extendedOutput: true, resolvedFocalPixels: focalPixels)
-            }
-            let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
-            let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
-            return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
-                         hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
-                         incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
-                         cameraGeometry: cameraGeometry)
-        }
-        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+                onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
+        let request = try prepareRender(objects: objects, mode: mode, captureEvidence: captureEvidence, vrm: vrm,
+                                        workspaceCamera: workspaceCamera, membraneSurfaces: membraneSurfaces,
+                                        importedMembranes: importedMembranes)
+        return try await request.render(longestEdge: longestEdge, onPreviewLensInput: onPreviewLensInput)
     }
 
     private static let studioPhoto: FixedCameraPhoto? = {

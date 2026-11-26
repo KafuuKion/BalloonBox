@@ -756,7 +756,7 @@ func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
-    captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil
+    captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
@@ -765,7 +765,14 @@ func renderPhotoTransmission(
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
     let background = try LinearPhotoImage(photo.color, width: width, height: height)
-    let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+    // Every sample follows the original shading, transmission and shadow path.
+    // Only editing drafts reduce the number of subpixel rays.
+    let offsets: [SIMD2<Double>]
+    switch editingQuality {
+    case .standard: offsets = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+    case .balanced: offsets = [[0.25, 0.25], [0.75, 0.75]]
+    case .fast: offsets = [[0.5, 0.5]]
+    }
     let workers = ProcessInfo.processInfo.activeProcessorCount
     let rowsPerWorker = (height - 1) / workers + 1
     return try await withThrowingTaskGroup(of: PhotoRayRows.self) { group in
