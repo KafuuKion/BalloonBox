@@ -5,6 +5,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let identifier = "balloonbox.scene"
     private static let layoutVersion = 1
     private static let projectVersion = 2
+    private static let importedMembraneVersion = 3
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -187,6 +188,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let state: ExperimentalMembrane.Checkpoint
         }
 
+        struct ImportedMembrane: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let state: ImportedLocalMembrane.Checkpoint
+        }
+
         struct Platform: Codable, Equatable, Sendable {
             let objectID: UUID
             let origin: SIMD3<Double>
@@ -204,10 +210,31 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let platforms: [Platform]
         let photoConfiguration: PhotoConfiguration?
         let panelLayout: WorkspacePanelActions.Layout?
+        let importedMembranes: [ImportedMembrane]?
+        let importedMembraneProps: [UUID]?
+
+        init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
+             photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
+             importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil) {
+            self.remainder = remainder
+            self.bodies = bodies
+            self.membranes = membranes
+            self.platforms = platforms
+            self.photoConfiguration = photoConfiguration
+            self.panelLayout = panelLayout
+            self.importedMembranes = importedMembranes
+            self.importedMembraneProps = importedMembraneProps
+        }
 
         fileprivate func isValid(for objects: [Object]) -> Bool {
             let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
+            let imported = importedMembranes ?? []
+            let requiredProps = importedMembraneProps ?? []
+            let eligibleImports = Set(objects.filter {
+                $0.kind == .usdBalloon && $0.fixed &&
+                    $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
+            }.map(\.id))
             let bodyIDs = bodies.map(\.objectID)
             let membraneIDs = membranes.map(\.objectID)
             let platformIDs = platforms.map(\.objectID)
@@ -218,6 +245,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     kinds[$0.objectID] == .balloon && $0.state.isValid
                 } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
                 platforms.allSatisfy { kinds[$0.objectID] == .usdProp && $0.isValid } &&
+                Set(imported.map(\.objectID)).count == imported.count &&
+                imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
+                (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
+                requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
         }
@@ -329,7 +360,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
         format = Self.identifier
-        version = checkpoint == nil ? Self.layoutVersion : Self.projectVersion
+        if let checkpoint {
+            version = checkpoint.importedMembranes?.isEmpty == false ? Self.importedMembraneVersion : Self.projectVersion
+        } else {
+            version = Self.layoutVersion
+        }
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
@@ -345,7 +380,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard version == Self.layoutVersion || version == Self.projectVersion else {
+        guard (Self.layoutVersion...Self.importedMembraneVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -385,7 +420,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
             guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
         }
         guard selectedID.map({ ids.contains($0) }) ?? true,
-              (version == Self.projectVersion) == (checkpoint != nil),
+              (version != Self.layoutVersion) == (checkpoint != nil),
+              (version == Self.importedMembraneVersion) == (checkpoint?.importedMembranes?.isEmpty == false),
               checkpoint?.isValid(for: objects) ?? true else {
             throw DocumentError.invalidContents
         }

@@ -82,6 +82,7 @@ final class SceneState {
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
+    private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
@@ -115,6 +116,9 @@ final class SceneState {
     @ObservationIgnored private var unavailableBodyVelocities: [UUID: SIMD3<Float>] = [:]
     @ObservationIgnored private var manipulatedID: UUID?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
+    @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
+    @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
+    @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
     @ObservationIgnored private var documentOrder: [UUID] = []
@@ -247,6 +251,7 @@ final class SceneState {
               objects[index].isBalloon, objects[index].fixed != fixed else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
+        if !fixed { setImportedMembrane(false, for: id) }
     }
 
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
@@ -257,6 +262,35 @@ final class SceneState {
     }
 
     func membrane(for id: UUID) -> MembraneSnapshot? { membraneSurfaces[id] }
+
+    var hasActiveMembranes: Bool {
+        _ = membraneMembershipRevision
+        return !membranes.isEmpty || !importedMembranes.isEmpty
+    }
+
+    func importedMembraneEnabled(for id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        return importedMembranes[id] != nil
+    }
+
+    var enabledImportedMembranes: Set<UUID> {
+        _ = membraneMembershipRevision
+        return Set(importedMembranes.keys)
+    }
+
+    func setImportedMembrane(_ enabled: Bool, for id: UUID) {
+        guard enabled != (importedMembranes[id] != nil) else { return }
+        if enabled {
+            guard let object = objects.first(where: { $0.id == id }), object.importedAsBalloon, object.fixed,
+                  case .imported(let model) = object.kind, let mesh = model.localMembraneMesh else { return }
+            importedMembranes[id] = ImportedLocalMembrane(mesh: mesh)
+        } else {
+            importedMembranes.removeValue(forKey: id)
+            importedMembraneSurfaces.removeValue(forKey: id)
+            membraneGeometryRevision = UUID()
+        }
+        membraneMembershipRevision = UUID()
+    }
 
     func importedMembraneCoverage(for id: UUID) -> (hasSolids: Bool, isComplete: Bool) {
         (membraneSolids[id] != nil, membraneSolids[id]?.isComplete ?? false)
@@ -330,7 +364,7 @@ final class SceneState {
         guard !isPaused, !documentOperationInProgress, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
-        guard !activeBodies.isEmpty || !membranes.isEmpty else {
+        guard !activeBodies.isEmpty || hasActiveMembranes else {
             simulationRemainder = 0
             return
         }
@@ -363,6 +397,9 @@ final class SceneState {
                                      solids: $0.solids)
                 }
             }
+            for object in updated where importedMembranes[object.id] != nil {
+                advanceImportedMembrane(on: object, obstacles: obstacles)
+            }
             simulationRemainder -= Self.step
         }
         for (id, membrane) in membranes {
@@ -371,8 +408,33 @@ final class SceneState {
             if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
             membraneSurfaces[id] = snapshot
         }
+        let importedSurfaces = importedMembranes.compactMapValues(\.surface)
+        if importedSurfaces != importedMembraneSurfaces {
+            importedMembraneSurfaces = importedSurfaces
+            membraneChanged = true
+        }
         if membraneChanged { membraneGeometryRevision = UUID() }
         if updated != objects { objects = updated }
+    }
+
+    private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
+        guard var membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
+              let shape = model.rigidContact else { return }
+        let pose = MembranePose(object)
+        var press: ImportedRigidContact.Contact?
+        var supportRadius: Double = 0
+        for obstacle in obstacles {
+            guard case .imported(let prop) = obstacle.kind, let surface = prop.rigidContact else { continue }
+            let tool = MembranePose(obstacle)
+            if let contact = shape.contact(with: surface, obstacleOrigin: pose.local(tool.origin),
+                                           obstacleRotation: pose.rotation.inverse * tool.rotation),
+               contact.depth > (press?.depth ?? 0) {
+                press = contact
+                supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
+            }
+        }
+        membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step))
+        importedMembranes[object.id] = membrane
     }
 }
 
@@ -439,8 +501,21 @@ extension SceneState {
             if isPaused && !preservesRestoredStep, let object = live[record.id] { pose = MembranePose(object) }
             return SceneDocument.Checkpoint.Platform(objectID: record.id, origin: pose.origin, rotation: pose.rotation.vector)
         }
+        let imported = records.compactMap { record in
+            (importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id]).map {
+                SceneDocument.Checkpoint.ImportedMembrane(objectID: record.id, state: $0)
+            }
+        }
+        let requiredProps = imported.isEmpty ? [] : records.filter { record in
+            guard record.kind == .usdProp else { return false }
+            if unavailableImportedMembraneProps.contains(record.id) { return true }
+            guard case .imported(let model)? = live[record.id]?.kind else { return false }
+            return model.rigidContact != nil
+        }.map(\.id)
         return SceneDocument.Checkpoint(remainder: simulationRemainder, bodies: bodies, membranes: savedMembranes,
-            platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout)
+            platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout,
+            importedMembranes: imported.isEmpty ? nil : imported,
+            importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps)
     }
 
     func open(_ document: SceneDocument) async throws {
@@ -450,9 +525,12 @@ extension SceneState {
         let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: paused)
         let velocities = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0.velocity) })
         let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
+        let importedStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedMembranes ?? []).map { ($0.objectID, $0.state) })
+        let importedProps = Set(checkpoint?.importedMembraneProps ?? [])
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
         var restoredMembranes: [UUID: ExperimentalMembrane] = [:]
+        var restoredImportedMembranes: [UUID: ImportedLocalMembrane] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -465,6 +543,10 @@ extension SceneState {
                 guard let asset = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
                     let model = try await ImportedModel.load(from: asset.resolve(), sceneResource: asset)
+                    if importedProps.contains(record.id), model.rigidContact == nil {
+                        missing.append(record)
+                        continue
+                    }
                     kind = .imported(model)
                     size = model.size
                 } catch is CancellationError {
@@ -473,6 +555,15 @@ extension SceneState {
                     missing.append(record)
                     continue
                 }
+            }
+            if let saved = importedStates[record.id] {
+                guard case .imported(let model) = kind, let mesh = model.localMembraneMesh else {
+                    missing.append(record)
+                    continue
+                }
+                let membrane = ImportedLocalMembrane(mesh: mesh, checkpoint: saved)
+                guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
+                restoredImportedMembranes[record.id] = membrane
             }
             restored.append(restoredObject(record, kind: kind, size: size, velocity: velocities[record.id] ?? .zero))
             if let saved = membraneStates[record.id] {
@@ -487,6 +578,8 @@ extension SceneState {
         unavailableResources = missing
         let missingIDs = Set(missing.map(\.id))
         unavailableBodyVelocities = velocities.filter { missingIDs.contains($0.key) }
+        unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
         requiredPhysicsResources = checkpoint.map { Self.missingPhysicsResources(missing, in: $0) } ?? []
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
@@ -498,6 +591,8 @@ extension SceneState {
         manipulatedID = nil
         preservesRestoredStep = false
         membranes = restoredMembranes
+        importedMembranes = restoredImportedMembranes
+        importedMembraneSurfaces = restoredImportedMembranes.compactMapValues(\.surface)
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
         membraneSurfaces = restoredMembranes.mapValues { $0.snapshot() }
@@ -523,9 +618,11 @@ extension SceneState {
     private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint) -> Set<UUID> {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
         let platformIDs = Set(checkpoint.platforms.map(\.objectID))
+        let importedIDs = Set((checkpoint.importedMembranes ?? []).map(\.objectID))
+        let importedProps = Set(checkpoint.importedMembraneProps ?? [])
         // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.
         return Set(missing.lazy.filter { object in
-            bodyIDs.contains(object.id) ||
+            bodyIDs.contains(object.id) || importedIDs.contains(object.id) || importedProps.contains(object.id) ||
                 (object.kind == .usdProp && (!bodyIDs.isEmpty || platformIDs.contains(object.id)))
         }.map(\.id))
     }
@@ -544,6 +641,20 @@ extension SceneState {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
         }
 
+        if unavailableImportedMembraneProps.contains(id), model.rigidContact == nil {
+            throw SceneDocument.DocumentError.invalidContents
+        }
+        if let saved = unavailableImportedMembranes[id] {
+            guard let mesh = model.localMembraneMesh else { throw SceneDocument.DocumentError.invalidContents }
+            let membrane = ImportedLocalMembrane(mesh: mesh, checkpoint: saved)
+            guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
+            importedMembranes[id] = membrane
+            importedMembraneSurfaces[id] = membrane.surface
+            unavailableImportedMembranes.removeValue(forKey: id)
+            membraneMembershipRevision = UUID()
+            membraneGeometryRevision = UUID()
+        }
+
         let velocity = unavailableBodyVelocities.removeValue(forKey: id) ?? .zero
         let previousPlatformPose = membranePlatformPoses[id]
         let object = restoredObject(record, kind: .imported(model), size: model.size, velocity: velocity)
@@ -557,6 +668,7 @@ extension SceneState {
             if preservesRestoredStep, let previousPlatformPose { membranePlatformPoses[id] = previousPlatformPose }
         }
         unavailableResources.remove(at: missingIndex)
+        unavailableImportedMembraneProps.remove(id)
         requiredPhysicsResources.remove(id)
     }
 

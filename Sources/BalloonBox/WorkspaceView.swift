@@ -365,7 +365,16 @@ private struct ObjectInspector: View {
                             LabeledContent("几何", value: "原始USDZ网格")
                             LabeledContent("动力学", value: "刚体平移")
                             LabeledContent("USDZ道具接触", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
-                            LabeledContent("膜形变", value: "此网格尚未接入")
+                            if model.localMembraneMesh != nil {
+                                Toggle("局部试验膜", isOn: Binding(
+                                    get: { state.importedMembraneEnabled(for: object.id) },
+                                    set: { state.setImportedMembrane($0, for: object.id) }
+                                ))
+                                .disabled(!object.fixed)
+                                .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
+                            } else {
+                                LabeledContent("膜形变", value: "此网格尚未接入")
+                            }
                         } else {
                             let membrane = state.membrane(for: object.id)
                             LabeledContent("几何", value: membrane.map { $0.usesHeartDisplay ? "Heart P3试验形变" : "试验三角膜" }

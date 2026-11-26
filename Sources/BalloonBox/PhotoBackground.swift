@@ -358,9 +358,11 @@ final class PhotoBackground {
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                 workspaceCamera: WorkspaceCamera? = nil,
-                membraneSurfaces: [UUID: MembraneSnapshot] = [:]) async throws -> Frame {
+                membraneSurfaces: [UUID: MembraneSnapshot] = [:],
+                importedMembranes: [UUID: ImportedMembraneSurface] = [:]) async throws -> Frame {
         guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
-        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces)
+        let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
+                                                                    importedMembranes: importedMembranes)
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
@@ -412,7 +414,8 @@ final class PhotoBackground {
         return PhotoMesh(positions: geometry.positions.map { $0 / (upper - lower) }, indices: geometry.indices)
     }
 
-    static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot])
+    static func photoObjects(for objects: [SceneObject], membraneSurfaces: [UUID: MembraneSnapshot],
+                             importedMembranes: [UUID: ImportedMembraneSurface] = [:])
         throws -> ([PhotoObject], [String]) {
         var projection: [PhotoObject] = []
         var incomplete: [String] = []
@@ -442,7 +445,8 @@ final class PhotoBackground {
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }
                 projection.append(contentsOf: geometry.parts.map { part in
-                    PhotoObject(mesh: part.mesh, position: object.position, size: [1, 1, 1],
+                    PhotoObject(mesh: importedMembranes[object.id]?.deform(part.mesh) ?? part.mesh,
+                                position: object.position, size: [1, 1, 1],
                                 orientation: object.orientation, color: part.color, objectID: object.id)
                 })
                 continue

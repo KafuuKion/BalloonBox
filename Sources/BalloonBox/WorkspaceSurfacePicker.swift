@@ -19,11 +19,13 @@ enum WorkspaceSurfacePicker {
         guard squaredLength.isFinite, squaredLength > 0, maximumDistance > minimumDistance else { return nil }
         let direction = direction / sqrt(squaredLength)
         let membranes = scene.membraneSurfaces
+        let importedMembranes = scene.importedMembraneSurfaces
         let candidates = scene.objects.compactMap { object -> Candidate? in
             guard !Task.isCancelled,
-                  membranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
+                  membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
                       from: minimumDistance, to: maximumDistance),
-                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes) else { return nil }
+                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
+                                                                    importedMembranes: importedMembranes) else { return nil }
             return Candidate(objectID: object.id, parts: parts)
         }
         let avatar = scene.vrm.subject

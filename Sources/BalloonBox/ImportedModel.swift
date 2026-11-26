@@ -4,6 +4,8 @@ import RealityKit
 import simd
 
 struct ImportedModel: Equatable {
+    static let localMembraneSourceSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
+
     struct PhotoPart {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
@@ -40,6 +42,14 @@ struct ImportedModel: Equatable {
     private let photoPartsCache: PhotoPartsCache
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    @MainActor
+    var localMembraneMesh: PhotoMesh? {
+        guard sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256, rigidContact != nil else { return nil }
+        let geometry = photoParts()
+        guard !geometry.isIncomplete, geometry.parts.count == 1 else { return nil }
+        return geometry.parts.first?.mesh
+    }
 
     @MainActor
     static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> Self {

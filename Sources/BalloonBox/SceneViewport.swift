@@ -34,6 +34,8 @@ struct SceneViewport: View {
             objects: state.workspaceObjects,
             avatar: state.vrm.subject,
             membranes: state.membraneSurfaces,
+            importedMembranes: state.importedMembraneSurfaces,
+            enabledImportedMembranes: state.enabledImportedMembranes,
             selection: state.selection,
             tool: tool,
             framingRequest: framingRequest
@@ -84,6 +86,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let objects: [SceneObject]
     let avatar: VRMPhotoSubject?
     let membranes: [UUID: MembraneSnapshot]
+    let importedMembranes: [UUID: ImportedMembraneSurface]
+    let enabledImportedMembranes: Set<UUID>
     let selection: UUID?
     let tool: TransformTool
     let framingRequest: Int
@@ -94,17 +98,26 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
-                    framingRequest: framingRequest, membranes: membranes)
+                    framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
+                    enabledImportedMembranes: enabledImportedMembranes)
     }
 }
 
 final class WorkspaceARView: ARView {
+    private struct ImportedMembraneVisual {
+        let bridge: ImportedMembraneViewportMesh
+        let originalNode: Entity
+        let originalModel: ModelComponent
+        var surface: ImportedMembraneSurface?
+    }
+
     private let anchor = AnchorEntity(world: .zero)
     private let camera = PerspectiveCamera()
     private let objectRoot = Entity()
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
+    private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private let avatarFrames = WorkspaceAvatarFrames()
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
@@ -139,7 +152,9 @@ final class WorkspaceARView: ARView {
         selection: UUID?,
         tool: TransformTool,
         framingRequest: Int,
-        membranes: [UUID: MembraneSnapshot] = [:]
+        membranes: [UUID: MembraneSnapshot] = [:],
+        importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+        enabledImportedMembranes: Set<UUID> = []
     ) {
         if self.state !== state {
             self.state = state
@@ -153,6 +168,7 @@ final class WorkspaceARView: ARView {
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
+            importedMembraneVisuals.removeValue(forKey: id)
         }
         avatarFrames.submit(avatar, to: objectRoot)
         if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
@@ -161,6 +177,10 @@ final class WorkspaceARView: ARView {
             entity.position = object.position
             entity.orientation = object.orientation
             if object.kind == .balloon { updateMembrane(membranes[object.id], on: entity, object: object) }
+            if object.importedAsBalloon {
+                updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
+                                       on: entity, object: object)
+            }
         }
 
         selectedObject = objects.first { $0.id == selection }
@@ -172,6 +192,41 @@ final class WorkspaceARView: ARView {
             pose.frame(selectedObject, aspectRatio: aspectRatio)
             updateCamera()
         }
+    }
+
+    private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
+                                        object: SceneObject) {
+        if !enabled {
+            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
+                visual.bridge.entity.removeFromParent()
+                visual.originalNode.components.set(visual.originalModel)
+            }
+            return
+        }
+        if var visual = importedMembraneVisuals[object.id] {
+            if visual.surface != surface {
+                visual.bridge.apply(surface)
+                visual.surface = surface
+                importedMembraneVisuals[object.id] = visual
+            }
+            return
+        }
+        guard let surface, case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
+              let original = Self.firstModel(in: root),
+              let bridge = try? ImportedMembraneViewportMesh(part: mesh, materials: original.component.materials) else { return }
+        root.addChild(bridge.entity)
+        original.node.components.remove(ModelComponent.self)
+        bridge.apply(surface)
+        importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, originalNode: original.node,
+            originalModel: original.component, surface: surface)
+    }
+
+    private static func firstModel(in node: Entity) -> (node: Entity, component: ModelComponent)? {
+        if let component = node.components[ModelComponent.self] { return (node, component) }
+        for child in node.children where child.isEnabled {
+            if let found = firstModel(in: child) { return found }
+        }
+        return nil
     }
 
     private func updateMembrane(_ snapshot: MembraneSnapshot?, on root: Entity, object: SceneObject) {
@@ -812,7 +867,8 @@ private final class WorkspaceAvatarFrames {
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState) {
         update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
-               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces)
+               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces,
+               importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes)
     }
 
     var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }

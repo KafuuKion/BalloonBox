@@ -185,10 +185,11 @@ private struct PhotoPreviewView: View {
                         let snapshot = vrm.subject
                         let frame = try await photography.render(objects: scene.objects,
                             longestEdge: still ? nil : 960, mode: mode,
-                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces)
+                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+                            importedMembranes: scene.importedMembraneSurfaces)
                         try Task.checkCancellation()
                         rendered = RenderedFrame(revision: revision, frame: frame)
-                        if still || (step == nil && scene.membraneSurfaces.isEmpty) { break }
+                        if still || (step == nil && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         while vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision {
