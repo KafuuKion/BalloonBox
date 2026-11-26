@@ -91,7 +91,7 @@ private struct PhotoPreviewView: View {
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
                                         PhotoLightingControls(photography: photography, lighting: lighting)
-                                            .id(photography.photoID)
+                                            .id(photography.photoSourceRevision)
                                     } else {
                                         Text("照片中没有明显的主亮区。")
                                             .padding()
