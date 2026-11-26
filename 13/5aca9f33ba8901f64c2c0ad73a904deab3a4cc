@@ -1,0 +1,22 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_357f72b4c92728 158-164
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_357f72b4c92728 1851-1892,1894-2023
+  s_5f09ef50969b81::t_dba98a70a404cf 1893
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "135aca9f33ba8901f64c2c0ad73a904deab3a4cc",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
