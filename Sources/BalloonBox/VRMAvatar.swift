@@ -579,6 +579,18 @@ final class VRMPhotoStage {
         applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
     }
 
+    func makePosePreset(for id: UUID) throws -> VRMPosePreset {
+        guard let subject, subject.id == id else { throw VRMPosePreset.Failure.changedSubject }
+        return VRMPosePreset(edit: subject.edit)
+    }
+
+    func applyPosePreset(_ preset: VRMPosePreset, to id: UUID) throws {
+        guard let subject, subject.id == id else { throw VRMPosePreset.Failure.changedSubject }
+        let edit = try preset.edit(for: subject.avatar)
+        guard subject.edit != edit else { return }
+        applyEdit { $0.edit = edit }
+    }
+
     func setAngle(_ degrees: Float, axis: Int, bone: String) {
         guard degrees.isFinite, (0..<3).contains(axis), subject?.avatar.bones.contains(bone) == true else { return }
         var angles = subject?.edit.angles[bone] ?? .zero

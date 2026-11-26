@@ -19,6 +19,19 @@ python3 Experiments/VRMProbe/make_photo_fixtures.py "$vrm_run/fixtures"
 
 VRM 1.0发束接入文件自带的球形和胶囊碰撞器。完整MToon、扩展碰撞器和0.x弹簧骨为后续范围。[VRM 1.0发束碰撞与全局暂停](SpringBone.md)
 
+### 保存和应用人物姿势
+
+选中VRM，在「人物设置」的「姿势文件」点「保存姿势…」，将当前骨骼局部旋转和手调表情强度保存为`.balloonbox-pose.json`。在同一或另一场景选中具备对应骨骼和表情的人物，再点「应用姿势…」。应用会替换当前的手调骨骼与表情，摆位、朝向、场景视线目标、机位、照片和灯光沿用目标场景设置。[VRoid摄影姿势保存与加载参考](https://vroid.pixiv.help/hc/en-us/articles/13040108436761-How-to-Save-and-Load-Poses)
+
+2026-11-26签名应用用两个独立导入的官方Twist无窗口复验。193字节的文件保存了两处骨骼旋转和一项表情。目标场景在暂停时修改第二套姿势，静帧改变1,480个像素。应用原姿势后，24,951个顶点回到同一摆位下的手调对照，384×288的PNG逐字节一致。目标场景的摆位、朝向、视线、两个机位、照片和手调灯光保持一致，发束步数仍为0。含目标人物缺失通道的姿势在应用前被拒绝。
+
+使用下文固定哈希的Twist原件和一张可估光的照片复跑。生成的姿势、照片对照和验收记录留在系统临时目录。
+
+```sh
+pose_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPosePreset.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-check "$twist" "$pose_run" "$photo"
+```
+
 ### 人物视线
 
 支持模型声明的眼骨和网格表情两种视线。「人物设置」中开启「看向场景目标」并调整世界坐标XYZ。新导入人物默认沿用原姿势与表情，关闭后恢复手动设置。眼骨分内转和外转，表情按上下左右映射。1.0采用当前头骨、静止旋转与模型内偏移计算方向，并支持`overrideLookAt`；0.x沿用UniVRM的头骨原点和范围曲线。依赖眼部纹理或材质变化的表情还需相应渲染支持。[VRM 1.0视线](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/lookAt.md) · [VRM 1.0表情覆盖](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/expressions.md#procedural-override) · [UniVRM 0.x视线原点](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/VRMLookAtHead.cs#L190-L201) · [UniVRM 0.x范围曲线](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/CurveMapper.cs#L37-L62)
