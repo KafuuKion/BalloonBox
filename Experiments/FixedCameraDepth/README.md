@@ -33,7 +33,26 @@ app="/path/to/BalloonBox.app"
 
 Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`disparity-photo.png`。普通PNG和普通HEIF各有6,193个像素显示实际气球投影。EXIF 6深度图挡住4,635个近区投影像素，保留1,558个远区像素。EXIF 7视差图对应1,558和4,635个像素。检查同时覆盖机位锁定、无效比例、导入失败保留原背景及移除操作。这些计数只适用于本组夹具。
 
-本次回读的`AVDepthData`均标为相对精度。应用采用单比例对齐；真实iPhone照片的镜头几何与相对深度仍需实测。预览使用RGBA8和不透明几何表面，材质与光学另行开发。
+这组夹具回读的`AVDepthData`均为相对精度。应用采用单比例对齐。预览使用RGBA8和不透明几何表面。
+
+## iPhone 15实拍照片
+
+使用作者公开的D84中`D84_iPhone_15/IMG_1277.HEIC`，文件为399,772字节，SHA-256为`fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。作者发布前已移除GPS字段。媒体项53是主图49的视差，媒体项54提供视差标定，媒体项51是单独的HDR增益图。[作者数据说明](https://github.com/dvazquezpadin/apple-sdnp#image-dataset) · [D84下载](https://drive.google.com/file/d/1Cl88pPRD9AFHJroI4n-NiQhILKXuk844/view) · [媒体项复核](https://drive.google.com/file/d/1J6yuNWbl44aCmS5EzXQl6MBQYdglzR2g/view)
+
+在能访问系统HEIF解码服务的本机进程中，ImageIO和AVDepthData直接读出3024×4032原画幅、EXIF 1与576×768的相对视差。原相机内参参考尺寸4032×3024，照片和辅助图已经采用竖幅坐标。遇到这种宽高互换的内参，应用交换焦距轴再做归一化。照片当前方向未提供从标定坐标转到竖幅的旋转方向，投影主点取画幅中心。两种摄影共用同一套内参和相对深度比例。[Apple相机内参参考尺寸](https://developer.apple.com/documentation/avfoundation/avcameracalibrationdata/intrinsicmatrixreferencedimensions)
+
+构建签名应用后，在能访问系统解码服务的本机终端复跑。只需传入与上述SHA-256一致的HEIC和临时输出目录。命令不创建窗口。
+
+```sh
+app="/path/to/BalloonBox.app"
+photo="/path/to/D84_iPhone_15/IMG_1277.HEIC"
+real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-real-photo-depth-check "$photo" "$real_photo_run"
+```
+
+2026-11-26锁屏时，用签名应用在432×576的完整画幅复跑。将照片里蓝色魔方面的`(0.40, 0.72)`指定为1个场景米，虚拟方块前后面位于1.20至1.36个场景米。轻量预览与写实静帧各核对1,435处被魔方遮挡的像素和1,225处仍覆盖灰墙的方块像素。工作区相机转动和缩放后，两种摄影分别逐字节保留原固定机位画面。参考距离用于试验摆位，样本精度为相对深度。
+
+核对前后原HEIC的SHA-256一致。两种对齐帧的PNG SHA-256均为`c01e9a4785e0cb8d132b65b3fe36eefaf1a5a72e5fdb39399afbb4bf60b0a552`。普通HEIC、EXIF 6深度和EXIF 7镜像视差的原有合成对照逐字节一致，签名应用的照片导入与PNG导出回归通过。
 
 ## 保存摄影PNG
 

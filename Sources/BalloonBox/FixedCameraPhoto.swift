@@ -23,20 +23,12 @@ struct ScreenDepth: Sendable {
             throw PhotoCheckError("Float32 depth conversion is unavailable")
         }
         let buffer = depth.converting(toDepthDataType: type).depthDataMap
-        width = CVPixelBufferGetWidth(buffer)
-        height = CVPixelBufferGetHeight(buffer)
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        self.width = width
+        self.height = height
         accuracy = depth.depthDataAccuracy
-        if let calibration = depth.cameraCalibrationData {
-            let matrix = calibration.intrinsicMatrix
-            let dimensions = calibration.intrinsicMatrixReferenceDimensions
-            let size = SIMD2(Float(dimensions.width), Float(dimensions.height))
-            let focal = SIMD2(matrix.columns.0.x, matrix.columns.1.y) / size
-            let center = SIMD2(matrix.columns.2.x, matrix.columns.2.y) / size
-            intrinsics = focal.x.isFinite && focal.y.isFinite && focal.x > 0 && focal.y > 0 &&
-                center.x.isFinite && center.y.isFinite ? PhotoIntrinsics(focal: focal, center: center) : nil
-        } else {
-            intrinsics = nil
-        }
+        intrinsics = depth.cameraCalibrationData.flatMap { Self.photoIntrinsics($0, width: width, height: height) }
         guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
             throw PhotoCheckError("Cannot lock the depth pixel buffer")
         }
@@ -50,6 +42,32 @@ struct ScreenDepth: Sendable {
             packed.append(contentsOf: UnsafeBufferPointer(start: start, count: width))
         }
         values = packed
+    }
+
+    private static func photoIntrinsics(
+        _ calibration: AVCameraCalibrationData, width: Int, height: Int
+    ) -> PhotoIntrinsics? {
+        let dimensions = calibration.intrinsicMatrixReferenceDimensions
+        let size = SIMD2(Float(dimensions.width), Float(dimensions.height))
+        let matrix = calibration.intrinsicMatrix
+        let focal = SIMD2(matrix.columns.0.x, matrix.columns.1.y)
+        let center = SIMD2(matrix.columns.2.x, matrix.columns.2.y)
+        guard size.x.isFinite, size.y.isFinite, size.x > 0, size.y > 0,
+              focal.x.isFinite, focal.y.isFinite, focal.x > 0, focal.y > 0,
+              center.x.isFinite, center.y.isFinite else { return nil }
+
+        let mapWidth = Float(width)
+        let mapHeight = Float(height)
+        if abs(size.x / size.y * mapHeight - mapWidth) <= 1 {
+            return PhotoIntrinsics(focal: focal / size, center: center / size)
+        }
+        if abs(size.y / size.x * mapHeight - mapWidth) <= 1 {
+            // Encoded portrait pixels can retain landscape camera calibration.
+            // Either quarter turn swaps focal axes. The center offset needs a known direction.
+            let orientedFocal = SIMD2(focal.y / size.y, focal.x / size.x)
+            return PhotoIntrinsics(focal: orientedFocal, center: SIMD2(repeating: 0.5))
+        }
+        return nil
     }
 
     func value(x: Int, y: Int, colorWidth: Int, colorHeight: Int) -> Float? {
