@@ -12,6 +12,14 @@ struct BalloonBoxEntry {
                 print("BalloonBox scene check passed")
                 try HeartPreviewMesh.validateResource()
                 print("BalloonBox preview mesh check passed")
+            case "--offscreen-donut-combined-motion-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-combined-motion-check <Donut.usdz> <rod.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutCombinedMotionCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                       rod: URL(fileURLWithPath: arguments[3]),
+                                                       output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-donut-rigid-rotation-check":
                 guard arguments.count == 6 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-rigid-rotation-check <Donut.usdz> <rod.usdz> <RotationExactTracks.json> <output-directory>\n".utf8))
