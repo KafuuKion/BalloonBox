@@ -1,0 +1,48 @@
+Sources/BalloonBox/PhotoTransmission.swift
+  s_a85f78a7818e6e::t_5304dc5dac5a32 650,681-682,765,770-771
+  s_a85f78a7818e6e::t_98cad953659f0a 47-52,57-64,345,357-359,362,386,389-391,393-406,408-409,411-415,418-426,428-435
+  s_a85f78a7818e6e::t_717382b8603126 351,376-377,381,385,388,392,407,410,416-417,427,436-438,443-444,451,490-491
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_4b73d693a6e977 376-385,387-391,395-397,400,405,428-439,444,447-453,463-464
+  s_a85f78a7818e6e::t_9ac5a41ef222ab 386,392-394,409
+  s_a85f78a7818e6e::t_57cc3c049218e6 465
+Sources/BalloonBox/PhotoAreaLight.swift
+  s_5f09ef50969b81::t_f0031dbf55abee 1-46
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_9a7c07f5b49363 385
+  s_a85f78a7818e6e::t_989e23cc0576cf 58,215,324-326,328-334,365
+  s_a85f78a7818e6e::t_466bc0fb509e72 327
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_5d54d0471db95c 185-188
+  s_a85f78a7818e6e::t_b16385b303e7b6 179-184,189-191
+  s_a85f78a7818e6e::t_05a108087a1b07 192-193
+  s_a85f78a7818e6e::t_e6197389eee00e 136
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_9012eef513aafb 162-168
+Sources/BalloonBox/PhotoAreaLightCheck.swift
+  s_5f09ef50969b81::t_f0031dbf55abee 1-261
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "6d2f24fff89d1097a4e79805624f9440b3e5a010",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
