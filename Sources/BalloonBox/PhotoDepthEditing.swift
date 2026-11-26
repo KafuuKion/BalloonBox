@@ -48,6 +48,7 @@ struct PhotoDepthBrushEdge {
 
 struct PhotoDepthSelection: Equatable, Sendable {
     let points: [SIMD2<Float>]
+    private(set) var excludedContours: [[SIMD2<Float>]] = []
 
     init?(points: [SIMD2<Float>]) {
         guard points.count >= 3,
@@ -61,6 +62,31 @@ struct PhotoDepthSelection: Equatable, Sendable {
         }
         guard area != 0 else { return nil }
         self.points = points
+    }
+
+    /// Records a cutout only when it removes at least one selected sample from the oriented depth grid.
+    func subtracting(_ contour: Self, rasterWidth: Int, rasterHeight: Int) -> Self? {
+        guard rasterWidth > 0, rasterHeight > 0 else { return nil }
+        let size = SIMD2(Float(rasterWidth), Float(rasterHeight))
+        let selected = DepthSelectionBoundary(self, size: size)
+        let cutout = DepthSelectionContour(contour.points, size: size)
+        let lower = simd_max(selected.lower, cutout.lower)
+        let upper = simd_min(selected.upper, cutout.upper)
+        let left = Int(floor(lower.x))
+        let top = Int(floor(lower.y))
+        let right = min(rasterWidth - 1, Int(floor(upper.x)))
+        let bottom = min(rasterHeight - 1, Int(floor(upper.y)))
+        guard left <= right, top <= bottom else { return nil }
+        for y in top...bottom {
+            for x in left...right {
+                let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
+                guard cutout.measure(at: center).contains, selected.weight(at: center, feather: 0) > 0 else { continue }
+                var result = self
+                result.excludedContours.append(contour.points)
+                return result
+            }
+        }
+        return nil
     }
 }
 
@@ -105,13 +131,13 @@ private struct DepthBrushSegment {
     }
 }
 
-private struct DepthSelectionBoundary {
+private struct DepthSelectionContour {
     let segments: [DepthBrushSegment]
     let lower: SIMD2<Float>
     let upper: SIMD2<Float>
 
-    init(_ selection: PhotoDepthSelection, size: SIMD2<Float>) {
-        let path = selection.points.map { $0 * size }
+    init(_ points: [SIMD2<Float>], size: SIMD2<Float>) {
+        let path = points.map { $0 * size }
         lower = path.dropFirst().reduce(path[0], simd_min)
         upper = path.dropFirst().reduce(path[0], simd_max)
         segments = path.indices.map { index in
@@ -119,15 +145,41 @@ private struct DepthSelectionBoundary {
         }
     }
 
-    /// The transition is contained within the selected side of the contour.
-    func weight(at point: SIMD2<Float>, feather: Float) -> Float {
+    func measure(at point: SIMD2<Float>) -> (contains: Bool, distanceSquared: Float) {
         var inside = false
         var distanceSquared = Float.infinity
         for segment in segments {
             if segment.crossesRay(from: point) { inside.toggle() }
             distanceSquared = min(distanceSquared, segment.distanceSquared(to: point))
         }
-        guard inside || distanceSquared == 0 else { return 0 }
+        return (inside || distanceSquared == 0, distanceSquared)
+    }
+}
+
+private struct DepthSelectionBoundary {
+    let outer: DepthSelectionContour
+    let exclusions: [DepthSelectionContour]
+    var lower: SIMD2<Float> { outer.lower }
+    var upper: SIMD2<Float> { outer.upper }
+
+    init(_ selection: PhotoDepthSelection, size: SIMD2<Float>) {
+        outer = DepthSelectionContour(selection.points, size: size)
+        exclusions = selection.excludedContours.map { DepthSelectionContour($0, size: size) }
+    }
+
+    /// Both the outside border and cutout borders feather toward the remaining selected samples.
+    func weight(at point: SIMD2<Float>, feather: Float) -> Float {
+        let outerMeasure = outer.measure(at: point)
+        guard outerMeasure.contains else { return 0 }
+        var distanceSquared = outerMeasure.distanceSquared
+        for cutout in exclusions {
+            let minimum = cutout.lower - feather
+            let maximum = cutout.upper + feather
+            guard point.x >= minimum.x, point.x <= maximum.x, point.y >= minimum.y, point.y <= maximum.y else { continue }
+            let measure = cutout.measure(at: point)
+            if measure.contains { return 0 }
+            distanceSquared = min(distanceSquared, measure.distanceSquared)
+        }
         return feather > 0 ? depthEdgeWeight(distanceSquared.squareRoot() / feather) : 1
     }
 }

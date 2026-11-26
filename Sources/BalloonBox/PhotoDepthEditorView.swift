@@ -38,6 +38,8 @@ struct PhotoDepthEditorView: View {
     @State private var strokeHistoryToken: UUID?
     @State private var ignoresRestOfStroke = false
     @State private var isDrawingLasso = false
+    @State private var isSubtractingSelection = false
+    @State private var subtractionVertices: [SIMD2<Float>]?
     @State private var lassoDraft: PhotoDepthLasso?
     @State private var lassoNeedsArea = false
     @State private var lassoHistoryToken: UUID?
@@ -45,7 +47,8 @@ struct PhotoDepthEditorView: View {
     @GestureState private var gestureActive = false
     @Environment(\.appearsActive) private var appearsActive
 
-    private var isDrawingSelection: Bool { tools.draftVertices != nil || isDrawingLasso }
+    private var draftVertices: [SIMD2<Float>]? { subtractionVertices ?? tools.draftVertices }
+    private var isDrawingSelection: Bool { draftVertices != nil || isDrawingLasso }
 
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
@@ -79,19 +82,25 @@ struct PhotoDepthEditorView: View {
             }
         }
         .onChange(of: lassoGestureActive) {
-            if !lassoGestureActive { finishLassoDraft() }
+            if !lassoGestureActive {
+                if isSubtractingSelection && isDrawingLasso {
+                    cancelTransientSelection()
+                } else {
+                    finishLassoDraft()
+                }
+            }
         }
-        .onChange(of: photoID) { cancelLasso() }
+        .onChange(of: photoID) { cancelTransientSelection() }
         .onChange(of: scene.sceneHistory?.cursor) {
-            if isDrawingLasso, !lassoGestureActive { cancelLasso() }
+            if (isDrawingLasso || isSubtractingSelection), !lassoGestureActive { cancelTransientSelection() }
         }
         .onDisappear {
             finishStroke()
-            cancelLasso()
+            cancelTransientSelection()
         }
         .onChange(of: appearsActive) {
             if !appearsActive {
-                cancelLasso()
+                cancelTransientSelection()
                 if strokeActive {
                     finishStroke()
                     ignoresRestOfStroke = true
@@ -158,7 +167,7 @@ struct PhotoDepthEditorView: View {
         return Group {
             if isDrawingLasso {
                 image.gesture(drawLasso(using: layout))
-            } else if tools.draftVertices != nil {
+            } else if draftVertices != nil {
                 image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
                     addSelectionVertex(at: event.location, using: layout)
                 })
@@ -222,28 +231,38 @@ struct PhotoDepthEditorView: View {
 
     @ViewBuilder
     private func selectionOutline(in size: CGSize) -> some View {
-        if let outline = tools.draftVertices ?? tools.selection?.points, !outline.isEmpty {
-            outlineView(outline, in: size, closed: tools.draftVertices == nil, showsVertices: tools.draftVertices != nil)
+        if tools.draftVertices == nil, let selection = tools.selection {
+            outlineView(selection.points, in: size, closed: true, showsVertices: false)
+            ForEach(selection.excludedContours.indices, id: \.self) { index in
+                outlineView(selection.excludedContours[index], in: size, closed: true,
+                            showsVertices: false, isSubtraction: true)
+            }
+        }
+        if let vertices = draftVertices, !vertices.isEmpty {
+            outlineView(vertices, in: size, closed: false, showsVertices: true, isSubtraction: isSubtractingSelection)
         }
         if let draft = lassoDraft, !draft.points.isEmpty {
-            outlineView(draft.points, in: size, closed: false, showsVertices: false)
+            outlineView(draft.points, in: size, closed: false, showsVertices: false,
+                        isSubtraction: isSubtractingSelection)
         }
     }
 
-    private func outlineView(_ vertices: [SIMD2<Float>], in size: CGSize, closed: Bool, showsVertices: Bool) -> some View {
+    private func outlineView(_ vertices: [SIMD2<Float>], in size: CGSize, closed: Bool, showsVertices: Bool,
+                             isSubtraction: Bool = false) -> some View {
         Canvas { context, _ in
             let points = vertices.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) }
             var outline = Path()
             outline.addLines(points)
             if closed { outline.closeSubpath() }
             context.stroke(outline, with: .color(.black.opacity(0.8)), lineWidth: 3)
-            context.stroke(outline, with: .color(.white), style: StrokeStyle(
-                lineWidth: 1.5, dash: closed ? [5, 4] : []
+            let color: Color = isSubtraction ? .orange : .white
+            context.stroke(outline, with: .color(color), style: StrokeStyle(
+                lineWidth: 1.5, dash: closed ? (isSubtraction ? [2, 3] : [5, 4]) : []
             ))
             if showsVertices {
                 for point in points {
                     let marker = Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
-                    context.fill(marker, with: .color(.white))
+                    context.fill(marker, with: .color(color))
                     context.stroke(marker, with: .color(.black), lineWidth: 1)
                 }
             }
@@ -266,7 +285,7 @@ struct PhotoDepthEditorView: View {
                 Spacer()
                 Button(photography.depthScale == nil ? "返回并对齐深度" : "完成编辑") {
                     finishStroke()
-                    cancelLasso()
+                    cancelTransientSelection()
                     showOcclusion()
                 }
                 .help(photography.depthScale == nil
@@ -357,24 +376,38 @@ struct PhotoDepthEditorView: View {
 
     private var selectionControls: some View {
         HStack {
-            if let vertices = tools.draftVertices {
+            if let vertices = draftVertices {
                 let candidate = PhotoDepthSelection(points: vertices)
-                Button("完成选区") {
+                Button(isSubtractingSelection ? "完成扣除" : "完成选区") {
                     guard let candidate else { return }
-                    editTools("完成深度选区") {
-                        $0.selection = candidate
-                        $0.draftVertices = nil
+                    if isSubtractingSelection {
+                        if let result = selectionAfterDrawing(candidate) {
+                            editTools("扣除深度选区") { $0.selection = result }
+                        }
+                        cancelTransientSelection()
+                    } else {
+                        editTools("完成深度选区") {
+                            $0.selection = candidate
+                            $0.draftVertices = nil
+                        }
                     }
                     editMessage = nil
                 }
                 .disabled(candidate == nil)
-                Button("取消绘制") { editTools("取消绘制深度选区") { $0.draftVertices = nil } }
-                    .keyboardShortcut(.cancelAction)
+                Button("取消绘制") {
+                    if isSubtractingSelection {
+                        cancelTransientSelection()
+                    } else {
+                        editTools("取消绘制深度选区") { $0.draftVertices = nil }
+                    }
+                }
+                .keyboardShortcut(.cancelAction)
                 Spacer()
-                Text("正在绘制选区 · \(vertices.count)个顶点")
+                Text(isSubtractingSelection ? "正在绘制扣除区域 · \(vertices.count)个顶点"
+                                            : "正在绘制选区 · \(vertices.count)个顶点")
                     .foregroundStyle(.secondary)
             } else if isDrawingLasso {
-                Button("取消绘制", action: cancelLasso)
+                Button("取消绘制", action: cancelTransientSelection)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
             } else {
@@ -385,9 +418,11 @@ struct PhotoDepthEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                Button(tools.selection == nil ? "绘制选区" : "重绘选区", action: beginSelectionDraft)
+                Button(tools.selection == nil ? "绘制选区" : "重绘选区") { beginSelectionDraft() }
                     .help("限定深度涂写、恢复、渐变和柔化的范围。")
                 if tools.selection != nil {
+                    Button("扣除选区") { beginSelectionDraft(subtracting: true) }
+                        .help("用当前选区工具圈出要排除的区域。")
                     Button("清除选区") {
                         editTools("清除深度选区") { $0.selection = nil }
                         editMessage = nil
@@ -403,21 +438,37 @@ struct PhotoDepthEditorView: View {
         }
     }
 
-    private func beginSelectionDraft() {
+    private func beginSelectionDraft(subtracting: Bool = false) {
         finishStroke()
         editMessage = nil
         guard tools.isEditing, photography.photoSourceRevision == photoID,
-              scene.sceneHistory?.isBusy != true else { return }
+              scene.sceneHistory?.isBusy != true,
+              !subtracting || tools.selection != nil else { return }
+        isSubtractingSelection = subtracting
         switch tools.selectionTool {
-        case .lasso: isDrawingLasso = true
-        case .polygon: editTools("开始绘制深度选区") { $0.draftVertices = [] }
+        case .lasso:
+            isDrawingLasso = true
+        case .polygon:
+            if subtracting {
+                subtractionVertices = []
+            } else {
+                editTools("开始绘制深度选区") { $0.draftVertices = [] }
+            }
         }
     }
 
-    private func cancelLasso() {
+    private func selectionAfterDrawing(_ contour: PhotoDepthSelection) -> PhotoDepthSelection? {
+        if !isSubtractingSelection { return contour }
+        guard let selection = tools.selection, let depth = photo.depth else { return nil }
+        return selection.subtracting(contour, rasterWidth: depth.width, rasterHeight: depth.height)
+    }
+
+    private func cancelTransientSelection() {
         finishLassoDraft()
         isDrawingLasso = false
         lassoNeedsArea = false
+        isSubtractingSelection = false
+        subtractionVertices = nil
     }
 
     private func finishLassoDraft(changed: Bool = false) {
@@ -476,13 +527,16 @@ struct PhotoDepthEditorView: View {
     }
 
     private var toolInstruction: String {
-        if let vertices = tools.draftVertices {
+        if let vertices = draftVertices {
             if vertices.count >= 3, PhotoDepthSelection(points: vertices) == nil {
                 return "请点选能围成一个区域的顶点。"
             }
-            return "在照片上依次点选至少3个顶点，再点「完成选区」。"
+            return isSubtractingSelection
+                ? "依次点选要扣除区域的至少3个顶点，再点「完成扣除」。"
+                : "在照片上依次点选至少3个顶点，再点「完成选区」。"
         }
         if isDrawingLasso {
+            if isSubtractingSelection { return "按住拖动，圈出要扣除的区域后松开鼠标。" }
             if lassoNeedsArea { return "请围出一个有面积的区域，再松开鼠标。" }
             return "在照片上按住并拖动，沿边缘围出选区后松开鼠标。"
         }
@@ -578,8 +632,12 @@ struct PhotoDepthEditorView: View {
 
     private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
         guard photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location),
-              let vertices = tools.draftVertices, vertices.last != point else { return }
-        editTools("添加深度选区顶点") { $0.draftVertices?.append(point) }
+              let vertices = draftVertices, vertices.last != point else { return }
+        if isSubtractingSelection {
+            subtractionVertices?.append(point)
+        } else {
+            editTools("添加深度选区顶点") { $0.draftVertices?.append(point) }
+        }
     }
 
     private func editTools(_ action: String, _ update: (inout PhotoDepthToolSession) -> Void) {
@@ -605,10 +663,11 @@ struct PhotoDepthEditorView: View {
                 guard isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
                       let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
                 if lassoDraft == nil, let start = layout.normalized(viewportPoint: event.startLocation) {
-                    lassoHistoryToken = scene.sceneHistory?.begin("完成套索选区") { cancelLasso() }
+                    let action = isSubtractingSelection ? "扣除深度选区" : "完成套索选区"
+                    lassoHistoryToken = scene.sceneHistory?.begin(action) { cancelTransientSelection() }
                     guard canEdit(with: lassoHistoryToken), tools.isEditing,
                           photography.photoSourceRevision == photoID else {
-                        cancelLasso()
+                        cancelTransientSelection()
                         return
                     }
                     lassoDraft = PhotoDepthLasso(rasterWidth: map.width, rasterHeight: map.height)
@@ -627,14 +686,20 @@ struct PhotoDepthEditorView: View {
                 }
                 draft.append(point)
                 guard let candidate = draft.selection() else {
-                    finishLassoDraft()
-                    lassoNeedsArea = true
+                    if isSubtractingSelection {
+                        cancelTransientSelection()
+                    } else {
+                        finishLassoDraft()
+                        lassoNeedsArea = true
+                    }
                     return
                 }
-                let changed = tools.selection != candidate
-                photography.depthTools.selection = candidate
-                finishLassoDraft(changed: changed)
-                cancelLasso()
+                if let result = selectionAfterDrawing(candidate) {
+                    let changed = tools.selection != result
+                    photography.depthTools.selection = result
+                    finishLassoDraft(changed: changed)
+                }
+                cancelTransientSelection()
                 editMessage = nil
             }
     }

@@ -255,6 +255,10 @@ struct BalloonBoxEntry {
                 if arguments.count == 5 {
                     try await PhotoDepthLassoCheck.checkOriented(photoURL: URL(fileURLWithPath: arguments[4]))
                 }
+            case "--offscreen-photo-depth-selection-cutout":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和扣除选区输出目录。") }
+                try await PhotoDepthSelectionCutoutCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                             output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-depth-refinement":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度编辑输出目录。") }
                 try await PhotoDepthRefinementCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
