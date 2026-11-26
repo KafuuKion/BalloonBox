@@ -49,6 +49,7 @@ enum PhotoLightingCheck {
     }
 
     static func run(output: URL, depthPhoto: URL?) async throws {
+        try checkCompactHDRHighlight()
         let edge = 161
         let sphere = SceneObject(kind: .sphere, name: "Lighting fixture sphere", position: [0, 1, 0],
                                  size: SIMD3(repeating: 1.3))
@@ -167,6 +168,29 @@ enum PhotoLightingCheck {
                                    readings.values.allSatisfy { $0.changedInteriorPixels > 0 },
                                    "moving only the light source changes interior shading on the same photo and geometry")
         print("Fixed-camera photo lighting verified without a window: \(neutral.rays.rays.count) geometry rays, \(leftPixels.count + rightPixels.count) interior samples")
+    }
+
+    private static func checkCompactHDRHighlight() throws {
+        let width = 80
+        let height = 60
+        var thumbnail = LinearPhotoImage(width: width, height: height)
+        for index in 0..<(width * height) { thumbnail[index] = [0.375, 0.375, 0.375, 1] }
+
+        let patch = (12..<16).flatMap { row in (9..<15).map { row * width + $0 } }
+        // Set a colored patch above reference white, occupying only 0.5% of the image.
+        for index in patch { thumbnail[index] = [4, 2, 0.5, 1] }
+        let hdr = try OffscreenCheck.value(PhotoLighting.estimate(from: thumbnail.cgImage()),
+                                           "detect a compact HDR highlight above a uniform background")
+        let center = SIMD2(12.0 / Double(width), 14.0 / Double(height))
+        try OffscreenCheck.require(simd_distance(hdr.source, center) < 0.025 &&
+                                   hdr.keyExposure > 2 && hdr.keyColor.x > hdr.keyColor.z,
+                                   "retain the HDR highlight position, relative intensity and warm tint")
+
+        for index in patch { thumbnail[index] = [0.375, 0.375, 0.375, 1] }
+        thumbnail[patch[0]] = [4, 2, 0.5, 1]
+        let isolated = try thumbnail.cgImage()
+        try OffscreenCheck.require(PhotoLighting.estimate(from: isolated) == nil,
+                                   "ignore an isolated HDR sample on a uniform background")
     }
 
     private static func background(size: Int, fixture: Fixture) -> RGBAImage {
