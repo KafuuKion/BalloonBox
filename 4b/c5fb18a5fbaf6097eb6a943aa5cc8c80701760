@@ -1,0 +1,19 @@
+Sources/BalloonBox/WorkspaceView.swift
+  s_fc9ec212d04b64::t_99392b3a6883b3 566-567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "4bc5fb18a5fbaf6097eb6a943aa5cc8c80701760",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
