@@ -63,11 +63,10 @@ struct PhotoLighting: Equatable, Sendable {
         let brightness = samples.filter { $0.coverage >= 0.5 }.map(\.brightness).sorted()
         guard let last = brightness.indices.last else { return nil }
         let low = brightness[last / 4]
-        let high = brightness[last * 98 / 100]
+        let high = max(brightness[last * 98 / 100], supportedHDRPeak(in: samples, width: width))
         guard high > low else { return nil }
 
-        // Work from relative luminance. Capping the upper tail keeps isolated clipped peaks
-        // from dominating an otherwise broad highlight.
+        // Limit the weight of outliers while measuring the chosen region's original color.
         let cutoff = (low + high) / 2
         var weights = samples.map { max(0, min(high, $0.brightness) - cutoff) * $0.coverage * $0.coverage }
         var brightest = 0.0
@@ -109,6 +108,28 @@ struct PhotoLighting: Equatable, Sendable {
         return Self(source: keyPosition, keyColor: swatch(keyRGB), fillColor: swatch(ambient),
                     fillFraction: 0.38 + 0.50 * (1 - contrast),
                     keyExposure: max(1, simd_dot(keyRGB, luminance)))
+    }
+
+    private static func supportedHDRPeak(in samples: [Sample], width: Int) -> Double {
+        // A compact highlight can occupy less than the percentile's upper tail.
+        // Use shared luminance above reference white in adjacent covered samples.
+        func luminance(at index: Int) -> Double {
+            let sample = samples[index]
+            return sample.coverage >= 0.5 ? sample.brightness : 0
+        }
+
+        var peak = 0.0
+        for index in samples.indices {
+            let value = luminance(at: index)
+            guard value > max(1, peak) else { continue }
+            if index % width + 1 < width {
+                peak = max(peak, min(value, luminance(at: index + 1)))
+            }
+            if index + width < samples.count {
+                peak = max(peak, min(value, luminance(at: index + width)))
+            }
+        }
+        return peak > 1 ? peak : 0
     }
 
     private static func swatch(_ color: SIMD3<Double>) -> SIMD3<Double> {

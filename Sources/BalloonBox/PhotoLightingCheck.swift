@@ -49,6 +49,7 @@ enum PhotoLightingCheck {
     }
 
     static func run(output: URL, depthPhoto: URL?) async throws {
+        try checkCompactHDRHighlight()
         let edge = 161
         let sphere = SceneObject(kind: .sphere, name: "Lighting fixture sphere", position: [0, 1, 0],
                                  size: SIMD3(repeating: 1.3))
@@ -167,6 +168,128 @@ enum PhotoLightingCheck {
                                    readings.values.allSatisfy { $0.changedInteriorPixels > 0 },
                                    "moving only the light source changes interior shading on the same photo and geometry")
         print("Fixed-camera photo lighting verified without a window: \(neutral.rays.rays.count) geometry rays, \(leftPixels.count + rightPixels.count) interior samples")
+    }
+
+    static func runHDR(photoURL: URL, filmURL: URL, output: URL) async throws {
+        try checkCompactHDRHighlight()
+        print("Compact HDR highlight and isolated-sample control passed.")
+        let digest = try await SceneDocument.Resource.fingerprint(of: photoURL)
+        let expected = "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef"
+        try OffscreenCheck.require(digest == expected, "authenticate the original D84 HDR HEIC")
+        let film = try await ImportedModel.load(from: filmURL)
+        let membrane = SceneObject(kind: .imported(film), name: film.name, position: .zero, size: film.size)
+        let target = SceneObject(kind: .box, name: "Transmitted light target",
+                                 position: [0.008, 0.004, -film.size.z / 2 - 0.006],
+                                 size: [0.014, 0.022, 0.008])
+        let camera = WorkspaceCamera(focus: .zero, yaw: 0, tilt: 0, distance: 0.155)
+        let photo = PhotoBackground()
+        try await photo.load(from: photoURL, camera: camera, applyCameraExif: false)
+        let estimate = try OffscreenCheck.value(photo.photoLighting, "estimate light from the unmodified iPhone photo")
+        try OffscreenCheck.require(photo.selectReference(at: [0.40, 0.72]) && photo.alignDepth(referenceMetres: 0.65),
+                                   "register the real photograph behind the test subject")
+        photo.setMembraneMaterial(.roundPink, for: membrane.id)
+        photo.setPhotorealistic(true)
+        func render() async throws -> PhotoBackground.Frame {
+            try await photo.render(objects: [membrane, target], longestEdge: 160, mode: photo.renderMode,
+                                   captureEvidence: true)
+        }
+        func sameProjection(_ lhs: PhotoBackground.Frame, _ rhs: PhotoBackground.Frame) -> Bool {
+            guard let first = lhs.cameraGeometry, let second = rhs.cameraGeometry else { return false }
+            return first.eye == second.eye && first.right == second.right && first.up == second.up &&
+                first.forward == second.forward && first.dimensions == second.dimensions &&
+                first.focal == second.focal && first.center == second.center
+        }
+
+        let neutral = try await render()
+        photo.setPhotoLightingEnabled(true)
+        let lit = try await render()
+        let neutralRays = try OffscreenCheck.value(neutral.transmission, "control optical paths")
+        let litRays = try OffscreenCheck.value(lit.transmission, "estimated-light optical paths")
+        let controlPixels = try RGBAImage(neutral.sdrImage)
+        let litPixels = try RGBAImage(lit.sdrImage)
+        let controlMaster = try LinearPhotoImage(neutral.image)
+        let master = try LinearPhotoImage(lit.image)
+        let transmitted = litRays.rays.filter { !$0.value.interfaces.isEmpty && $0.value.terminalObject == target.id }
+        let changed = transmitted.keys.filter { index in
+            (0..<3).contains { abs(Int(controlPixels[index][$0]) - Int(litPixels[index][$0])) >= 8 }
+        }.count
+        // Ray evidence samples pixel centers. Exclude the outline band where a subpixel may hit film.
+        let width = master.width
+        let offsets = [-width - 1, -width, -width + 1, -1, 0, 1, width - 1, width, width + 1]
+        let uncovered = (width..<(width * (master.height - 1))).filter { index in
+            let column = index % width
+            return column > 0 && column < width - 1 && offsets.allSatisfy { offset in
+                litRays.rays[index + offset] == nil && neutralRays.rays[index + offset] == nil
+            }
+        }
+        let fixedFrame = photo.camera == camera && sameProjection(neutral, lit)
+        let sameDepth = neutral.depth?.metres == lit.depth?.metres
+        let preservedPixels = uncovered.count { controlMaster[$0] == master[$0] }
+        let samePaths = transmitted.allSatisfy { index, ray in
+            let control = neutralRays.rays[index]
+            return control?.interfaces == ray.interfaces && control?.terminalObject == ray.terminalObject &&
+                control?.terminalThroughput == ray.terminalThroughput
+        }
+        print("D84 estimate position \(estimate.source), key RGB \(estimate.keyColor), exposure \(estimate.keyExposure); \(changed)/\(transmitted.count) transmitted pixels changed by at least 8 levels")
+        print("D84 fixed projection \(fixedFrame), visible depth match \(sameDepth), transmission path match \(samePaths); uncovered linear pixels \(preservedPixels)/\(uncovered.count)")
+        try OffscreenCheck.require(fixedFrame && sameDepth && samePaths && !uncovered.isEmpty &&
+                                   preservedPixels == uncovered.count && changed > 0 && lit.incompleteModels.isEmpty,
+                                   "estimated light changes the visible object through film while preserving optical paths, fixed frame and exposed plate pixels")
+
+        photo.setHDREnabled(false)
+        let sdr = try await render()
+        let offMaster = try LinearPhotoImage(sdr.image)
+        let luma = SIMD4<Float>(0.228975, 0.691739, 0.079287, 0)
+        let peak = (0..<(master.width * master.height)).reduce(Float.zero) { max($0, simd_dot(master[$1], luma)) }
+        let sdrView = try LinearPhotoImage(sdr.displayImage)
+        photo.setHDREnabled(true)
+        let restored = try LinearPhotoImage(sdr.presentationImage(hdrEnabled: photo.isHDREnabled))
+        let finalDigest = try await SceneDocument.Resource.fingerprint(of: photoURL)
+        try OffscreenCheck.require(peak > 1.05 && master == offMaster && sdrView != master && restored == master &&
+                                   photo.photoLighting == estimate && sameProjection(sdr, lit) &&
+                                   sdr.depth?.metres == lit.depth?.metres && finalDigest == digest,
+                                   "SDR presentation and re-enabling HDR preserve the estimated light, HDR master, depth and original file")
+
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try PhotoExportSnapshot(frame: neutral).writePNG(to: output.appendingPathComponent("01-estimate-off.png"),
+                                                         includeCaptureMetadata: false)
+        try PhotoExportSnapshot(frame: lit).writePNG(to: output.appendingPathComponent("02-estimate-on.png"),
+                                                     includeCaptureMetadata: false)
+        let receipt: [String: Any] = [
+            "sourceSHA256": digest, "size": [master.width, master.height], "hdrPeakY": peak,
+            "estimate": ["position": [estimate.source.x, estimate.source.y], "keyRGB": channels(estimate.keyColor),
+                         "fillRGB": channels(estimate.fillColor), "keyExposure": estimate.keyExposure,
+                         "fillFraction": estimate.fillFraction],
+            "throughFilmPixels": transmitted.count, "throughFilmChangedAtLeast8Levels": changed,
+            "uncoveredPhotoPixelsUnchanged": uncovered.count,
+            "hdrMasterAndDepthIdenticalWithHDRDisplayOff": true,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: output.appendingPathComponent("hdr-lighting.json"), options: .atomic)
+        print("D84 retained peak Y \(peak); \(uncovered.count) uncovered photo pixels unchanged; original SHA-256 \(digest)")
+    }
+
+    private static func checkCompactHDRHighlight() throws {
+        let width = 80
+        let height = 60
+        var thumbnail = LinearPhotoImage(width: width, height: height)
+        for index in 0..<(width * height) { thumbnail[index] = [0.375, 0.375, 0.375, 1] }
+
+        let patch = (12..<16).flatMap { row in (9..<15).map { row * width + $0 } }
+        // Set a colored patch above reference white, occupying only 0.5% of the image.
+        for index in patch { thumbnail[index] = [4, 2, 0.5, 1] }
+        let hdr = try OffscreenCheck.value(PhotoLighting.estimate(from: thumbnail.cgImage()),
+                                           "detect a compact HDR highlight above a uniform background")
+        let center = SIMD2(12.0 / Double(width), 14.0 / Double(height))
+        try OffscreenCheck.require(simd_distance(hdr.source, center) < 0.025 &&
+                                   hdr.keyExposure > 2 && hdr.keyColor.x > hdr.keyColor.z,
+                                   "retain the HDR highlight position, relative intensity and warm tint")
+
+        for index in patch { thumbnail[index] = [0.375, 0.375, 0.375, 1] }
+        thumbnail[patch[0]] = [4, 2, 0.5, 1]
+        let isolated = try thumbnail.cgImage()
+        try OffscreenCheck.require(PhotoLighting.estimate(from: isolated) == nil,
+                                   "ignore an isolated HDR sample on a uniform background")
     }
 
     private static func background(size: Int, fixture: Fixture) -> RGBAImage {
