@@ -1,0 +1,23 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_3abab9738a5de2 42-45
+Sources/BalloonBox/PhotoPreviewDeliveryCheck.swift
+  s_5f09ef50969b81::t_6956bf0a3bb249 1-573
+README.md
+  s_5f09ef50969b81::t_3db1eaf3d53ee7 49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "460c8b19f3921ce5ab18c7d5372709e7978960ca",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
