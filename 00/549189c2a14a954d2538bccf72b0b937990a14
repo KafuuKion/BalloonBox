@@ -1,0 +1,38 @@
+Docs/Progress.md
+  s_4519f04a09098c::t_19aca9eae3215f 56
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_4519f04a09098c::t_d73c0605ce3fe9 111-114
+README.md
+  s_4519f04a09098c::t_5a2fc829405cac 35
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_4519f04a09098c::t_66e97a013eeaad 418-419
+  s_4519f04a09098c::t_9556f3f1185395 18,36-38,55,64-69,107-111,140-143,162-196,248,258,264,271-272,277-278,330,333,335-338,347-362,391-396,400,403,406-417,420-446
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_4519f04a09098c::t_cd78d0ba88b231 37-38,51
+  s_4519f04a09098c::t_19aca9eae3215f 39-50
+Sources/BalloonBox/PhotoDepthGradientCheck.swift
+  s_4519f04a09098c::t_4fb2888c107f74 60,192-194
+  s_4519f04a09098c::t_1eed251672090d 1-59,61-191,195-291
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_4519f04a09098c::t_d73c0605ce3fe9 68-82,110-111,115-116,140-145,234,320-324,327-335,338-368
+  s_4519f04a09098c::t_66e97a013eeaad 325-326,336-337,389,393-398
+  s_4519f04a09098c::t_cd78d0ba88b231 67
+Sources/BalloonBox/PhotoBackground.swift
+  s_4519f04a09098c::t_d73c0605ce3fe9 129-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "00549189c2a14a954d2538bccf72b0b937990a14",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
