@@ -86,7 +86,33 @@ enum VRMPoseLibraryCheck {
         try OffscreenCheck.require(displacement(wrist.chain, changedWrist.chain) > 0.02 &&
                                    displacement(leg.chain, changedLeg.chain) > 0.02 && stage.subject?.edit != authored.edit &&
                                    stage.motion?.time == time, "change both limbs and facial expression before applying the copy")
-        try reopened.apply(chosen, to: stage, for: id)
+        let trial = try OffscreenCheck.value(stage.subject, "read the trial pose before applying the named copy")
+        let manualTarget: SIMD3<Float> = [0.45, 1.1, 1.65]
+        stage.setLookTarget(manualTarget)
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install history for the two avatar actions")
+        try scene.edit("应用人物姿势") { try reopened.apply(chosen, to: stage, for: id) }
+        try OffscreenCheck.require(history.rows.map(\.title) == ["应用人物姿势"] && stage.subject?.edit == authored.edit,
+                                   "apply the named copy as one workspace action")
+        try await history.undo()
+        try OffscreenCheck.require(stage.subject?.edit == trial.edit && stage.motion?.time == time && history.canRedo,
+                                   "undo restores the trial pose at the same motion time")
+        try await history.redo()
+        try OffscreenCheck.require(stage.subject?.edit == authored.edit && stage.motion?.time == time,
+                                   "redo restores the named pose at the same motion time")
+        scene.edit("设置摄影镜头视线") { stage.setPhotoCameraFollow(true, for: id) }
+        try OffscreenCheck.require(history.rows.map(\.title) == ["应用人物姿势", "设置摄影镜头视线"] && stage.subject?.followsPhotoCamera == true,
+                                   "change camera gaze in a separate workspace action")
+        try await history.undo()
+        try OffscreenCheck.require(stage.subject?.followsPhotoCamera == false && stage.subject?.lookTarget == manualTarget &&
+                                   stage.subject?.edit == authored.edit && stage.motion?.time == time,
+                                   "undo only camera follow and preserve the manual target, pose and motion time")
+        try await history.redo()
+        try OffscreenCheck.require(stage.subject?.followsPhotoCamera == true && stage.subject?.lookTarget == manualTarget &&
+                                   stage.subject?.edit == authored.edit && stage.motion?.time == time,
+                                   "redo camera follow without replacing manual avatar data")
+        try await history.undo()
+        stage.setLookTarget(authored.lookTarget)
         let restored = try OffscreenCheck.value(stage.subject, "read the pose applied from the named list")
         let restoredWrist = try snapshot(stage, .leftArm), restoredLeg = try snapshot(stage, .leftLeg)
         let shift = max(displacement(wrist.chain, restoredWrist.chain), displacement(leg.chain, restoredLeg.chain))

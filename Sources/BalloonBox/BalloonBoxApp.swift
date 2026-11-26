@@ -121,6 +121,10 @@ struct BalloonBoxEntry {
                 guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
                 try await VRMPoseLibraryCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
                                                   output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-photo-camera-look-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要Twist原件和输出目录。") }
+                try await VRMPhotoCameraLookCheck.run(model: URL(fileURLWithPath: arguments[2]),
+                                                     output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))

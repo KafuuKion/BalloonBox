@@ -698,6 +698,10 @@ final class PhotoBackground {
         return receiver.isVisible(from: geometry)
     }
 
+    func renderingCamera(workspaceCamera: WorkspaceCamera?) -> WorkspaceCamera {
+        photo == nil ? workspaceCamera ?? camera : camera
+    }
+
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                 workspaceCamera: WorkspaceCamera? = nil,
@@ -708,7 +712,7 @@ final class PhotoBackground {
         let photo = source.replacingDepth(photoDepth?.map)
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
-        let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
+        let camera = renderingCamera(workspaceCamera: workspaceCamera)
         let depthScale = photoDepth?.scale
         let lighting = usesPhotoLighting ? photoLighting : nil
         let keyLightArea = keyLightArea
@@ -730,7 +734,7 @@ final class PhotoBackground {
         let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
         let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
         let worker = Task.detached(priority: .userInitiated) { () async throws -> Frame in
-            let avatars = try vrm?.photoObjects() ?? []
+            let avatars = try vrm?.photoObjects(photographyEye: camera.eye) ?? []
             let renderObjects = photoObjects + avatars
             let image: LinearPhotoImage
             let depth: PhotoFrameDepth?

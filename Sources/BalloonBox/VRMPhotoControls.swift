@@ -8,6 +8,7 @@ struct VRMPhotoControls: View {
     let subject: VRMPhotoSubject
     let camera: WorkspaceCamera?
     let includesPlacement: Bool
+    let showsPhotoCameraFollow: Bool
     @State private var bone: String
     @State private var expression: String
     @State private var leftHandGesture: VRMHandPose.Gesture = .rest
@@ -17,12 +18,14 @@ struct VRMPhotoControls: View {
     @State private var fileActionBusy = false
     private static var presentingFilePanel = false
 
-    init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
+    init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil,
+         includesPlacement: Bool = true, showsPhotoCameraFollow: Bool = false) {
         self.scene = scene
         self.stage = stage
         self.subject = subject
         self.camera = camera
         self.includesPlacement = includesPlacement
+        self.showsPhotoCameraFollow = showsPhotoCameraFollow
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -108,6 +111,14 @@ struct VRMPhotoControls: View {
                             }
                         }
                     ))
+                    if showsPhotoCameraFollow {
+                        Toggle("看向摄影镜头", isOn: Binding(
+                            get: { stage.subject?.id == subject.id && (stage.subject?.followsPhotoCamera ?? false) },
+                            set: { enabled in
+                                scene.edit("设置摄影镜头视线") { stage.setPhotoCameraFollow(enabled, for: subject.id) }
+                            }
+                        ))
+                    }
                     if let camera {
                         Button("看向相机", systemImage: "camera") { scene.edit("人物看向相机") { stage.setLookTarget(camera.eye) } }
                     }
