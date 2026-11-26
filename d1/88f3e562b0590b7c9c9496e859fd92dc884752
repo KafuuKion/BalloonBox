@@ -1,0 +1,19 @@
+Sources/BalloonBox/PhotoCameraImportCheck.swift
+  s_e9e047e147b730::t_e7bd88a83aec57 160-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d188f3e562b0590b7c9c9496e859fd92dc884752",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
