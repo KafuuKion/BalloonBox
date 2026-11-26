@@ -1,0 +1,27 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_2594084dd8bd4a 15-22
+Sources/BalloonBox/ImportedRotationContact.swift
+  s_5f09ef50969b81::t_2594084dd8bd4a 17,25,28,31-32,42,46-49,54,73,75-76,79,84,111,147-150,214-277,313-314,316,320-321,323,340,347,431,435-463,514-526
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_2594084dd8bd4a 291-387
+Sources/BalloonBox/DonutCombinedMotionCheck.swift
+  s_5f09ef50969b81::t_2594084dd8bd4a 1-141
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_2594084dd8bd4a 57,487-488,730-734,750-766,805,957-958,960,1056-1087
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "229551710c21dbbca4d2d76e821c38b5227a0871",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
