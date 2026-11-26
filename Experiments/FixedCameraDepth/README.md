@@ -121,7 +121,7 @@ light_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-lighting.XXXXXXXX")"
 
 ### 主光投影
 
-开启估光后，写实静帧从实际命中的虚拟接收面向主光方向查询同场三角面。估计和手调使用同一个方向入口。被挡时只扣掉直射主光，补光保留。单改物体明暗无法形成投影。复用已有的摄影几何查询，可让投影与原场景的位置、旋转及深度合成对齐。主光沿平行方向照射，光源距离和软阴影另行验证。[方向光的可见性查询](https://www.pbr-book.org/4ed/Light_Sources/Distant_Lights)
+开启估光后，写实静帧从实际命中的虚拟接收面向主光方向查询同场三角面。估计和手调使用同一个方向入口。被挡时只扣掉直射主光，补光保留。复用已有的摄影几何查询，可让投影与原场景的位置、旋转及深度合成对齐。默认方向光沿平行方向照射，有限面积光见下文。[方向光的可见性查询](https://www.pbr-book.org/4ed/Light_Sources/Distant_Lights)
 
 此处验证相机直接看到的普通不透明虚拟表面，裁切材质按文件覆盖判断。照片局部接收面和透明膜透光阴影见下文。普通半透明材质的光衰减、MToon受影及经膜反射或透射后的阴影另行验证。
 
@@ -162,6 +162,21 @@ receiver_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-PhotoReceiver.XXXXXXXX")"
 ```sh
 membrane_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-MembraneShadow.XXXXXXXX")"
 "$app/Contents/MacOS/BalloonBox" --offscreen-photo-membrane-shadow-check "$model" "$membrane_run"
+```
+
+### 主光面积与柔影
+
+开启写实静帧和「使用照片估光」后，设置「主光直径」和「主光距离」，单位为米。圆形发光面位于相机对准点沿主光方向指定距离处，面向对准点。直径为0时沿用原方向光。「还原初估」或换照片会恢复直径为0。尺寸与距离只在当前摄影中使用。
+
+渲染分别向圆形发光面内的实际采样点查询有限光段。每条光段沿用原有不透明遮挡与选用的Fresnel透射和膜内吸收。线性RGB结果按距离和入射角加权，并以无遮挡的权重归一，保留原来的补光和无遮挡曝光。相机光路继续沿用同一份材质，照片只在已注册的接收面内合成受光差额。[面光源](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [圆面均匀采样](https://pbr-book.org/4ed/Sampling_Algorithms/Sampling_Multidimensional_Functions)
+
+2026-11-26签名应用用原Round P的279,112个三角面，在固定机位与已注册的照片水平面上复验。发光面距对准点280毫米，直径从35增到85毫米，同一画幅的半影中心采样从1,556增至3,953。85毫米圆面在接触点旁和沿影向远40毫米的两条窄带上，10%至90%可见度过渡分别约0.6和18.8毫米。完整远侧半影距离接收区边缘至少约7像素。以同源正式GLB和另一组机位完成的云端实景对照支持相同的遮挡行为。[云端拼板与测量回执](https://drive.google.com/file/d/1udm7H-jo6TsE2NAUDDRGtWjRlFO8iER3/view)
+
+241×241离屏图的半影区域未见固定采样条纹。85毫米圆面的一次不透明静帧约0.26秒，粉膜约0.98秒，含中心光路取证。粉膜保留直射的RGB衰减，开关面积光前后6,048条相机膜光路记录一致。无挡光物时保留照片色值，四边960个像素保留原样，恢复零直径后51张既有回归PNG逐字节一致。`round-p-area-light.json`和CSV记录尺寸、时间和接收面采样。
+
+```sh
+area_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-AreaLight.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-area-light-check "$model" "$area_run"
 ```
 
 ## 3D摄影布景
