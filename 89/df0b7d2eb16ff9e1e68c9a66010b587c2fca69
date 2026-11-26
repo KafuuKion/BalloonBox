@@ -1,0 +1,27 @@
+Sources/BalloonBox/PhotoPreviewDelivery.swift
+  s_fc9ec212d04b64::t_27382bf0451857 75-96
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_8b9f8447c2a36d 10-22
+Docs/Progress.md
+  s_fc9ec212d04b64::t_8b9f8447c2a36d 128
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_fc9ec212d04b64::t_27382bf0451857 317,320,325
+Sources/BalloonBox/VRMAvatar.swift
+  s_fc9ec212d04b64::t_27382bf0451857 19,24,795-796
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "89df0b7d2eb16ff9e1e68c9a66010b587c2fca69",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
