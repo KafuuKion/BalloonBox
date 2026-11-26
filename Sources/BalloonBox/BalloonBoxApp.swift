@@ -218,6 +218,14 @@ struct BalloonBoxEntry {
                 }
                 try await VRMSpringPhotoCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                   output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-spring-photo":
+                let geometryOnly = arguments.count == 5 && arguments[4] == "--geometry-only"
+                guard arguments.count == 4 || geometryOnly else {
+                    throw PhotoCheckError("需要带弹簧骨的VRM原件和输出目录，可选--geometry-only。")
+                }
+                try await VRMSpringPhotoCheck.runImported(modelURL: URL(fileURLWithPath: arguments[2]),
+                                                         output: URL(fileURLWithPath: arguments[3]),
+                                                         geometryOnly: geometryOnly)
             case "--offscreen-vrm-spring-collider-check":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-spring-collider-check <model.vrm> <control.vrm> <output-directory>\n".utf8))
