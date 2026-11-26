@@ -78,6 +78,13 @@ final class WorkspaceLayoutPresets {
         return store(updated)
     }
 
+    func remove(_ id: UUID) {
+        guard let index = record.presets.firstIndex(where: { $0.id == id }) else { return }
+        var updated = record
+        updated.presets.remove(at: index)
+        _ = store(updated)
+    }
+
     func remember(_ layout: WorkspacePanelActions.Layout) {
         guard layout.isValid, record.startupLayout != layout else { return }
         var updated = record

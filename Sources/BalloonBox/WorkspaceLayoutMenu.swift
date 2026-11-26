@@ -19,12 +19,15 @@ struct WorkspaceLayoutMenu: View {
     let actions: WorkspacePanelActions
     let presets: WorkspaceLayoutPresets
     @State private var draft: Draft?
+    @State private var pendingDeletion: WorkspaceLayoutPresets.Preset?
 
     var body: some View {
         Menu {
             Button("保存当前布局…") {
                 if let layout = actions.layout { draft = Draft(operation: .save(layout)) }
             }
+            Button("恢复标准布局") { actions.applyStandardLayout() }
+                .disabled(actions.layout == nil)
             if !presets.presets.isEmpty {
                 Divider()
                 ForEach(presets.presets) { preset in
@@ -36,12 +39,26 @@ struct WorkspaceLayoutMenu: View {
                         Button { draft = Draft(operation: .rename(preset)) } label: { Text(preset.name) }
                     }
                 }
+                Menu("删除布局") {
+                    ForEach(presets.presets) { preset in
+                        Button { pendingDeletion = preset } label: { Text(preset.name) }
+                    }
+                }
             }
         } label: {
             Label("工作区布局", systemImage: "rectangle.split.3x1")
         }
         .sheet(item: $draft) { draft in
             NameSheet(presets: presets, operation: draft.operation)
+        }
+        .confirmationDialog("删除已保存的布局？", isPresented: Binding(
+            get: { pendingDeletion != nil },
+            set: { if !$0 { pendingDeletion = nil } }
+        ), titleVisibility: .visible, presenting: pendingDeletion) { preset in
+            Button("删除布局", role: .destructive) { presets.remove(preset.id) }
+            Button("取消", role: .cancel) {}
+        } message: { preset in
+            Text("「\(preset.name)」将从布局菜单移除。当前分栏会保留。")
         }
     }
 

@@ -58,11 +58,19 @@ final class WorkspacePanelActions {
     }
 
     func applyPreset(_ preset: WorkspaceLayoutPresets.Preset) {
-        guard preset.layout.isValid, layout != nil, sceneHistory?.isBusy != true else { return }
+        applyUserLayout(preset.layout, title: "应用布局「\(preset.name)」")
+    }
+
+    func applyStandardLayout() {
+        applyUserLayout(WorkspacePanelController.standardLayout, title: "恢复标准布局")
+    }
+
+    private func applyUserLayout(_ target: Layout, title: String) {
+        guard target.isValid, layout != nil, sceneHistory?.isBusy != true else { return }
         if let sceneHistory {
-            sceneHistory.performLayout("应用布局「\(preset.name)」") { restoreLayout(preset.layout) }
+            sceneHistory.performLayout(title) { restoreLayout(target) }
         } else {
-            restoreLayout(preset.layout)
+            restoreLayout(target)
         }
         rememberCurrentLayout()
     }
@@ -151,6 +159,11 @@ final class WorkspacePanelController: NSSplitViewController {
     private let dividerView = WorkspaceDividerView(frame: .zero)
     private static let defaultSceneWidth: CGFloat = 180
     private static let defaultInspectorWidth: CGFloat = 274
+    static var standardLayout: WorkspacePanelActions.Layout {
+        .init(sceneVisible: true, sceneWidth: Double(defaultSceneWidth),
+              inspectorVisible: true, inspectorWidth: Double(defaultInspectorWidth))
+    }
+
     private let scenePanel: NSSplitViewItem
     private let viewportPanel: NSSplitViewItem
     private let inspectorPanel: NSSplitViewItem
