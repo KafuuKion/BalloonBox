@@ -3,7 +3,8 @@ import Foundation
 
 struct SceneDocument: Codable, Equatable, Sendable {
     private static let identifier = "balloonbox.scene"
-    private static let currentVersion = 1
+    private static let layoutVersion = 1
+    private static let projectVersion = 2
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -123,11 +124,91 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let angles: [String: SIMD3<Float>]
         let expressions: [String: Float]
         let lookTarget: SIMD3<Float>?
+        let springCheckpoint: VRMSpringBone.Checkpoint?
+
+        init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
+             angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
+             springCheckpoint: VRMSpringBone.Checkpoint? = nil) {
+            self.id = id
+            self.resource = resource
+            self.position = position
+            self.rotationDegrees = rotationDegrees
+            self.angles = angles
+            self.expressions = expressions
+            self.lookTarget = lookTarget
+            self.springCheckpoint = springCheckpoint
+        }
 
         fileprivate var isValid: Bool {
             resource.isVRMReference && position.allFinite && rotationDegrees.allFinite &&
             angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
-            lookTarget?.allFinite != false
+            lookTarget?.allFinite != false && springCheckpoint?.isValid != false &&
+            (springCheckpoint == nil || resource.sha256 != nil)
+        }
+    }
+
+    struct PhotoConfiguration: Codable, Equatable, Sendable {
+        struct Material: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let value: PhotoMembraneMaterial
+        }
+
+        let camera: Camera
+        let showsPreview: Bool
+        let isPhotorealistic: Bool
+        let materials: [Material]
+
+        fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
+            let ids = materials.map(\.objectID)
+            return camera.isValid && Set(ids).count == ids.count &&
+                materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
+        }
+    }
+
+    struct Checkpoint: Codable, Equatable, Sendable {
+        struct Body: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let velocity: SIMD3<Float>
+        }
+
+        struct Membrane: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let state: ExperimentalMembrane.Checkpoint
+        }
+
+        struct Platform: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let origin: SIMD3<Double>
+            let rotation: SIMD4<Double>
+
+            fileprivate var isValid: Bool {
+                let squaredNorm = rotation.indices.reduce(0.0) { $0 + rotation[$1] * rotation[$1] }
+                return origin.indices.allSatisfy { origin[$0].isFinite } && abs(squaredNorm - 1) < 1e-12
+            }
+        }
+
+        let remainder: Float
+        let bodies: [Body]
+        let membranes: [Membrane]
+        let platforms: [Platform]
+        let photoConfiguration: PhotoConfiguration?
+        let panelLayout: WorkspacePanelActions.Layout?
+
+        fileprivate func isValid(for objects: [Object]) -> Bool {
+            let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
+            let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
+            let bodyIDs = bodies.map(\.objectID)
+            let membraneIDs = membranes.map(\.objectID)
+            let platformIDs = platforms.map(\.objectID)
+            return (0..<(Float(1) / 120)).contains(remainder) &&
+                bodyIDs.count == freeBodies.count && Set(bodyIDs) == freeBodies &&
+                bodies.allSatisfy { $0.velocity.allFinite } &&
+                Set(membraneIDs).count == membraneIDs.count && membranes.allSatisfy {
+                    kinds[$0.objectID] == .balloon && $0.state.isValid
+                } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
+                platforms.allSatisfy { kinds[$0.objectID] == .usdProp && $0.isValid } &&
+                (photoConfiguration?.isValid(for: kinds) ?? true) &&
+                (panelLayout?.isValid ?? true)
         }
     }
 
@@ -215,7 +296,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             case .fileURLRequired: "请选择本地文件。"
             case .wrongFormat: "此文件不是BalloonBox场景。"
             case .unsupportedVersion(let version): "当前应用无法打开版本\(version)的场景。"
-            case .invalidContents: "场景文件包含无效的对象、机位、摄影或人物设置。"
+            case .invalidContents: "场景文件包含无效的对象、配置或物理状态。"
             case .scopeUnavailable: "无法取得此资产的读取权限。"
             case .identityMismatch: "所选文件与原资源的内容指纹不同。请选择原资源或它的逐字节副本。"
             case .identityUnverified: "这个场景的原资源缺少内容指纹。请明确确认后重新关联。"
@@ -232,17 +313,19 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let camera: Camera
     let photography: Photography?
     let avatar: Avatar?
+    let checkpoint: Checkpoint?
 
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
-         photography: Photography? = nil, avatar: Avatar? = nil) {
+         photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
         format = Self.identifier
-        version = Self.currentVersion
+        version = checkpoint == nil ? Self.layoutVersion : Self.projectVersion
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
         self.camera = camera
         self.photography = photography
         self.avatar = avatar
+        self.checkpoint = checkpoint
     }
 
     init(from decoder: Decoder) throws {
@@ -251,13 +334,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard version == Self.currentVersion else { throw DocumentError.unsupportedVersion(version) }
+        guard version == Self.layoutVersion || version == Self.projectVersion else {
+            throw DocumentError.unsupportedVersion(version)
+        }
         objects = try values.decode([Object].self, forKey: .objects)
         selectedID = try values.decodeIfPresent(UUID.self, forKey: .selectedID)
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
         avatar = try values.decodeIfPresent(Avatar.self, forKey: .avatar)
+        checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
         try validate()
     }
 
@@ -287,7 +373,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         if let avatar {
             guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
         }
-        guard selectedID.map({ ids.contains($0) }) ?? true else { throw DocumentError.invalidContents }
+        guard selectedID.map({ ids.contains($0) }) ?? true,
+              (version == Self.projectVersion) == (checkpoint != nil),
+              checkpoint?.isValid(for: objects) ?? true else {
+            throw DocumentError.invalidContents
+        }
     }
 }
 

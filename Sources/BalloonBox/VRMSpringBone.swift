@@ -3,7 +3,7 @@ import simd
 
 enum VRMSpringBone {
     enum Failure: LocalizedError {
-        case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose
+        case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose, invalidCheckpoint
 
         var errorDescription: String? {
             switch self {
@@ -12,6 +12,7 @@ enum VRMSpringBone {
             case .invalidChain: "VRM弹簧骨链的节点、骨长或参数无效。"
             case .invalidCollider: "VRM弹簧骨引用的碰撞器或分组无效。"
             case .invalidPose: "VRM弹簧骨无法使用当前姿势矩阵。"
+            case .invalidCheckpoint: "VRM发束存档与当前人物不匹配。"
             }
         }
     }
@@ -202,6 +203,52 @@ enum VRMSpringBone {
         }
     }
 
+    struct Checkpoint: Codable, Equatable, Sendable {
+        struct Tail: Codable, Equatable, Sendable {
+            let previous: SIMD3<Float>
+            let current: SIMD3<Float>
+        }
+
+        struct Chain: Codable, Equatable, Sendable {
+            let authoredRootColumns: [SIMD4<Float>]
+            let tails: [Tail]
+
+            fileprivate var authoredRoot: simd_float4x4? {
+                guard authoredRootColumns.count == 4 else { return nil }
+                return try? transform(simd_float4x4(columns: (authoredRootColumns[0], authoredRootColumns[1],
+                                                              authoredRootColumns[2], authoredRootColumns[3])))
+            }
+        }
+
+        let stepCount: Int
+        let remainder: Double
+        let rebaseOnResume: Bool
+        let chains: [Chain?]
+        let presentedOrientations: [SIMD4<Float>]?
+
+        init(stepCount: Int, remainder: Double, rebaseOnResume: Bool, chains: [Chain?],
+             presentedOrientations: [SIMD4<Float>]? = nil) {
+            self.stepCount = stepCount
+            self.remainder = remainder
+            self.rebaseOnResume = rebaseOnResume
+            self.chains = chains
+            self.presentedOrientations = presentedOrientations
+        }
+
+        var isValid: Bool {
+            stepCount >= 0 && (0..<Simulation.step).contains(remainder) && !chains.isEmpty &&
+                presentedOrientations?.allSatisfy({ orientation in
+                    let squared = simd_length_squared(orientation)
+                    return squared.isFinite && squared > 0
+                }) != false &&
+                chains.allSatisfy { chain in
+                    guard let chain else { return stepCount == 0 }
+                    return stepCount > 0 && chain.authoredRoot != nil && !chain.tails.isEmpty &&
+                        chain.tails.allSatisfy { finite($0.previous) && finite($0.current) }
+                }
+        }
+    }
+
     struct Simulation: Sendable {
         private struct Contact {
             let start: SIMD3<Float>
@@ -216,14 +263,14 @@ enum VRMSpringBone {
             }
         }
 
-        private struct TailHistory: Sendable {
-            let previous: SIMD3<Float>
-            let current: SIMD3<Float>
-        }
-
         private struct ChainState: Sendable {
             let authoredRoot: simd_float4x4
-            let tails: [TailHistory]
+            let tails: [Checkpoint.Tail]
+        }
+
+        private struct SolvedFrame {
+            let pose: [simd_float4x4?]
+            let orientations: [SIMD4<Float>]
         }
 
         static let step = 1.0 / 120
@@ -231,6 +278,7 @@ enum VRMSpringBone {
         private var remainder: Double = 0
         private var rebaseOnResume = false
         private var states: [ChainState?]
+        private var presentedOrientations: [SIMD4<Float>]?
         private let rig: Rig
 
         init(rig: Rig) {
@@ -238,36 +286,88 @@ enum VRMSpringBone {
             states = Array(repeating: nil, count: rig.chains.count)
         }
 
-        /// The caller supplies the authored world matrices before spring offsets. Use the result for skinning.
-        /// Call for paused edits too, with the global pause flag and without advancing the animation clock.
-        mutating func update(pose: [simd_float4x4?], elapsed: Double, isPaused: Bool) throws -> [simd_float4x4?] {
-            guard pose.count == rig.nodes.count else { throw Failure.invalidPose }
-            var next = self
-            let matrices = try next.updateFrame(pose, elapsed: elapsed, isPaused: isPaused)
-            self = next
-            return matrices
+        init(rig: Rig, checkpoint: Checkpoint) throws {
+            self.init(rig: rig)
+            guard checkpoint.isValid, checkpoint.chains.count == rig.chains.count,
+                  checkpoint.presentedOrientations.map({ $0.count == rig.segmentCount }) != false else {
+                throw Failure.invalidCheckpoint
+            }
+            states = try zip(rig.chains, checkpoint.chains).map { chain, saved in
+                guard let saved else { return nil }
+                guard let authoredRoot = saved.authoredRoot, saved.tails.count == chain.segments.count else {
+                    throw Failure.invalidCheckpoint
+                }
+                return ChainState(authoredRoot: authoredRoot, tails: saved.tails)
+            }
+            stepCount = checkpoint.stepCount
+            remainder = checkpoint.remainder
+            rebaseOnResume = checkpoint.rebaseOnResume
+            presentedOrientations = checkpoint.presentedOrientations
         }
 
-        private mutating func updateFrame(_ pose: [simd_float4x4?], elapsed: Double, isPaused: Bool) throws -> [simd_float4x4?] {
+        var checkpoint: Checkpoint {
+            let chains = states.map { state -> Checkpoint.Chain? in
+                guard let state else { return nil }
+                let root = state.authoredRoot.columns
+                return Checkpoint.Chain(authoredRootColumns: [root.0, root.1, root.2, root.3], tails: state.tails)
+            }
+            return Checkpoint(stepCount: stepCount, remainder: remainder, rebaseOnResume: rebaseOnResume,
+                              chains: chains, presentedOrientations: presentedOrientations)
+        }
+
+        /// Draw the captured state without beginning a pause or consuming a fraction of a step.
+        func displayedPose(_ pose: [simd_float4x4?]) throws -> [simd_float4x4?] {
+            guard pose.count == rig.nodes.count else { throw Failure.invalidPose }
+            guard let presentedOrientations else {
+                var preview = self
+                return try preview.solve(pose, integrating: false).pose
+            }
+            var displayed = pose
+            var index = 0
+            for chain in rig.chains {
+                for segment in chain.segments {
+                    let head = try transform(displayed[segment.head])
+                    let orientation = simd_quatf(vector: presentedOrientations[index])
+                    try apply(orientation, to: segment, head: head, inverseHead: head.inverse, pose: &displayed)
+                    index += 1
+                }
+            }
+            return displayed
+        }
+
+        /// The caller supplies the authored world matrices before spring offsets. Use the result for skinning.
+        /// Call for paused edits too, with the global pause flag and without advancing the animation clock.
+        mutating func update(pose: [simd_float4x4?], elapsed: Double, isPaused: Bool,
+                             refreshPresentation: Bool = true) throws -> [simd_float4x4?] {
+            guard pose.count == rig.nodes.count else { throw Failure.invalidPose }
+            var next = self
+            let frame = try next.updateFrame(pose, elapsed: elapsed, isPaused: isPaused)
+            if refreshPresentation || next.stepCount != stepCount { next.presentedOrientations = frame.orientations }
+            self = next
+            return frame.pose
+        }
+
+        private mutating func updateFrame(_ pose: [simd_float4x4?], elapsed: Double, isPaused: Bool) throws -> SolvedFrame {
             if isPaused {
                 // Re-express two saved samples only for drawing. Commit their new frame on the first resumed step.
                 rebaseOnResume = true
                 return try solve(pose, integrating: false)
             }
             if elapsed.isFinite, elapsed > 0 { remainder += min(elapsed, 12 * Self.step) }
-            var result: [simd_float4x4?]?
+            var result: SolvedFrame?
             while remainder >= Self.step {
                 result = try solve(pose, integrating: true)
                 remainder -= Self.step
-                stepCount += 1
+                stepCount = stepCount == Int.max ? 1 : stepCount + 1
                 rebaseOnResume = false
             }
             if let result { return result }
             return try solve(pose, integrating: false)
         }
 
-        private mutating func solve(_ authored: [simd_float4x4?], integrating: Bool) throws -> [simd_float4x4?] {
+        private mutating func solve(_ authored: [simd_float4x4?], integrating: Bool) throws -> SolvedFrame {
             var pose = authored
+            var orientations: [SIMD4<Float>] = []
             for (index, chain) in rig.chains.enumerated() {
                 let worldFromSpace = try chain.center.map { try transform(authored[$0]) } ?? matrix_identity_float4x4
                 let spaceFromWorld = worldFromSpace.inverse
@@ -279,7 +379,7 @@ enum VRMSpringBone {
                 } else {
                     oldSpaceToWorld = worldFromSpace
                 }
-                var updated: [TailHistory] = []
+                var updated: [Checkpoint.Tail] = []
                 for (i, segment) in chain.segments.enumerated() {
                     let head = try transform(pose[segment.head])
                     let pivot = position(head)
@@ -306,22 +406,28 @@ enum VRMSpringBone {
                     }
                     let tail = Self.constrainedTail(candidate, pivot: pivot, length: length, fallback: neutralAxis, contacts: colliders)
                     if integrating {
-                        updated.append(TailHistory(previous: point(spaceFromWorld, current), current: point(spaceFromWorld, tail)))
+                        updated.append(Checkpoint.Tail(previous: point(spaceFromWorld, current), current: point(spaceFromWorld, tail)))
                     }
 
                     let inverseHead = head.inverse
                     guard let direction = unit(point(inverseHead, tail)), let axis = unit(segment.tailInHead) else { throw Failure.invalidPose }
-                    let delta = simd_quatf(from: axis, to: direction)
-                    let worldCorrection = head * simd_float4x4(delta) * inverseHead
-                    for slot in segment.subtree {
-                        let node = rig.order[slot]
-                        guard let matrix = pose[node] else { throw Failure.invalidPose }
-                        pose[node] = worldCorrection * matrix
-                    }
+                    let orientation = simd_quatf(from: axis, to: direction)
+                    orientations.append(orientation.vector)
+                    try apply(orientation, to: segment, head: head, inverseHead: inverseHead, pose: &pose)
                 }
                 if integrating { states[index] = ChainState(authoredRoot: root, tails: updated) }
             }
-            return pose
+            return SolvedFrame(pose: pose, orientations: orientations)
+        }
+
+        private func apply(_ orientation: simd_quatf, to segment: Rig.Segment, head: simd_float4x4,
+                           inverseHead: simd_float4x4, pose: inout [simd_float4x4?]) throws {
+            let worldCorrection = head * simd_float4x4(orientation) * inverseHead
+            for slot in segment.subtree {
+                let node = rig.order[slot]
+                guard let matrix = pose[node] else { throw Failure.invalidPose }
+                pose[node] = worldCorrection * matrix
+            }
         }
 
         private static func constrainedTail(_ candidate: SIMD3<Float>, pivot: SIMD3<Float>, length: Float,

@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-enum PhotoMembraneMaterial: CaseIterable, Hashable, Identifiable, Sendable {
+enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case clear, roundPink
 
     var id: Self { self }

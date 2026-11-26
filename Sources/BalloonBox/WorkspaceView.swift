@@ -79,8 +79,8 @@ struct BalloonWorkspaceView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("打开场景布置…", systemImage: "folder") { Task { await openScene() } }
-                    Button("保存场景布置…", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
+                    Button("打开项目…", systemImage: "folder") { Task { await openScene() } }
+                    Button("保存项目…", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
                 } label: {
                     Label("场景文件", systemImage: "doc")
                 }
@@ -197,6 +197,7 @@ struct BalloonWorkspaceView: View {
         .task {
             let clock = ContinuousClock()
             var lastFrame = clock.now
+            var revision = state.simulationClockRevision
             while !Task.isCancelled {
                 do {
                     try await clock.sleep(for: .milliseconds(16))
@@ -206,7 +207,9 @@ struct BalloonWorkspaceView: View {
                 let frame = clock.now
                 let elapsed = (frame - lastFrame).components
                 let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
-                state.advance(by: min(duration, 0.05))
+                let currentRevision = state.simulationClockRevision
+                if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
+                revision = currentRevision
                 lastFrame = frame
             }
         }
@@ -221,30 +224,41 @@ struct BalloonWorkspaceView: View {
     private func saveScene() async {
         guard !sceneFileBusy, importRequest == nil else { return }
         sceneFileBusy = true
-        defer { sceneFileBusy = false }
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
         do {
-            let document = try state.makeDocument(photography: photography.makeDocumentPhotography())
+            let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             guard let url = await SceneDocumentPanels.chooseSave() else { return }
             try document.write(to: url)
         } catch {
-            sceneFileMessage = "无法保存场景布置。\n\(error.localizedDescription)"
+            sceneFileMessage = "无法保存项目。\n\(error.localizedDescription)"
         }
     }
 
     private func openScene() async {
         guard !sceneFileBusy, importRequest == nil else { return }
         sceneFileBusy = true
-        defer { sceneFileBusy = false }
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
             let document = try SceneDocument.read(from: url)
             let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
             try await state.open(document)
-            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera)
+            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                 configuration: document.checkpoint?.photoConfiguration)
+            if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+            state.isPaused = true
             var notices: [String] = []
             if !state.unavailableResources.isEmpty {
                 let names = state.unavailableResources.map(\.name).joined(separator: "、")
-                notices.append("暂时无法读取以下USDZ。\n\(names)\n其余对象已打开。可在场景层级中重新关联资源。")
+                notices.append("暂时无法恢复以下USDZ。\n\(names)\n项目已暂停。继续物理时只使用当前可用的碰撞物体。可在场景层级中重新关联原件。")
             }
             if let saved = photography.unavailableDocumentPhotography {
                 notices.append("暂时无法恢复照片背景「\(saved.resource.filename)」。场景对象已打开，原照片引用会随场景保留。")
@@ -256,14 +270,18 @@ struct BalloonWorkspaceView: View {
         } catch is CancellationError {
             return
         } catch {
-            sceneFileMessage = "无法打开场景布置。\n\(error.localizedDescription)"
+            sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
         }
     }
 
     private func relinkResource(_ record: SceneDocument.Object) async {
         guard !sceneFileBusy, !filePickerVisible, importRequest == nil else { return }
         sceneFileBusy = true
-        defer { sceneFileBusy = false }
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
         guard let url = await SceneDocumentPanels.chooseResource(for: record) else { return }
         do {
             try await state.relinkResource(id: record.id, to: url, allowUnverified: record.resource?.sha256 == nil)

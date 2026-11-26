@@ -2,13 +2,19 @@ import Foundation
 import RealityKit
 import simd
 
-struct MembraneContact {
+struct MembraneContact: Codable, Equatable, Sendable {
     let obstacleID: UUID
     let fraction: Double
     let witnessFraction: Double
     let point: MembranePoint
     let penetration: Double
     let residual: Double
+
+    fileprivate var isValid: Bool {
+        (0...1).contains(fraction) && (fraction...1).contains(witnessFraction) &&
+            point.indices.allSatisfy { point[$0].isFinite } &&
+            penetration.isFinite && penetration > 0 && residual.isFinite && residual >= 0
+    }
 }
 
 struct MembraneSnapshot {
@@ -62,6 +68,26 @@ struct MembranePlatform {
 }
 
 struct ExperimentalMembrane {
+    struct Checkpoint: Codable, Equatable, Sendable {
+        let points: [MembranePoint]
+        let velocity: [MembranePoint]
+        let steps: Int
+        let contact: MembraneContact?
+
+        var isValid: Bool {
+            let pointCount = ExperimentalMembrane.topology.rest.count
+            return points.count == pointCount && velocity.count == pointCount &&
+                points.allSatisfy(Self.isFinite) && velocity.allSatisfy(Self.isFinite) &&
+                steps >= 0 && (contact == nil || (steps > 0 && contact?.isValid == true))
+        }
+
+        private static func isFinite(_ point: MembranePoint) -> Bool {
+            point.x.isFinite && point.y.isFinite && point.z.isFinite
+        }
+    }
+
+    private enum CheckpointError: Error { case invalidContents }
+
     private struct Topology {
         let rest: [MembranePoint]
         let faces: [SIMD3<Int>]
@@ -156,6 +182,22 @@ struct ExperimentalMembrane {
         }
     }
 
+    var checkpoint: Checkpoint {
+        Checkpoint(points: points, velocity: velocity, steps: steps, contact: contact)
+    }
+
+    mutating func restore(_ checkpoint: Checkpoint) throws {
+        guard checkpoint.isValid,
+              checkpoint.points.allSatisfy({ simd_length_squared(SIMD3<Float>($0 * radius)).isFinite }),
+              checkpoint.velocity.allSatisfy({ simd_length_squared($0).isFinite }) else {
+            throw CheckpointError.invalidContents
+        }
+        points = checkpoint.points
+        velocity = checkpoint.velocity
+        steps = checkpoint.steps
+        contact = checkpoint.contact
+    }
+
     func snapshot(reusing previous: MembraneSnapshot? = nil) -> MembraneSnapshot {
         let displacement = zip(points, Self.topology.rest).map { ($0 - $1) * radius }
         let squared = displacement.map { simd_length_squared($0) }
@@ -211,7 +253,7 @@ struct ExperimentalMembrane {
             let endpoint = correct(trial, body: end, platforms: platforms, fraction: 1)
             accept(endpoint.points, elapsed: duration)
         }
-        steps += 1
+        if steps < Int.max { steps += 1 }
     }
 
     private func prediction(after dt: Double) -> [MembranePoint] {

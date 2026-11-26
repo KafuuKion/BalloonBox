@@ -84,16 +84,27 @@ final class SceneState {
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
+    @ObservationIgnored private(set) var simulationClockRevision = UUID()
     var selection: UUID?
     var isPaused = false {
         didSet {
+            guard isPaused != oldValue else { return }
+            simulationClockRevision = UUID()
+            if !isPaused && preservesRestoredStep {
+                preservesRestoredStep = false
+                vrm.setPaused(false)
+                return
+            }
             if isPaused { simulationRemainder = 0 }
             vrm.setPaused(isPaused)
-            if oldValue != isPaused, !membranes.isEmpty { rememberMembranePlatformPoses() }
+            if !membranes.isEmpty { rememberMembranePlatformPoses() }
         }
     }
 
+    @ObservationIgnored private var documentOperationInProgress = false
+    @ObservationIgnored private var preservesRestoredStep = false
     @ObservationIgnored private var simulationRemainder: Float = 0
+    @ObservationIgnored private var unavailableBodyVelocities: [UUID: SIMD3<Float>] = [:]
     @ObservationIgnored private var manipulatedID: UUID?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
@@ -206,6 +217,7 @@ final class SceneState {
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].position = position
         objects[index].velocity = .zero
+        rememberEditedPlatform(objects[index])
         if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
@@ -218,6 +230,7 @@ final class SceneState {
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
         objects[index].rotationDegrees = rotationDegrees
         if manipulatedID == id { objects[index].velocity = .zero }
+        rememberEditedPlatform(objects[index])
         if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
@@ -280,6 +293,12 @@ final class SceneState {
         }
     }
 
+    private func rememberEditedPlatform(_ object: SceneObject) {
+        if isPaused && preservesRestoredStep && membraneSolids[object.id] != nil {
+            membranePlatformPoses[object.id] = MembranePose(object)
+        }
+    }
+
     private func takeMembranePlatforms() -> [MembranePlatform] {
         guard !membranes.isEmpty else { return [] }
         return objects.compactMap { object in
@@ -300,7 +319,7 @@ final class SceneState {
     }
 
     func advance(by delta: Float) {
-        guard !isPaused, delta.isFinite, delta > 0 else { return }
+        guard !isPaused, !documentOperationInProgress, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
         guard !activeBodies.isEmpty || !membranes.isEmpty else {
@@ -350,7 +369,20 @@ final class SceneState {
 }
 
 extension SceneState {
-    func makeDocument(photography: SceneDocument.Photography? = nil) throws -> SceneDocument {
+    func beginDocumentOperation() { documentOperationInProgress = true }
+    func endDocumentOperation() {
+        documentOperationInProgress = false
+        simulationClockRevision = UUID()
+    }
+
+    func makeProjectDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
+        try makeDocument(photography: photography.makeDocumentPhotography(), includingCheckpoint: true,
+                         photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout)
+    }
+
+    func makeDocument(photography: SceneDocument.Photography? = nil, includingCheckpoint: Bool = false,
+                      photoConfiguration: SceneDocument.PhotoConfiguration? = nil,
+                      panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
@@ -373,19 +405,46 @@ extension SceneState {
                                         isPhotographySet: object.isPhotographySet, resource: resource)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
-        let avatar = try vrm.makeDocumentAvatar()
+        let avatar = try vrm.makeDocumentAvatar(includingCheckpoint: includingCheckpoint)
         let selectedID = (selection ?? unavailableSelection).flatMap { id in
             records.contains(where: { $0.id == id }) || avatar?.id == id ? id : nil
         }
+        let checkpoint = includingCheckpoint ? makeCheckpoint(records: records,
+            photoConfiguration: photoConfiguration, panelLayout: panelLayout) : nil
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
-                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatar: avatar)
+                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatar: avatar,
+                             checkpoint: checkpoint)
+    }
+
+    private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
+                                panelLayout: WorkspacePanelActions.Layout?) -> SceneDocument.Checkpoint {
+        let live = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0) })
+        let bodies = records.filter { !$0.fixed }.map { record in
+            SceneDocument.Checkpoint.Body(objectID: record.id,
+                velocity: live[record.id]?.velocity ?? unavailableBodyVelocities[record.id] ?? .zero)
+        }
+        let savedMembranes = records.compactMap { record in
+            membranes[record.id].map { SceneDocument.Checkpoint.Membrane(objectID: record.id, state: $0.checkpoint) }
+        }
+        let platforms = records.compactMap { record -> SceneDocument.Checkpoint.Platform? in
+            guard var pose = membranePlatformPoses[record.id] else { return nil }
+            if isPaused && !preservesRestoredStep, let object = live[record.id] { pose = MembranePose(object) }
+            return SceneDocument.Checkpoint.Platform(objectID: record.id, origin: pose.origin, rotation: pose.rotation.vector)
+        }
+        return SceneDocument.Checkpoint(remainder: simulationRemainder, bodies: bodies, membranes: savedMembranes,
+            platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout)
     }
 
     func open(_ document: SceneDocument) async throws {
         try document.validate()
-        let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: document.isPaused)
+        let checkpoint = document.checkpoint
+        let paused = checkpoint != nil || document.isPaused
+        let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: paused)
+        let velocities = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0.velocity) })
+        let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
+        var restoredMembranes: [UUID: ExperimentalMembrane] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -407,29 +466,49 @@ extension SceneState {
                     continue
                 }
             }
-            restored.append(restoredObject(record, kind: kind, size: size))
+            restored.append(restoredObject(record, kind: kind, size: size, velocity: velocities[record.id] ?? .zero))
+            if let saved = membraneStates[record.id] {
+                var membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(size)) / 2, size: size)
+                try membrane.restore(saved)
+                restoredMembranes[record.id] = membrane
+            }
         }
 
         try Task.checkCancellation()
         objects = restored
         unavailableResources = missing
+        let missingIDs = Set(missing.map(\.id))
+        unavailableBodyVelocities = velocities.filter { missingIDs.contains($0.key) }
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
-        vrm.applyDocumentAvatar(avatar, paused: document.isPaused)
+        vrm.applyDocumentAvatar(avatar, paused: paused)
         selection = document.selectedID.flatMap { id in
             restored.contains(where: { $0.id == id }) || vrm.subject?.id == id ? id : nil
         }
         unavailableSelection = selection == nil ? document.selectedID : nil
         manipulatedID = nil
-        simulationRemainder = 0
-        membranes.removeAll()
+        preservesRestoredStep = false
+        membranes = restoredMembranes
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
-        membraneSurfaces.removeAll()
+        membraneSurfaces = restoredMembranes.mapValues { $0.snapshot() }
+        if !membranes.isEmpty {
+            for object in restored {
+                if case .imported(let model) = object.kind { prepareMembranePlatform(object, model: model) }
+            }
+        }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         setViewCamera(document.camera.value)
-        isPaused = document.isPaused
+        isPaused = paused
+        simulationRemainder = checkpoint?.remainder ?? 0
+        if let checkpoint {
+            for platform in checkpoint.platforms {
+                membranePlatformPoses[platform.objectID] = MembranePose(origin: platform.origin,
+                    rotation: simd_quatd(vector: platform.rotation))
+            }
+            preservesRestoredStep = true
+        }
     }
 
     func relinkResource(id: UUID, to url: URL, allowUnverified: Bool = false) async throws {
@@ -446,21 +525,28 @@ extension SceneState {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
         }
 
-        let object = restoredObject(record, kind: .imported(model), size: model.size)
+        let velocity = unavailableBodyVelocities.removeValue(forKey: id) ?? .zero
+        let previousPlatformPose = membranePlatformPoses[id]
+        let object = restoredObject(record, kind: .imported(model), size: model.size, velocity: velocity)
         objects = inDocumentOrder(objects + [object], id: \.id)
         unavailableResources.remove(at: missingIndex)
         if unavailableSelection == id {
             if selection == nil { selection = id }
             unavailableSelection = nil
         }
-        if !membranes.isEmpty { prepareMembranePlatform(object, model: model) }
+        if !membranes.isEmpty {
+            prepareMembranePlatform(object, model: model)
+            if preservesRestoredStep, let previousPlatformPose { membranePlatformPoses[id] = previousPlatformPose }
+        }
     }
 
-    private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>) -> SceneObject {
+    private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>,
+                                velocity: SIMD3<Float>) -> SceneObject {
         var object = SceneObject(id: record.id, kind: kind, name: record.name, position: record.position,
                                  rotationDegrees: record.rotationDegrees, size: size, fixed: record.fixed)
         object.importedAsBalloon = record.kind == .usdBalloon
         object.isPhotographySet = record.isPhotographySet
+        object.velocity = velocity
         return object
     }
 

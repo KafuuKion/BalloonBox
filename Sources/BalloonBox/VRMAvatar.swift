@@ -114,7 +114,7 @@ struct VRMAvatar: Sendable {
             }
         }
         try Task.checkCancellation()
-        let resource = sceneResource ?? (try? SceneDocument.Resource.capture(url, sha256: digest))
+        let resource = sceneResource?.recordingFingerprint(digest) ?? (try? SceneDocument.Resource.capture(url, sha256: digest))
         return Self(name: name, size: size, triangleCount: rest.reduce(0) { $0 + $1.mesh.indices.count / 3 }, sceneResource: resource,
                     springRig: springRig, springNotice: springNotice,
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
@@ -399,7 +399,8 @@ final class VRMPhotoStage {
 
         mutating func sample(elapsed: Double, paused: Bool, refresh: Bool) throws -> VRMAvatar.SkinPose? {
             let previous = simulation.stepCount
-            let world = try simulation.update(pose: input.worldMatrices, elapsed: elapsed, isPaused: paused)
+            let world = try simulation.update(pose: input.worldMatrices, elapsed: elapsed, isPaused: paused,
+                                              refreshPresentation: refresh)
             return refresh || simulation.stepCount != previous ? input.skinPose(world) : nil
         }
     }
@@ -427,14 +428,15 @@ final class VRMPhotoStage {
         applyDocumentAvatar(restored, paused: isPaused)
     }
 
-    func makeDocumentAvatar() throws -> SceneDocument.Avatar? {
+    func makeDocumentAvatar(includingCheckpoint: Bool = false) throws -> SceneDocument.Avatar? {
         guard let subject else { return unavailableDocumentAvatar }
         guard let resource = subject.avatar.sceneResource else {
             throw PhotoCheckError("无法保存「\(subject.avatar.name)」的原文件引用，请重新导入该VRM。")
         }
         return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
                                     rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
-                                    expressions: subject.edit.expressions, lookTarget: subject.lookTarget)
+                                    expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
+                                    springCheckpoint: includingCheckpoint ? spring?.simulation.checkpoint : nil)
     }
 
     static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar?, paused: Bool) async throws -> DocumentAvatarRestore {
@@ -449,7 +451,7 @@ final class VRMPhotoStage {
             subject.rotationDegrees = saved.rotationDegrees
             subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
             subject.lookTarget = saved.lookTarget
-            return try prepareSubject(subject, paused: paused)
+            return try prepareSubject(subject, paused: paused, checkpoint: saved.springCheckpoint)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -471,10 +473,18 @@ final class VRMPhotoStage {
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
-    private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool) throws -> DocumentAvatarRestore {
+    private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool,
+                                       checkpoint: VRMSpringBone.Checkpoint? = nil) throws -> DocumentAvatarRestore {
         var subject = snapshot
         var restored = DocumentAvatarRestore()
-        if let rig = subject.avatar.springRig {
+        if let checkpoint {
+            guard let rig = subject.avatar.springRig else { throw VRMSpringBone.Failure.invalidCheckpoint }
+            let simulation = try VRMSpringBone.Simulation(rig: rig, checkpoint: checkpoint)
+            let input = try subject.springInput()
+            let pose = try simulation.displayedPose(input.worldMatrices)
+            subject.springPose = input.skinPose(pose)
+            restored.spring = SpringPlayback(simulation: simulation, input: input)
+        } else if let rig = subject.avatar.springRig {
             do {
                 var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try subject.springInput())
                 subject.springPose = try initial.sample(elapsed: 0, paused: paused, refresh: true)

@@ -159,11 +159,21 @@ final class PhotoBackground {
         }
     }
 
-    func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera) {
+    func makeDocumentConfiguration() -> SceneDocument.PhotoConfiguration {
+        let materials = membraneMaterials.map { SceneDocument.PhotoConfiguration.Material(objectID: $0.key, value: $0.value) }
+            .sorted { $0.objectID.uuidString < $1.objectID.uuidString }
+        return SceneDocument.PhotoConfiguration(camera: SceneDocument.Camera(camera), showsPreview: showsPreview,
+                                                isPhotorealistic: isPhotorealistic, materials: materials)
+    }
+
+    func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera,
+                                  configuration: SceneDocument.PhotoConfiguration? = nil) {
         usesPhotoLighting = false
         switch restored {
         case .none:
             install(nil, camera: workspaceCamera)
+            showsPreview = false
+            isPhotorealistic = false
         case .available(let saved, let loaded, let reference, let receiver):
             install(loaded, camera: saved.camera.value)
             self.reference = reference
@@ -181,6 +191,12 @@ final class PhotoBackground {
             unavailableDocumentPhotography = saved
             showsPreview = saved.showsPreview
             isPhotorealistic = saved.isPhotorealistic
+        }
+        membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
+        if let configuration {
+            if photo == nil { camera = configuration.camera.value }
+            showsPreview = configuration.showsPreview
+            isPhotorealistic = configuration.isPhotorealistic
         }
         refresh()
     }

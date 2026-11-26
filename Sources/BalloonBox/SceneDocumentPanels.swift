@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 enum SceneDocumentPanels {
     static func chooseOpen() async -> URL? {
-        await selectedURL(from: openPanel(title: "打开场景", type: .json))
+        await selectedURL(from: openPanel(title: "打开项目", type: .json))
     }
 
     static func chooseResource(for record: SceneDocument.Object) async -> URL? {
@@ -21,7 +21,7 @@ enum SceneDocumentPanels {
 
     static func chooseSave() async -> URL? {
         let panel = NSSavePanel()
-        panel.title = "保存场景"
+        panel.title = "保存项目"
         panel.allowedContentTypes = [.json]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false

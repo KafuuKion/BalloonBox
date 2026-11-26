@@ -48,7 +48,7 @@ struct ImportedModel: Equatable {
         if sceneResource?.requiresSecurityScope == true && !hasSecurityAccess {
             throw SceneDocument.DocumentError.scopeUnavailable
         }
-        return try await loadAccessible(from: url, sceneResource: sceneResource)
+        return try await loadAccessible(from: url, sceneResource: sceneResource, expectedSHA256: sceneResource?.sha256)
     }
 
     @MainActor
@@ -57,7 +57,13 @@ struct ImportedModel: Equatable {
         guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw LoadError.unsupportedFile }
         let hasSecurityAccess = url.startAccessingSecurityScopedResource()
         defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
+        return try await loadAccessible(from: url, sceneResource: nil, expectedSHA256: expectedSHA256,
+                                        requiresNewReference: true)
+    }
 
+    @MainActor
+    private static func loadAccessible(from url: URL, sceneResource: SceneDocument.Resource?,
+                                       expectedSHA256: String?, requiresNewReference: Bool = false) async throws -> Self {
         let digest = try? await SceneDocument.Resource.fingerprint(of: url)
         try Task.checkCancellation()
         if let expectedSHA256 {
@@ -65,22 +71,24 @@ struct ImportedModel: Equatable {
             guard digest == expectedSHA256.lowercased() else { throw SceneDocument.DocumentError.identityMismatch }
         }
 
-        let resource = try SceneDocument.Resource.capture(url, sha256: digest)
-        let model = try await loadAccessible(from: url, sceneResource: resource)
+        let resource: SceneDocument.Resource?
+        if let sceneResource {
+            resource = sceneResource.recordingFingerprint(digest)
+        } else if requiresNewReference {
+            resource = try SceneDocument.Resource.capture(url, sha256: digest)
+        } else {
+            resource = try? SceneDocument.Resource.capture(url, sha256: digest)
+        }
+
+        let model = try await Entity(contentsOf: url)
+        try Task.checkCancellation()
         if let digest {
-            // Verify the file still matches the captured identity after RealityKit has read it.
+            // Detect a file replacement during RealityKit's asynchronous load.
             let loadedDigest = try? await SceneDocument.Resource.fingerprint(of: url)
             try Task.checkCancellation()
             guard let loadedDigest else { throw SceneDocument.DocumentError.identityUnavailable }
             guard loadedDigest == digest else { throw SceneDocument.DocumentError.identityMismatch }
         }
-        return model
-    }
-
-    @MainActor
-    private static func loadAccessible(from url: URL, sceneResource: SceneDocument.Resource?) async throws -> Self {
-        let model = try await Entity(contentsOf: url)
-        try Task.checkCancellation()
         let container = Entity()
         container.addChild(model)
 
@@ -98,12 +106,6 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        var resource = sceneResource
-        if resource == nil {
-            let digest = try? await SceneDocument.Resource.fingerprint(of: url)
-            try Task.checkCancellation()
-            resource = try? SceneDocument.Resource.capture(url, sha256: digest)
-        }
         return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
                     content: centered, photoPartsCache: PhotoPartsCache())
     }

@@ -7,7 +7,35 @@ enum WorkspacePanel {
 
 @MainActor
 final class WorkspacePanelActions {
-    weak var controller: WorkspacePanelController?
+    struct Layout: Codable, Equatable, Sendable {
+        let sceneVisible: Bool
+        let sceneWidth: Double
+        let inspectorVisible: Bool
+        let inspectorWidth: Double
+
+        var isValid: Bool {
+            sceneWidth.isFinite && sceneWidth > 0 && inspectorWidth.isFinite && inspectorWidth > 0
+        }
+    }
+
+    weak var controller: WorkspacePanelController? {
+        didSet {
+            guard let controller, let pendingLayout else { return }
+            self.pendingLayout = nil
+            controller.restoreLayout(pendingLayout)
+        }
+    }
+    private var pendingLayout: Layout?
+
+    var layout: Layout? { controller?.layout ?? pendingLayout }
+
+    func restoreLayout(_ layout: Layout) {
+        if let controller {
+            controller.restoreLayout(layout)
+        } else {
+            pendingLayout = layout
+        }
+    }
 
     func toggle(_ panel: WorkspacePanel) {
         controller?.toggle(panel)
@@ -37,9 +65,12 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
 }
 
 final class WorkspacePanelController: NSSplitViewController {
+    private static let defaultSceneWidth: CGFloat = 180
+    private static let defaultInspectorWidth: CGFloat = 274
     private let scenePanel: NSSplitViewItem
     private let viewportPanel: NSSplitViewItem
     private let inspectorPanel: NSSplitViewItem
+    private var pendingLayout: WorkspacePanelActions.Layout?
 
     init(scene: NSViewController, viewport: NSViewController, inspector: NSViewController,
          autosaveName: NSSplitView.AutosaveName = "BalloonBox.Workspace.Panels") {
@@ -50,7 +81,7 @@ final class WorkspacePanelController: NSSplitViewController {
 
         scenePanel.minimumThickness = 155
         scenePanel.maximumThickness = 280
-        scenePanel.preferredThicknessFraction = 180.0 / 1200
+        scenePanel.preferredThicknessFraction = Self.defaultSceneWidth / 1200
         scenePanel.canCollapseFromWindowResize = false
         scenePanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
 
@@ -59,7 +90,7 @@ final class WorkspacePanelController: NSSplitViewController {
 
         inspectorPanel.minimumThickness = 230
         inspectorPanel.maximumThickness = 380
-        inspectorPanel.preferredThicknessFraction = 274.0 / 1200
+        inspectorPanel.preferredThicknessFraction = Self.defaultInspectorWidth / 1200
         inspectorPanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
 
         addSplitViewItem(scenePanel)
@@ -70,6 +101,70 @@ final class WorkspacePanelController: NSSplitViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Workspace panels are created in code") }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        applyPendingLayout()
+    }
+
+    var layout: WorkspacePanelActions.Layout? {
+        if let pendingLayout { return pendingLayout }
+        let sceneWidth = scenePanel.viewController.view.frame.width
+        let inspectorWidth = inspectorPanel.viewController.view.frame.width
+        return WorkspacePanelActions.Layout(
+            sceneVisible: !scenePanel.isCollapsed, sceneWidth: Double(sceneWidth > 0 ? sceneWidth : Self.defaultSceneWidth),
+            inspectorVisible: !inspectorPanel.isCollapsed,
+            inspectorWidth: Double(inspectorWidth > 0 ? inspectorWidth : Self.defaultInspectorWidth)
+        )
+    }
+
+    func restoreLayout(_ layout: WorkspacePanelActions.Layout) {
+        guard layout.isValid else { return }
+        pendingLayout = layout
+        applyPendingLayout()
+    }
+
+    private func applyPendingLayout() {
+        guard let layout = pendingLayout, isViewLoaded, splitView.bounds.width >= viewportPanel.minimumThickness else { return }
+        pendingLayout = nil
+
+        // Size hidden panes while they have room, so their width is also restored the next time they are shown.
+        if !layout.sceneVisible {
+            inspectorPanel.isCollapsed = true
+            restoreSceneWidth(layout.sceneWidth)
+            scenePanel.isCollapsed = true
+        }
+        if !layout.inspectorVisible {
+            scenePanel.isCollapsed = true
+            restoreInspectorWidth(layout.inspectorWidth)
+            inspectorPanel.isCollapsed = true
+        }
+        if layout.sceneVisible { restoreSceneWidth(layout.sceneWidth) }
+        if layout.inspectorVisible { restoreInspectorWidth(layout.inspectorWidth) }
+        if layout.sceneVisible && layout.inspectorVisible { restoreSceneWidth(layout.sceneWidth) }
+    }
+
+    private func restoreSceneWidth(_ width: Double) {
+        scenePanel.isCollapsed = false
+        view.layoutSubtreeIfNeeded()
+        let pane = scenePanel.viewController.view
+        let contentOrigin = splitView.convert(pane.bounds, from: pane).minX
+        setDividerPosition(contentOrigin + CGFloat(width), at: 0)
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func restoreInspectorWidth(_ width: Double) {
+        inspectorPanel.isCollapsed = false
+        view.layoutSubtreeIfNeeded()
+        setDividerPosition(splitView.bounds.maxX - CGFloat(width), at: 1)
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func setDividerPosition(_ position: CGFloat, at index: Int) {
+        let lower = splitView.minPossiblePositionOfDivider(at: index)
+        let upper = splitView.maxPossiblePositionOfDivider(at: index)
+        splitView.setPosition(min(max(position, lower), upper), ofDividerAt: index)
+    }
 
     func toggle(_ panel: WorkspacePanel) {
         switch panel {
@@ -82,11 +177,12 @@ final class WorkspacePanelController: NSSplitViewController {
 extension WorkspacePanelController {
     static func checkWithoutWindow() throws {
         let name = "BalloonBox.Offscreen.Workspace.\(UUID().uuidString)"
+        let projectName = "\(name).Project"
         var controllers: [WorkspacePanelController] = []
         defer {
             for controller in controllers { controller.splitView.autosaveName = nil }
             let preferences = UserDefaults.standard
-            for key in preferences.dictionaryRepresentation().keys where key.hasSuffix(name) {
+            for key in preferences.dictionaryRepresentation().keys where key.hasSuffix(name) || key.hasSuffix(projectName) {
                 preferences.removeObject(forKey: key)
             }
         }
@@ -97,10 +193,10 @@ extension WorkspacePanelController {
             return controller
         }
 
-        func makePanels() -> WorkspacePanelController {
+        func makePanels(autosaveName: NSSplitView.AutosaveName = name, width: CGFloat = 1200) -> WorkspacePanelController {
             let controller = WorkspacePanelController(scene: plainPane(), viewport: plainPane(), inspector: plainPane(),
-                                                      autosaveName: name)
-            controller.view.frame = NSRect(x: 0, y: 0, width: 1200, height: 780)
+                                                      autosaveName: autosaveName)
+            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 780)
             controller.view.layoutSubtreeIfNeeded()
             controller.splitView.adjustSubviews()
             controllers.append(controller)
@@ -125,6 +221,8 @@ extension WorkspacePanelController {
         original.view.layoutSubtreeIfNeeded()
         try OffscreenCheck.require(original.scenePanel.isCollapsed && !original.inspectorPanel.isCollapsed,
                                    "scene toggle leaves inspector in place")
+        let savedLayout = try OffscreenCheck.value(actions.layout, "workspace layout can be saved")
+        let decodedLayout = try JSONDecoder().decode(WorkspacePanelActions.Layout.self, from: JSONEncoder().encode(savedLayout))
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 
         let reopened = makePanels()
@@ -149,7 +247,30 @@ extension WorkspacePanelController {
         try OffscreenCheck.require(abs(width(inspectorHidden.inspectorPanel) - inspectorWidth) < 2 &&
                                    controllers.allSatisfy({ $0.view.window == nil }),
                                    "inspector width restores without creating a window")
+
+        let projectActions = WorkspacePanelActions()
+        projectActions.controller = inspectorHidden
+        let visibleLayout = WorkspacePanelActions.Layout(sceneVisible: true, sceneWidth: 242,
+                                                         inspectorVisible: true, inspectorWidth: 312)
+        projectActions.restoreLayout(visibleLayout)
+        try OffscreenCheck.require(projectActions.layout == visibleLayout, "project layout restores both visible dividers")
+
+        let narrowWorkspace = makePanels(autosaveName: projectName, width: 850)
+        let narrowActions = WorkspacePanelActions()
+        narrowActions.restoreLayout(decodedLayout)
+        narrowActions.controller = narrowWorkspace
+        try OffscreenCheck.require(narrowWorkspace.scenePanel.isCollapsed && !narrowWorkspace.inspectorPanel.isCollapsed &&
+                                   abs(width(narrowWorkspace.inspectorPanel) - inspectorWidth) < 2 &&
+                                   abs(width(narrowWorkspace.scenePanel) - sceneWidth) < 2,
+                                   "project layout restores both widths and visibility in a narrower workspace")
+        let importedLayout = WorkspacePanelActions.Layout(sceneVisible: true, sceneWidth: 242,
+                                                          inspectorVisible: false, inspectorWidth: 312)
+        narrowActions.restoreLayout(importedLayout)
+        try OffscreenCheck.require(!narrowWorkspace.scenePanel.isCollapsed && narrowWorkspace.inspectorPanel.isCollapsed &&
+                                   abs(width(narrowWorkspace.scenePanel) - 242) < 2 &&
+                                   abs(width(narrowWorkspace.inspectorPanel) - 312) < 2 && narrowWorkspace.view.window == nil,
+                                   "project layout restores the opposite visibility and both saved widths")
         print("Workspace divider widths restored: scene \(sceneWidth), inspector \(inspectorWidth) points")
-        print("Both panel visibility states restored independently without a window")
+        print("Both panel visibility states and widths restored from preferences and project settings without a window")
     }
 }
