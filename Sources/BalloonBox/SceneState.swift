@@ -77,6 +77,13 @@ final class SceneState {
         }
     }
 
+    var sceneHistory: ProjectActionHistory?
+    private(set) var transformTool: TransformTool = .move
+
+    func chooseTransformTool(_ requested: TransformTool) {
+        guard requested != transformTool else { return }
+        edit("切换至" + requested.title + "工具") { transformTool = requested }
+    }
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = [] {
         didSet { schedulePlacementValidation() }
@@ -119,7 +126,7 @@ final class SceneState {
     }
 
     @ObservationIgnored private var placementValidationScheduled = false
-    @ObservationIgnored private var documentOperationInProgress = false
+    @ObservationIgnored private var documentOperationDepth = 0
     @ObservationIgnored private var preservesRestoredStep = false
     @ObservationIgnored private var simulationRemainder: Float = 0
     @ObservationIgnored private var unavailableBodyVelocities: [UUID: SIMD3<Float>] = [:]
@@ -134,7 +141,6 @@ final class SceneState {
     @ObservationIgnored private var openedDocumentRevision = UUID()
     @ObservationIgnored private var unavailableSelection: UUID?
     @ObservationIgnored var editorCamera = WorkspaceCamera()
-    @ObservationIgnored let cameraHistory = WorkspaceCameraHistory()
     private(set) var viewCameraRevision = UUID()
     private static let step: Float = 1 / 120
 
@@ -282,8 +288,8 @@ final class SceneState {
     }
 
     func applyViewCamera(_ camera: WorkspaceCamera, action: WorkspaceCameraAction) {
-        cameraHistory.record(action, from: editorCamera, to: camera, in: self)
-        setViewCamera(camera)
+        guard editorCamera != camera else { return }
+        edit(action.rawValue) { setViewCamera(camera) }
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
@@ -660,7 +666,7 @@ final class SceneState {
     }
 
     func advance(by delta: Float) {
-        guard !isPaused, !documentOperationInProgress, delta.isFinite, delta > 0 else { return }
+        guard !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
         guard !activeBodies.isEmpty || hasActiveMembranes else {
@@ -745,9 +751,102 @@ final class SceneState {
 }
 
 extension SceneState {
-    func beginDocumentOperation() { documentOperationInProgress = true }
+    // Runtime inputs whose identity, availability or prepared geometry cannot be
+    // reconstructed by a file bookmark alone during a live editing session.
+    struct HistoryState {
+        fileprivate let objects: [SceneObject]
+        fileprivate let missing: [SceneDocument.Object]
+        fileprivate let missingVelocities: [UUID: SIMD3<Float>]
+        fileprivate let missingMembranes: [UUID: ImportedLocalMembrane.Checkpoint]
+        fileprivate let missingProps: Set<UUID>
+        fileprivate let requiredResources: Set<UUID>
+        fileprivate let order: [UUID]
+        fileprivate let selection: UUID?
+        fileprivate let missingSelection: UUID?
+        fileprivate let tool: TransformTool
+        fileprivate let membranes: [UUID: ExperimentalMembrane]
+        fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
+        fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
+        fileprivate let platforms: [UUID: MembranePose]
+        fileprivate let avatar: VRMPhotoStage.DocumentAvatarRestore
+        fileprivate let missingAvatar: SceneDocument.Avatar?
+        fileprivate let missingMotion: SceneDocument.Avatar.Motion?
+        fileprivate let springError: String?
+        fileprivate let retainsStep: Bool
+        fileprivate let remainder: Float
+
+        // The document handles solver values, editable poses, camera and configuration.
+        func hasSameRuntimeDisposition(as other: Self) -> Bool {
+            missing == other.missing && requiredResources == other.requiredResources &&
+                platforms == other.platforms && order == other.order &&
+                selection == other.selection && missingSelection == other.missingSelection && tool == other.tool &&
+                missingAvatar == other.missingAvatar && missingMotion == other.missingMotion &&
+                springError == other.springError && retainsStep == other.retainsStep
+        }
+    }
+
+    func historyState() -> HistoryState {
+        HistoryState(objects: objects, missing: unavailableResources, missingVelocities: unavailableBodyVelocities,
+                     missingMembranes: unavailableImportedMembranes, missingProps: unavailableImportedMembraneProps,
+                     requiredResources: requiredPhysicsResources, order: documentOrder,
+                     selection: selection, missingSelection: unavailableSelection, tool: transformTool,
+                     membranes: membranes, importedMembranes: importedMembranes,
+                     solids: membraneSolids, platforms: membranePlatformPoses,
+                     avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
+                     missingMotion: vrm.unavailableDocumentMotion, springError: vrm.springError,
+                     retainsStep: preservesRestoredStep, remainder: simulationRemainder)
+    }
+
+    func restoreHistory(_ state: HistoryState, camera: WorkspaceCamera) {
+        // Enter the same paused boundary used to reopen a physical checkpoint. The
+        // ordinary pause setter intentionally resets timing and collision sweeps.
+        paused = true
+        manipulatedID = nil
+        preservesRestoredStep = true
+        simulationRemainder = state.remainder
+        let oldKinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
+        if state.objects.contains(where: { item in oldKinds[item.id].map { $0 != item.kind } ?? false }) {
+            viewportRevision = UUID()
+        }
+        objects = state.objects
+        unavailableResources = state.missing
+        unavailableBodyVelocities = state.missingVelocities
+        unavailableImportedMembranes = state.missingMembranes
+        unavailableImportedMembraneProps = state.missingProps
+        requiredPhysicsResources = state.requiredResources
+        documentOrder = state.order
+        openedDocumentRevision = UUID()
+        vrm.applyHistory(state.avatar)
+        selection = state.selection
+        unavailableSelection = state.missingSelection
+        transformTool = state.tool
+        membranes = state.membranes
+        importedMembranes = state.importedMembranes
+        membraneSolids = state.solids
+        membranePlatformPoses = state.platforms
+        // Rebuild the visible Heart mesh from its original binding and saved points.
+        // Keeping this derived mesh for every advancing step would pin every frame.
+        membraneSurfaces = membranes.mapValues { $0.snapshot() }
+        importedMembraneSurfaces = importedMembranes.compactMapValues(\.surface)
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
+        simulationClockRevision = UUID()
+        setViewCamera(camera)
+    }
+
+    func finishHistoryRestore(_ state: HistoryState, requestedPause: Bool, placementBlocked: Bool) {
+        guard !placementBlocked && physicsResumeBlockers.isEmpty else { return }
+        if requestedPause {
+            preservesRestoredStep = state.retainsStep
+        } else {
+            isPaused = false
+        }
+    }
+
+    func beginDocumentOperation() { documentOperationDepth += 1 }
     func endDocumentOperation() {
-        documentOperationInProgress = false
+        documentOperationDepth = max(0, documentOperationDepth - 1)
+        guard documentOperationDepth == 0 else { return }
         simulationClockRevision = UUID()
     }
 
@@ -909,7 +1008,6 @@ extension SceneState {
         }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
-        cameraHistory.clear()
         viewportRevision = UUID()
         setViewCamera(document.camera.value)
         isPaused = paused

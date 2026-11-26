@@ -1,0 +1,138 @@
+{
+  "binarySHA256": "50ecbca8e88f00dec8f2f91319d38a35657e63016ad6ed71315f18757621b10f",
+  "signedBundleIdentifier": "local.balloonbox.app",
+  "configuration": "debug, arm64",
+  "windowVisible": false,
+  "date": "2026-11-26",
+  "selfCheck": "scene and preview mesh passed",
+  "viewport": {
+    "exitCode": 0,
+    "checks": [
+      "Heart P3 selection and continuous body drag: passed",
+      "Transform picker, move handles and rotation rings undo/redo: passed",
+      "X, Y and Z handle translation: passed",
+      "X, Y and Z rotation rings through 210°: passed",
+      "Shift rotation ring with simultaneous translation: passed",
+      "Occluded handle yields to foreground object: passed",
+      "Running balloon hold and focus-loss release: passed",
+      "RealityKit rendered 1748 × 1280 without showing a window"
+    ],
+    "screenshotSHA256": "b9ceb388fe65e40e18a10c895b4fec0508a35f3b7ace67206ae992268709c5e1"
+  },
+  "focusRouting": [
+    "Photo editor input: focused text undo takes priority, depth undo preserves the workspace camera",
+    "Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application"
+  ],
+  "depthTools": "D84 editor history restored four draft vertices, both gradient anchors and exact depth samples.",
+  "placement": {
+    "donutID": "27B38163-6CA0-4B3B-A3DB-CCB96D0842BB",
+    "donutSHA256": "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5",
+    "observations": [
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [
+          "27B38163-6CA0-4B3B-A3DB-CCB96D0842BB",
+          "90FBF3D8-07C3-4650-A32D-4A54B91A761D"
+        ],
+        "navigation": "jump from bore to wall crossing",
+        "navigationMilliseconds": 7.034791,
+        "paused": true,
+        "rodCentre": [
+          0.0175,
+          1.0120025,
+          0.0105
+        ],
+        "row": 1
+      },
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [],
+        "navigation": "undo to original gas chamber",
+        "navigationMilliseconds": 0.511125,
+        "paused": false,
+        "rodCentre": [
+          0.0175,
+          1.0120025,
+          0
+        ],
+        "row": 0
+      },
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [
+          "27B38163-6CA0-4B3B-A3DB-CCB96D0842BB",
+          "90FBF3D8-07C3-4650-A32D-4A54B91A761D"
+        ],
+        "navigation": "redo to wall crossing",
+        "navigationMilliseconds": 6.440083,
+        "paused": true,
+        "rodCentre": [
+          0.0175,
+          1.0120025,
+          0.0105
+        ],
+        "row": 1
+      },
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [],
+        "navigation": "jump forward to central bore",
+        "navigationMilliseconds": 1.222125,
+        "paused": false,
+        "rodCentre": [
+          0,
+          1.0120025,
+          0
+        ],
+        "row": 3
+      },
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [],
+        "navigation": "undo into gas chamber",
+        "navigationMilliseconds": 0.670916,
+        "paused": false,
+        "rodCentre": [
+          0.0175,
+          1.0120025,
+          0
+        ],
+        "row": 2
+      },
+      {
+        "fractionalStepSeconds": 0.0020833332,
+        "highlightedIDs": [
+          "27B38163-6CA0-4B3B-A3DB-CCB96D0842BB",
+          "90FBF3D8-07C3-4650-A32D-4A54B91A761D"
+        ],
+        "navigation": "undo into wall crossing",
+        "navigationMilliseconds": 3.95625,
+        "paused": true,
+        "rodCentre": [
+          0.0175,
+          1.0120025,
+          0.0105
+        ],
+        "row": 1
+      }
+    ],
+    "rodID": "90FBF3D8-07C3-4650-A32D-4A54B91A761D",
+    "rodSHA256": "0d5c7c641fa91fa55f2597322295ed1089f19ed7a8afd014b8ea58bda6fb3e28"
+  },
+  "legacyFullFrameCheck": {
+    "revision": "f049ea23b642c9d9a2f216cf83b58b1df2b92911",
+    "inputSHA256": "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef",
+    "baselineAndCandidateExit": 1,
+    "assertion": "preserve the unpainted gray-wall box and blue-cube occlusion across the full frame",
+    "matchedImages": {
+      "original-preview.png": "c5e36f5eef892e9a0ffc85d97af85eba102654e583267cf670e99b1a28d13f12",
+      "original-still.png": "76c1caed3969f4f8de3e02a53a095ce523e025c11a1a86ed8717416ead67f0b2",
+      "repaired-depth-overlay.png": "c7a57251a2b0a664c7f5b033e3cb28f5a85b01ba67c0fb3db83ee5a73c0427bf",
+      "repaired-preview.png": "c5e36f5eef892e9a0ffc85d97af85eba102654e583267cf670e99b1a28d13f12",
+      "repaired-still.png": "76c1caed3969f4f8de3e02a53a095ce523e025c11a1a86ed8717416ead67f0b2",
+      "wrong-depth-overlay.png": "477619245448494aac5115f611be1d5f6a03a005a609fa3d1937a778280da386",
+      "wrong-preview.png": "30eb37491b691823e8228bf1971c20e538d23c79b61836928b6850a5c8eeae13",
+      "wrong-still.png": "90e37f5e667548235b49c1812371b6080adca629031d3183d51bdac274ae483d"
+    }
+  }
+}

@@ -7,6 +7,25 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            case "--offscreen-history-placement-integration":
+                guard arguments.count == 5 else {
+                    throw PhotoCheckError("需要Donut、圆头杆USDZ和输出目录。")
+                }
+                try await HistoryPlacementIntegrationCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                              rod: URL(fileURLWithPath: arguments[3]),
+                                                              output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-action-history-check":
+                let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
+                let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
+                try await ProjectActionHistoryCheck.run(modelURL: model, photoURL: photo)
+                if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+            case "--offscreen-history-benchmark":
+                guard arguments.count == 6 else {
+                    throw PhotoCheckError("需要V5项目、碰撞压具USDZ、保留模式和输出目录。")
+                }
+                try await HistoryBenchmark.run(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                               modelURL: URL(fileURLWithPath: arguments[3]), mode: arguments[4],
+                                               output: URL(fileURLWithPath: arguments[5]))
             case "--self-check":
                 try SceneState.check()
                 print("BalloonBox scene check passed")
@@ -81,6 +100,9 @@ struct BalloonBoxEntry {
                 guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
                 try await VRMArmPoseCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
                                               output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-vrm-limb-history-check":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要带手臂和双腿骨骼的VRM原件。") }
+                try await VRMLegPoseCheck.checkHistory(model: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-vrm-leg-pose-check":
                 guard arguments.count == 5 else { throw PhotoCheckError("需要Twist原件、VRMA文件和输出目录。") }
                 try await VRMLegPoseCheck.run(model: URL(fileURLWithPath: arguments[2]), motion: URL(fileURLWithPath: arguments[3]),
@@ -200,6 +222,12 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
                 try await CameraPhotoIntegrationCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                           outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-depth-tool-history":
+                guard arguments.count == 3 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-depth-tool-history <D84-photo.heic>\n".utf8))
+                    exit(2)
+                }
+                try await PhotoDepthEditCheck.runEditorHistory(photoURL: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-photo-depth-edit-save":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-depth-edit-save <photo.heic> <project.json> <output-directory>\n".utf8))

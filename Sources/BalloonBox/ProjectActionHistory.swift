@@ -1,0 +1,218 @@
+import Foundation
+import Observation
+
+/// One timeline per workspace. Both ends matter when physics runs between gestures.
+@MainActor @Observable
+final class ProjectActionHistory {
+    struct Row: Identifiable {
+        let id: UUID
+        let title: String
+    }
+
+    private struct Boundaries {
+        let before: ProjectHistorySnapshot
+        let after: ProjectHistorySnapshot
+    }
+
+    private struct Edit {
+        let row: Row
+        let before: ProjectHistorySnapshot?
+        let onInterrupt: (() -> Void)?
+    }
+
+    private(set) var rows: [Row] = []
+    private(set) var cursor = 0
+    private(set) var limit: Int
+    private(set) var isRestoring = false
+    private(set) var isAwaitingAction = false
+    private(set) var lastErrorMessage: String?
+    private var inSynchronousAction = false
+    private var editing = false
+    var isBusy: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
+    var canUndo: Bool { !isBusy && (cursor > 0 || editing) }
+    var canRedo: Bool { !isBusy && cursor < rows.count }
+
+    @ObservationIgnored private unowned let scene: SceneState
+    @ObservationIgnored private let photography: PhotoBackground
+    @ObservationIgnored private let panels: WorkspacePanelActions
+    @ObservationIgnored private let preferences: UserDefaults?
+    @ObservationIgnored private var boundaries: [Boundaries] = []
+    @ObservationIgnored private var edit: Edit?
+
+    private static let preferenceKey = "BalloonBox.history.actionLimit"
+    init(scene: SceneState, photography: PhotoBackground, panels: WorkspacePanelActions, preferences: UserDefaults?) {
+        self.scene = scene
+        self.photography = photography
+        self.panels = panels
+        self.preferences = preferences
+        self.limit = max(0, preferences?.object(forKey: Self.preferenceKey) as? Int ?? 32)
+    }
+
+    private func snapshot() throws -> ProjectHistorySnapshot {
+        try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
+    }
+
+    private func restore(_ value: ProjectHistorySnapshot) throws {
+        isRestoring = true
+        defer { isRestoring = false }
+        try value.restore(scene: scene, photography: photography, panels: panels)
+    }
+
+    func owns(_ token: UUID?) -> Bool { token != nil && edit?.row.id == token && !isBusy }
+
+    /// Finish pointer/brush bookkeeping before taking another action's starting checkpoint.
+    func finishGesture() {
+        guard let current = edit, !isBusy else { return }
+        current.onInterrupt?()
+        if edit?.row.id == current.row.id { end(current.row.id) }
+    }
+
+    @discardableResult
+    func begin(_ title: String, onInterrupt: (() -> Void)? = nil) -> UUID? {
+        beginEdit(title, onInterrupt: onInterrupt, needsRollback: false)
+    }
+
+    private func beginEdit(_ title: String, onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
+        guard !isBusy else { return nil }
+        finishGesture()
+        do {
+            var before = limit > 0 || needsRollback ? try snapshot() : nil
+            // Coalesce identical boundary storage, while retaining intervening physics when it differs.
+            if cursor > 0, let captured = before {
+                let previous = boundaries[cursor - 1].after
+                if captured.hasSameState(as: previous) { before = previous }
+            }
+            let row = Row(id: UUID(), title: title)
+            edit = Edit(row: row, before: before, onInterrupt: onInterrupt)
+            editing = true
+            lastErrorMessage = nil
+            return row.id
+        } catch {
+            lastErrorMessage = "无法记录此操作。\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    @discardableResult
+    func end(_ token: UUID?, changed: Bool = true) -> Bool {
+        guard !isBusy, let current = edit, current.row.id == token else { return false }
+        edit = nil
+        editing = false
+        guard changed, limit > 0, let before = current.before else { return true }
+        do {
+            let after = try snapshot()
+            guard !before.hasSameState(as: after) else { return true }
+            if cursor < rows.count {
+                rows.removeSubrange(cursor...)
+                boundaries.removeSubrange(cursor...)
+            }
+            boundaries.append(Boundaries(before: before, after: after))
+            rows.append(current.row)
+            cursor = rows.count
+            trim()
+            return true
+        } catch {
+            lastErrorMessage = "无法记录此操作。\(error.localizedDescription)"
+            rollback(current)
+            return false
+        }
+    }
+
+    private func rollback(_ current: Edit) {
+        edit = nil
+        editing = false
+        guard let before = current.before else { return }
+        do { try restore(before) }
+        catch { lastErrorMessage = "无法恢复操作开始前的状态。\(error.localizedDescription)" }
+    }
+
+    @discardableResult
+    func perform<T>(_ title: String, _ action: () throws -> T) rethrows -> T? {
+        guard let token = beginEdit(title, needsRollback: true), let current = edit else { return nil }
+        inSynchronousAction = true
+        do {
+            let result = try action()
+            inSynchronousAction = false
+            return end(token) ? result : nil
+        } catch {
+            inSynchronousAction = false
+            rollback(current)
+            throw error
+        }
+    }
+
+    @discardableResult
+    func performAsync<T>(_ title: String, _ action: @MainActor () async throws -> T) async rethrows -> T? {
+        guard let token = beginEdit(title, needsRollback: true), let current = edit else { return nil }
+        isAwaitingAction = true
+        scene.beginDocumentOperation()
+        defer { scene.endDocumentOperation() }
+        do {
+            let result = try await action()
+            isAwaitingAction = false
+            if Task.isCancelled { rollback(current); return nil }
+            return end(token) ? result : nil
+        } catch {
+            isAwaitingAction = false
+            rollback(current)
+            throw error
+        }
+    }
+
+    func setLimit(_ count: Int) {
+        guard count >= 0, !isBusy, count != limit else { return }
+        finishGesture()
+        limit = count
+        preferences?.set(count, forKey: Self.preferenceKey)
+        trim()
+    }
+
+    private func trim() {
+        let excess = rows.count - limit
+        guard excess > 0 else { return }
+        let discardLeft = min(cursor, excess)
+        rows.removeFirst(discardLeft)
+        boundaries.removeFirst(discardLeft)
+        cursor -= discardLeft
+        rows.removeLast(excess - discardLeft)
+        boundaries.removeLast(excess - discardLeft)
+    }
+
+    func undoNow() throws {
+        guard !isBusy else { return }
+        finishGesture()
+        guard cursor > 0 else { return }
+        try restore(boundaries[cursor - 1].before)
+        cursor -= 1
+    }
+
+    func redoNow() throws {
+        guard !isBusy else { return }
+        finishGesture()
+        guard cursor < rows.count else { return }
+        try restore(boundaries[cursor].after)
+        cursor += 1
+    }
+
+    func undo() async throws { try Task.checkCancellation(); try undoNow() }
+    func redo() async throws { try Task.checkCancellation(); try redoNow() }
+
+    /// A selected row denotes its recorded end, even if time advanced before the next action began.
+    func jump(to position: Int) async throws {
+        try Task.checkCancellation()
+        guard !isBusy else { return }
+        finishGesture()
+        guard !boundaries.isEmpty, (0...rows.count).contains(position) else { return }
+        try restore(position == 0 ? boundaries[0].before : boundaries[position - 1].after)
+        cursor = position
+    }
+}
+
+extension SceneState {
+    func installActionHistory(photography: PhotoBackground, panels: WorkspacePanelActions,
+                              preferences: UserDefaults? = nil) {
+        guard sceneHistory == nil else { return }
+        let history = ProjectActionHistory(scene: self, photography: photography, panels: panels, preferences: preferences)
+        sceneHistory = history
+    }
+}

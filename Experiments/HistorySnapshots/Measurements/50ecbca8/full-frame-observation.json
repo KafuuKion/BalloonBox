@@ -1,0 +1,19 @@
+{
+  "render_suspended_utc": "2026-11-26T06:18:23.260309+00:00",
+  "render_resumed_utc": "2026-11-26T06:28:03.925444+00:00",
+  "render_suspended_seconds": 580.630820249964,
+  "preflight_elapsed_s_floor": 1696,
+  "preflight_unpaused_elapsed_s_conservative_floor": 1115,
+  "process_start_local": "Thu Nov 26 14:02:11 2026",
+  "cpu_time": "80:43.23",
+  "terminated_utc": "2026-11-26T06:30:27.040543+00:00",
+  "initial_file_bytes": 91867,
+  "final_file_bytes": 112488,
+  "source_pixels": [
+    3024,
+    4032
+  ],
+  "final_receipt_existed": false,
+  "first_displayable_frame_observed": false,
+  "process_exited": true
+}

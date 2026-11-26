@@ -1,0 +1,102 @@
+{
+  "date": "2026-11-26",
+  "historyBase": "3569622",
+  "photographyCommit": "ce75f9d1642e59029cdd30bf3338eca809103448",
+  "mergeBase": "31e91c89081b353d403395d134c6f99de0c01f9c",
+  "combinedProductSourceManifestSHA256": "9441c6eb2df8aa3645f447d366596ca656301c8972650cc44c5c1bb114f303f2",
+  "combinedProductSourceFileCount": 129,
+  "scope": "Product sources before temporary verification dispatcher and ExifActionIntegrationCheck injection",
+  "patchSHA256": "561fac0c7f5dd874ea0909d3bdf2c39b63095c8cea25b31abb0357c29756d4ce",
+  "signedExecutableSHA256": "d512749a9a995089d4004f3f10f8adc66f8a3230cc1e42abc1d186b4f9bb95b8",
+  "codesignStrictExitCode": 0,
+  "photoSHA256": "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef",
+  "checks": [
+    {
+      "entry": "--offscreen-exif-history-integration",
+      "exitCode": 0,
+      "outputSHA256": "722524ea0005068b5de4b53bea82e92a4c74e0042e8d9edc760f0bd8e9e12d42",
+      "stdoutAndStderr": [
+        "EXIF action history passed. D84 import rows=2, first undo keeps source, second removes it, jump restores optics. Focus=5.96 mm, f/1.6. Manual aperture=6.3. Opt-out rows=1, absent-EXIF rows=1."
+      ]
+    },
+    {
+      "entry": "--offscreen-photo-camera-import-check",
+      "exitCode": 0,
+      "outputSHA256": "d8aa901a21369bd1d88f0d66fab1a3790a02bab59b401c7a32d6e9ca08073bb0",
+      "stdoutAndStderr": [
+        "D84 calibrated 轻量预览 216x288, box 88x96 px",
+        "D84 calibrated 写实静帧 216x288, box 88x96 px",
+        "D84 reopened manual 6mm depth of field: 88x96 calibrated central-ray coverage",
+        "D84 opted out, calibrated 轻量预览 216x288, box 88x96 px",
+        "D84 opted out, calibrated 写实静帧 216x288, box 88x96 px",
+        "D84 physical 5.96 mm, equivalent 52.0 mm, f/1.6. Adjusted/opt-out projections retain calibration.",
+        "flat 72 mm equivalent 轻量预览 160x240, box 94x104 px",
+        "flat 72 mm equivalent 写实静帧 160x240, box 96x106 px",
+        "unverified resource, saved camera 轻量预览 160x240, box 94x104 px",
+        "unverified resource, saved camera 写实静帧 160x240, box 96x106 px",
+        "flat undo 轻量预览 160x240, box 68x76 px",
+        "flat undo 写实静帧 160x240, box 70x76 px",
+        "flat redo 轻量预览 160x240, box 94x104 px",
+        "flat redo 写实静帧 160x240, box 96x106 px",
+        "flat opt-out 轻量预览 160x240, box 68x76 px",
+        "flat opt-out 写实静帧 160x240, box 70x76 px",
+        "legacy reopening 轻量预览 160x240, box 68x76 px",
+        "legacy reopening 写实静帧 160x240, box 70x76 px",
+        "missing-equivalent 轻量预览 160x240, box 68x76 px",
+        "missing-equivalent 写实静帧 160x240, box 70x76 px",
+        "conflicting-dimensions 轻量预览 160x240, box 68x76 px",
+        "conflicting-dimensions 写实静帧 160x240, box 70x76 px",
+        "retained manual equivalent 轻量预览 160x240, box 58x64 px",
+        "retained manual equivalent 写实静帧 160x240, box 58x64 px",
+        "reimport heic on 轻量预览 160x240, box 58x64 px",
+        "reimport heic on 写实静帧 160x240, box 58x64 px",
+        "reimport png on 轻量预览 160x240, box 58x64 px",
+        "reimport png on 写实静帧 160x240, box 58x64 px",
+        "reimport PNG undo on 轻量预览 160x240, box 46x52 px",
+        "reimport PNG undo on 写实静帧 160x240, box 46x52 px",
+        "reimport PNG opt-out on 轻量预览 160x240, box 46x52 px",
+        "reimport PNG opt-out on 写实静帧 160x240, box 46x52 px",
+        "reimport heic off 轻量预览 160x240, box 58x64 px",
+        "reimport heic off 写实静帧 160x240, box 58x64 px",
+        "reimport png off 轻量预览 160x240, box 58x64 px",
+        "reimport png off 写实静帧 160x240, box 58x64 px",
+        "reimport PNG undo off 轻量预览 160x240, box 46x52 px",
+        "reimport PNG undo off 写实静帧 160x240, box 46x52 px",
+        "reimport PNG opt-out off 轻量预览 160x240, box 46x52 px",
+        "reimport PNG opt-out off 写实静帧 160x240, box 46x52 px"
+      ]
+    },
+    {
+      "entry": "--offscreen-photo-corrected-alignment-check",
+      "exitCode": 0,
+      "outputSHA256": "e32e779cb5e819646f94a4fd8006682132298c0df492a07869e39810511c1272",
+      "stdoutAndStderr": [
+        "Corrected D84 reference in reopened v6: frame 2.0, HDR HEIC 2.0009766 scene metres"
+      ]
+    },
+    {
+      "entry": "--offscreen-workspace-navigation-check",
+      "exitCode": 0,
+      "outputSHA256": "4b3dd2a347ba8b5ca3c247d03e715525791f99be1a64dd9cd62d0d7b8dcdc311",
+      "stdoutAndStderr": [
+        "Photo editor input: focused text undo takes priority, depth undo preserves the workspace camera",
+        "Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application"
+      ]
+    }
+  ],
+  "correctedReference": {
+    "correctedSample": 0.3203858435153961,
+    "embeddedAtCurrentScale": 1.987653136253357,
+    "embeddedSample": 0.31840795278549194,
+    "frameSceneMetres": 2,
+    "heicSceneMetres": 2.0009765625,
+    "projectVersion": 6,
+    "referencePixel": [
+      495,
+      690
+    ],
+    "registeredScale": 6.242473125457764,
+    "requestedSceneMetres": 2,
+    "sourcePhotoSHA256": "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef"
+  }
+}
