@@ -1,0 +1,23 @@
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_fc9ec212d04b64::t_2e36ba30019d62 49-50
+Sources/BalloonBox/PhotoDepthLasso.swift
+  s_fc9ec212d04b64::t_2e36ba30019d62 86,93,99-107,109
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_fc9ec212d04b64::t_2e36ba30019d62 101,520,600,769-774,792-793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b12f0ee196cb4658e865724b3b449d0ce278498b",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
