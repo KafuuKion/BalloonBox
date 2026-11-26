@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
@@ -88,6 +89,12 @@ struct FixedCameraPhoto: Sendable {
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
 
+    private static let decodeContext = CIContext(options: [
+        .workingColorSpace: LinearPhotoImage.colorSpace,
+        .workingFormat: CIFormat.RGBAh.rawValue,
+        .cacheIntermediates: false,
+    ])
+
     static func load(from url: URL) throws -> Self {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
@@ -97,30 +104,18 @@ struct FixedCameraPhoto: Sendable {
             throw PhotoCheckError("无法读取此图片。")
         }
         let index = type == .heic || type.conforms(to: .heif) ? CGImageSourceGetPrimaryImageIndex(source) : 0
-        let imageOptions = [kCGImageSourceShouldCacheImmediately as String: true]
-        guard let rawImage = CGImageSourceCreateImageAtIndex(source, index, imageOptions as CFDictionary) else {
-            throw PhotoCheckError("无法解码图片的主画面。")
-        }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
         let rawOrientation = (properties?[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 1
         guard let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) else {
             throw PhotoCheckError("无法识别图片方向。")
         }
 
-        let color: CGImage
-        if orientation == .up {
-            color = rawImage
-        } else {
-            let options: [String: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways as String: true,
-                kCGImageSourceCreateThumbnailWithTransform as String: true,
-                kCGImageSourceThumbnailMaxPixelSize as String: max(rawImage.width, rawImage.height),
-                kCGImageSourceShouldCacheImmediately as String: true,
-            ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else {
-                throw PhotoCheckError("无法按图片元数据调整方向。")
-            }
-            color = image
+        // Expand the primary image's gain map before orientation or any raster conversion.
+        let decoded = CIImage(cgImageSource: source, index: index,
+                              options: [.expandToHDR: true, .applyOrientationProperty: true])
+        guard let color = decodeContext.createCGImage(decoded, from: decoded.extent, format: .RGBAh,
+                                                      colorSpace: LinearPhotoImage.colorSpace, deferred: false) else {
+            throw PhotoCheckError("无法按原色域和动态范围解码图片的主画面。")
         }
 
         let kinds: [(AuxiliaryKind, CFString)] = [(.depth, kCGImageAuxiliaryDataTypeDepth),
@@ -204,45 +199,34 @@ struct RGBAImage: Sendable {
 }
 
 struct ProjectedSurface: Sendable {
-    let color: RGBAImage
+    let color: LinearPhotoImage
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
 
-    init(color: RGBAImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
+    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
     }
+
+    // Older offscreen fixtures describe their virtual surfaces with sRGB8 swatches.
+    init(color: RGBAImage, cameraDepth: [Float]) {
+        var linear = LinearPhotoImage(width: color.width, height: color.height)
+        for i in 0..<(color.width * color.height) {
+            linear[i] = LinearPhotoImage.fromLinearSRGBA(PhotoMaterial.linearPixel(color[i]))
+        }
+        self.init(color: linear, cameraDepth: cameraDepth)
+    }
 }
 
-func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> RGBAImage {
-    var color = try RGBAImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
+func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> LinearPhotoImage {
+    var color = try LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")
     }
     let hasBlendedFragments = surfaces.contains { !$0.fragments.isEmpty }
-    if !hasBlendedFragments {
-        for y in 0..<height {
-            try Task.checkCancellation()
-            for x in 0..<width {
-                let pixel = y * width + x
-                let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
-                var nearest = if let photoDepth, let depthScale { photoDepth * depthScale } else { Float.infinity }
-                for surface in surfaces {
-                    let objectColor = surface.color[pixel]
-                    let objectDepth = surface.cameraDepth[pixel]
-                    // Preserve the legacy opaque projection path exactly.
-                    if objectColor.w == UInt8.max, objectDepth > 0, objectDepth < nearest {
-                        color[pixel] = objectColor
-                        nearest = objectDepth
-                    }
-                }
-            }
-        }
-        return color
-    }
 
     for y in 0..<height {
         try Task.checkCancellation()
@@ -255,10 +239,14 @@ func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthSca
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
                 // Resolve the nearest opaque surface first. Missing photo depth does not occlude.
-                if objectColor.w == UInt8.max, objectDepth > 0, objectDepth < nearest {
+                if objectColor.w == 1, objectDepth > 0, objectDepth < nearest {
                     destination = objectColor
                     nearest = objectDepth
                 }
+            }
+            guard hasBlendedFragments else {
+                color[pixel] = destination
+                continue
             }
             let fragments = surfaces.flatMap { $0.fragments[pixel] ?? [] }
                 .filter { $0.depth > 0 && $0.depth < nearest }
@@ -269,17 +257,17 @@ func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthSca
                     if leftID != rightID { return leftID < rightID }
                     return $0.surfaceIndex < $1.surfaceIndex
                 }
-            guard !fragments.isEmpty else {
-                color[pixel] = destination
-                continue
-            }
-            var linear = PhotoMaterial.linearPixel(destination)
             for fragment in fragments {
-                let source = PhotoMaterial.premultiplied(fragment.color)
-                linear = source + linear * (1 - source.w)
+                let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
+                destination = source + destination * (1 - source.w)
             }
-            color[pixel] = PhotoMaterial.displayPremultiplied(linear)
+            color[pixel] = destination
         }
     }
     return color
+}
+
+// Explicit SDR result for the standalone legacy occlusion fixture.
+func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> RGBAImage {
+    try RGBAImage(compositeLinear(photo, surfaces: surfaces, depthScale: depthScale).cgImage())
 }

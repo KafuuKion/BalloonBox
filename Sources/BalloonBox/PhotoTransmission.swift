@@ -369,8 +369,8 @@ private struct PhotoRayTracer: Sendable {
     private static let membraneIOR = 1.5
     private static let light = simd_normalize(Point(-0.35, 0.65, -0.68))
     private static let linearBytes = (0...255).map { PhotoLighting.linear(Double($0) / 255) }
-    // Skip an isolated branch below half an output code at the darkest end of sRGB.
-    private static let minimumBranchWeight = 0.5 / (255 * 12.92)
+    // Bound the dielectric path tree by relative optical throughput, independent of display range.
+    private static let minimumBranchWeight = 1.0 / 65_536
 
     private func surfaceShadow(at point: Point, facing normal: Point, hit: PhotoRayScene.Hit, incoming: Ray,
                                sample: SIMD2<Double>) -> PhotoDirectLightShadow? {
@@ -492,12 +492,12 @@ private struct PhotoRayTracer: Sendable {
             linearMultiplier: receiverMultiplier + (1 - receiverMultiplier) * shadow.transmission)
     }
 
-    private func shade(_ surface: SIMD4<UInt8>, facing normal: Point, keyTransmission: Point) -> SIMD4<UInt8> {
+    private func shade(_ surface: SIMD4<UInt8>, facing normal: Point, keyTransmission: Point) -> SIMD4<Double> {
         let viewNormal = camera.viewPoint(normal)
-        if let lighting { return lighting.color(surface, facing: viewNormal, keyTransmission: keyTransmission) }
+        let albedo = Point(Self.linearBytes[Int(surface.x)], Self.linearBytes[Int(surface.y)], Self.linearBytes[Int(surface.z)])
+        if let lighting { return SIMD4(lighting.linearColor(albedo, facing: viewNormal, keyTransmission: keyTransmission), 1) }
         let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(viewNormal, Self.light)))
-        return [UInt8((Double(surface.x) * brightness).rounded()), UInt8((Double(surface.y) * brightness).rounded()),
-                UInt8((Double(surface.z) * brightness).rounded()), .max]
+        return SIMD4(albedo * brightness, 1)
     }
 
     private func pinkSurfaceLight(facing normal: Point) -> SIMD4<Double> {
@@ -567,28 +567,10 @@ private struct PhotoRayTracer: Sendable {
         return split(incident, normal: opposing, ratio: ratio)
     }
 
-    private static func linearPixel(_ color: SIMD4<UInt8>) -> SIMD4<Double> {
-        if color.w == .max {
-            return [linearBytes[Int(color.x)], linearBytes[Int(color.y)], linearBytes[Int(color.z)], 1]
-        }
-        guard color.w > 0 else { return .zero }
-        let coverage = Double(color.w) / 255
-        return [coverage * PhotoLighting.linear(Double(color.x) / Double(color.w)),
-                coverage * PhotoLighting.linear(Double(color.y) / Double(color.w)),
-                coverage * PhotoLighting.linear(Double(color.z) / Double(color.w)), coverage]
-    }
-
-    private static func displayPixel(_ light: SIMD4<Double>) -> SIMD4<UInt8> {
-        let coverage = min(1, max(0, light.w))
-        guard coverage > 0 else { return .zero }
-        func channel(_ value: Double) -> UInt8 {
-            return UInt8((255 * coverage * PhotoLighting.srgb(min(1, max(0, value / coverage)))).rounded())
-        }
-        return [channel(light.x), channel(light.y), channel(light.z), UInt8((255 * coverage).rounded())]
-    }
-
-    func trace(_ sample: SIMD2<Double>, background: SIMD4<UInt8>, depth: Double,
-               capture: Bool = false) -> (SIMD4<UInt8>, PhotoRayEvidence?) {
+    // All shading and spectral approximations here use extended linear sRGB, including negative
+    // coordinates for photo colors outside sRGB. The framebuffer is extended linear Display P3.
+    func trace(_ sample: SIMD2<Double>, background: SIMD4<Double>, depth: Double,
+               capture: Bool = false) -> (SIMD4<Double>, PhotoRayEvidence?) {
         let direction = camera.direction(for: sample)
         let depthComponent = simd_dot(direction, camera.forward)
         var next: Path? = Path(ray: Ray(origin: camera.eye, direction: direction),
@@ -602,7 +584,7 @@ private struct PhotoRayTracer: Sendable {
         var keyShadow: PhotoDirectLightShadow?
         var receiverShadow: PhotoReceiverShadowEvidence?
         var membraneDistance = 0.0
-        let base = Self.linearPixel(background)
+        let base = background
         var lightChange = SIMD4<Double>.zero
 
         while var path = next {
@@ -653,7 +635,7 @@ private struct PhotoRayTracer: Sendable {
                                                         facing: opposing, keyTransmission: shadow?.transmission ?? .one) {
                             let alpha = Double(sampled.w)
                             if alpha == 1, path.weight == 1, path.interfaces == 0, !capture {
-                                return (PhotoMaterial.display(sampled), nil)
+                                return (SIMD4<Double>(sampled), nil)
                             }
                             let light = SIMD4(Double(sampled.x), Double(sampled.y), Double(sampled.z), 1)
                             lightChange += alpha * SIMD4(path.throughput, path.weight) * (light - base)
@@ -682,7 +664,7 @@ private struct PhotoRayTracer: Sendable {
                     let pixel = shade(surface.color, facing: opposing, keyTransmission: shadow?.transmission ?? .one)
                     if path.interfaces == 0 && path.weight == 1 && !capture { return (pixel, nil) }
                     if path.weight >= Self.minimumBranchWeight {
-                        lightChange += SIMD4(path.throughput, path.weight) * (Self.linearPixel(pixel) - base)
+                        lightChange += SIMD4(path.throughput, path.weight) * (pixel - base)
                     }
                     if capture {
                         if let first = path.firstReflection {
@@ -748,13 +730,13 @@ private struct PhotoRayTracer: Sendable {
             terminalThroughput: terminalThroughput, membraneDistance: membraneDistance,
             reflections: reflections, keyShadow: keyShadow, receiverShadow: receiverShadow) : nil
         // On a miss there is no off-axis photo geometry. Leave that energy at the original plate color.
-        return (lightChange == .zero ? background : Self.displayPixel(base + lightChange), evidence)
+        return (base + lightChange, evidence)
     }
 }
 
 private struct PhotoRayRows: Sendable {
     let first: Int
-    let pixels: RGBAImage
+    let pixels: LinearPhotoImage
     let rays: [Int: PhotoRayEvidence]
 }
 
@@ -762,13 +744,13 @@ func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init()
-) async throws -> (RGBAImage, PhotoTransmissionEvidence?) {
+) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics, width: width, height: height)
     let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
-    let background = try RGBAImage(photo.color, width: width, height: height)
+    let background = try LinearPhotoImage(photo.color, width: width, height: height)
     let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
     let workers = ProcessInfo.processInfo.activeProcessorCount
     let rowsPerWorker = (height - 1) / workers + 1
@@ -776,26 +758,34 @@ func renderPhotoTransmission(
         for first in stride(from: 0, to: height, by: rowsPerWorker) {
             group.addTask {
                 let end = min(first + rowsPerWorker, height)
-                var pixels = RGBAImage(width: width, height: end - first)
+                var pixels = LinearPhotoImage(width: width, height: end - first)
                 var rays: [Int: PhotoRayEvidence] = [:]
                 for y in first..<end {
                     try Task.checkCancellation()
                     for x in 0..<width {
                         let index = y * width + x
                         let point = SIMD2(Double(x), Double(y))
-                        let base = background[index]
+                        let plate = background[index]
+                        let linearRGB = LinearPhotoImage.toLinearSRGB(SIMD3(plate.x, plate.y, plate.z))
+                        let base = SIMD4(Point(linearRGB), Double(plate.w))
                         let depth: Double
                         if let depthScale, let sample = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
                             depth = Double(depthScale) * Double(sample)
                         } else {
                             depth = .infinity
                         }
-                        var sum = SIMD4<UInt16>(repeating: 0)
+                        var sum = SIMD4<Double>.zero
                         for offset in offsets {
                             let (color, _) = tracer.trace(point + offset, background: base, depth: depth)
-                            sum &+= SIMD4<UInt16>(truncatingIfNeeded: color)
+                            sum += color
                         }
-                        pixels[index - first * width] = SIMD4<UInt8>(truncatingIfNeeded: (sum &+ 2) / 4)
+                        let average = sum / Double(offsets.count)
+                        if average == base {
+                            pixels[index - first * width] = plate
+                        } else {
+                            let rgb = SIMD3(Float(average.x), Float(average.y), Float(average.z))
+                            pixels[index - first * width] = SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), Float(average.w))
+                        }
                         if captureEvidence {
                             rays[index] = tracer.trace(point + SIMD2(repeating: 0.5), background: base, depth: depth, capture: true).1
                         }
@@ -804,7 +794,7 @@ func renderPhotoTransmission(
                 return PhotoRayRows(first: first, pixels: pixels, rays: rays)
             }
         }
-        var result = RGBAImage(width: width, height: height)
+        var result = LinearPhotoImage(width: width, height: height)
         var rays: [Int: PhotoRayEvidence] = [:]
         for try await rows in group {
             result.copyRows(from: rows.pixels, at: rows.first)
