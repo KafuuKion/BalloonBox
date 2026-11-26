@@ -1,0 +1,26 @@
+Docs/Progress.md
+  s_5f09ef50969b81::t_626a73727f1d6c 18
+Experiments/VRMProbe/README.md
+  s_5f09ef50969b81::t_626a73727f1d6c 26-27
+Sources/BalloonBox/VRMLegPoseCheck.swift
+  s_5f09ef50969b81::t_c4c1b9f5f9a186 22-24,111-113,115-116,118-138,140-141,174-176,190-191,193,198,202-204
+  s_5f09ef50969b81::t_7b9bb73ba8aabd 117
+Experiments/VRMProbe/LegPosing.md
+  s_5f09ef50969b81::t_626a73727f1d6c 22-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ad62340886b824248815d8c59cb7d1570381714f",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
