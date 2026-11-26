@@ -1959,7 +1959,10 @@ final class WorkspaceARView: ARView {
         }
         finishInteractions()
         capturedNavigationButtons.insert(button)
-        window?.makeFirstResponder(self)
+        // Camera navigation leaves an active text editor in charge of keyboard shortcuts.
+        if let window, !(window.firstResponder is NSText) {
+            window.makeFirstResponder(self)
+        }
         if beginNavigation(.mouse(button: button, action: motion), title: motion.cameraAction.rawValue) {
             navigationDragPoint = convert(event.locationInWindow, from: nil)
         }
