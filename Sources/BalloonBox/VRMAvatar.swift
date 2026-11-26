@@ -60,6 +60,22 @@ struct VRMAvatar: Sendable {
     var version: VRMDocument.Version { document.version }
     var bones: [String] { document.humanoid.keys.sorted() }
     var expressions: [String] { document.expressions.keys.filter { document.expressions[$0]?.bindings.isEmpty == false }.sorted() }
+    fileprivate func armJointIndices(for side: VRMArmPose.Side) -> (upper: Int, lower: Int, wrist: Int)? {
+        let name = side.rawValue
+        guard let upper = document.humanoid[name + "UpperArm"], let lower = document.humanoid[name + "LowerArm"],
+              let wrist = document.humanoid[name + "Hand"] else { return nil }
+        func contains(_ node: Int, below parent: Int) -> Bool {
+            var pending = document.nodes[parent].children
+            while let index = pending.popLast() {
+                if index == node { return true }
+                pending.append(contentsOf: document.nodes[index].children)
+            }
+            return false
+        }
+        guard contains(lower, below: upper), contains(wrist, below: lower) else { return nil }
+        return (upper, lower, wrist)
+    }
+
     var supportsLookAt: Bool {
         guard let lookAt = document.lookAt, let head = document.humanoid["head"], restPose.matrices[head] != nil else { return false }
         switch lookAt.kind {
@@ -178,17 +194,28 @@ struct VRMAvatar: Sendable {
                 expressions = gazeExpressions(lookAt.expressionWeights(angles), manual: expressions)
             }
         }
-        if !motionRotations.isEmpty && !document.motionConstraints.isEmpty {
-            pose = try applyMotionConstraints(to: pose, rotations: rotations)
+        if !document.motionConstraints.isEmpty {
+            if !motionRotations.isEmpty {
+                pose = try applyMotionConstraints(to: pose, rotations: rotations)
+            } else {
+                let editedArmSources = VRMArmPose.Side.allCases.flatMap { side -> [Int] in
+                    guard edit.angles[side.rawValue + "UpperArm"] != nil || edit.angles[side.rawValue + "LowerArm"] != nil,
+                          let joints = armJointIndices(for: side) else { return [] }
+                    return [joints.upper, joints.lower, joints.wrist]
+                }
+                if !editedArmSources.isEmpty {
+                    pose = try applyMotionConstraints(to: pose, rotations: rotations, sources: Set(editedArmSources))
+                }
+            }
         }
         return SkinPose(pose: pose, expressions: expressions)
     }
 
-    private func applyMotionConstraints(to pose: Pose, rotations: [Int: simd_quatf]) throws -> Pose {
+    private func applyMotionConstraints(to pose: Pose, rotations: [Int: simd_quatf], sources: Set<Int>? = nil) throws -> Pose {
         let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         var matrices = pose.matrices
         var deltas = rotations
-        for constraint in document.motionConstraints {
+        for constraint in document.motionConstraints where sources?.contains(constraint.source) != false {
             let index = constraint.destination
             guard let destination = matrices[index], let source = matrices[constraint.source] else { continue }
             let parent = constraint.parent.flatMap { matrices[$0] } ?? matrix_identity_float4x4
@@ -764,6 +791,34 @@ final class VRMPhotoStage {
     func setExpression(_ name: String, weight: Float) {
         guard weight.isFinite, subject?.avatar.expressions.contains(name) == true else { return }
         applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
+    }
+
+    func supportsArmPose(_ side: VRMArmPose.Side) -> Bool { subject?.avatar.armJointIndices(for: side) != nil }
+
+    func armPoseSnapshot(side: VRMArmPose.Side = .left) -> VRMArmPose.Snapshot? {
+        guard let subject, let indices = subject.avatar.armJointIndices(for: side),
+              let input = try? subject.springInput(), let upper = input.worldMatrices[indices.upper],
+              let lower = input.worldMatrices[indices.lower], let wrist = input.worldMatrices[indices.wrist],
+              let upperRotation = try? VRMAnimation.restOrientation(upper),
+              let lowerRotation = try? VRMAnimation.restOrientation(lower) else { return nil }
+        let shoulder = VRMArmPose.Joint(position: SIMD3(upper.columns.3.x, upper.columns.3.y, upper.columns.3.z),
+                                       rotation: upperRotation, manualAngles: subject.edit.angles[side.rawValue + "UpperArm"] ?? .zero)
+        let elbow = VRMArmPose.Joint(position: SIMD3(lower.columns.3.x, lower.columns.3.y, lower.columns.3.z),
+                                    rotation: lowerRotation, manualAngles: subject.edit.angles[side.rawValue + "LowerArm"] ?? .zero)
+        let chain = VRMArmPose.Chain(shoulder: shoulder, elbow: elbow, wrist: SIMD3(wrist.columns.3.x, wrist.columns.3.y, wrist.columns.3.z))
+        return VRMArmPose.Snapshot(subjectID: subject.id, revision: revision, side: side, chain: chain)
+    }
+
+    @discardableResult
+    func applyArmPose(_ snapshot: VRMArmPose.Snapshot, solution: VRMArmPose.Solution) -> Bool {
+        guard let subject, snapshot.subjectID == subject.id, snapshot.revision == revision else { return false }
+        let upper = snapshot.side.rawValue + "UpperArm"
+        let lower = snapshot.side.rawValue + "LowerArm"
+        var angles = subject.edit.angles
+        angles[upper] = solution.upperAngles == .zero ? nil : solution.upperAngles
+        angles[lower] = solution.lowerAngles == .zero ? nil : solution.lowerAngles
+        if angles != subject.edit.angles { applyEdit { $0.edit.angles = angles } }
+        return true
     }
 
     func makePosePreset(for id: UUID) throws -> VRMPosePreset {

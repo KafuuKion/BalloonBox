@@ -77,6 +77,7 @@ private struct PhotoPreviewView: View {
     @State private var rendering = false
     @State private var exporting = false
     @State private var showsVRMControls = false
+    @State private var armSide: VRMArmPose.Side?
     @State private var showsLightingControls = false
     @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
@@ -144,7 +145,8 @@ private struct PhotoPreviewView: View {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : frame?.presentationImage(hdrEnabled: photography.isHDREnabled) ?? photo.color)
+                photoFrame(isSelectingOnPhoto ? photo.color : frame?.presentationImage(hdrEnabled: photography.isHDREnabled) ?? photo.color,
+                           armCamera: frame?.cameraGeometry)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -180,6 +182,16 @@ private struct PhotoPreviewView: View {
                                 .popover(isPresented: $showsVRMControls) {
                                     VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
                                 }
+                        }
+                        if vrm.supportsArmPose(.left) || vrm.supportsArmPose(.right) {
+                            Picker("拖动手腕", selection: $armSide) {
+                                Text("关闭").tag(VRMArmPose.Side?.none)
+                                if vrm.supportsArmPose(.left) { Text("左手腕").tag(Optional(VRMArmPose.Side.left)) }
+                                if vrm.supportsArmPose(.right) { Text("右手腕").tag(Optional(VRMArmPose.Side.right)) }
+                            }
+                            .pickerStyle(.menu)
+                            .disabled(isSelectingOnPhoto)
+                            .help("选一侧手腕，然后拖动画面中的圆点调整手臂。")
                         }
                         Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
                             .disabled(isSelectingOnPhoto)
@@ -348,7 +360,7 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func photoFrame(_ image: CGImage) -> some View {
+    private func photoFrame(_ image: CGImage, armCamera: PhotoCameraGeometry?) -> some View {
         GeometryReader { geometry in
             let ratio = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
             let width = CGFloat(image.width) * ratio
@@ -372,6 +384,12 @@ private struct PhotoPreviewView: View {
                         .position(x: CGFloat(reference.point.x) * width, y: CGFloat(reference.point.y) * height)
                         .allowsHitTesting(false)
                 }
+                if let armSide, !isSelectingOnPhoto, let armCamera, let arm = vrm.armPoseSnapshot(side: armSide) {
+                    VRMArmDragOverlay(snapshot: arm, camera: armCamera, width: width, height: height) { snapshot, solution in
+                        vrm.applyArmPose(snapshot, solution: solution)
+                    }
+                    .id(armSide)
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .contentShape(Rectangle())
@@ -383,6 +401,8 @@ private struct PhotoPreviewView: View {
                         guard width > 0, height > 0 else { return }
                         selectGroundShadowPoint([event.location.x / width, event.location.y / height])
                     })
+                } else if let armSide, vrm.supportsArmPose(armSide) {
+                    photo
                 } else {
                     photo.gesture(SpatialTapGesture().onEnded { event in
                         guard width > 0, height > 0, !isSelectingOnPhoto else { return }
