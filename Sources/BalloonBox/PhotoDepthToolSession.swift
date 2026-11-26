@@ -63,6 +63,16 @@ extension PhotoBackground {
         scene.edit(action) { depthTools = result }
     }
 
+    func restoreSelectedOriginalDepth(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .restore,
+              depthTools.draftVertices == nil, let selection = depthTools.selection else { return false }
+        let token = scene.sceneHistory?.begin("恢复选区原深度")
+        if let history = scene.sceneHistory, !history.owns(token) { return false }
+        let changed = restoreOriginalDepth(in: selection)
+        let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
+        return changed && committed
+    }
+
     @discardableResult
     func applySelectedDepthGradient(in scene: SceneState, photoID: UUID) -> Bool {
         guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.draftVertices == nil,

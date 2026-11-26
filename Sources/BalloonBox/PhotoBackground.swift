@@ -258,6 +258,13 @@ final class PhotoBackground {
 
     func finishDepthStroke() { depthEditing.finish() }
 
+    func restoreOriginalDepth(in selection: PhotoDepthSelection) -> Bool {
+        guard let source = photo?.depth,
+              depthEditing.restoreOriginal(in: selection, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
     @discardableResult
     func fillDepthGradient(_ gradient: PhotoDepthGradient, selection: PhotoDepthSelection, feather: Float = 0) -> Bool {
         guard let source = photo?.depth,

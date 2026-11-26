@@ -367,9 +367,16 @@ struct PhotoDepthEditorView: View {
                 .monospacedDigit()
                 .accessibilityHidden(true)
             Spacer()
-            Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
-                .disabled(tools.tool != .paint)
-                .help("涂写时保留局部深度差异，同时移向取样深度。")
+            if tools.tool == .restore, tools.selection != nil {
+                Button("恢复选区原深度", action: restoreSelectedDepth)
+                    .disabled(strokeActive || scene.sceneHistory?.isBusy == true ||
+                              photography.photoSourceRevision != photoID)
+                    .help("将选区内的深度恢复为照片原值，可撤销。")
+            } else {
+                Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
+                    .disabled(tools.tool != .paint)
+                    .help("涂写时保留局部深度差异，同时移向取样深度。")
+            }
         }
         .disabled(isDrawingSelection)
     }
@@ -546,7 +553,7 @@ struct PhotoDepthEditorView: View {
         case .paint:
             return "在需要修正的区域拖动，写入采样的深度。"
         case .restore:
-            return "拖过需要恢复的区域，取回照片原有的深度。"
+            return editMessage ?? "拖过需要恢复的区域，取回照片原有的深度。"
         case .gradient:
             if let editMessage { return editMessage }
             if tools.selection == nil { return "应用渐变前须先绘制选区。可在照片任意位置取样。" }
@@ -604,6 +611,16 @@ struct PhotoDepthEditorView: View {
             return
         }
         editMessage = "渐变已应用，可撤销一笔。"
+    }
+
+    private func restoreSelectedDepth() {
+        guard !strokeActive, !isDrawingSelection, scene.sceneHistory?.isBusy != true,
+              photography.photoSourceRevision == photoID else { return }
+        if photography.restoreSelectedOriginalDepth(in: scene, photoID: photoID) {
+            editMessage = "选区深度已恢复，可撤销一笔。"
+        } else {
+            editMessage = scene.sceneHistory?.lastErrorMessage ?? "选区内已是原始深度。"
+        }
     }
 
     private func applySoftening() {

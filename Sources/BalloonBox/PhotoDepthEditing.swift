@@ -383,6 +383,36 @@ struct PhotoDepthEditing {
         if let stroke { remember(stroke.touched.mapValues(\.before)) }
     }
 
+    mutating func restoreOriginal(in selection: PhotoDepthSelection, source: ScreenDepth) -> Bool {
+        finish()
+        guard var result = edited else { return false }
+        let size = SIMD2(Float(source.width), Float(source.height))
+        let boundary = DepthSelectionBoundary(selection, size: size)
+        let left = Int(floor(boundary.lower.x))
+        let right = min(source.width - 1, Int(floor(boundary.upper.x)))
+        let top = Int(floor(boundary.lower.y))
+        let bottom = min(source.height - 1, Int(floor(boundary.upper.y)))
+        guard left <= right, top <= bottom else { return false }
+
+        var previous: [Int: Float] = [:]
+        for y in top...bottom {
+            for x in left...right {
+                let index = y * source.width + x
+                let original = source.values[index]
+                let current = result.values[index]
+                guard current.bitPattern != original.bitPattern else { continue }
+                let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
+                guard boundary.weight(at: center, feather: 0) > 0 else { continue }
+                previous[index] = current
+                result.replaceSample(at: index, with: original)
+            }
+        }
+        guard !previous.isEmpty else { return false }
+        edited = result
+        remember(previous)
+        return true
+    }
+
     mutating func fillGradient(_ gradient: PhotoDepthGradient, selection: PhotoDepthSelection,
                                feather: Float, source: ScreenDepth) -> Bool {
         guard (0...1).contains(feather), let first = source.sampleCoordinate(at: gradient.start),
