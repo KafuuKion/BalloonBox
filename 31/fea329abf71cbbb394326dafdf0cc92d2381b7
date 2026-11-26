@@ -1,0 +1,37 @@
+Sources/BalloonBox/ImportedDoublePressMembrane.swift
+  s_5f09ef50969b81::t_88fad01a4ee3db 36,40,49,64,66,184-186,203-297,326
+Experiments/FiniteTriangleContact/JointOpenSupport/prepare.py
+  s_5f09ef50969b81::t_88fad01a4ee3db 1-38
+Experiments/FiniteTriangleContact/JointOpenSupport/pad-mesh.json
+  s_5f09ef50969b81::t_88fad01a4ee3db 1
+Experiments/FiniteTriangleContact/JointOpenSupport/route.json
+  s_5f09ef50969b81::t_88fad01a4ee3db 1-206
+Sources/BalloonBox/DonutNoncoaxialCheck.swift
+  s_5f09ef50969b81::t_88fad01a4ee3db 58-60,78,142,177,186-199,208,217,232-242,269-271,273-280
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_88fad01a4ee3db 92-95,101-102
+Experiments/FiniteTriangleContact/JointOpenSupport/run.sh
+  s_5f09ef50969b81::t_88fad01a4ee3db 1-10
+Experiments/FiniteTriangleContact/JointOpenSupport/README.md
+  s_5f09ef50969b81::t_88fad01a4ee3db 1-17
+Experiments/FiniteTriangleContact/JointOpenSupport/main.swift
+  s_5f09ef50969b81::t_88fad01a4ee3db 1-245
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_88fad01a4ee3db 604,614-615
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "31fea329abf71cbbb394326dafdf0cc92d2381b7",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
