@@ -34,6 +34,11 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
                 try await ExifActionIntegrationCheck.run(source: URL(fileURLWithPath: arguments[2]),
                                                         output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-d84-membrane-depth-check":
+                guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要D84原片、验收输出目录，可附原版Round P USDZ。") }
+                try await D84MembraneDepthCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                    output: URL(fileURLWithPath: arguments[3]),
+                                                    modelURL: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-action-history-check":
                 let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
@@ -89,15 +94,17 @@ struct BalloonBoxEntry {
                                                     pad: URL(fileURLWithPath: arguments[3]),
                                                     positions: URL(fileURLWithPath: arguments[4]),
                                                     output: URL(fileURLWithPath: arguments[5]))
-            case "--offscreen-donut-noncoaxial-check":
-                guard (6...7).contains(arguments.count) else {
-                    throw OffscreenCheck(step: "expected --offscreen-donut-noncoaxial-check <Donut.usdz> <press.usdz> <ObliquePoses.json> <output> [<trajectory.json>]")
+            case "--offscreen-donut-noncoaxial-check", "--offscreen-donut-joint-support-check":
+                let jointOpenSupport = arguments[1] == "--offscreen-donut-joint-support-check"
+                guard (6...7).contains(arguments.count), !jointOpenSupport || arguments.count == 7 else {
+                    throw OffscreenCheck(step: "expected \(arguments[1]) <Donut.usdz> <press.usdz> <ObliquePoses.json> <output> <trajectory.json>")
                 }
                 try await DonutNoncoaxialCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                    pad: URL(fileURLWithPath: arguments[3]),
                                                    positions: URL(fileURLWithPath: arguments[4]),
                                                    output: URL(fileURLWithPath: arguments[5]),
-                                                   trajectory: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) })
+                                                   trajectory: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) },
+                                                   jointOpenSupport: jointOpenSupport)
             case "--offscreen-donut-sealed-opposed-check":
                 guard (6...7).contains(arguments.count) else {
                     throw OffscreenCheck(step: "expected --offscreen-donut-sealed-opposed-check <Donut.usdz> <press.usdz> <OpposedPadPoses.json> <output> [<version4-project>]")
@@ -216,6 +223,14 @@ struct BalloonBoxEntry {
                 }
                 try await VRMSpringPhotoCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                   output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-spring-photo":
+                let geometryOnly = arguments.count == 5 && arguments[4] == "--geometry-only"
+                guard arguments.count == 4 || geometryOnly else {
+                    throw PhotoCheckError("需要带弹簧骨的VRM原件和输出目录，可选--geometry-only。")
+                }
+                try await VRMSpringPhotoCheck.runImported(modelURL: URL(fileURLWithPath: arguments[2]),
+                                                         output: URL(fileURLWithPath: arguments[3]),
+                                                         geometryOnly: geometryOnly)
             case "--offscreen-vrm-spring-collider-check":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-spring-collider-check <model.vrm> <control.vrm> <output-directory>\n".utf8))
@@ -484,14 +499,15 @@ struct BalloonBoxEntry {
                 try await SceneViewport.runOffscreenImportCheck(
                     modelURL: URL(fileURLWithPath: arguments[2]), snapshotURL: URL(fileURLWithPath: arguments[3])
                 )
-            case "--offscreen-imported-balloon-check":
+            case "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check":
                 guard arguments.count == 5 else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-imported-balloon-check <asset.usdz> <reference.json> <output-directory>\n".utf8))
+                    FileHandle.standardError.write(Data("Usage: BalloonBox \(arguments[1]) <asset.usdz> <reference.json> <output-directory>\n".utf8))
                     exit(EXIT_FAILURE)
                 }
                 try await ImportedBalloonCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                    reference: URL(fileURLWithPath: arguments[3]),
-                                                   outputDirectory: URL(fileURLWithPath: arguments[4]))
+                                                   outputDirectory: URL(fileURLWithPath: arguments[4]),
+                                                   staticOnly: arguments[1] == "--offscreen-static-balloon-import-check")
             case "--offscreen-scene-document-save":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-document-save <Heart.usdz> <scene.json> <output-directory>\n".utf8))

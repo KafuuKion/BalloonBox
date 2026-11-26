@@ -40,6 +40,68 @@ enum VRMSpringPhotoCheck {
         let editedStillPixels: Int
     }
 
+    static func runImported(modelURL: URL, output: URL, geometryOnly: Bool) async throws {
+        let scene = SceneState()
+        scene.isPaused = true
+        try await scene.importVRM(from: modelURL)
+        let stage = scene.vrm
+        let avatar = try OffscreenCheck.value(stage.subject, "import an avatar through the workspace")
+        let size = avatar.avatar.size
+        scene.setPosition([0, size.y / 2, 0], for: avatar.id)
+        let paused = try OffscreenCheck.value(stage.subject, "place the imported avatar")
+        try OffscreenCheck.require(stage.springStepCount == 0 && stage.springError == nil,
+                                   "load the author springs in the paused workspace")
+
+        scene.isPaused = false
+        for _ in 0..<12 { scene.advance(by: step) }
+        scene.isPaused = true
+        let advanced = try OffscreenCheck.value(stage.subject, "retain the resumed spring pose")
+        let before = try paused.photoObjects().flatMap { $0.mesh.positions }
+        let after = try advanced.photoObjects().flatMap { $0.mesh.positions }
+        try OffscreenCheck.require(advanced.id == paused.id && advanced.position == paused.position &&
+                                   advanced.rotationDegrees == paused.rotationDegrees && stage.springStepCount == 12 &&
+                                   stage.springError == nil && before.count == after.count && !before.isEmpty,
+                                   "resume springs at the same placement and retain the source mesh")
+        let maxChange = zip(before, after).reduce(Float.zero) { max($0, simd_distance($1.0, $1.1)) }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        var report: [String: Any] = [
+            "sourceSHA256": try await SceneDocument.Resource.fingerprint(of: modelURL),
+            "version": avatar.avatar.version.rawValue, "triangles": avatar.avatar.triangleCount,
+            "stepsBefore": 0, "stepsAfter": 12, "vertices": before.count, "maximumDisplacementMetres": maxChange
+        ]
+        let reportURL = output.appendingPathComponent("spring-import-photo.json")
+        func writeReport() throws {
+            try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
+                .write(to: reportURL, options: .atomic)
+        }
+        try writeReport()
+        print("Imported VRM \(avatar.avatar.version.rawValue): \(before.count) skinned vertices, maximum spring displacement \(maxChange) m")
+        if geometryOnly { return }
+
+        let camera = WorkspaceCamera(focus: [0, size.y / 2, 0], yaw: 0, tilt: 0,
+                                     distance: max(size.x, size.y) * 2.2)
+        scene.setViewCamera(camera)
+        let photography = PhotoBackground()
+        photography.presentVRM(camera: camera)
+        func capture(_ subject: VRMPhotoSubject?) async throws -> RGBAImage {
+            let frame = try await photography.render(objects: [], longestEdge: 576, vrm: subject, workspaceCamera: camera)
+            try OffscreenCheck.require(frame.incompleteModels.isEmpty, "render the complete imported avatar")
+            return try RGBAImage(frame.image)
+        }
+        let empty = try await capture(nil)
+        let pausedFrame = try await capture(paused)
+        let advancedFrame = try await capture(advanced)
+        let visiblePixels = changed(empty, pausedFrame)
+        let changedPixels = changed(pausedFrame, advancedFrame)
+        try write(pausedFrame, to: output.appendingPathComponent("spring-import-paused.png"))
+        try write(advancedFrame, to: output.appendingPathComponent("spring-import-advanced.png"))
+        report["size"] = [pausedFrame.width, pausedFrame.height]
+        report["visiblePixels"] = visiblePixels
+        report["changedPixels"] = changedPixels
+        try writeReport()
+        print("Imported VRM \(avatar.avatar.version.rawValue): \(visiblePixels) visible pixels, \(changedPixels) pixels changed after 12 spring steps")
+    }
+
     static func run(modelURL: URL, output: URL) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let bytes = try Data(contentsOf: modelURL)

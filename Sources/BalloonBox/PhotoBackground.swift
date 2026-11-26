@@ -905,7 +905,8 @@ final class PhotoBackground {
                 projection.append(contentsOf: geometry.parts.map { part in
                     PhotoObject(mesh: importedMembranes[object.id]?.deform(part.mesh) ?? part.mesh,
                                 position: object.position, size: [1, 1, 1],
-                                orientation: object.orientation, color: part.color, objectID: object.id)
+                                orientation: object.orientation, color: part.color, objectID: object.id,
+                                opaqueFaceRanges: part.opaqueFaceRanges)
                 })
                 continue
             }

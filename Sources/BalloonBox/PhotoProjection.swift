@@ -127,6 +127,11 @@ struct PhotoObject: Sendable {
     let color: SIMD4<UInt8>
     var objectID: UUID? = nil
     var material: PhotoMaterial? = nil
+    var opaqueFaceRanges: [Range<Int>] = []
+
+    func isOpaqueFace(_ faceIndex: Int) -> Bool {
+        opaqueFaceRanges.contains { $0.contains(faceIndex) }
+    }
 }
 
 private enum PhotoProjectionError: LocalizedError {

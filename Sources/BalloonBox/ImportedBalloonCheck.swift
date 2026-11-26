@@ -6,16 +6,43 @@ import simd
 
 @MainActor
 enum ImportedBalloonCheck {
-    private struct Source: Decodable {
+    private struct StaticSource: Decodable {
         let dst_sha: String
         let dst_bytes: Int
+        let bbox_world_extent: [Double]
+        let relative_mouth: [Double]
+    }
+
+    private struct MeshSource: Decodable {
         let mesh_points: Int
         let faces: Int
         let points_f32_sha: String
         let normals_f32_sha: String
         let triangles_u32_sha: String
-        let bbox_world_extent: [Double]
-        let relative_mouth: [Double]
+    }
+
+    private struct StaticGeometry {
+        let clone: Entity
+        let meshNodes: [Entity]
+        let centre: SIMD3<Float>
+        let mouthPosition: SIMD3<Float>
+        let mouthAxis: SIMD3<Float>
+    }
+
+    private struct StaticImportReport: Encodable {
+        let asset: String
+        let assetBytes: Int
+        let assetSHA256: String
+        let metalDevice: String
+        let importedID: UUID
+        let selectedID: UUID
+        let isBalloon: Bool
+        let fixed: Bool
+        let isPaused: Bool
+        let sizeMetres: [Double]
+        let cloneCentreMetres: [Double]
+        let mouthAnchorMetres: [Double]
+        let mouthAxis: [Double]
     }
 
     private struct GeometryReport: Encodable {
@@ -55,9 +82,12 @@ enum ImportedBalloonCheck {
         let photography: PhotoReport
     }
 
-    static func run(asset: URL, reference: URL, outputDirectory: URL) async throws {
+    static func run(asset: URL, reference: URL, outputDirectory: URL, staticOnly: Bool = false) async throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw HeartPreviewMesh.LoadError.metalUnavailable }
-        let source = try JSONDecoder().decode(Source.self, from: Data(contentsOf: reference))
+        let referenceBytes = try Data(contentsOf: reference)
+        let decoder = JSONDecoder()
+        let source = try decoder.decode(StaticSource.self, from: referenceBytes)
+        let meshSource = staticOnly ? nil : try decoder.decode(MeshSource.self, from: referenceBytes)
         let bytes = try Data(contentsOf: asset, options: .mappedIfSafe)
         let hash = sha256(bytes)
         try OffscreenCheck.require(bytes.count == source.dst_bytes && hash == source.dst_sha, "USDZ matches its source receipt")
@@ -70,10 +100,26 @@ enum ImportedBalloonCheck {
         try OffscreenCheck.require(imported.id == id && imported.isBalloon && imported.fixed && !scene.isPaused,
                                    "import selects a fixed balloon without pausing physics")
 
+        let staticGeometry = try verifyStaticGeometry(model, source: source)
+        try OffscreenCheck.require(imported.size == model.size, "balloon uses native dimensions")
+
+        guard let meshSource else {
+            let report = StaticImportReport(
+                asset: asset.lastPathComponent, assetBytes: bytes.count, assetSHA256: hash, metalDevice: device.name,
+                importedID: id, selectedID: imported.id, isBalloon: imported.isBalloon, fixed: imported.fixed,
+                isPaused: scene.isPaused, sizeMetres: coordinates(imported.size),
+                cloneCentreMetres: coordinates(staticGeometry.centre),
+                mouthAnchorMetres: coordinates(staticGeometry.mouthPosition), mouthAxis: coordinates(staticGeometry.mouthAxis)
+            )
+            try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+            try writeReport(report, named: "static-balloon-import.json", in: outputDirectory)
+            print("Static balloon import passed: \(asset.lastPathComponent)")
+            return
+        }
+
         scene.advance(by: 0.1)
         try OffscreenCheck.require(scene.selectedObject?.position == imported.position, "fixed centre does not fall")
-        let (geometry, mesh) = try verifyGeometry(model, source: source)
-        try OffscreenCheck.require(imported.size == model.size, "balloon uses native dimensions")
+        let (geometry, mesh) = try verifyGeometry(model, source: meshSource, placement: staticGeometry)
         scene.setExperimentalMembrane(true, for: id)
         scene.setPhotographySet(true, for: id)
         try OffscreenCheck.require(scene.membrane(for: id) == nil && scene.selectedObject?.isPhotographySet == false,
@@ -108,13 +154,11 @@ enum ImportedBalloonCheck {
                             importedCentreMetres: coordinates(imported.position), pausedCentreMetres: coordinates(paused.position),
                             pausedAnglesDegrees: coordinates(paused.rotationDegrees), releasedCentreMetres: coordinates(released.position),
                             repinnedCentreMetres: coordinates(repinned.position), geometry: geometry, photography: photo)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(report).write(to: outputDirectory.appendingPathComponent("imported-balloon.json"), options: .atomic)
+        try writeReport(report, named: "imported-balloon.json", in: outputDirectory)
         print("Imported balloon: \(geometry.vertices) vertices, \(geometry.triangles) triangles, \(photo.stillForegroundPixels) still pixels, centre ray error \(photo.centreRayErrorMetres) m")
     }
 
-    private static func verifyGeometry(_ model: ImportedModel, source: Source) throws -> (GeometryReport, PhotoMesh) {
+    private static func verifyStaticGeometry(_ model: ImportedModel, source: StaticSource) throws -> StaticGeometry {
         let tolerance: Float = 2e-6
         let expectedSize = try vector(source.bbox_world_extent)
         let expectedMouth = try vector(source.relative_mouth)
@@ -132,17 +176,28 @@ enum ImportedBalloonCheck {
             if node.name == "MouthAnchor" { mouthNodes.append(node) }
             pending.append(contentsOf: node.children)
         }
-        try OffscreenCheck.require(meshNodes.count == 1 && mouthNodes.count == 1, "native clone contains the mesh and its independent mouth anchor")
-        let body = meshNodes[0], mouth = mouthNodes[0]
+        try OffscreenCheck.require(!meshNodes.isEmpty && mouthNodes.count == 1, "native clone contains visible geometry and one mouth anchor")
+        let mouth = mouthNodes[0]
+        let hasGeometrySibling = meshNodes.contains { node in
+            node !== mouth && node.parent != nil && node.parent === mouth.parent
+        }
         let mouthPosition = mouth.position(relativeTo: clone)
         let axis = mouth.transformMatrix(relativeTo: clone).columns.1
         let mouthAxis = simd_normalize(SIMD3(axis.x, axis.y, axis.z))
-        try OffscreenCheck.require(mouth !== body && mouth.parent === body.parent &&
-                                   mouth.components[ModelComponent.self] == nil &&
+        try OffscreenCheck.require(hasGeometrySibling && mouth.components[ModelComponent.self] == nil &&
                                    simd_distance(mouthPosition, expectedMouth) < tolerance &&
                                    simd_distance(mouthAxis, [0, 1, 0]) < tolerance,
                                    "MouthAnchor is a non-mesh sibling at its source pose")
 
+        return StaticGeometry(clone: clone, meshNodes: meshNodes, centre: bounds.center,
+                              mouthPosition: mouthPosition, mouthAxis: mouthAxis)
+    }
+
+    private static func verifyGeometry(_ model: ImportedModel, source: MeshSource,
+                                       placement: StaticGeometry) throws -> (GeometryReport, PhotoMesh) {
+        let tolerance: Float = 2e-6
+        try OffscreenCheck.require(placement.meshNodes.count == 1, "native source has one mesh node")
+        let body = placement.meshNodes[0]
         let component = try OffscreenCheck.value(body.components[ModelComponent.self], "native mesh component")
         let contents = component.mesh.contents
         try OffscreenCheck.require(contents.instances.count == 1, "native source has one mesh instance")
@@ -169,7 +224,7 @@ enum ImportedBalloonCheck {
                                    triangleHash == source.triangles_u32_sha,
                                    "native ordered positions, normals and oriented triangles exactly match the source mesh")
 
-        let transform = body.transformMatrix(relativeTo: clone) * instance.transform
+        let transform = body.transformMatrix(relativeTo: placement.clone) * instance.transform
         let (x, y, z, _) = transform.columns
         let linear = simd_float3x3([x.x, x.y, x.z], [y.x, y.y, y.z], [z.x, z.y, z.z])
         let normalTransform = linear.inverse.transpose
@@ -186,8 +241,8 @@ enum ImportedBalloonCheck {
         return (GeometryReport(vertices: nativePositions.count, normals: nativeNormals.count, triangles: nativeIndices.count / 3,
                                nativePositionSHA256: positionHash, nativeNormalSHA256: normalHash,
                                nativeOrderedTriangleSHA256: triangleHash,
-                               sizeMetres: coordinates(model.size), cloneCentreMetres: coordinates(bounds.center),
-                               mouthAnchorMetres: coordinates(mouthPosition), mouthAxis: coordinates(mouthAxis),
+                               sizeMetres: coordinates(model.size), cloneCentreMetres: coordinates(placement.centre),
+                               mouthAnchorMetres: coordinates(placement.mouthPosition), mouthAxis: coordinates(placement.mouthAxis),
                                nativeToPhotoMaxPositionErrorMetres: Double(maxPositionError),
                                nativeToPhotoMaxNormalError: Double(maxNormalError)), mesh)
     }
@@ -253,6 +308,12 @@ enum ImportedBalloonCheck {
             if b >= 0 && c >= 0 && b + c <= 1 { nearest = distance }
         }
         return nearest.isFinite ? eye + nearest * direction : nil
+    }
+
+    private static func writeReport(_ report: some Encodable, named file: String, in directory: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(report).write(to: directory.appendingPathComponent(file), options: .atomic)
     }
 
     private static func vector(_ values: [Double]) throws -> SIMD3<Float> {

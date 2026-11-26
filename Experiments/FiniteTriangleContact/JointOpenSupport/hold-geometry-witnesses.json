@@ -1,0 +1,394 @@
+{
+  "sourceCommit": "8333b8b",
+  "method": "Reconstruct only the two terminal geometries from recorded anchors, axes and displacements and the original Float32 mesh. Promote calculations to Float64 and round published positions to Float32. Measure finite triangle overlap and strict inside-box clearance independently of the production contact query.",
+  "scope": "The two terminal hold frames at identical pad poses reached in opposite orders, without replaying the time steps. The two crossings are independent witnesses and do not identify the first branch or face pair the production placement gate returned.",
+  "precision": "The pad rotation reconstructs a Float32 quaternion with NumPy sine and cosine. Its final low bits may differ from Swift simd. The reciprocal plane signs and lengths comfortably exceed the precision-scaled placement threshold in both frames.",
+  "inputs": {
+    "points": {
+      "path": "/private/tmp/balloonbox-joint-delivered-final/points.bin",
+      "sha256": "c6f225b3d96c64bc90d4da6b5cdfb1f443d6e41cc89484187b5349a05d2749ac"
+    },
+    "faces": {
+      "path": "/private/tmp/balloonbox-joint-delivered-final/faces.bin",
+      "sha256": "5ebcda4c748e4d802ca9ea8179c47dd6ca6c83d2633f8db0c89d9ccc2e6c069c"
+    },
+    "state": {
+      "path": "/private/tmp/balloonbox-joint100-depth-sweep/validated-20p5um-95um-both-orders-measurements.json",
+      "sha256": "c01715c624b5872468e6ed3d4499ae3ba6dba7fbc5867c4850ccb50b42dca120"
+    },
+    "route": {
+      "path": "/private/tmp/BalloonBox-joint100/Experiments/FiniteTriangleContact/JointOpenSupport/route.json",
+      "sha256": "e75e5082d689eb7b7c2d47d98af2c175b72d0b1c2c20de2ebc7f2de895d424d9"
+    },
+    "pad": {
+      "path": "/private/tmp/BalloonBox-joint100/Experiments/FiniteTriangleContact/JointOpenSupport/pad-mesh.json",
+      "sha256": "0cb619d0c9bef19d4bcce21cabe82623e06ad2c31b6f4ba54d1a84fcae916b4b"
+    },
+    "receipt": {
+      "path": "/private/tmp/balloonbox-joint-delivered-final/receipt.json",
+      "sha256": "40e9d774d0e78e7d37db9fbad7055a5814610b831cfd16108e724e4d01dbb43a"
+    }
+  },
+  "holdFrames": [
+    {
+      "phaseZeroBased": 5,
+      "loadingOrder": "positive first",
+      "heldSteps": 160,
+      "perPadEditedVertices": [
+        735,
+        736
+      ],
+      "combinedEditedVertices": 930,
+      "affectedFaces": 2030,
+      "maximumLocalConstraintDeficitMicrometres": 0.00036699643109368426,
+      "tools": [
+        {
+          "pad": "PositiveZ",
+          "donutFaceZeroBased": 648081,
+          "donutVertexIndicesZeroBased": [
+            251983,
+            252239,
+            252238
+          ],
+          "padTriangleZeroBased": 0,
+          "padVertexIndicesZeroBased": [
+            0,
+            3,
+            2
+          ],
+          "padOriginInDonutLocalMetres": [
+            0.03099999949336052,
+            -0.0027899742126464844,
+            0.012303868308663368
+          ],
+          "padRotationMatrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "placementToleranceMicrometres": 0.029802322387695312,
+          "productionProjectedContactDepthMicrometres": 0.08451095760510947,
+          "productionPlacementGateBlocks": true,
+          "strictlyInsideSample": {
+            "type": "vertex",
+            "sourceIndex": 252238,
+            "padLocalMetres": [
+              -0.008458998054265976,
+              0.013685092329978943,
+              -0.0019999081268906593
+            ],
+            "nearestWallSignedDistanceMicrometres": -0.0919681042432785,
+            "unsignedClearanceToClosestWallAlongEachAxisMicrometres": [
+              0.39674341678619385,
+              954.8300877213478,
+              0.0919681042432785
+            ],
+            "clearanceAbovePlacementToleranceMicrometres": 0.06216578185558319
+          },
+          "membraneVertexDistancesToOrientedPadPlaneMicrometres": [
+            114.7270668298006,
+            115.05582369863987,
+            -0.0919681042432785
+          ],
+          "padVertexDistancesToOrientedMembranePlaneMicrometres": [
+            613.9618446640429,
+            -20.953335530314877,
+            7007.072851536323
+          ],
+          "intersectionLengthMicrometres": 0.2243364802326231,
+          "intersectionLengthAbovePlacementToleranceMicrometres": 0.19453415784492778,
+          "intersectionMidpointInPadLocalMetres": [
+            -0.008458803081677877,
+            0.013684970448655749,
+            -0.0020000000949949026
+          ],
+          "midpointDistancesToMembraneTriangleEdgesMicrometres": [
+            276.5973148312569,
+            0.11216780383672405,
+            0.07884582312517067
+          ],
+          "midpointDistancesToPadTriangleEdgesMicrometres": [
+            0.591716004885029,
+            954.9519690445417,
+            14170.767807419956
+          ]
+        },
+        {
+          "pad": "Oblique",
+          "donutFaceZeroBased": 401502,
+          "donutVertexIndicesZeroBased": [
+            128541,
+            128542,
+            128797
+          ],
+          "padTriangleZeroBased": 11,
+          "padVertexIndicesZeroBased": [
+            1,
+            6,
+            5
+          ],
+          "padOriginInDonutLocalMetres": [
+            0.02603674679994583,
+            0.02678990364074707,
+            0.018256118521094322
+          ],
+          "padRotationMatrix": [
+            [
+              -0.17364822228737276,
+              0.0,
+              0.9848077451444192
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              -0.9848077451444192,
+              0.0,
+              -0.17364822228737276
+            ]
+          ],
+          "placementToleranceMicrometres": 0.029802322387695312,
+          "productionProjectedContactDepthMicrometres": 0.07717251211666268,
+          "productionPlacementGateBlocks": true,
+          "strictlyInsideSample": {
+            "type": "centroid",
+            "sourceIndex": 401502,
+            "padLocalMetres": [
+              0.00845931522794796,
+              -0.014417144159475962,
+              -0.0019497180541882507
+            ],
+            "nearestWallSignedDistanceMicrometres": -0.07956973480278962,
+            "unsignedClearanceToClosestWallAlongEachAxisMicrometres": [
+              0.07956973480278962,
+              222.77825822432894,
+              50.282040806651914
+            ],
+            "clearanceAbovePlacementToleranceMicrometres": 0.0497674124150943
+          },
+          "membraneVertexDistancesToOrientedPadPlaneMicrometres": [
+            -23.61281216106334,
+            46.1578063412002,
+            -22.78370338454523
+          ],
+          "padVertexDistancesToOrientedMembranePlaneMicrometres": [
+            -14.406805587854599,
+            1211.6891948343025,
+            993.4580071952233
+          ],
+          "intersectionLengthMicrometres": 185.47556488814067,
+          "intersectionLengthAbovePlacementToleranceMicrometres": 185.44576256575297,
+          "intersectionMidpointInPadLocalMetres": [
+            0.008459394797682762,
+            -0.014416745409593125,
+            -0.0019494242520039515
+          ],
+          "midpointDistancesToMembraneTriangleEdgesMicrometres": [
+            92.72365109983623,
+            64.58722472963555,
+            92.58483358005826
+          ],
+          "midpointDistancesToPadTriangleEdgesMicrometres": [
+            19.902158749762208,
+            3949.424346998854,
+            223.17700810716573
+          ]
+        }
+      ]
+    },
+    {
+      "phaseZeroBased": 9,
+      "loadingOrder": "oblique first",
+      "heldSteps": 160,
+      "perPadEditedVertices": [
+        735,
+        736
+      ],
+      "combinedEditedVertices": 930,
+      "affectedFaces": 2030,
+      "maximumLocalConstraintDeficitMicrometres": 0.00036699643109373717,
+      "tools": [
+        {
+          "pad": "PositiveZ",
+          "donutFaceZeroBased": 648081,
+          "donutVertexIndicesZeroBased": [
+            251983,
+            252239,
+            252238
+          ],
+          "padTriangleZeroBased": 0,
+          "padVertexIndicesZeroBased": [
+            0,
+            3,
+            2
+          ],
+          "padOriginInDonutLocalMetres": [
+            0.03099999949336052,
+            -0.0027899742126464844,
+            0.012303868308663368
+          ],
+          "padRotationMatrix": [
+            [
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "placementToleranceMicrometres": 0.029802322387695312,
+          "productionProjectedContactDepthMicrometres": 0.08451095760510947,
+          "productionPlacementGateBlocks": true,
+          "strictlyInsideSample": {
+            "type": "vertex",
+            "sourceIndex": 252238,
+            "padLocalMetres": [
+              -0.008458998054265976,
+              0.013685092329978943,
+              -0.0019999081268906593
+            ],
+            "nearestWallSignedDistanceMicrometres": -0.0919681042432785,
+            "unsignedClearanceToClosestWallAlongEachAxisMicrometres": [
+              0.39674341678619385,
+              954.8300877213478,
+              0.0919681042432785
+            ],
+            "clearanceAbovePlacementToleranceMicrometres": 0.06216578185558319
+          },
+          "membraneVertexDistancesToOrientedPadPlaneMicrometres": [
+            114.7270668298006,
+            115.05582369863987,
+            -0.0919681042432785
+          ],
+          "padVertexDistancesToOrientedMembranePlaneMicrometres": [
+            613.9618446640429,
+            -20.953335530314877,
+            7007.072851536323
+          ],
+          "intersectionLengthMicrometres": 0.2243364802326231,
+          "intersectionLengthAbovePlacementToleranceMicrometres": 0.19453415784492778,
+          "intersectionMidpointInPadLocalMetres": [
+            -0.008458803081677877,
+            0.013684970448655749,
+            -0.0020000000949949026
+          ],
+          "midpointDistancesToMembraneTriangleEdgesMicrometres": [
+            276.5973148312569,
+            0.11216780383672405,
+            0.07884582312517067
+          ],
+          "midpointDistancesToPadTriangleEdgesMicrometres": [
+            0.591716004885029,
+            954.9519690445417,
+            14170.767807419956
+          ]
+        },
+        {
+          "pad": "Oblique",
+          "donutFaceZeroBased": 401502,
+          "donutVertexIndicesZeroBased": [
+            128541,
+            128542,
+            128797
+          ],
+          "padTriangleZeroBased": 11,
+          "padVertexIndicesZeroBased": [
+            1,
+            6,
+            5
+          ],
+          "padOriginInDonutLocalMetres": [
+            0.02603674679994583,
+            0.02678990364074707,
+            0.018256118521094322
+          ],
+          "padRotationMatrix": [
+            [
+              -0.17364822228737276,
+              0.0,
+              0.9848077451444192
+            ],
+            [
+              0.0,
+              1.0,
+              0.0
+            ],
+            [
+              -0.9848077451444192,
+              0.0,
+              -0.17364822228737276
+            ]
+          ],
+          "placementToleranceMicrometres": 0.029802322387695312,
+          "productionProjectedContactDepthMicrometres": 0.07717251211666268,
+          "productionPlacementGateBlocks": true,
+          "strictlyInsideSample": {
+            "type": "centroid",
+            "sourceIndex": 401502,
+            "padLocalMetres": [
+              0.00845931522794796,
+              -0.014417144159475962,
+              -0.0019497180541882507
+            ],
+            "nearestWallSignedDistanceMicrometres": -0.07956973480278962,
+            "unsignedClearanceToClosestWallAlongEachAxisMicrometres": [
+              0.07956973480278962,
+              222.77825822432894,
+              50.282040806651914
+            ],
+            "clearanceAbovePlacementToleranceMicrometres": 0.0497674124150943
+          },
+          "membraneVertexDistancesToOrientedPadPlaneMicrometres": [
+            -23.61281216106334,
+            46.1578063412002,
+            -22.78370338454523
+          ],
+          "padVertexDistancesToOrientedMembranePlaneMicrometres": [
+            -14.406805587854599,
+            1211.6891948343025,
+            993.4580071952233
+          ],
+          "intersectionLengthMicrometres": 185.47556488814067,
+          "intersectionLengthAbovePlacementToleranceMicrometres": 185.44576256575297,
+          "intersectionMidpointInPadLocalMetres": [
+            0.008459394797682762,
+            -0.014416745409593125,
+            -0.0019494242520039515
+          ],
+          "midpointDistancesToMembraneTriangleEdgesMicrometres": [
+            92.72365109983623,
+            64.58722472963555,
+            92.58483358005826
+          ],
+          "midpointDistancesToPadTriangleEdgesMicrometres": [
+            19.902158749762208,
+            3949.424346998854,
+            223.17700810716573
+          ]
+        }
+      ]
+    }
+  ]
+}

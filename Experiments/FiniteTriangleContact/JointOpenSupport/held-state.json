@@ -1,0 +1,556 @@
+[
+  {
+    "action" : "slide the positive pad with its face clear",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 0,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "offset the oblique pad vertically while clear",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 1,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "slide the oblique pad laterally with its face clear",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 2,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "move outside both clipping planes",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 3,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "pad 1 arrives and holds first",
+    "anchors" : [
+      [
+        0.022557203389253253,
+        0.011310244182619162,
+        0.01031154952943325
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 738,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      8.3006613120809105e-06,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+        -0.39417566182546482,
+        0.012096510220772273,
+        -0.91895550603113296
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 4,
+    "publishedLocal" : [
+      738,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "second pad arrives and both hold",
+    "anchors" : [
+      [
+        0.022552187970244122,
+        0.011108844989214363,
+        0.01031154952943325
+      ],
+      [
+        0.022651933133602135,
+        0.012372835228840513,
+        0.010273123160004616
+      ]
+    ],
+    "bothEffective" : 2,
+    "bothLiveWitnesses" : true,
+    "combined" : 930,
+    "jointPhysicalEvidence" : [
+      {
+        "distanceFromPadOnlyMetres" : [
+          1.3273225539415977e-07,
+          1.2701546491110563e-07
+        ],
+        "index" : 252748,
+        "maximumCoordinateStorageULPMeters" : 1.862645149230957e-09
+      },
+      {
+        "distanceFromPadOnlyMetres" : [
+          1.8040033195940326e-07,
+          7.752386395505353e-08
+        ],
+        "index" : 378457,
+        "maximumCoordinateStorageULPMeters" : 1.862645149230957e-09
+      }
+    ],
+    "localDisplacement" : [
+      8.3439987238313999e-06,
+      1.0238011445463278e-05
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 160,
+    "longestEffective" : 118,
+    "maxDeficitMetres" : 3.6699643109368424e-10,
+    "normals" : [
+      [
+        -0.39419347031231716,
+        0.017086773860047217,
+        -0.91886862506137845
+      ],
+      [
+        -0.41617891511830857,
+        -0.0074532904414584024,
+        -0.90925219772763988
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 4,
+    "peakShared" : 564,
+    "phase" : 5,
+    "publishedLocal" : [
+      735,
+      736
+    ],
+    "shared" : 541,
+    "terminalEffective" : 118
+  },
+  {
+    "action" : "withdraw pad 1 first",
+    "anchors" : [
+      [
+
+      ],
+      [
+        0.022651933133602135,
+        0.012372835228840513,
+        0.010273123160004616
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 736,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      1.0238011445463273e-05
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+        -0.41617891511830857,
+        -0.0074532904414584995,
+        -0.90925219772763988
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 541,
+    "phase" : 6,
+    "publishedLocal" : [
+      0,
+      736
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "withdraw both pads and settle",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 7,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "pad 2 arrives and holds first",
+    "anchors" : [
+      [
+
+      ],
+      [
+        0.02265193313165308,
+        0.012372835309039504,
+        0.010273123160004616
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 736,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      1.023798997898053e-05
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+        -0.41617840227564762,
+        -0.0074517194552170159,
+        -0.90925244533982419
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 8,
+    "publishedLocal" : [
+      0,
+      736
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "second pad arrives and both hold",
+    "anchors" : [
+      [
+        0.022552187970244122,
+        0.011108844989214363,
+        0.01031154952943325
+      ],
+      [
+        0.022651933133602135,
+        0.012372835228840513,
+        0.010273123160004616
+      ]
+    ],
+    "bothEffective" : 2,
+    "bothLiveWitnesses" : true,
+    "combined" : 930,
+    "jointPhysicalEvidence" : [
+      {
+        "distanceFromPadOnlyMetres" : [
+          1.3273225539415977e-07,
+          1.2701546491110563e-07
+        ],
+        "index" : 252748,
+        "maximumCoordinateStorageULPMeters" : 1.862645149230957e-09
+      },
+      {
+        "distanceFromPadOnlyMetres" : [
+          1.8040033195940326e-07,
+          7.752386395505353e-08
+        ],
+        "index" : 378457,
+        "maximumCoordinateStorageULPMeters" : 1.862645149230957e-09
+      }
+    ],
+    "localDisplacement" : [
+      8.3439987238314202e-06,
+      1.0238011445463271e-05
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 160,
+    "longestEffective" : 111,
+    "maxDeficitMetres" : 3.6699643109373718e-10,
+    "normals" : [
+      [
+        -0.39419347031231705,
+        0.017086773860047741,
+        -0.91886862506137845
+      ],
+      [
+        -0.41617891511830857,
+        -0.0074532904414584995,
+        -0.90925219772763988
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 2,
+    "peakShared" : 543,
+    "phase" : 9,
+    "publishedLocal" : [
+      735,
+      736
+    ],
+    "shared" : 541,
+    "terminalEffective" : 111
+  },
+  {
+    "action" : "withdraw pad 2 first",
+    "anchors" : [
+      [
+        0.022557204266803674,
+        0.011310376339187619,
+        0.01031154952943325
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 738,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      8.3007548819353305e-06,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+        -0.39417633073883096,
+        0.012094150958614875,
+        -0.91895525016067126
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 2,
+    "peakShared" : 572,
+    "phase" : 10,
+    "publishedLocal" : [
+      738,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  },
+  {
+    "action" : "withdraw both pads and settle",
+    "anchors" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "bothEffective" : 0,
+    "bothLiveWitnesses" : false,
+    "combined" : 0,
+    "jointPhysicalEvidence" : [
+
+    ],
+    "localDisplacement" : [
+      0,
+      0
+    ],
+    "longestConsecutiveHeldStepsWithBothWitnesses" : 0,
+    "longestEffective" : 0,
+    "maxDeficitMetres" : 0,
+    "normals" : [
+      [
+
+      ],
+      [
+
+      ]
+    ],
+    "peakIndependentEffectsWithBothWitnesses" : 0,
+    "peakShared" : 0,
+    "phase" : 11,
+    "publishedLocal" : [
+      0,
+      0
+    ],
+    "shared" : 0,
+    "terminalEffective" : 0
+  }
+]

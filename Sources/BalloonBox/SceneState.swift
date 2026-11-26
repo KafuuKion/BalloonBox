@@ -601,7 +601,7 @@ final class SceneState {
     }
 
     /// Opt-in two-pad prototype used by the isolated diagnostics.
-    func enableDoublePressPrototype(for balloonID: UUID, tools: [UUID]) -> Bool {
+    func enableDoublePressPrototype(for balloonID: UUID, tools: [UUID], jointOpenSupport: Bool = false) -> Bool {
         guard isPaused, let membrane = importedMembranes[balloonID], membrane.checkpoint == .rest,
               importedDoublePresses[balloonID]?.checkpoint.chamber == nil,
               tools.count == 2, Set(tools).count == tools.count,
@@ -611,7 +611,8 @@ final class SceneState {
             guard let tool = workspaceObject(id), tool.fixed, !tool.isBalloon,
                   case .imported(let prop) = tool.kind, prop.rigidContact != nil else { return false }
         }
-        importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index)
+        importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
+                                                                  jointOpenSupport: jointOpenSupport)
         importedMembraneSurfaces.removeValue(forKey: balloonID)
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -807,14 +808,22 @@ final class SceneState {
     private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
         if var prototype = importedDoublePresses[object.id] {
             var contacts: [UUID: ImportedDoublePressMembrane.ToolContact] = [:]
+            var geometries: [UUID: ImportedDoublePressMembrane.ToolContact.Geometry] = [:]
+            let frame = MembranePose(object)
             // Both pad queries see the same pre-step combined surface.
             for obstacle in obstacles where obstacle.fixed && prototype.toolIDs.contains(obstacle.id) {
+                guard case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { continue }
+                let tool = MembranePose(obstacle)
+                let geometry = ImportedDoublePressMembrane.ToolContact.Geometry(mesh: toolMesh, origin: frame.local(tool.origin),
+                    orientation: frame.rotation.inverse * tool.rotation)
+                geometries[obstacle.id] = geometry
                 let loadedPatch = prototype.presses[obstacle.id]?.loadedPressPatch
                 if let hit = importedMembraneContact(on: object, with: obstacle, loadedPatch: loadedPatch) {
-                    contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)))
+                    contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)),
+                                                  geometry: geometry)
                 }
             }
-            prototype.advance(contacts: contacts, by: Double(Self.step))
+            prototype.advance(contacts: contacts, geometries: geometries, by: Double(Self.step))
             importedDoublePresses[object.id] = prototype
             return
         }
