@@ -1,0 +1,42 @@
+Sources/BalloonBox/WorkspaceLayoutMenu.swift
+  s_5f09ef50969b81::t_b5975953c0eeba 1-67
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_b5975953c0eeba 34,191-193
+Sources/BalloonBox/WorkspaceLayoutPresets.swift
+  s_5f09ef50969b81::t_ee287dc18faf42 1-95
+Docs/Action-History.md
+  s_5f09ef50969b81::t_d8a7432925f894 37
+README.md
+  s_5f09ef50969b81::t_05b0d580596457 9-10
+Docs/Progress.md
+  s_5f09ef50969b81::t_096f0a4f9c289c 23
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_5f09ef50969b81::t_7bb6ab39e62c9e 12-20,22-28,30-31,72,75,77-83,106-108,130,143,162-173,200-210,241,247-260,263,270
+  s_5f09ef50969b81::t_7217a6493e4725 21,261-262,264-269
+  s_5f09ef50969b81::t_d8a7432925f894 76
+Sources/BalloonBox/WorkspacePanels.swift
+  s_5f09ef50969b81::t_d59b99b5c11ad4 21-26,31-37,60-69,71-78,85,100,158-161,212-215,227,232-236,238-242,244-258,263,268,271-275,278-279,281-288,315-321
+  s_5f09ef50969b81::t_d8a7432925f894 70,276-277,280
+  s_5f09ef50969b81::t_5c86fd114f7f2b 82-84,87-89,91-93,97,103,107,289
+  s_5f09ef50969b81::t_3aeaf1cc10ed7a 164
+Sources/BalloonBox/WorkspacePanelHistoryCheck.swift
+  s_5f09ef50969b81::t_566abc2ed7e86d 68-147,168
+  s_5f09ef50969b81::t_05b0d580596457 148-161
+  s_5f09ef50969b81::t_d8a7432925f894 162-167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c118617d9a7578823d9213205bfedb7cc8a06a16",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
