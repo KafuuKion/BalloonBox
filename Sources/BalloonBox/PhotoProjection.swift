@@ -171,12 +171,14 @@ struct ProjectedFragment: Sendable {
 }
 
 func projectPhotoObjects(
-    _ objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int
+    _ objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int,
+    lighting: PhotoLighting? = nil
 ) throws -> ProjectedSurface {
     let frame = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
     let nearDepth = PhotoCameraGeometry.nearDepth
-    let light = simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
-    var color = RGBAImage(width: width, height: height)
+    let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
+    let light = shading?.direction ?? simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
+    var color = LinearPhotoImage(width: width, height: height)
     var cameraDepth = [Float](repeating: .infinity, count: width * height)
 
     func edge(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ p: SIMD2<Double>) -> Double {
@@ -185,11 +187,15 @@ func projectPhotoObjects(
         return direction.x * offset.y - direction.y * offset.x
     }
 
-    func colorOrder(_ pixel: SIMD4<UInt8>) -> UInt32 {
-        UInt32(pixel.x) << 16 | UInt32(pixel.y) << 8 | UInt32(pixel.z)
+    // A stable ordering for coplanar fragments, in the same precision as the surface buffer.
+    func precedes(_ lhs: SIMD4<Float>, _ rhs: SIMD4<Float>) -> Bool {
+        let a = SIMD4<Float16>(lhs), b = SIMD4<Float16>(rhs)
+        if a.x != b.x { return a.x < b.x }
+        if a.y != b.y { return a.y < b.y }
+        return a.z < b.z
     }
 
-    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color faceColor: SIMD4<UInt8>) {
+    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color faceColor: SIMD4<Float>) {
         let pa = frame.project(a)
         let pb = frame.project(b)
         let pc = frame.project(c)
@@ -213,7 +219,7 @@ func projectPhotoObjects(
                 guard depth.isFinite, depth > 0 else { continue }
                 let pixel = y * width + x
                 if depth < cameraDepth[pixel] ||
-                    (depth == cameraDepth[pixel] && colorOrder(faceColor) < colorOrder(color[pixel])) {
+                    (depth == cameraDepth[pixel] && precedes(faceColor, color[pixel])) {
                     cameraDepth[pixel] = depth
                     color[pixel] = faceColor
                 }
@@ -221,7 +227,7 @@ func projectPhotoObjects(
         }
     }
 
-    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color: SIMD4<UInt8>) {
+    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color: SIMD4<Float>) {
         if min(a.z, b.z, c.z) >= nearDepth {
             rasterize(a, b, c, color: color)
             return
@@ -317,33 +323,34 @@ func projectPhotoObjects(
                 } else {
                     localNormal = facingNormal
                 }
-                let illumination = Float(simd_dot(simd_normalize(localNormal), light))
-                let brightness = 0.58 + 0.42 * max(0, illumination)
+                let normal = simd_normalize(localNormal)
+                let illumination = Float(simd_dot(normal, light))
+                let brightness: Float = shading == nil ? 0.58 + 0.42 * max(0, illumination) : 1
                 guard let sampled = material.sample(attributes: PhotoMaterial.Attributes(
                     mesh: object.mesh, indices: triangle, weights: weights
                 ), illumination: illumination, brightness: brightness),
                       sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
+                let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
+                let lit = shading?.linearColor(albedo, facing: normal) ?? albedo
+                let linearSRGB = SIMD4(SIMD3<Float>(lit), sampled.w)
                 let pixel = y * width + x
                 switch material.alphaMode {
                 case .opaque, .mask:
-                    let opaque = SIMD4<Float>(sampled.x, sampled.y, sampled.z, 1)
-                    let display = PhotoMaterial.display(opaque)
+                    let opaque = LinearPhotoImage.fromLinearSRGBA(linearSRGB)
                     if depth < cameraDepth[pixel] ||
-                        (depth == cameraDepth[pixel] && colorOrder(display) < colorOrder(color[pixel])) {
+                        (depth == cameraDepth[pixel] && precedes(opaque, color[pixel])) {
                         cameraDepth[pixel] = depth
-                        color[pixel] = display
+                        color[pixel] = opaque
                     }
                 case .blend:
-                    let alpha = min(1, max(0, sampled.w))
-                    guard alpha > 0 else { continue }
-                    let fragment = ProjectedFragment(depth: depth, color: [sampled.x, sampled.y, sampled.z, alpha],
+                    let fragment = ProjectedFragment(depth: depth, color: linearSRGB,
                                                      objectID: object.objectID, surfaceIndex: surfaceIndex)
                     var pixelFragments = fragments[pixel, default: []]
                     if let sameDepth = pixelFragments.firstIndex(where: {
                         $0.objectID == fragment.objectID && $0.surfaceIndex == surfaceIndex && $0.depth == depth
                     }) {
                         // A shared triangle edge can cover the same pixel twice. Keep one stable fragment.
-                        if colorOrder(PhotoMaterial.display(sampled)) < colorOrder(PhotoMaterial.display(pixelFragments[sameDepth].color)) {
+                        if precedes(linearSRGB, pixelFragments[sameDepth].color) {
                             pixelFragments[sameDepth] = fragment
                         }
                     } else {
@@ -428,17 +435,20 @@ func projectPhotoObjects(
                 }
                 continue
             }
-            // Keep the legacy opaque color-only route byte-for-byte unchanged.
             guard object.color.w == .max else { continue }
             // Keep both sides visible in the geometric preview.
             let facingNormal = (simd_dot(normal, a) <= 0 ? normal : -normal) / length
-            let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(facingNormal, light)))
-            let faceColor = SIMD4<UInt8>(
-                UInt8((Double(object.color.x) * brightness).rounded()),
-                UInt8((Double(object.color.y) * brightness).rounded()),
-                UInt8((Double(object.color.z) * brightness).rounded()),
-                .max
-            )
+            let swatch = SIMD3<Double>(Double(object.color.x), Double(object.color.y), Double(object.color.z)) / 255
+            let lit: SIMD3<Double>
+            if let shading {
+                let albedo = SIMD3(PhotoLighting.linear(swatch.x), PhotoLighting.linear(swatch.y), PhotoLighting.linear(swatch.z))
+                lit = shading.linearColor(albedo, facing: facingNormal)
+            } else {
+                let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(facingNormal, light)))
+                lit = SIMD3(PhotoLighting.linear(swatch.x * brightness), PhotoLighting.linear(swatch.y * brightness),
+                            PhotoLighting.linear(swatch.z * brightness))
+            }
+            let faceColor = SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3<Float>(lit)), 1)
             rasterizeClipped(a, b, c, color: faceColor)
         }
     }

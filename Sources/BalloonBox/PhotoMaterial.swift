@@ -235,12 +235,6 @@ struct PhotoMaterial: Equatable, Sendable {
         texel * baseColorFactor * (toon == nil ? attributes.tint : .one)
     }
 
-    static func display(_ straightLinear: SIMD4<Float>) -> SIMD4<UInt8> {
-        let clamped = simd_clamp(straightLinear, .zero, .one)
-        func encode(_ value: Float) -> UInt8 { UInt8((255 * PhotoLighting.srgb(Double(value))).rounded()) }
-        return [encode(clamped.x), encode(clamped.y), encode(clamped.z), UInt8((255 * clamped.w).rounded())]
-    }
-
     static func premultiplied(_ straightLinear: SIMD4<Float>) -> SIMD4<Float> {
         SIMD4(SIMD3(straightLinear.x, straightLinear.y, straightLinear.z) * straightLinear.w, straightLinear.w)
     }
@@ -252,13 +246,5 @@ struct PhotoMaterial: Equatable, Sendable {
         let linear = SIMD3(PhotoLighting.linear(Double(pixel.x)), PhotoLighting.linear(Double(pixel.y)),
                            PhotoLighting.linear(Double(pixel.z)))
         return SIMD4(SIMD3<Float>(linear) * alpha, alpha)
-    }
-
-    static func displayPremultiplied(_ premultipliedLinear: SIMD4<Float>) -> SIMD4<UInt8> {
-        let alpha = min(1, max(0, premultipliedLinear.w))
-        guard alpha > 0 else { return .zero }
-        let pixel = display(SIMD4(SIMD3(premultipliedLinear.x, premultipliedLinear.y, premultipliedLinear.z) / alpha, alpha))
-        let rgb = (SIMD3<Float>(SIMD3(pixel.x, pixel.y, pixel.z)) * alpha).rounded(.toNearestOrAwayFromZero)
-        return [UInt8(rgb.x), UInt8(rgb.y), UInt8(rgb.z), pixel.w]
     }
 }

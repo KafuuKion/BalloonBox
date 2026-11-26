@@ -67,14 +67,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let fillFraction: Double
             let keyLightArea: PhotoKeyLightArea?
             let groundDirection: SIMD2<Double>?
+            let keyExposure: Double?
 
             init(enabled: Bool, source: SIMD2<Double>, keyColor: SIMD3<Double>, fillColor: SIMD3<Double>,
-                 fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil) {
+                 fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil,
+                 keyExposure: Double? = nil) {
                 self.enabled = enabled
                 self.source = source
                 self.keyColor = keyColor
                 self.fillColor = fillColor
                 self.fillFraction = fillFraction
+                self.keyExposure = keyExposure
                 self.keyLightArea = keyLightArea
                 self.groundDirection = groundDirection
             }
@@ -82,7 +85,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
             fileprivate var isValid: Bool {
                 let range = 0.0...1.0
                 return source.indices.allSatisfy { range.contains(source[$0]) } &&
-                    keyColor.indices.allSatisfy { range.contains(keyColor[$0]) && range.contains(fillColor[$0]) } &&
+                    PhotoLighting.validTint(keyColor) && PhotoLighting.validTint(fillColor) &&
+                    PhotoLighting.validExposure(keyExposure ?? 1) &&
                     range.contains(fillFraction) && keyLightArea?.isValid != false &&
                     groundDirection.map { PhotoLighting.unitGroundDirection($0) != nil } != false
             }
@@ -173,11 +177,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let showsPreview: Bool
         let isPhotorealistic: Bool
         let materials: [Material]
+        var hdrEnabled: Bool? = nil
+        var membraneShadows: Bool? = nil
+        var studioLighting: Photography.Lighting? = nil
         var lens: CameraLensSettings? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
-            return camera.isValid && lens?.isValid != false && Set(ids).count == ids.count &&
+            return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
     }

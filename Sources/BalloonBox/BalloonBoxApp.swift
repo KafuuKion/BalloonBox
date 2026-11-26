@@ -104,6 +104,33 @@ struct BalloonBoxEntry {
                 }
                 try await CameraLensCheck.run(depthURL: URL(fileURLWithPath: arguments[2]),
                                              outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-depth-export-write", "--offscreen-depth-export-read":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone原片和导出目录。") }
+                let photo = URL(fileURLWithPath: arguments[2])
+                let output = URL(fileURLWithPath: arguments[3])
+                if arguments[1] == "--offscreen-depth-export-write" {
+                    try await PhotoDepthExportCheck.write(photoURL: photo, outputDirectory: output)
+                } else {
+                    try await PhotoDepthExportCheck.read(photoURL: photo, outputDirectory: output)
+                }
+            case "--offscreen-photo-exif-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要检查阶段、照片原件和导出目录。") }
+                try await PhotoExifCheck.run(phase: arguments[2], photoURL: URL(fileURLWithPath: arguments[3]),
+                                             output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-photo-hdr-read":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要已导出的HDR HEIC文件路径。") }
+                try PhotoHDRCheck.readExport(url: URL(fileURLWithPath: arguments[2]))
+            case "--offscreen-photo-hdr-full":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要场景存档路径和HDR HEIC输出路径。") }
+                try await PhotoHDRCheck.fullResolution(projectURL: URL(fileURLWithPath: arguments[2]),
+                                                       outputURL: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-hdr-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-hdr-check <iPhone.heic> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoHDRCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                            outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-export-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-export-check <depth.heic> <output-directory>\n".utf8))

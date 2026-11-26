@@ -1,0 +1,67 @@
+import CoreGraphics
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import Foundation
+import ImageIO
+
+enum PhotoOutput {
+    private static let linearP3 = LinearPhotoImage.colorSpace
+    private static let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
+    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ)!
+    private static let context = CIContext(options: [
+        .workingColorSpace: linearP3, .workingFormat: CIFormat.RGBAh.rawValue, .cacheIntermediates: false,
+    ])
+
+    static func presentationImage(_ master: CGImage, hdrEnabled: Bool) throws -> CGImage {
+        guard hdrEnabled else { return try sdrImage(master, format: .RGBA16, colorSpace: displayP3, deferred: true) }
+        if master.contentHeadroom > 0 { return master }
+        let headroom = master.calculatedContentHeadroom
+        guard headroom > 1 else { return master }
+        guard let tagged = CGImageCreateCopyWithContentHeadroom(headroom, master) else {
+            throw PhotoCheckError("无法标记HDR画面的高光范围。")
+        }
+        return tagged
+    }
+
+    static func sdrPNGImage(_ master: CGImage) throws -> CGImage {
+        if master.bitsPerComponent == 8 && master.colorSpace == sRGB { return master }
+        return try sdrImage(master, format: .RGBA8, colorSpace: sRGB)
+    }
+
+    private static func sdrImage(_ master: CGImage, format: CIFormat, colorSpace: CGColorSpace, deferred: Bool = false) throws -> CGImage {
+        let headroom = master.contentHeadroom > 0 ? master.contentHeadroom : master.calculatedContentHeadroom
+        var image = CIImage(cgImage: master)
+        if headroom > 1 {
+            let toneMap = CIFilter.toneMapHeadroom()
+            toneMap.inputImage = image
+            toneMap.sourceHeadroom = headroom
+            toneMap.targetHeadroom = 1
+            guard let mapped = toneMap.outputImage else { throw PhotoCheckError("无法映射SDR高光。") }
+            image = mapped
+        }
+        guard let rendered = context.createCGImage(image, from: image.extent, format: format,
+                                                    colorSpace: colorSpace, deferred: deferred) else {
+            throw PhotoCheckError("无法生成SDR画面。")
+        }
+        return rendered
+    }
+
+    static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
+                            exif: PhotoCaptureMetadata? = nil) throws -> Data {
+        var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        if let exif { image = image.settingProperties(exif.imageProperties) }
+        var options: [CIImageRepresentationOption: Any] = [quality: 0.97]
+        if let depth {
+            guard depth.width == master.width, depth.height == master.height,
+                  depth.metres.count == depth.width * depth.height else {
+                throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
+            }
+            options[.avDepthData] = try depth.heifDisparity()
+        }
+        let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
+        try depth?.verifyDisparity(in: encoded)
+        return encoded
+    }
+}

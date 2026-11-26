@@ -105,7 +105,8 @@ enum CameraLensCheck {
 
     private static func checkScene(_ output: URL) throws -> SceneReceipt {
         let projected = try projectStage()
-        let source = linearPixels(projected.color)
+        let sharp = try RGBAImage(PhotoOutput.sdrPNGImage(projected.color.cgImage()))
+        let source = linearPixels(sharp)
         let originalDepth = fingerprint(projected.cameraDepth)
         let narrowLens = optics()
         var expanded = narrowLens
@@ -117,7 +118,6 @@ enum CameraLensCheck {
         farOnly.farClearMeters = expanded.farClearMeters
         let narrow = try defocus(source, depth: projected.cameraDepth, lens: narrowLens)
         let full = try defocus(source, depth: projected.cameraDepth, lens: expanded)
-        let sharp = projected.color
         try save(sharp, name: "studio-pinhole", to: output)
         try save(narrow, name: "studio-narrow", to: output)
         try save(full, name: "studio-expanded", to: output)
@@ -142,7 +142,7 @@ enum CameraLensCheck {
                                    "both outer depth zones blur with the central marker sharp (foreground \(foreground), background \(background))")
 
         let withoutEmitter = try projectStage(includeHaloPoint: false)
-        let withoutHalo = try defocus(linearPixels(withoutEmitter.color), depth: withoutEmitter.cameraDepth, lens: expanded)
+        let withoutHalo = try defocus(linearPixels(RGBAImage(PhotoOutput.sdrPNGImage(withoutEmitter.color.cgImage()))), depth: withoutEmitter.cameraDepth, lens: expanded)
         let farLightVisible = changed(withoutHalo, full, at: haloPoint, radius: 9)
         let onSharpEdge = changed(withoutHalo, full, at: occluder &- SIMD2(8, 0), radius: 4)
         try OffscreenCheck.require(farLightVisible >= 12 && onSharpEdge == 0,
@@ -215,7 +215,8 @@ enum CameraLensCheck {
         polygon.bladeCount = 5
         try record("pentagonal-pupil", lens: polygon)
 
-        try OffscreenCheck.require(fingerprint(projected.cameraDepth) == originalDepth && linearPixels(projected.color) == source,
+        let finalColor = try RGBAImage(PhotoOutput.sdrPNGImage(projected.color.cgImage()))
+        try OffscreenCheck.require(fingerprint(projected.cameraDepth) == originalDepth && linearPixels(finalColor) == source,
                                    "optics preserve projected raw color and camera-depth inputs")
         return SceneReceipt(size: [width, height], fNumber: narrowLens.fNumber,
                             narrowNearChangedPixels: narrowNear, expandedNearChangedPixels: expandedNear,
@@ -336,7 +337,7 @@ enum CameraLensCheck {
         try frozen.writePNG(to: frozenURL)
         let png = try OffscreenCheck.value(CGImageSourceCreateWithURL(frozenURL as CFURL, nil), "read the frozen PNG")
         let decoded = try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(png, 0, nil), "decode the frozen PNG")
-        let frozenMatches = try RGBAImage(still.image).bytes == RGBAImage(decoded).bytes
+        let frozenMatches = try RGBAImage(PhotoOutput.sdrPNGImage(still.image)).bytes == RGBAImage(decoded).bytes
         try OffscreenCheck.require(frozenMatches, "the exported PNG retains the exact earlier lens frame")
 
         let read = try SceneDocument.read(from: documentURL)

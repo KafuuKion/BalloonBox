@@ -28,7 +28,7 @@ extension PhotoBackground {
         let width = 432
         let height = 576
         let geometry = try PhotoCameraGeometry(camera: fixedCamera, intrinsics: intrinsics, width: width, height: height)
-        let source = try RGBAImage(photo.color, width: width, height: height)
+        let source = try LinearPhotoImage(photo.color, width: width, height: height)
         // Place a virtual box across the photographed cube's top edge. Its front and back
         // are 1.20 and 1.36 scene metres from the camera after the test's relative-depth alignment.
         let objectCenter = SIMD2(0.40, 0.605) * geometry.dimensions
@@ -53,17 +53,18 @@ extension PhotoBackground {
         let reference = try OffscreenCheck.value(photography.reference, "registered blue face reference")
         let anchorDepth = try OffscreenCheck.value(photography.alignedReferenceMetres, "registered reference distance")
         try OffscreenCheck.require(abs(anchorDepth - 1) < 0.000001, "assign the test anchor one scene metre")
-        let nearColor = source[Int(0.72 * Double(height)) * width + Int(0.40 * Double(width))]
-        let farColor = source[Int(0.50 * Double(height)) * width + Int(0.40 * Double(width))]
+        let swatches = try RGBAImage(source.cgImage())
+        let nearColor = swatches[Int(0.72 * Double(height)) * width + Int(0.40 * Double(width))]
+        let farColor = swatches[Int(0.50 * Double(height)) * width + Int(0.40 * Double(width))]
         try OffscreenCheck.require(Int(nearColor.z) > Int(nearColor.x) + 30 && farColor.y > 70 &&
                                    abs(Int(farColor.x) - Int(farColor.z)) < 35,
                                    "identify the photographed blue cube face and the gray wall in the color frame")
 
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let sourceFrame = try await photography.render(objects: [], longestEdge: height)
-        let sourceFramePixels = try RGBAImage(sourceFrame.image)
-        try OffscreenCheck.require(sourceFramePixels.bytes == source.bytes,
-                                   "empty render exactly preserves the resized original photo")
+        let sourceFramePixels = try LinearPhotoImage(sourceFrame.image)
+        try OffscreenCheck.require(source == sourceFramePixels,
+                                   "empty render exactly preserves the resized extended-linear photo")
         try PhotoExportSnapshot(frame: sourceFrame).writePNG(to: output.appendingPathComponent("source.png"))
         print("iPhone 15 IMG_1277.HEIC \(fingerprint) | color 3024x4032 EXIF 1 | relative disparity 576x768")
         print("Portrait focal \(intrinsics.focal), center \(intrinsics.center) | cube anchor \(anchor), raw relative depth \(reference.depth), scale \(scale), assigned 1 scene metre")
@@ -84,14 +85,14 @@ extension PhotoBackground {
         for ((name, mode), (unalignedFrame, alignedFrame)) in zip(modes, zip(unalignedFrames, alignedFrames)) {
             let reopenedFrame = try await photography.render(objects: [object], longestEdge: height, mode: mode,
                                                              workspaceCamera: movedCamera)
-            let unaligned = try RGBAImage(unalignedFrame.image)
-            let aligned = try RGBAImage(alignedFrame.image)
-            let reopened = try RGBAImage(reopenedFrame.image)
+            let unaligned = try LinearPhotoImage(unalignedFrame.image)
+            let aligned = try LinearPhotoImage(alignedFrame.image)
+            let reopened = try LinearPhotoImage(reopenedFrame.image)
             try OffscreenCheck.require(aligned.width == width && aligned.height == height &&
                                        unaligned.width == width && unaligned.height == height &&
                                        reopened.width == width && reopened.height == height,
                                        "\(name) preserves the entire 3:4 photo frame")
-            try OffscreenCheck.require(aligned.bytes == reopened.bytes, "\(name) is pixel-identical after workspace camera changes")
+            try OffscreenCheck.require(aligned == reopened, "\(name) is pixel-identical after workspace camera changes")
             let foreground = try checkRealPhotoRegion(
                 x: 0.36..<0.44, y: 0.68..<0.75, hidesObject: true, source: source,
                 unaligned: unaligned, aligned: aligned, depth: depth, scale: scale, mode: name)
@@ -106,8 +107,8 @@ extension PhotoBackground {
         try OffscreenCheck.require(finalFingerprint == fingerprint, "the original photo bytes stay intact")
     }
 
-    private static func checkRealPhotoRegion(x: Range<Double>, y: Range<Double>, hidesObject: Bool, source: RGBAImage,
-                                            unaligned: RGBAImage, aligned: RGBAImage, depth: ScreenDepth,
+    private static func checkRealPhotoRegion(x: Range<Double>, y: Range<Double>, hidesObject: Bool, source: LinearPhotoImage,
+                                            unaligned: LinearPhotoImage, aligned: LinearPhotoImage, depth: ScreenDepth,
                                             scale: Float, mode: String) throws -> Int {
         let width = source.width
         let height = source.height
