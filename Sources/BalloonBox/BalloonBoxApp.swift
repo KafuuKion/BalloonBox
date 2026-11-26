@@ -172,6 +172,14 @@ struct BalloonBoxEntry {
                                                          tracks: URL(fileURLWithPath: arguments[4]),
                                                          output: URL(fileURLWithPath: arguments[5]),
                                                          evidence: arguments.count == 7 ? URL(fileURLWithPath: arguments[6]) : nil)
+            case "--offscreen-donut-air-chamber-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-air-chamber-check <Donut.usdz> <press.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutAirChamberCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                  press: URL(fileURLWithPath: arguments[3]),
+                                                  output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-surface-observation-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-surface-observation-check <Round.usdz> <output-directory>\n".utf8))

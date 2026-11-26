@@ -354,6 +354,7 @@ private struct SceneObjectList: View {
 private struct ObjectInspector: View {
     let state: SceneState
     @State private var showsAvatarControls = false
+    @State private var airChamberFailure: UUID?
 
     var body: some View {
         if let object = state.selectedObject {
@@ -372,6 +373,25 @@ private struct ObjectInspector: View {
                                 ))
                                 .disabled(!object.fixed)
                                 .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
+                                if state.importedMembraneEnabled(for: object.id) {
+                                    Picker("试验气室", selection: Binding(
+                                        get: { state.importedAirChamberIsSealed(for: object.id) },
+                                        set: {
+                                            airChamberFailure = state.setImportedAirChamberSealed($0, for: object.id) ? nil : object.id
+                                        }
+                                    )) {
+                                        Text("开放").tag(false)
+                                        Text("封闭").tag(true)
+                                    }
+                                    .help("封闭时以当前内壁围成的体积封存气体，数值封盖只用于计算。")
+                                    if let air = state.importedAirState(for: object.id) {
+                                        LabeledContent("气室容积", value: "\((air.volume * 1e6).formatted(.number.precision(.fractionLength(3)))) mL")
+                                        LabeledContent("相对气压", value: "\((air.gaugePressure / 1000).formatted(.number.precision(.fractionLength(3)))) kPa")
+                                    }
+                                    if airChamberFailure == object.id {
+                                        Text("无法从这个原网格建立试验气室。").foregroundStyle(.secondary)
+                                    }
+                                }
                             } else {
                                 LabeledContent("膜形变", value: "此网格尚未接入")
                             }

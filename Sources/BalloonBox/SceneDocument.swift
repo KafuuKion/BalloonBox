@@ -6,6 +6,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let layoutVersion = 1
     private static let projectVersion = 2
     private static let importedMembraneVersion = 3
+    private static let sealedAirChamberVersion = 4
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -360,14 +361,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let avatar: Avatar?
     let checkpoint: Checkpoint?
 
+    private static func version(for checkpoint: Checkpoint?) -> Int {
+        guard let checkpoint else { return layoutVersion }
+        let membranes = checkpoint.importedMembranes ?? []
+        if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
+        return membranes.isEmpty ? projectVersion : importedMembraneVersion
+    }
+
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
         format = Self.identifier
-        if let checkpoint {
-            version = checkpoint.importedMembranes?.isEmpty == false ? Self.importedMembraneVersion : Self.projectVersion
-        } else {
-            version = Self.layoutVersion
-        }
+        version = Self.version(for: checkpoint)
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
@@ -383,7 +387,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.importedMembraneVersion).contains(version) else {
+        guard (Self.layoutVersion...Self.sealedAirChamberVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -423,8 +427,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
         }
         guard selectedID.map({ ids.contains($0) }) ?? true,
-              (version != Self.layoutVersion) == (checkpoint != nil),
-              (version == Self.importedMembraneVersion) == (checkpoint?.importedMembranes?.isEmpty == false),
+              version == Self.version(for: checkpoint),
               checkpoint?.isValid(for: objects) ?? true else {
             throw DocumentError.invalidContents
         }

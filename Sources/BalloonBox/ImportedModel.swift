@@ -14,6 +14,7 @@ struct ImportedModel: Equatable {
     @MainActor
     private final class PhotoPartsCache {
         var result: (parts: [PhotoPart], isIncomplete: Bool)?
+        var airChamber: DonutAirChamber?
     }
 
     struct BoxProxy {
@@ -49,6 +50,14 @@ struct ImportedModel: Equatable {
         let geometry = photoParts()
         guard !geometry.isIncomplete, geometry.parts.count == 1 else { return nil }
         return geometry.parts.first?.mesh
+    }
+
+    @MainActor
+    func localAirChamber() -> DonutAirChamber? {
+        if let cached = photoPartsCache.airChamber { return cached }
+        guard let mesh = localMembraneMesh, let chamber = DonutAirChamber(mesh: mesh) else { return nil }
+        photoPartsCache.airChamber = chamber
+        return chamber
     }
 
     @MainActor

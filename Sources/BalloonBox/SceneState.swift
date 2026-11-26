@@ -293,6 +293,36 @@ final class SceneState {
         membraneMembershipRevision = UUID()
     }
 
+    func importedAirChamberIsSealed(for id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        return importedMembranes[id]?.checkpoint.chamber != nil
+    }
+
+    func importedAirState(for id: UUID) -> ImportedLocalMembrane.AirState? {
+        _ = importedMembraneSurfaces[id]
+        _ = membraneMembershipRevision
+        return importedMembranes[id]?.airState
+    }
+
+    @discardableResult
+    func setImportedAirChamberSealed(_ sealed: Bool, for id: UUID) -> Bool {
+        guard var membrane = importedMembranes[id] else { return false }
+        guard (membrane.checkpoint.chamber != nil) != sealed else { return true }
+        var chamber: DonutAirChamber?
+        if sealed {
+            guard case .imported(let model)? = workspaceObject(id)?.kind,
+                  let geometry = model.localAirChamber() else { return false }
+            chamber = geometry
+        }
+
+        guard membrane.setAirChamber(chamber) else { return false }
+        importedMembranes[id] = membrane
+        importedMembraneSurfaces[id] = membrane.surface
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
+        return true
+    }
+
     func importedMembraneCoverage(for id: UUID) -> (hasSolids: Bool, isComplete: Bool) {
         (membraneSolids[id] != nil, membraneSolids[id]?.isComplete ?? false)
     }
@@ -564,12 +594,11 @@ extension SceneState {
                 }
             }
             if let saved = importedStates[record.id] {
-                guard case .imported(let model) = kind, let mesh = model.localMembraneMesh,
-                      let index = model.rigidContact else {
+                guard case .imported(let model) = kind,
+                      let membrane = Self.restoreImportedMembrane(saved, model: model) else {
                     missing.append(record)
                     continue
                 }
-                let membrane = ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved)
                 guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
                 restoredImportedMembranes[record.id] = membrane
             }
@@ -623,6 +652,14 @@ extension SceneState {
         }
     }
 
+    private static func restoreImportedMembrane(_ saved: ImportedLocalMembrane.Checkpoint,
+                                                model: ImportedModel) -> ImportedLocalMembrane? {
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        let chamber = saved.chamber == nil ? nil : model.localAirChamber()
+        guard saved.chamber == nil || chamber != nil else { return nil }
+        return ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved, chamber: chamber)
+    }
+
     private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint) -> Set<UUID> {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
         let platformIDs = Set(checkpoint.platforms.map(\.objectID))
@@ -653,11 +690,9 @@ extension SceneState {
             throw SceneDocument.DocumentError.invalidContents
         }
         if let saved = unavailableImportedMembranes[id] {
-            guard let mesh = model.localMembraneMesh, let index = model.rigidContact else {
+            guard let membrane = Self.restoreImportedMembrane(saved, model: model), membrane.isBoundToMesh else {
                 throw SceneDocument.DocumentError.invalidContents
             }
-            let membrane = ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved)
-            guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface
             unavailableImportedMembranes.removeValue(forKey: id)
