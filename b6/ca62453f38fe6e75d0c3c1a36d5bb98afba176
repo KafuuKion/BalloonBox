@@ -1,0 +1,111 @@
+Sources/BalloonBox/VRMArmPoseCheck.swift
+  s_a85f78a7818e6e::t_39648ab5bebb8d 1,74,118
+  s_a85f78a7818e6e::t_31338f9f7a1fc6 76-77,83-84,88-89,94-95,99-102,104,111,114-117,121,138-139,141-142,146,149-152,159,171-172,179,185,192-193,212-213,216,218-221,223-228,235,241-242,245-247
+  s_a85f78a7818e6e::t_c93c62f27622dd 2-11,13-22,28-53,55-73,75,78-82,85,90-92,97-98,105,112-113,119-120,122-137,180-184,186-190,194-196,202-206,239-240,243-244,248-264
+  s_a85f78a7818e6e::t_7aa23ed79e80f2 12,54,86-87,191,207-211,214-215,217,222,229-234,236-238
+  s_a85f78a7818e6e::t_f369c7d6188df1 23-27,93,96,103,106-110,140,143-145,147-148,153-158,160-170,173-178,197-201
+Sources/BalloonBox/PhotoDepthGradientCheck.swift
+  s_4519f04a09098c::t_3418c7eb24ae90 148-158
+  s_5f09ef50969b81::t_be6f0793148e85 172-216,292-293
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_fad89ab3be07c8 400
+  s_e9e047e147b730::t_e2f7ee433e1e7c 83,153,190,357-371,395-397,399,412
+  s_a85f78a7818e6e::t_2d046a57aefc0f 152,398,413
+Docs/Scene-Document.md
+  s_4519f04a09098c::t_64849fa4621a0b 3,23
+Sources/BalloonBox/PhotoBackground.swift
+  s_4519f04a09098c::t_9537a6f65d1fc5 516-522
+  s_4519f04a09098c::t_aa7b9e7e4b7f40 218,226,229-233,242,274-275,279-285,506,515,533-535,537
+  s_a85f78a7818e6e::t_4e0c8892663c63 35,664,667,702,704-705
+Sources/BalloonBox/SceneDocument.swift
+  s_4519f04a09098c::t_9537a6f65d1fc5 473
+  s_4519f04a09098c::t_39f7bf97ed583d 11,121,126,137,143-144,148-150,434,465
+Experiments/VRMProbe/ArmPosing.md
+  s_a85f78a7818e6e::t_d188bbbb43a474 18-21
+  s_a85f78a7818e6e::t_3964396ba70c8f 1-2,4-17
+  s_a85f78a7818e6e::t_9759ea3e1f6715 3
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_4519f04a09098c::t_64849fa4621a0b 3-5
+  s_4519f04a09098c::t_50ea4f924fb95a 67-77
+  s_e9e047e147b730::t_e2f7ee433e1e7c 78-80,84-86
+  s_5f09ef50969b81::t_e72575c3be16bd 81-83
+Sources/BalloonBox/VRMLimbPose.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 1-184
+README.md
+  s_4519f04a09098c::t_50ea4f924fb95a 39
+Sources/BalloonBox/VRMLegPoseCheck.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 1-288
+Sources/BalloonBox/WorkspaceView.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 166,375-386
+Sources/BalloonBox/SceneViewport.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 69,165,198,249,288,304-345,1176-1188
+  s_5f09ef50969b81::t_73abd6d0425a65 1175,1189
+  s_5f09ef50969b81::t_0f265ba2908de8 180-181,248
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_4e0c8892663c63 77-78,798,815-817,819,821,831-832
+  s_a85f78a7818e6e::t_83254f6a61b296 67-74
+  s_e9e047e147b730::t_e2f7ee433e1e7c 63-66,75-76,201-205,207-208,797,799-814,818,820,822-830
+  s_a85f78a7818e6e::t_57b607980eb3ac 197-200,206,209-210,215,219
+Experiments/VRMProbe/LegPosing.md
+  s_a85f78a7818e6e::t_c691aded956d88 18-21
+  s_a85f78a7818e6e::t_3e6c9d3b4cf134 3
+  s_a85f78a7818e6e::t_9759ea3e1f6715 1-2,4-17
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 40-47,84-87
+  s_a85f78a7818e6e::t_4e0c8892663c63 80-83
+  s_5f09ef50969b81::t_be6f0793148e85 156-159
+Sources/BalloonBox/ImportedRigidContact.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 38-39,71-73,177,202-206,311-313,318,320-321,326-327,337-338,341-342,345,350,356,431-556,739-877
+Sources/BalloonBox/DonutPlacementGateCheck.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 1-204
+Sources/BalloonBox/VRMLimbDragOverlay.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 1-186
+Sources/BalloonBox/SceneState.swift
+  s_e9e047e147b730::t_e2f7ee433e1e7c 81-84,97-100,102,121,229-277,568,598,932
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_c1f101df410580 143-157
+Docs/Progress.md
+  s_e9e047e147b730::t_e2f7ee433e1e7c 65
+  s_4519f04a09098c::t_50ea4f924fb95a 64
+  s_5f09ef50969b81::t_c1f101df410580 39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b6ca62453f38fe6e75d0c3c1a36d5bb98afba176",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
