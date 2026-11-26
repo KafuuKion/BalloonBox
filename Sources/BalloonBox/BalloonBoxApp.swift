@@ -139,6 +139,10 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度编辑输出目录。") }
                 try await PhotoDepthRefinementCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                         output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-transition":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度柔化输出目录。") }
+                try await PhotoDepthTransitionCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                        output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-depth-gradient":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度渐变输出目录。") }
                 try await PhotoDepthGradientCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),

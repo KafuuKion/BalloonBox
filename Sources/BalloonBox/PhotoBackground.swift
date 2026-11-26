@@ -134,6 +134,15 @@ final class PhotoBackground {
         return true
     }
 
+    @discardableResult
+    func softenDepthTransition(in selection: PhotoDepthSelection, width: Float) -> Bool {
+        guard let photo, let source = photo.depth,
+              let color = try? LinearPhotoImage(photo.color, width: source.width, height: source.height),
+              depthEditing.softenTransition(in: selection, width: width, source: source, color: color) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
     func undoDepthStroke() {
         if depthEditing.undo() { updateDepthEdits() }
     }
