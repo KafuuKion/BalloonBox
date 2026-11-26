@@ -1,0 +1,19 @@
+Sources/BalloonBox/CameraLensCheck.swift
+  s_5f09ef50969b81::t_45af6b828e61f7 437-446
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "94e2c67358717c432b0ac5fe361e1f1a06a30a73",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
