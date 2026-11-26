@@ -16,6 +16,8 @@ struct PhotoDepthToolSession: Equatable {
 
     enum Tool { case sample, paint, restore, gradient }
 
+    enum SelectionTool { case lasso, polygon }
+
     struct Sample: Equatable {
         let point: SIMD2<Float>
         let value: Float
@@ -30,7 +32,12 @@ struct PhotoDepthToolSession: Equatable {
     var brushDiameter = 6.0
     var edgeSoftness = 0.0
     var preservesGradient = false
-    var selection: PhotoDepthSelection?
+    var selectionTool = SelectionTool.lasso
+    var selectionHistory = PhotoDepthSelectionHistory()
+    var selection: PhotoDepthSelection? {
+        get { selectionHistory.current }
+        set { selectionHistory.commit(newValue) }
+    }
     var draftVertices: [SIMD2<Float>]?
 
     var gradient: PhotoDepthGradient? {
