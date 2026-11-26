@@ -27,7 +27,7 @@ struct PhotoCameraAdjustment: Codable, Equatable, Sendable {
 
     var hasChanges: Bool { adoptsRenderedProjection || framing != nil || focalLength != nil || aperture != nil || focusDistance != nil }
     var isValid: Bool {
-        hasChanges && framing?.isValid(in: 1...2_000, allowsNil: true) != false &&
+        hasChanges && framing?.isValid(in: WorkspaceCamera.equivalentFocalLengthRange, allowsNil: true) != false &&
             focalLength?.isValid(in: 0.1...2_000) != false && aperture?.isValid(in: 0.1...128) != false &&
             focusDistance?.isValid(in: 0.001...100_000) != false
     }

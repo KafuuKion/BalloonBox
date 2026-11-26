@@ -17,10 +17,11 @@ struct WorkspaceCamera: Equatable, Sendable {
     var observationPivot: SIMD3<Float>? = nil
     var equivalentFocalLengthMM: Double? = nil
     static let fieldOfViewDegrees: Float = 38
+    static let equivalentFocalLengthRange = 1.0...Double(UInt16.max)
     private static let fullFrameDiagonalMM = hypot(36.0, 24.0)
 
     static func isValidEquivalentFocalLength(_ focalLength: Double) -> Bool {
-        focalLength.isFinite && (1...2000).contains(focalLength)
+        equivalentFocalLengthRange.contains(focalLength)
     }
 
     static func equivalentFocalLengthMM(verticalFieldOfViewDegrees degrees: Double, aspectRatio: Double) -> Double? {
@@ -28,7 +29,7 @@ struct WorkspaceCamera: Equatable, Sendable {
         let sensorHeight = fullFrameDiagonalMM / hypot(1, aspectRatio)
         let focal = (sensorHeight * 0.5) / tan(degrees * .pi / 360)
         // An angle computed from an endpoint can be a few ulps beyond it on inversion.
-        let lower = 1.0, upper = 2000.0
+        let lower = equivalentFocalLengthRange.lowerBound, upper = equivalentFocalLengthRange.upperBound
         if abs(focal - lower) <= 32 * lower.ulp { return lower }
         if abs(focal - upper) <= 32 * upper.ulp { return upper }
         return isValidEquivalentFocalLength(focal) ? focal : nil

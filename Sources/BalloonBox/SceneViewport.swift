@@ -110,7 +110,7 @@ struct SceneViewport: View {
                                 Text("垂直视角").tag(true)
                             }
                             .pickerStyle(.segmented)
-                            TextField(editsVerticalAngle ? "垂直视角（度）" : "35mm等效焦段（1至2000毫米）", text: $focalLengthText)
+                            TextField(editsVerticalAngle ? "垂直视角（度）" : "35mm等效焦距（毫米）", text: $focalLengthText)
                                 .onSubmit { if let focal = enteredFocalLength { applyFocalLength(focal) } }
                             if let focal = enteredFocalLength {
                                 let angle = WorkspaceCamera(equivalentFocalLengthMM: focal).verticalFieldOfViewDegrees(aspectRatio: viewportAspect)

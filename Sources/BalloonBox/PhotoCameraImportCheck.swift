@@ -207,6 +207,11 @@ enum PhotoCameraImportCheck {
     }
 
     private static func checkFlat(scene: SceneState, output: URL, before: CameraLensSettings) async throws {
+        let telephoto = PhotoBackground()
+        let teleURL = try flat(output, name: "optical-telephoto", exif: ["FocalLength": 539, "FocalLenIn35mmFilm": 3000])
+        try await telephoto.load(from: teleURL, camera: camera)
+        try OffscreenCheck.require(telephoto.camera.equivalentFocalLengthMM == 3000 && telephoto.lensSettings.focalLengthMM == 539,
+                                   "a 3000mm-equivalent optical zoom remains distinct from its 539mm physical lens")
         let all: [String: Any] = ["FocalLength": 14, "FocalLenIn35mmFilm": 72, "FNumber": 2.8, "SubjectDistance": 2.35]
         let url = try flat(output, name: "rotated", exif: all)
         let photo = PhotoBackground()

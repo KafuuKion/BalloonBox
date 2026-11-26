@@ -333,7 +333,7 @@ private struct PhotoCameraAngleControls: View {
                         .disabled(!canApply)
                 }
                 if rejected || (!trimmed.isEmpty && requestedFocalLength(in: unit) == nil) {
-                    Text("请输入当前画幅下等效焦距1至2000毫米范围内的值，或留空使用自动取景。")
+                    Text("请输入当前画幅下等效焦距1至65535毫米范围内的值，或留空使用自动取景。")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
