@@ -1,0 +1,21 @@
+Sources/BalloonBox/WorkspaceCameraViewsMenu.swift
+  s_5f09ef50969b81::t_88c1d6f648aca3 23,25-30
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_88c1d6f648aca3 156-161,328-338,368-372,976,996,1010-1011,1058,1263
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "451d38ac69faf268340e751669a019e50369484b",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
