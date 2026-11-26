@@ -42,6 +42,8 @@ pose_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPosePreset.XXXXXXXX")"
 
 2026-11-26签名应用在无窗口模式下读取了21.5秒、51条骨骼旋转轨道。Twist在3.87秒和13.33秒的576×384静帧相差14,425个像素，两张图中的袖口随上臂转动。暂停期间发束步数为0，保持时点的PNG逐字节一致。在13.33秒微调手腕改变341个像素，时点保持原值。清除动作后，手动姿势、表情和静帧与导入前一致，人物摆位、朝向、视线和机位保持一致。输出含静帧与`vrm-animation-check.json`。
 
+主线使用线性摄影合成后，以同一Twist和VRMA签名复跑。两个时点的静帧相差14,543个像素，同一时点的手调改变357个像素。暂停发束仍为0步，保持和清除的画面逐像素一致，人物摆位和机位保持一致。
+
 ```sh
 motion_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAnimation.XXXXXXXX")"
 motion="/path/to/success-cheer.vrma"

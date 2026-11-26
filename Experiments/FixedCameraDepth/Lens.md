@@ -25,4 +25,4 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-lens.XXXXXXXX")"
 
 在HDR独立提交`f1e28b6`的临时签名构建中，镜头读取HDR线性主图，在HDR呈现和SDR色调映射之前处理颜色。用实际iPhone 15相片`IMG_1277.HEIC`的216×288写实静帧复验，焦外高光增强使线性亮度峰值从1.1053升到1.4673。经系统回读的10位HEIC为1.4629。原片指纹和442,368个原深度样本逐值一致。
 
-对接HDR时，将线性合成结果交给`CameraLensFrame.apply`并启用`extendedOutput`，再送往`PhotoOutput`。镜头读取有效深度用于虚化，交回颜色画面。有效深度和背景EXIF由导出链各自传递。此独立回读覆盖HDR颜色，主线合流后的深度和EXIF联合写出需要在对应导出链核对。
+主线将线性合成结果交给`CameraLensFrame.apply`并启用`extendedOutput`，再送往`PhotoOutput`。用同一实拍D84的手修深度和可见虚拟方块复验，焦外高光增益让修正后写实画面峰值从1.1021升到1.4743。10位HDR HEIC回读为1.4844。增益前后使用同一份可见深度，EXIF两档的HDR像素和深度回读一致。[主线同帧验收](Depth-Editing.md#主线同帧验收)

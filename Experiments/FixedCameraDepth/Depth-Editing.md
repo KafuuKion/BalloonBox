@@ -19,7 +19,18 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
 ## 摄影合成与文件编码
 
 - `PhotoBackground.compositingDepth`提供当前已定向的照片深度和场景比例。按原图尺寸坐标或其他同画幅尺寸读取时，`PhotoDepthSnapshot.cameraDepth`返回可用于遮挡的相机深度。比例为空时，仍可显示或取样相对深度，摄影先显示照片底色。
-- `PhotoBackground.Frame.photoDepth`冻结同一次轻量预览或写实静帧实际采用的照片表面深度和比例。导出读取已冻结的帧，避免编辑后刷新时把新深度配到旧图。
-- 该字段提供照片这一层的遮挡深度。需要输出合成可见面的深度时，渲染端在同一帧用该深度裁掉后方虚拟几何，再提供可见面的深度。透明材质的深度定义以及文件格式和编码由导出工作接续。
+- `PhotoBackground.Frame.photoDepth`冻结同一次轻量预览或写实静帧实际采用的照片表面深度和比例。渲染时用该深度与可见虚拟几何生成`Frame.depth`。HDR HEIC快照冻结颜色、可见深度和可选的原照片拍摄EXIF。
+- 镜头虚化在HDR线性主图上处理颜色，镜头开关及高光增益沿用同帧深度。相对照片和虚拟几何同框时，先对齐照片深度再生成联合辅助深度。
+
+## 主线同帧验收
+
+签名应用用相同D84原片、393个样点和f/1.4镜头设置复跑。修正前，写实HEIC中的目标点回读为虚拟方块的1.20117场景米。修正后回读为蓝面的1.00986场景米，墙前的另一处虚拟方块仍为1.20117场景米。两种渲染各恢复231个遮挡像素。10位HEIC回读的线性亮度峰值为1.4844。关闭拍摄EXIF后，两份成片的HDR像素和深度数组一致。原片与原始深度指纹一致。版本5项目重开时还原修正、镜头和HDR显示开关，两种成片像素和可见深度一致。旧独立分支的版本4深度文件仍可读。
+
+```sh
+joint_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-integration.XXXXXXXX")"
+"$exe" --offscreen-photo-integration-check "$photo" "$joint_run"
+```
+
+输出包括修正前后的PNG、深度HEIC、带及不带EXIF的对比文件，以及`photo-integration.json`。
 
 取样后写入一块区域的交互参考Phocus。深度叠加和可调画笔的交互参考Adobe的镜头模糊工具。BalloonBox直接保存修正的深度数值供摄影使用。[Phocus功能说明](https://apps.apple.com/us/app/phocus-dslr-portrait-camera/id1211807807) · [Adobe操作说明](https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/lens-blur.html)
