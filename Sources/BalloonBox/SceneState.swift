@@ -609,7 +609,8 @@ final class SceneState {
               let mesh = model.localMembraneMesh, let index = model.rigidContact else { return false }
         for id in tools {
             guard let tool = workspaceObject(id), tool.fixed, !tool.isBalloon,
-                  case .imported(let prop) = tool.kind, prop.rigidContact != nil else { return false }
+                  case .imported(let prop) = tool.kind, prop.rigidContact != nil,
+                  !jointOpenSupport || prop.sceneResource?.sha256 != nil else { return false }
         }
         importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
                                                                   jointOpenSupport: jointOpenSupport)
@@ -1023,9 +1024,8 @@ extension SceneState {
         var imported: [SceneDocument.Checkpoint.ImportedMembrane] = []
         var doublePresses: [SceneDocument.Checkpoint.ImportedDoublePress] = []
         for record in records {
-            // The open two-pad diagnostic keeps the existing single-membrane save behavior.
             if let saved = importedDoublePresses[record.id]?.checkpoint ?? unavailableImportedDoublePresses[record.id],
-               saved.chamber != nil {
+               saved.chamber != nil || saved.jointOpen != nil {
                 doublePresses.append(.init(objectID: record.id, state: saved))
             } else if let saved = importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id] {
                 imported.append(.init(objectID: record.id, state: saved))
@@ -1171,8 +1171,9 @@ extension SceneState {
     private static func restoreImportedDoublePress(_ saved: ImportedDoublePressMembrane.Checkpoint,
                                                     model: ImportedModel) throws
         -> (ImportedLocalMembrane, ImportedDoublePressMembrane)? {
-        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
-              let chamber = model.localAirChamber() else { return nil }
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        let chamber = saved.chamber == nil ? nil : model.localAirChamber()
+        guard saved.chamber == nil || chamber != nil else { return nil }
         guard let prototype = ImportedDoublePressMembrane(mesh: mesh, index: index, checkpoint: saved,
                                                           chamber: chamber) else {
             throw SceneDocument.DocumentError.invalidContents

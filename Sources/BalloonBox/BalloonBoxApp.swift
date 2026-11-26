@@ -55,6 +55,14 @@ struct BalloonBoxEntry {
                 try await HistoryBenchmark.run(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                modelURL: URL(fileURLWithPath: arguments[3]), mode: arguments[4],
                                                output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-joint-project-save":
+                guard arguments.count == 6 else { throw OffscreenCheck(step: "expected Donut, pad, route and output directory") }
+                let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
+                try await DonutHeldProjectCheck.write(donut: urls[0], pad: urls[1], trajectory: urls[2], output: urls[3])
+            case "--offscreen-joint-project-reopen":
+                guard arguments.count == 5 else { throw OffscreenCheck(step: "expected project, reference and output JSON") }
+                let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
+                try await DonutHeldProjectCheck.read(project: urls[0], reference: urls[1], output: urls[2])
             case "--self-check":
                 try SceneState.check()
                 print("BalloonBox scene check passed")
