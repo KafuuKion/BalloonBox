@@ -14,6 +14,14 @@ final class WorkspaceMouseNavigation {
             case .zoom: "缩放"
             }
         }
+
+        var cameraAction: WorkspaceCameraAction {
+            switch self {
+            case .orbit: .orbit
+            case .pan: .pan
+            case .zoom: .zoom
+            }
+        }
     }
 
     enum Preset: String, CaseIterable, Codable, Hashable {

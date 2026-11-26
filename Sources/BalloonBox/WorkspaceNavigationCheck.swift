@@ -265,6 +265,9 @@ enum WorkspaceNavigationCheck {
         try await checkEdit("Control two-finger zoom", .zoom) { try trackpad(.maskControl) }
         try await checkEdit("pinch packets through the magnification handler", .zoom) {
             viewport.handleMagnification(0.05, phase: .began)
+            let pinched = scene.editorCamera
+            try scroll(viewport, units: .pixel, vertical: 9, horizontal: 7, momentum: .begin)
+            try OffscreenCheck.require(scene.editorCamera == pinched, "late two-finger momentum yields to the new pinch")
             viewport.handleMagnification(0.07, phase: .changed)
             viewport.handleMagnification(0, phase: .ended)
         }
@@ -302,6 +305,18 @@ enum WorkspaceNavigationCheck {
             try OffscreenCheck.require(WorkspaceNavigationCommand.zoomIn.perform(in: scene, viewportSize: size, navigationEnabled: true),
                                        "run the displayed zoom command")
         }
+        let beforeFrame = scene.editorCamera
+        let beforeFrameRow = history.cursor
+        try OffscreenCheck.require(WorkspaceNavigationCommand.frameSelected.perform(in: scene, viewportSize: size, navigationEnabled: true) &&
+                                   scene.editorCamera.focus == balloon.position &&
+                                   scene.editorCamera.equivalentFocalLengthMM == beforeFrame.equivalentFocalLengthMM &&
+                                   history.cursor == beforeFrameRow + 1, "frame the selected balloon from the menu in one step")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.editorCamera == beforeFrame, "undo Frame Selected without changing focal length")
+        scene.selection = nil
+        try OffscreenCheck.require(!WorkspaceNavigationCommand.frameSelected.perform(in: scene, viewportSize: size, navigationEnabled: true) &&
+                                   history.cursor == beforeFrameRow && history.canRedo, "no selected object leaves the Frame Selected redo available")
+        scene.selection = balloon.id
         if let fixedPhoto {
             let after = try photo.makeDocumentPhotography()
             try OffscreenCheck.require(after == fixedPhoto && photo.camera == fixedCamera &&
@@ -313,7 +328,8 @@ enum WorkspaceNavigationCheck {
             print("Fixed photo \(fixedPhoto.resource.filename): subject pixel \(returned.pixel), composited depth \(returned.depth) scene metres, unchanged after returning to the preview")
             photo.showsPreview = false
         }
-        print("Navigation input passed middle/Shift-middle, wheel, precise two-finger phases and momentum, pinch handler, left Y handle and camera menu. Equivalent focal length 85mm.")
+        print("Mouse navigation passed Blender, Maya, custom bindings, Mouse 4, Mouse 5 forwarding and isolated preferences.")
+        print("Wheel, two-finger phases and momentum, pinch handler, left Y handle and Frame Selected passed at 85mm equivalent.")
     }
 
     private struct RegistrationPoint: Equatable {

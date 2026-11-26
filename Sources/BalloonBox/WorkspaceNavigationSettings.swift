@@ -88,7 +88,7 @@ struct WorkspaceNavigationSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("触控板与滚轮") {
-                Text("双指滑动可环绕，按住Shift并双指滑动可平移。捏合或滚动鼠标滚轮可缩放。")
+                Text("双指滑动环绕，Shift+双指滑动平移。捏合、滚轮或按住Control或Command双指上下滑动可缩放。")
             }
             Button("恢复默认设置") {
                 navigation.restoreDefaults()

@@ -260,12 +260,9 @@ final class WorkspaceARView: ARView {
     private var rightClickPoint: CGPoint?
     private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
     private enum ScrollSource { case wheel, phasedScroll, pinch }
-    private enum ScrollAction: String {
-        case orbit = "环绕相机", pan = "平移相机", zoom = "缩放相机"
-    }
     private struct ScrollGesture {
         let source: ScrollSource
-        let action: ScrollAction
+        let action: WorkspaceMouseNavigation.Action
         let token: UUID?
         let start: WorkspaceCamera
         let unphased: Bool
@@ -810,7 +807,7 @@ final class WorkspaceARView: ARView {
         finishNavigation()
         finishDrag()
         finishRightOrbit()
-        interruptZoom()
+        interruptScrolling()
         cancelSurfaceMenu()
     }
 
@@ -932,7 +929,7 @@ final class WorkspaceARView: ARView {
     func handleScrolling(deltaX: CGFloat, deltaY: CGFloat, precise: Bool, phase: NSEvent.Phase,
                          momentum: NSEvent.Phase, modifiers: NSEvent.ModifierFlags, invertedFromDevice: Bool = false) {
         let source: ScrollSource = phase.isEmpty && momentum.isEmpty ? .wheel : .phasedScroll
-        let action: ScrollAction
+        let action: WorkspaceMouseNavigation.Action
         if source == .wheel || !precise {
             action = .zoom
         } else if modifiers.contains(.shift) {
@@ -970,9 +967,9 @@ final class WorkspaceARView: ARView {
         }
     }
 
-    private func trackScrolling(_ source: ScrollSource, action: ScrollAction, phase: NSEvent.Phase,
+    private func trackScrolling(_ source: ScrollSource, action: WorkspaceMouseNavigation.Action, phase: NSEvent.Phase,
                                 momentum: NSEvent.Phase, hasDelta: Bool,
-                                apply: (inout WorkspaceCamera, ScrollAction) -> Void) {
+                                apply: (inout WorkspaceCamera, WorkspaceMouseNavigation.Action) -> Void) {
         guard navigationEnabled, let state, !phase.contains(.mayBegin) else { return }
         let unphased = phase.isEmpty && momentum.isEmpty
         if unphased {
@@ -992,7 +989,7 @@ final class WorkspaceARView: ARView {
         } else if phase.contains(.began) || (unphased && scrolling?.source != source) {
             syncNavigationCamera()
             finishInteractions()
-            let token = state.sceneHistory?.begin(action.rawValue) { [weak self] in self?.interruptZoom() }
+            let token = state.sceneHistory?.begin(action.cameraAction.rawValue) { [weak self] in self?.interruptScrolling() }
             guard canEdit(with: token) else { return }
             scrolling = ScrollGesture(source: source, action: action, token: token, start: pose, unphased: unphased)
         } else {
@@ -1034,7 +1031,7 @@ final class WorkspaceARView: ARView {
         state?.sceneHistory?.end(current.token, changed: current.start != pose)
     }
 
-    private func interruptZoom() {
+    private func interruptScrolling() {
         if let current = scrolling, current.unphased { interruptedBurst = (current.source, .now) }
         finishScrolling()
     }
@@ -1132,13 +1129,7 @@ final class WorkspaceARView: ARView {
         finishInteractions()
         capturedNavigationButtons.insert(button)
         window?.makeFirstResponder(self)
-        let action: WorkspaceCameraAction
-        switch motion {
-        case .orbit: action = .orbit
-        case .pan: action = .pan
-        case .zoom: action = .zoom
-        }
-        if beginNavigation(.mouse(button: button, action: motion), title: action.rawValue) {
+        if beginNavigation(.mouse(button: button, action: motion), title: motion.cameraAction.rawValue) {
             navigationDragPoint = convert(event.locationInWindow, from: nil)
         }
         return true
