@@ -1,0 +1,27 @@
+Experiments/FiniteTriangleContact/JointOpenSupport/README.md
+  s_5f09ef50969b81::t_06ee4e98df5424 78-86
+Experiments/FiniteTriangleContact/JointOpenSupport/v9-signed-front-first.json
+  s_5f09ef50969b81::t_06ee4e98df5424 1-19
+Docs/Progress.md
+  s_5f09ef50969b81::t_06ee4e98df5424 5
+Experiments/FiniteTriangleContact/JointOpenSupport/v8-signed-compatibility.json
+  s_5f09ef50969b81::t_06ee4e98df5424 1-62
+Experiments/FiniteTriangleContact/JointOpenSupport/v9-signed-oblique-first.json
+  s_5f09ef50969b81::t_06ee4e98df5424 1-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "9fc0e8840de67cbe67fb85b2162ccdf228928433",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
