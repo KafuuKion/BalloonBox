@@ -359,19 +359,10 @@ struct PhotoDepthEditorView: View {
                     : "回到摄影预览，查看编辑后的实际遮挡。")
             }
             HStack {
-                Picker("深度编辑工具", selection: setting(\.tool, action: "选择深度工具")) {
-                    Text("取样").tag(Tool.sample)
-                    Text("涂写深度").tag(Tool.paint)
-                        .disabled(tools.sample == nil)
-                    Text("恢复原深度").tag(Tool.restore)
-                    Text("两点渐变").tag(Tool.gradient)
-                    Text("柔化深度").tag(Tool.soften)
+                ViewThatFits(in: .horizontal) {
+                    depthToolPicker
+                    depthToolPicker.controlSize(.small)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .disabled(isDrawingSelection)
-                .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
                 Spacer()
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
                     cancelStroke()
@@ -383,6 +374,7 @@ struct PhotoDepthEditorView: View {
                     editMessage = nil
                 }
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
+                .fixedSize()
             }
             selectionControls
             if tools.tool == .gradient { gradientControls }
@@ -409,6 +401,22 @@ struct PhotoDepthEditorView: View {
         }
         .font(.callout)
         .padding(12)
+    }
+
+    private var depthToolPicker: some View {
+        Picker("深度编辑工具", selection: setting(\.tool, action: "选择深度工具")) {
+            Text("取样").tag(Tool.sample)
+            Text("涂写深度").tag(Tool.paint)
+                .disabled(tools.sample == nil)
+            Text("恢复原深度").tag(Tool.restore)
+            Text("两点渐变").tag(Tool.gradient)
+            Text("柔化深度").tag(Tool.soften)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .disabled(isDrawingSelection)
+        .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
     }
 
     @ViewBuilder
