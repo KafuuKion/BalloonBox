@@ -30,7 +30,12 @@ enum VRMPhotoV5Check {
         let motionSHA256: String
         let motionTimeSeconds: Double
         let leftHandDegrees: SIMD3<Float>
+        let leftPeaceFingerDegrees: [String: SIMD3<Float>]
+        let rightFistFingerDegrees: [String: SIMD3<Float>]
         let happyExpression: Float
+        let meshWithoutGesturesSHA256: String
+        let leftPeaceMeshSHA256: String
+        let clearedGesturesMeshSHA256: String
         let triangles: Int
         let posedMeshSHA256: String
         let subjectChangedPreviewPixels: Int
@@ -71,9 +76,31 @@ enum VRMPhotoV5Check {
         let motionOnly = try meshReceipt(scene)
         scene.vrm.setAngle(hand.y, axis: 1, bone: "leftHand")
         scene.vrm.setExpression("happy", weight: expression)
+        let baseEdit = try OffscreenCheck.value(scene.vrm.subject?.edit, "read the wrist and expression overlays")
+        let basePose = try meshReceipt(scene)
+        try OffscreenCheck.require(motionOnly.hash != basePose.hash &&
+                                   baseEdit.angles["leftHand"] == hand && baseEdit.expressions["happy"] == expression &&
+                                   scene.vrm.supportsHandPose(.left, for: id) && scene.vrm.supportsHandPose(.right, for: id),
+                                   "retain the wrist and expression overlays and use Twist's two hand controls")
+        scene.vrm.applyHandPose(.peace, side: .left, strength: 1, for: id)
+        let leftEdit = try OffscreenCheck.value(scene.vrm.subject?.edit, "read the left peace gesture")
+        let leftPose = try meshReceipt(scene)
+        let leftBones = Set(VRMHandPose.fingerBones(on: .left, legacy: false))
+        let leftAngles = leftEdit.angles.filter { leftBones.contains($0.key) }
+        try OffscreenCheck.require(!leftAngles.isEmpty && leftEdit.angles.filter({ !leftBones.contains($0.key) }) == baseEdit.angles &&
+                                   leftEdit.expressions == baseEdit.expressions && leftPose.hash != basePose.hash,
+                                   "form a left peace gesture on the selected motion frame without changing other edits")
+
+        scene.vrm.applyHandPose(.fist, side: .right, strength: 1, for: id)
+        let posedEdit = try OffscreenCheck.value(scene.vrm.subject?.edit, "read both finger gestures")
         let posed = try meshReceipt(scene)
-        try OffscreenCheck.require(motionOnly.hash != posed.hash && posed.triangles == 36_470,
-                                   "the hand and expression produce a different original Twist mesh at the held motion time")
+        let rightBones = Set(VRMHandPose.fingerBones(on: .right, legacy: false))
+        let rightAngles = posedEdit.angles.filter { rightBones.contains($0.key) }
+        let springSteps = try OffscreenCheck.value(scene.vrm.springStepCount, "read the paused spring state")
+        try OffscreenCheck.require(!rightAngles.isEmpty && posedEdit.angles.filter({ !rightBones.contains($0.key) }) == leftEdit.angles &&
+                                   posedEdit.expressions == baseEdit.expressions && scene.vrm.motion?.time == time &&
+                                   posed.hash != leftPose.hash && posed.triangles == 36_470 && springSteps == 0,
+                                   "form a right fist while retaining the left peace gesture, the other edits and the absolute motion time")
         let preview = try await render(.preview, scene: scene, photography: photography)
         let still = try await render(photography.renderMode, scene: scene, photography: photography)
         let portraitPixels = try RGBAImage(preview.sdrImage)
@@ -101,8 +128,8 @@ enum VRMPhotoV5Check {
                                    saved.camera == source.camera && saved.objects == source.objects && saved.isPaused &&
                                    saved.selectedID == id && avatar.id == id && avatar.resource.sha256 == modelSHA &&
                                    selectedMotion.resource.sha256 == motionSHA && selectedMotion.time == time &&
-                                   avatar.angles["leftHand"] == hand && avatar.expressions["happy"] == expression,
-                                   "preserve the complete version 5 photography and the selected VRMA time with manual overlays")
+                                   avatar.angles == posedEdit.angles && avatar.expressions == posedEdit.expressions,
+                                   "preserve version 5 photography, the selected VRMA time and all finger, wrist and expression edits")
         let savedURL = output.appendingPathComponent("vrma-photo-v5.balloonbox.json")
         try saved.write(to: savedURL)
         let read = try SceneDocument.read(from: savedURL)
@@ -114,9 +141,9 @@ enum VRMPhotoV5Check {
         try requirePhotography(restoredPhoto, scene: reopened, source: source, photo: photo, configuration: configuration)
         let restoredSubject = try OffscreenCheck.value(reopened.vrm.subject, "reopen the live Twist avatar")
         try OffscreenCheck.require(reopened.selection == id && restoredSubject.id == id &&
-                                   reopened.vrm.motion?.time == time && restoredSubject.edit.angles["leftHand"] == hand &&
-                                   restoredSubject.edit.expressions["happy"] == expression,
-                                   "restore the live selected motion and its hand and expression overlays")
+                                   reopened.vrm.motion?.time == time && restoredSubject.edit == posedEdit &&
+                                   reopened.vrm.springStepCount == springSteps && reopened.vrm.springError == nil,
+                                   "restore the live selected motion and all finger, wrist and expression edits")
         let restoredPreview = try await render(.preview, scene: reopened, photography: restoredPhoto)
         let restoredStill = try await render(restoredPhoto.renderMode, scene: reopened, photography: restoredPhoto)
         let afterPreview = try frameReceipt(restoredPreview)
@@ -125,20 +152,35 @@ enum VRMPhotoV5Check {
         try OffscreenCheck.require(beforePreview == afterPreview && beforeStill == afterStill &&
                                    posed.hash == restoredMesh.hash && posed.triangles == restoredMesh.triangles,
                                    "reopen both modes with exact HDR and SDR pixels, visible depth and posed mesh")
+        reopened.vrm.applyHandPose(.rest, side: .right, strength: 1, for: id)
+        let clearedRight = try meshReceipt(reopened)
+        try OffscreenCheck.require(reopened.vrm.subject?.edit == leftEdit && clearedRight.hash == leftPose.hash &&
+                                   reopened.vrm.motion?.time == time,
+                                   "clear the reopened right fist and recover the exact left peace pose at the same motion time")
+        reopened.vrm.applyHandPose(.rest, side: .left, strength: 1, for: id)
+        let clearedBoth = try meshReceipt(reopened)
+        try OffscreenCheck.require(reopened.vrm.subject?.edit == baseEdit && clearedBoth.hash == basePose.hash &&
+                                   reopened.vrm.motion?.time == time && reopened.vrm.springStepCount == springSteps &&
+                                   reopened.vrm.springError == nil,
+                                   "clear the reopened left gesture and recover the exact motion frame with the wrist and expression edits")
+
         let photoAfter = try await SceneDocument.Resource.fingerprint(of: photoURL)
         try OffscreenCheck.require(photoAfter == photoFingerprint, "keep the original iPhone HEIC byte-identical")
 
         let receipt = Receipt(sceneVersion: read.version, sourceProjectSHA256: digest(try Data(contentsOf: project)),
                               savedProjectSHA256: digest(try Data(contentsOf: savedURL)), photoSHA256: photoSHA,
                               modelSHA256: modelSHA, motionSHA256: motionSHA, motionTimeSeconds: time,
-                              leftHandDegrees: hand, happyExpression: expression, triangles: posed.triangles,
+                              leftHandDegrees: hand, leftPeaceFingerDegrees: leftAngles, rightFistFingerDegrees: rightAngles,
+                              happyExpression: expression, meshWithoutGesturesSHA256: basePose.hash,
+                              leftPeaceMeshSHA256: leftPose.hash, clearedGesturesMeshSHA256: clearedBoth.hash,
+                              triangles: posed.triangles,
                               posedMeshSHA256: posed.hash, subjectChangedPreviewPixels: visiblePixels,
                               subjectChangedVisibleDepthPixels: depthChanges, correctedCubeDepthMetres: cubeDepth,
                               preview: afterPreview, still: afterStill)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(receipt).write(to: output.appendingPathComponent("vrma-photo-v5.json"), options: .atomic)
-        print("Version 5 reopened with the real edited iPhone photo and Twist at \(time)s: \(visiblePixels) visible preview changes, both modes and \(posed.triangles) mesh triangles matched exactly")
+        print("Version 5 reopened with the edited iPhone photo, Twist at \(time)s and both hand gestures: \(visiblePixels) visible preview changes, both modes and \(posed.triangles) mesh triangles matched exactly")
     }
 
     private static func restorePhotography(_ document: SceneDocument, scene: SceneState) async throws -> PhotoBackground {
