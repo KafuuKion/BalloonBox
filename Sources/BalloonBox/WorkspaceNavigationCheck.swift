@@ -1,5 +1,6 @@
 import AppKit
 import Metal
+import RealityKit
 import simd
 
 @MainActor
@@ -21,6 +22,10 @@ enum WorkspaceNavigationCheck {
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         let container = NSView(frame: frame)
         let viewport = WorkspaceARView(frame: NSRect(x: 0, y: 0, width: 620, height: 600))
+        let suiteName = "BalloonBox.Offscreen.Mouse.\(UUID().uuidString)"
+        let suite = try OffscreenCheck.value(UserDefaults(suiteName: suiteName), "isolated navigation preferences")
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        viewport.mouseNavigation = WorkspaceMouseNavigation(defaults: suite)
         let field = NSTextField(frame: NSRect(x: 630, y: 500, width: 145, height: 26))
         field.stringValue = "42"
         container.addSubview(viewport)
@@ -122,7 +127,272 @@ enum WorkspaceNavigationCheck {
         try OffscreenCheck.require(state.objects.count == count - 1, "workspace shortcut reaches a non-camera edit")
         try menu(.redo, in: window, history: history)
         try OffscreenCheck.require(state.objects.count == count, "redo restores the added object")
+        try await checkBlenderNavigation(viewport: viewport, window: window, scene: state, photo: photo, history: history, suite: suite)
         print("Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application")
+    }
+
+    private enum CameraMotion { case orbit, pan, zoom }
+
+    private static func checkBlenderNavigation(viewport: WorkspaceARView, window: NSWindow, scene: SceneState,
+                                               photo: PhotoBackground, history: ProjectActionHistory, suite: UserDefaults) async throws {
+        let balloon = try OffscreenCheck.value(scene.objects.first(where: \.isBalloon), "initial balloon for a real move handle")
+        scene.selection = balloon.id
+        var initial = scene.editorCamera
+        initial.focus = balloon.position
+        initial.distance = 5
+        initial.observationPivot = nil
+        scene.setViewCamera(initial)
+        photo.showsPreview = false
+        if photo.needsDepthScale {
+            try OffscreenCheck.require(photo.selectReference(at: [0.42, 0.68]) && photo.alignDepth(referenceMetres: 1),
+                                       "register the original relative photo depth at a valid sample")
+        }
+        let fixedPhoto = try photo.makeDocumentPhotography()
+        let fixedCamera = photo.camera
+        let fixedDepth = photo.sampleEditedDepth(at: [0.40, 0.72])
+        let projectedBefore = fixedPhoto == nil ? nil : try await registrationPoint(balloon.position, scene: scene, photo: photo)
+        viewport.syncForOffscreenCheck(scene)
+        viewport.layoutSubtreeIfNeeded()
+        try OffscreenCheck.require(window.makeFirstResponder(viewport) && initial.equivalentFocalLengthMM == 85,
+                                   "begin pointer navigation in the actual 85mm workspace view")
+
+        func checkEdit(_ description: String, _ motion: CameraMotion, title: WorkspaceCameraAction? = nil, _ action: () async throws -> Void) async throws {
+            let before = scene.editorCamera
+            let start = history.cursor
+            try await action()
+            let after = scene.editorCamera
+            let turned = before.yaw != after.yaw || before.tilt != after.tilt
+            let translated = before.focus != after.focus
+            let nearer = after.distance < before.distance
+            let matches: Bool = switch motion {
+            case .orbit: turned && !translated && after.distance == before.distance
+            case .pan: !turned && translated && after.distance == before.distance
+            case .zoom: !turned && !translated && nearer
+            }
+            try OffscreenCheck.require(matches && after.equivalentFocalLengthMM == before.equivalentFocalLengthMM &&
+                                       history.cursor == start + 1 && history.rows.count == history.cursor &&
+                                       (title == nil || history.rows.last?.title == title?.rawValue) &&
+                                       scene.workspaceObject(balloon.id) == balloon && scene.selection == balloon.id,
+                                       "\(description) makes the expected camera move and precisely one history item")
+            try menu(.undo, in: window, history: history)
+            try OffscreenCheck.require(scene.editorCamera == before && history.cursor == start, "undo all packets of \(description)")
+            try menu(.redo, in: window, history: history)
+            try OffscreenCheck.require(scene.editorCamera == after, "redo the exact endpoint of \(description)")
+            viewport.syncForOffscreenCheck(scene)
+        }
+
+        func mouseDrag(_ button: Int, _ downFlags: NSEvent.ModifierFlags,
+                       continuedFlags: NSEvent.ModifierFlags? = nil, at start: CGPoint = CGPoint(x: 290, y: 245)) throws {
+            let types: (NSEvent.EventType, NSEvent.EventType, NSEvent.EventType) = switch button {
+            case 0: (.leftMouseDown, .leftMouseDragged, .leftMouseUp)
+            case 1: (.rightMouseDown, .rightMouseDragged, .rightMouseUp)
+            default: (.otherMouseDown, .otherMouseDragged, .otherMouseUp)
+            }
+            let up: CGFloat = viewport.isFlipped ? -1 : 1
+            func sendMouse(_ type: NSEvent.EventType, _ dx: CGFloat, _ dy: CGFloat, _ flags: NSEvent.ModifierFlags) throws {
+                let point = CGPoint(x: start.x + dx, y: start.y + dy * up)
+                try pointer(type, button: button, at: point, flags: flags, viewport: viewport, window: window)
+            }
+            try sendMouse(types.0, 0, 0, downFlags)
+            try sendMouse(types.1, 17, 11, downFlags)
+            try sendMouse(types.1, 35, 18, continuedFlags ?? downFlags)
+            try sendMouse(types.2, 35, 18, continuedFlags ?? downFlags)
+        }
+        try await checkEdit("ordinary middle drag", .orbit, title: .orbit) { try mouseDrag(2, [], continuedFlags: [.shift]) }
+        try await checkEdit("Shift-middle drag", .pan, title: .pan) { try mouseDrag(2, [.shift], continuedFlags: []) }
+        try await checkEdit("Control-middle drag", .zoom, title: .zoom) { try mouseDrag(2, [.control], continuedFlags: []) }
+        let bindings = viewport.mouseNavigation
+        let initialMap = bindings.active
+        func delegatesMiddle(_ flags: [NSEvent.ModifierFlags]) -> Bool {
+            flags.allSatisfy { bindings.action(buttonNumber: 2, modifiers: $0) == bindings.action(buttonNumber: 3, modifiers: $0) }
+        }
+        try OffscreenCheck.require(bindings.preset == .blender && delegatesMiddle([[], .shift, .control]),
+                                   "Mouse 4 shares all Blender middle-button bindings")
+        try await checkEdit("Mouse 4 on Blender Shift-pan", .pan, title: .pan) { try mouseDrag(3, .shift) }
+
+        let unbound = ForwardedButtons()
+        let next = viewport.nextResponder
+        viewport.nextResponder = unbound
+        defer { if viewport.nextResponder === unbound { viewport.nextResponder = next } }
+        let beforeUnbound = scene.editorCamera
+        let unboundRow = history.cursor
+        try mouseDrag(4, [])
+        viewport.nextResponder = next
+        try OffscreenCheck.require(bindings.action(buttonNumber: 4, modifiers: []) == nil &&
+                                   scene.editorCamera == beforeUnbound && history.cursor == unboundRow &&
+                                   unbound.buttons == [4, 4, 4, 4], "physical button 4 forwards its entire unbound event sequence")
+
+        bindings.select(.maya)
+        try OffscreenCheck.require(delegatesMiddle([[], .option, .shift, .control]), "Mouse 4 also follows Maya's middle-button modifiers")
+        let sphere = try OffscreenCheck.value(scene.objects.first(where: { $0.kind == .sphere }), "an unselected sphere")
+        func spherePoint() throws -> CGPoint {
+            try OffscreenCheck.value(viewport.project(sphere.position), "project an unselected object for Maya mouse input")
+        }
+        try await checkEdit("Maya Option-left above the other object", .orbit, title: .orbit) {
+            try mouseDrag(0, .option, at: spherePoint())
+        }
+        try await checkEdit("Maya Option-middle", .pan, title: .pan) { try mouseDrag(2, .option, at: spherePoint()) }
+        try await checkEdit("Maya Option-Mouse 4", .pan, title: .pan) { try mouseDrag(3, .option, at: spherePoint()) }
+        try await checkEdit("Maya Option-right", .zoom, title: .zoom) { try mouseDrag(1, .option, at: spherePoint()) }
+        var custom = bindings.custom
+        custom[.orbit] = .init(button: .middle, modifiers: [.shift, .option])
+        try bindings.setCustom(custom)
+        try OffscreenCheck.require(WorkspaceMouseNavigation(defaults: suite).preset == .custom &&
+                                   WorkspaceMouseNavigation(defaults: suite).action(buttonNumber: 3, modifiers: [.shift, .option]) == .orbit,
+                                   "reopen the custom middle modifier and use it on Mouse 4")
+        try await checkEdit("custom Shift-Option-Mouse 4", .orbit, title: .orbit) { try mouseDrag(3, [.shift, .option]) }
+        bindings.restoreDefaults()
+        let restored = WorkspaceMouseNavigation(defaults: suite)
+        try OffscreenCheck.require(restored.preset == .blender && restored.active == initialMap,
+                                   "restoring defaults persists the original Blender bindings")
+
+        try await checkEdit("a burst of mouse-wheel ticks", .zoom) {
+            let cursor = history.cursor
+            for _ in 0..<3 { try scroll(viewport, units: .line, vertical: 1) }
+            // A physical wheel supplies no phase. Wait for the product's real end-of-burst timer.
+            for _ in 0..<30 where history.cursor == cursor { try await Task.sleep(for: .milliseconds(50)) }
+        }
+
+        func trackpad(_ flags: CGEventFlags = []) throws {
+            try scroll(viewport, units: .pixel, vertical: 3, horizontal: 5, phase: .began, flags: flags)
+            try scroll(viewport, units: .pixel, vertical: 6, horizontal: 8, phase: .changed, flags: flags)
+            try scroll(viewport, units: .pixel, vertical: 0, phase: .ended, flags: flags)
+            try scroll(viewport, units: .pixel, vertical: 2, horizontal: 4, momentum: .begin, flags: flags)
+            try scroll(viewport, units: .pixel, vertical: 0, momentum: .end, flags: flags)
+        }
+        try await checkEdit("two-finger orbit including momentum", .orbit) { try trackpad() }
+        try await checkEdit("Shift two-finger pan including momentum", .pan) { try trackpad(.maskShift) }
+        try await checkEdit("Control two-finger zoom", .zoom) { try trackpad(.maskControl) }
+        try await checkEdit("pinch packets through the magnification handler", .zoom) {
+            viewport.handleMagnification(0.05, phase: .began)
+            let pinched = scene.editorCamera
+            try scroll(viewport, units: .pixel, vertical: 9, horizontal: 7, momentum: .begin)
+            try OffscreenCheck.require(scene.editorCamera == pinched, "late two-finger momentum yields to the new pinch")
+            viewport.handleMagnification(0.07, phase: .changed)
+            viewport.handleMagnification(0, phase: .ended)
+        }
+
+        let beforeHandle = scene.editorCamera
+        let beforeHandleRow = history.cursor
+        // Aim close to the tip of the visible Y handle, above the selected balloon.
+        let handleWorld = balloon.position + SIMD3<Float>(0, simd_reduce_max(balloon.size) * 0.70, 0)
+        let handle = try OffscreenCheck.value(viewport.project(handleWorld), "project the balloon's visible Y move handle")
+        let end = CGPoint(x: handle.x, y: handle.y + 24)
+        try pointer(.leftMouseDown, at: handle, viewport: viewport, window: window)
+        try pointer(.leftMouseDragged, at: end, viewport: viewport, window: window)
+        try pointer(.leftMouseUp, at: end, viewport: viewport, window: window)
+        let moved = try OffscreenCheck.value(scene.selectedObject, "moved balloon")
+        try OffscreenCheck.require(moved.id == balloon.id && moved.position.x == balloon.position.x &&
+                                   moved.position.z == balloon.position.z && moved.position.y != balloon.position.y &&
+                                   scene.editorCamera == beforeHandle && history.cursor == beforeHandleRow + 1,
+                                   "left dragging the visible Y handle still moves only the selected object's Y coordinate")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.workspaceObject(balloon.id) == balloon, "undo the left-handle move")
+
+        let size = viewport.bounds.size
+        let beforeDisabledMenu = history.cursor
+        try OffscreenCheck.require(!WorkspaceNavigationCommand.orbitLeft.perform(in: scene, viewportSize: size, navigationEnabled: false) &&
+                                   history.cursor == beforeDisabledMenu, "disabled navigation menu leaves history alone")
+        try await checkEdit("menu orbit", .orbit) {
+            try OffscreenCheck.require(WorkspaceNavigationCommand.orbitLeft.perform(in: scene, viewportSize: size, navigationEnabled: true),
+                                       "run the displayed orbit command")
+        }
+        try await checkEdit("menu pan", .pan) {
+            try OffscreenCheck.require(WorkspaceNavigationCommand.panRight.perform(in: scene, viewportSize: size, navigationEnabled: true),
+                                       "run the displayed pan command")
+        }
+        try await checkEdit("menu zoom", .zoom) {
+            try OffscreenCheck.require(WorkspaceNavigationCommand.zoomIn.perform(in: scene, viewportSize: size, navigationEnabled: true),
+                                       "run the displayed zoom command")
+        }
+        let beforeFrame = scene.editorCamera
+        let beforeFrameRow = history.cursor
+        try OffscreenCheck.require(WorkspaceNavigationCommand.frameSelected.perform(in: scene, viewportSize: size, navigationEnabled: true) &&
+                                   scene.editorCamera.focus == balloon.position &&
+                                   scene.editorCamera.equivalentFocalLengthMM == beforeFrame.equivalentFocalLengthMM &&
+                                   history.cursor == beforeFrameRow + 1, "frame the selected balloon from the menu in one step")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.editorCamera == beforeFrame, "undo Frame Selected without changing focal length")
+        scene.selection = nil
+        try OffscreenCheck.require(!WorkspaceNavigationCommand.frameSelected.perform(in: scene, viewportSize: size, navigationEnabled: true) &&
+                                   history.cursor == beforeFrameRow && history.canRedo, "no selected object leaves the Frame Selected redo available")
+        scene.selection = balloon.id
+        if let fixedPhoto {
+            let after = try photo.makeDocumentPhotography()
+            try OffscreenCheck.require(after == fixedPhoto && photo.camera == fixedCamera &&
+                                       photo.sampleEditedDepth(at: [0.40, 0.72]) == fixedDepth && !window.isVisible,
+                                       "navigation preserves the fixed photographic camera, source, depth registration and edited sample")
+            photo.showsPreview = true
+            let returned = try await registrationPoint(balloon.position, scene: scene, photo: photo)
+            try OffscreenCheck.require(returned == projectedBefore, "return to the identical projected subject pixel and composited foreground depth")
+            print("Fixed photo \(fixedPhoto.resource.filename): subject pixel \(returned.pixel), composited depth \(returned.depth) scene metres, unchanged after returning to the preview")
+            photo.showsPreview = false
+        }
+        print("Mouse navigation passed Blender, Maya, custom bindings, Mouse 4, Mouse 5 forwarding and isolated preferences.")
+        print("Wheel, two-finger phases and momentum, pinch handler, left Y handle and Frame Selected passed at 85mm equivalent.")
+    }
+
+    private struct RegistrationPoint: Equatable {
+        let pixel: SIMD2<Double>
+        let depth: Float
+    }
+
+    private static func registrationPoint(_ subject: SIMD3<Float>, scene: SceneState, photo: PhotoBackground) async throws -> RegistrationPoint {
+        let frame = try await photo.render(objects: scene.objects, longestEdge: 96, mode: .preview, workspaceCamera: scene.editorCamera)
+        let geometry = try OffscreenCheck.value(frame.cameraGeometry, "read the real preview camera")
+        let depth = try OffscreenCheck.value(frame.depth, "read the actual nearest-depth buffer")
+        let point = geometry.viewPoint(SIMD3<Double>(subject) - geometry.eye)
+        let pixel = geometry.project(point)
+        try OffscreenCheck.require(point.z > PhotoCameraGeometry.nearDepth &&
+                                   pixel.x >= 0 && pixel.x < Double(depth.width) && pixel.y >= 0 && pixel.y < Double(depth.height),
+                                   "a point on the selected subject projects inside the preview")
+        let sample = depth.metres[Int(pixel.y) * depth.width + Int(pixel.x)]
+        try OffscreenCheck.require(sample.isFinite && sample > 0, "the projected pixel has a finite visible depth")
+        return RegistrationPoint(pixel: pixel, depth: sample)
+    }
+
+    private final class ForwardedButtons: NSResponder {
+        var buttons: [Int] = []
+        override func otherMouseDown(with event: NSEvent) { buttons.append(event.buttonNumber) }
+        override func otherMouseDragged(with event: NSEvent) { buttons.append(event.buttonNumber) }
+        override func otherMouseUp(with event: NSEvent) { buttons.append(event.buttonNumber) }
+    }
+
+    private static func pointer(_ type: NSEvent.EventType, button: Int = 0, at point: CGPoint,
+                                flags: NSEvent.ModifierFlags = [], viewport: WorkspaceARView, window: NSWindow) throws {
+        let source = try OffscreenCheck.value(NSEvent.mouseEvent(with: type, location: viewport.convert(point, to: nil), modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 0), "create native pointer event")
+        let cg = try OffscreenCheck.value(source.cgEvent, "native mouse event backing")
+        cg.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button))
+        let event = try OffscreenCheck.value(NSEvent(cgEvent: cg), "native mouse event with its physical button number")
+        try OffscreenCheck.require(event.buttonNumber == button && event.type == type, "preserve the actual button and event type")
+        switch type {
+        case .leftMouseDown: viewport.mouseDown(with: event)
+        case .leftMouseDragged: viewport.mouseDragged(with: event)
+        case .leftMouseUp: viewport.mouseUp(with: event)
+        case .rightMouseDown: viewport.rightMouseDown(with: event)
+        case .rightMouseDragged: viewport.rightMouseDragged(with: event)
+        case .rightMouseUp: viewport.rightMouseUp(with: event)
+        case .otherMouseDown: viewport.otherMouseDown(with: event)
+        case .otherMouseDragged: viewport.otherMouseDragged(with: event)
+        case .otherMouseUp: viewport.otherMouseUp(with: event)
+        default: throw OffscreenCheck(step: "unsupported pointer event")
+        }
+    }
+
+    private static func scroll(_ viewport: WorkspaceARView, units: CGScrollEventUnit, vertical: Int32, horizontal: Int32 = 0,
+                               phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase? = nil, flags: CGEventFlags = []) throws {
+        let cg = try OffscreenCheck.value(CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+            wheel1: vertical, wheel2: horizontal, wheel3: 0), "create native wheel event")
+        cg.flags = flags
+        if let phase { cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
+        if let momentum { cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue)) }
+        let event = try OffscreenCheck.value(NSEvent(cgEvent: cg), "native scroll wheel from Core Graphics")
+        try OffscreenCheck.require(event.type == .scrollWheel && event.hasPreciseScrollingDeltas == (units == .pixel) &&
+                                   (!event.phase.isEmpty) == (phase != nil) && (!event.momentumPhase.isEmpty) == (momentum != nil),
+                                   "deliver the requested native device precision, phase and momentum")
+        viewport.scrollWheel(with: event)
     }
 
     private static func checkPhotoFocus(_ url: URL, in window: NSWindow, field: NSTextField, scene: SceneState,
