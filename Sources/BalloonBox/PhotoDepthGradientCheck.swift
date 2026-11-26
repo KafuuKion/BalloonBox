@@ -145,6 +145,17 @@ enum PhotoDepthGradientCheck {
         let undone = try currentDepth(background)
         let undoRestored = equalSamples(undone, before) && !background.canUndoDepthStroke
         try OffscreenCheck.require(undoRestored, "one undo restores every sample of the saved flat defect")
+        let referencePoint = normalized(slopePixels[slopePixels.count - 1])
+        let editedReference = try OffscreenCheck.value(undone.value(at: referencePoint), "edited reference sample")
+        let embeddedReference = try OffscreenCheck.value(original.value(at: referencePoint), "embedded reference sample")
+        try OffscreenCheck.require(abs(editedReference - embeddedReference) > 0.03 &&
+                                    background.selectReference(at: referencePoint) && background.alignDepth(referenceMetres: 2),
+                                    "explicitly align on the corrected depth after changing the reference point")
+        let editedScale = try OffscreenCheck.value(background.depthScale, "scale from the edited reference")
+        let savedReference = try OffscreenCheck.value(background.makeDocumentPhotography(), "save the edited reference")
+        try OffscreenCheck.require(abs(editedReference * editedScale - 2) < 0.00001 &&
+                                    savedReference.referenceDepth == editedReference,
+                                    "scale to the entered distance and preserve the captured depth in the project")
         let finalSHA = try await SceneDocument.Resource.fingerprint(of: photoURL)
         try OffscreenCheck.require(finalSHA == sha, "the source HEIC retains its original fingerprint")
 

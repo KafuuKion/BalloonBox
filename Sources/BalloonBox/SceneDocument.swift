@@ -8,6 +8,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let importedMembraneVersion = 3
     private static let sealedAirChamberVersion = 4
     private static let photoDepthVersion = 5
+    private static let correctedReferenceVersion = 6
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -114,10 +115,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let lighting: Lighting?
         let receiver: Receiver?
         let depthEdits: PhotoDepthEdits?
+        let referenceDepth: Float?
 
         init(resource: Resource, camera: Camera, referencePoint: SIMD2<Float>?, registeredScale: Float?,
              showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil,
-             depthEdits: PhotoDepthEdits? = nil) {
+             depthEdits: PhotoDepthEdits? = nil, referenceDepth: Float? = nil) {
             self.resource = resource
             self.camera = camera
             self.referencePoint = referencePoint
@@ -127,14 +129,19 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.lighting = lighting
             self.receiver = receiver
             self.depthEdits = depthEdits
+            self.referenceDepth = referenceDepth
         }
 
         fileprivate var isValid: Bool {
             guard resource.isValid, camera.isValid, lighting?.isValid != false, receiver?.isValid != false,
                   depthEdits?.isValid != false,
-                  (lighting == nil && receiver == nil && depthEdits == nil) || resource.sha256 != nil else { return false }
+                  (lighting == nil && receiver == nil && depthEdits == nil && referenceDepth == nil) || resource.sha256 != nil
+            else { return false }
             if let referencePoint {
                 guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }
+            }
+            if let referenceDepth {
+                guard referencePoint != nil, referenceDepth.isFinite, referenceDepth > 0 else { return false }
             }
             guard let registeredScale else { return true }
             return referencePoint != nil && registeredScale.isFinite && registeredScale > 0
@@ -415,7 +422,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.photoDepthVersion).contains(version) else {
+        guard (Self.layoutVersion...Self.correctedReferenceVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -446,6 +453,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     private static func requiredVersion(photography: Photography?, checkpoint: Checkpoint?) -> Int {
+        if photography?.referenceDepth != nil { return correctedReferenceVersion }
         if photography?.depthEdits != nil { return photoDepthVersion }
         return version(for: checkpoint)
     }
@@ -453,7 +461,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private var validVersion: Bool {
         if version == Self.requiredVersion(photography: photography, checkpoint: checkpoint) { return true }
         // The standalone depth editor already wrote version 4 without sealed gas state.
-        return version == Self.sealedAirChamberVersion && photography?.depthEdits != nil &&
+        return version == Self.sealedAirChamberVersion && photography?.depthEdits != nil && photography?.referenceDepth == nil &&
             Self.version(for: checkpoint) < Self.sealedAirChamberVersion
     }
 

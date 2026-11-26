@@ -191,7 +191,7 @@ final class PhotoBackground {
 
     func makeDocumentPhotography() throws -> SceneDocument.Photography? {
         if let unavailableDocumentPhotography { return unavailableDocumentPhotography }
-        guard photo != nil else { return nil }
+        guard let photo else { return nil }
         guard let photoResource else {
             throw PhotoCheckError("无法保存「\(filename)」的原文件引用，请重新导入照片背景。")
         }
@@ -199,11 +199,14 @@ final class PhotoBackground {
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
         }
-        let depthEdits = photo?.depth.flatMap { source in
+        let depthEdits = photo.depth.flatMap { source in
             depthEditing.edited.flatMap { PhotoDepthEdits(source: source, edited: $0) }
         }
-        if photoResource.sha256 == nil && depthEdits != nil {
-            throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存深度修正。")
+        let referenceDepth: Float? = reference.flatMap { sample in
+            Self.depthReference(in: photo, at: sample.point)?.depth == sample.depth ? nil : sample.depth
+        }
+        if photoResource.sha256 == nil && (depthEdits != nil || referenceDepth != nil) {
+            throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存深度修正或对齐设置。")
         }
         if photoResource.sha256 == nil && (lighting != nil || receiver != nil) {
             throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存估光和接收面。")
@@ -211,7 +214,8 @@ final class PhotoBackground {
         return SceneDocument.Photography(resource: photoResource, camera: SceneDocument.Camera(camera),
                                          referencePoint: reference?.point, registeredScale: registeredScale,
                                          showsPreview: showsPreview, isPhotorealistic: isPhotorealistic,
-                                         lighting: lighting, receiver: receiver, depthEdits: depthEdits)
+                                         lighting: lighting, receiver: receiver, depthEdits: depthEdits,
+                                         referenceDepth: referenceDepth)
     }
 
     private func documentLighting() -> SceneDocument.Photography.Lighting? {
@@ -242,11 +246,18 @@ final class PhotoBackground {
     static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
         guard let saved else { return .none }
         do {
-            if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil || saved.depthEdits != nil) {
+            if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil ||
+                                                saved.depthEdits != nil || saved.referenceDepth != nil) {
                 return .unavailable(saved)
             }
             let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
-            let reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
+            let reference: Reference?
+            if let point = saved.referencePoint, let value = saved.referenceDepth {
+                guard loaded.photo.depth?.accuracy == .relative else { return .unavailable(saved) }
+                reference = Reference(point: point, depth: value)
+            } else {
+                reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
+            }
             if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
             var editedDepth: ScreenDepth?
             if let edits = saved.depthEdits {
@@ -376,7 +387,7 @@ final class PhotoBackground {
 
     @discardableResult
     func selectReference(at point: SIMD2<Float>) -> Bool {
-        guard let photo, let reference = Self.depthReference(in: photo, at: point) else { return false }
+        guard let reference = currentDepthReference(at: point) else { return false }
         self.reference = reference
         if registeredScale != nil {
             registeredScale = nil
@@ -385,8 +396,14 @@ final class PhotoBackground {
         return true
     }
 
-    private static func depthReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>) -> Reference? {
-        guard let depth = photo.depth, depth.accuracy == .relative,
+    private func currentDepthReference(at point: SIMD2<Float>) -> Reference? {
+        guard let photo else { return nil }
+        return Self.depthReference(in: photo, at: point, using: depthEditing.edited)
+    }
+
+    private static func depthReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>,
+                                       using editedDepth: ScreenDepth? = nil) -> Reference? {
+        guard let depth = editedDepth ?? photo.depth, depth.accuracy == .relative,
               point.x >= 0, point.x < 1, point.y >= 0, point.y < 1 else { return nil }
         let x = Int(point.x * Float(photo.color.width))
         let y = Int(point.y * Float(photo.color.height))
@@ -397,9 +414,11 @@ final class PhotoBackground {
 
     @discardableResult
     func alignDepth(referenceMetres: Double?) -> Bool {
-        guard needsDepthScale, let referenceMetres, let reference else { return false }
-        let scale = Float(referenceMetres) / reference.depth
+        guard let referenceMetres, let point = reference?.point,
+              let current = currentDepthReference(at: point) else { return false }
+        let scale = Float(referenceMetres) / current.depth
         guard scale.isFinite, scale > 0 else { return false }
+        reference = current
         registeredScale = scale
         refresh()
         return true
