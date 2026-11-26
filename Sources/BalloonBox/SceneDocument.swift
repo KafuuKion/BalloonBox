@@ -63,12 +63,23 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let keyColor: SIMD3<Double>
             let fillColor: SIMD3<Double>
             let fillFraction: Double
+            let keyLightArea: PhotoKeyLightArea?
+
+            init(enabled: Bool, source: SIMD2<Double>, keyColor: SIMD3<Double>, fillColor: SIMD3<Double>,
+                 fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil) {
+                self.enabled = enabled
+                self.source = source
+                self.keyColor = keyColor
+                self.fillColor = fillColor
+                self.fillFraction = fillFraction
+                self.keyLightArea = keyLightArea
+            }
 
             fileprivate var isValid: Bool {
                 let range = 0.0...1.0
                 return source.indices.allSatisfy { range.contains(source[$0]) } &&
                     keyColor.indices.allSatisfy { range.contains(keyColor[$0]) && range.contains(fillColor[$0]) } &&
-                    range.contains(fillFraction)
+                    range.contains(fillFraction) && keyLightArea?.isValid != false
             }
         }
 

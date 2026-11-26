@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-struct PhotoKeyLightArea: Equatable, Sendable {
+struct PhotoKeyLightArea: Codable, Equatable, Sendable {
     var diameter: Double = 0
     var distance: Double = 1
 

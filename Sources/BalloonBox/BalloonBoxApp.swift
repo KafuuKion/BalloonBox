@@ -236,6 +236,20 @@ struct BalloonBoxEntry {
                 try await SceneLightingDocumentCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                              outputDirectory: URL(fileURLWithPath: arguments[3]),
                                                              expectWrongPhoto: arguments.count == 5)
+            case "--offscreen-scene-area-light-save":
+                guard arguments.count == 6 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-area-light-save <Round.usdz> <photo.png> <project.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneAreaLightDocumentCheck.save(model: URL(fileURLWithPath: arguments[2]), photo: URL(fileURLWithPath: arguments[3]),
+                                                          project: URL(fileURLWithPath: arguments[4]), output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-scene-area-light-reopen":
+                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-wrong-photo") else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-area-light-reopen <project.json> <output-directory> [--expect-wrong-photo]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await SceneAreaLightDocumentCheck.reopen(project: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
+                                                            wrongPhoto: arguments.count == 5)
             case "--offscreen-project-checkpoint-save":
                 guard arguments.count == 6 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-project-checkpoint-save <prop.usdz> <avatar.vrm> <project.json> <output-directory>\n".utf8))
