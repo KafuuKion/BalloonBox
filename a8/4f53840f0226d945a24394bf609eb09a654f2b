@@ -1,0 +1,38 @@
+Docs/Progress.md
+  s_5f09ef50969b81::t_e916144ad02eaf 30-31,45,60
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_af063d8e89c72b 155-164
+README.md
+  s_5f09ef50969b81::t_284f9d91e68b37 21
+  s_5f09ef50969b81::t_fa7febb80e90d9 19
+Sources/BalloonBox/ImportedRigidContact.swift
+  s_5f09ef50969b81::t_cf610c9237e610 1-386
+Sources/BalloonBox/ImportedModel.swift
+  s_5f09ef50969b81::t_af063d8e89c72b 38,110-119
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_af063d8e89c72b 364,366-367,386,395-396
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_af063d8e89c72b 600-601,608-623
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_284f9d91e68b37 111
+  s_5f09ef50969b81::t_fa7febb80e90d9 86-102
+  s_5f09ef50969b81::t_e916144ad02eaf 103-104,156
+Sources/BalloonBox/NotchedRampCheck.swift
+  s_5f09ef50969b81::t_b3c055eb5c2b6c 64-67,94-103,105-110,115-116,121,239,243
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "a84f53840f0226d945a24394bf609eb09a654f2b",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
