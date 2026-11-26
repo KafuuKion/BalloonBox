@@ -6,6 +6,11 @@ import simd
 @MainActor
 enum VRMPhotoCheck {
     static func run(fixtures: URL, output: URL, depthPhoto: URL?) async throws {
+        if (try? fixtures.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            let photo = try OffscreenCheck.value(depthPhoto, "provide a photo for the Twist pose-file check")
+            try await VRMPosePresetCheck.run(model: fixtures, photo: photo, output: output)
+            return
+        }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
         let scene = SceneState()

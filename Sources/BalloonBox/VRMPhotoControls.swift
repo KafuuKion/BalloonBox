@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct VRMPhotoControls: View {
     let stage: VRMPhotoStage
@@ -7,6 +9,8 @@ struct VRMPhotoControls: View {
     let includesPlacement: Bool
     @State private var bone: String
     @State private var expression: String
+    @State private var poseFileBusy = false
+    private static var presentingPoseFilePanel = false
 
     init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
         self.stage = stage
@@ -67,6 +71,16 @@ struct VRMPhotoControls: View {
                     }
                 }
             }
+            if !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty {
+                Section("姿势文件") {
+                    HStack {
+                        Button("保存姿势…", systemImage: "square.and.arrow.down", action: savePose)
+                        Button("应用姿势…", systemImage: "folder", action: applyPose)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(poseFileBusy || stage.subject?.id != subject.id)
+                }
+            }
             if subject.avatar.supportsLookAt {
                 Section("视线") {
                     Toggle("看向场景目标", isOn: Binding(
@@ -100,6 +114,76 @@ struct VRMPhotoControls: View {
         }
         .formStyle(.grouped)
         .frame(width: 360)
+    }
+
+    private func savePose() {
+        let id = subject.id
+        performPoseFileAction(failureTitle: "无法保存姿势") { window in
+            let preset = try stage.makePosePreset(for: id)
+            let panel = NSSavePanel()
+            panel.title = "保存姿势"
+            panel.nameFieldStringValue = "姿势.balloonbox-pose.json"
+            panel.allowedContentTypes = [.json]
+            panel.allowsOtherFileTypes = false
+            panel.isExtensionHidden = false
+            panel.canCreateDirectories = true
+            guard let url = await Self.selectedURL(from: panel, window: window) else { return }
+            try preset.write(to: url)
+        }
+    }
+
+    private func applyPose() {
+        let id = subject.id
+        performPoseFileAction(failureTitle: "无法应用姿势") { window in
+            let panel = NSOpenPanel()
+            panel.title = "应用姿势"
+            panel.prompt = "应用"
+            panel.allowedContentTypes = [.json]
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            guard let url = await Self.selectedURL(from: panel, window: window) else { return }
+            try stage.applyPosePreset(VRMPosePreset.read(from: url), to: id)
+        }
+    }
+
+    private func performPoseFileAction(failureTitle: String, action: @escaping @MainActor (NSWindow?) async throws -> Void) {
+        guard !Self.presentingPoseFilePanel else { return }
+        Self.presentingPoseFilePanel = true
+        poseFileBusy = true
+        let window = NSApp?.mainWindow ?? NSApp?.keyWindow
+        Task { @MainActor in
+            defer {
+                Self.presentingPoseFilePanel = false
+                poseFileBusy = false
+            }
+            do {
+                try await action(window)
+            } catch is CancellationError {
+                return
+            } catch {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = failureTitle
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: "好")
+                if let window, window.isVisible {
+                    _ = await alert.beginSheetModal(for: window)
+                } else {
+                    _ = alert.runModal()
+                }
+            }
+        }
+    }
+
+    private static func selectedURL(from panel: NSSavePanel, window: NSWindow?) async -> URL? {
+        let response: NSApplication.ModalResponse
+        if let window, window.isVisible {
+            response = await panel.beginSheetModal(for: window)
+        } else {
+            response = await panel.begin()
+        }
+        return response == .OK ? panel.url : nil
     }
 
     private func axisFields(value: @escaping (Int) -> Float, set: @escaping (Int, Float) -> Void) -> some View {
