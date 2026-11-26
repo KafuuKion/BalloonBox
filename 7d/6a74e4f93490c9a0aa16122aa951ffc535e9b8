@@ -1,0 +1,33 @@
+README.md
+  s_5f09ef50969b81::t_66684ee4169507 21-22
+Sources/BalloonBox/WorkspaceCameraViewsMenu.swift
+  s_5f09ef50969b81::t_e4fc9454287876 1-16,18-23,25-35,37-52,54-60,62-69,71-72,74-80
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_ad5ef38ba397af 69-98,480,493-494,564,566
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_66684ee4169507 13
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_72bf9b0e651a7d 158,305-332,974,1011,1216
+Sources/BalloonBox/HistorySnapshot.swift
+  s_5f09ef50969b81::t_72bf9b0e651a7d 30
+Docs/Progress.md
+  s_5f09ef50969b81::t_07a6d898f2c61d 23-24
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_72bf9b0e651a7d 126-128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "7d6a74e4f93490c9a0aa16122aa951ffc535e9b8",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
