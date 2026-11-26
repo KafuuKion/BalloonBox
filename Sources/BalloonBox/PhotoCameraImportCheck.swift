@@ -157,6 +157,27 @@ enum PhotoCameraImportCheck {
                                    abs(Double(rows.count) - calibrated * 0.42 / 1.92) < 2,
                                    "manual 5.96 to 6mm depth-of-field change retains saved calibration for rays: \(columns.count)x\(rows.count)")
         print("D84 reopened manual 6mm depth of field: \(columns.count)x\(rows.count) calibrated central-ray coverage")
+        let depthAndLens = try await reopen(saved)
+        let anchor = SIMD2<Float>(0.40, 0.72)
+        let raw = try OffscreenCheck.value(depthAndLens.sampleEditedDepth(at: anchor), "source reference depth")
+        try OffscreenCheck.require(depthAndLens.beginDepthStroke(.paint(value: raw * 1.25, radius: 0.012), at: anchor),
+                                   "paint the actual registration point")
+        depthAndLens.finishDepthStroke()
+        let corrected = try OffscreenCheck.value(depthAndLens.sampleEditedDepth(at: anchor), "edited reference depth")
+        try OffscreenCheck.require(corrected != raw && depthAndLens.selectReference(at: anchor) &&
+                                   depthAndLens.alignDepth(referenceMetres: 1), "align the corrected reference")
+        let combined = outputDirectory.appendingPathComponent("d84-corrected-reference-and-camera.balloonbox.json")
+        let combinedDocument = try scene.makeProjectDocument(photography: depthAndLens)
+        try OffscreenCheck.require(combinedDocument.photography?.referenceDepth == corrected &&
+                                   combinedDocument.checkpoint?.photoConfiguration?.importedCameraAdjustment != nil,
+                                   "save corrected depth and the independent EXIF action in one project")
+        try combinedDocument.write(to: combined)
+        let reopenedBoth = try await reopen(combined)
+        try OffscreenCheck.require(reopenedBoth.undoImportedCameraAdjustment() && reopenedBoth.reference?.depth == corrected &&
+                                   reopenedBoth.sampleEditedDepth(at: anchor) == corrected &&
+                                   reopenedBoth.depthScale == depthAndLens.depthScale && reopenedBoth.lensSettings.focalLengthMM == before.focalLengthMM,
+                                   "camera undo after reopening keeps corrected depth and registered scale")
+        print("Joint project reopened: corrected reference \(raw) -> \(corrected), retained scale \(reopenedBoth.depthScale ?? 0) after camera undo")
         let optOut = PhotoBackground()
         optOut.setLensSettings(before)
         try await optOut.load(from: photoURL, camera: camera, applyCameraExif: false)
