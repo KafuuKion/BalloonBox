@@ -48,6 +48,13 @@ private struct PhotoPreviewView: View {
         }
     }
 
+    private struct GroundShadowDraft {
+        let photoID: UUID
+        var contact: SIMD2<Double>?
+        var shadow: SIMD2<Double>?
+        var error: String?
+    }
+
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
@@ -60,9 +67,17 @@ private struct PhotoPreviewView: View {
     @State private var showsVRMControls = false
     @State private var showsLightingControls = false
     @State private var receiverDraft: ReceiverDraft?
+    @State private var groundShadowDraft: GroundShadowDraft?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
+    private var canCalibrateGroundShadow: Bool {
+        canEditReceiver && photography.usesPhotoLighting && photography.photoLighting != nil && photography.shadowReceiver != nil
+    }
+    private var isEditingGroundShadow: Bool {
+        canCalibrateGroundShadow && groundShadowDraft?.photoID == photography.photoSourceRevision
+    }
+    private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
@@ -74,7 +89,7 @@ private struct PhotoPreviewView: View {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(isEditingReceiver ? photo.color : frame?.image ?? photo.color)
+                photoFrame(isSelectingOnPhoto ? photo.color : frame?.image ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -88,9 +103,12 @@ private struct PhotoPreviewView: View {
                         }
                         if photography.isPhotorealistic && photography.photo != nil {
                             Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
+                                .disabled(isEditingGroundShadow)
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
-                                        PhotoLightingControls(photography: photography, lighting: lighting)
+                                        PhotoLightingControls(photography: photography, lighting: lighting,
+                                            canCalibrateGroundShadow: canCalibrateGroundShadow && !isEditingReceiver,
+                                            startGroundShadowCalibration: beginGroundShadowEdit)
                                             .id(photography.photoSourceRevision)
                                     } else {
                                         Text("照片中没有明显的主亮区。")
@@ -100,7 +118,7 @@ private struct PhotoPreviewView: View {
                         }
                         if canEditReceiver {
                             Button("局部接收面", systemImage: "rectangle.dashed", action: beginReceiverEdit)
-                                .disabled(isEditingReceiver)
+                                .disabled(isSelectingOnPhoto)
                         }
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
@@ -126,10 +144,10 @@ private struct PhotoPreviewView: View {
                         }
                         Button("保存\((frame?.mode ?? photography.renderMode).label)PNG…",
                                systemImage: "square.and.arrow.down") {
-                            guard !isEditingReceiver, let frame, revision == renderRevision else { return }
+                            guard !isEditingGroundShadow, let frame, revision == renderRevision else { return }
                             savePNG(PhotoExportSnapshot(frame: frame))
                         }
-                        .disabled(frame == nil || exporting || isEditingReceiver)
+                        .disabled(frame == nil || exporting || isEditingGroundShadow)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -140,6 +158,8 @@ private struct PhotoPreviewView: View {
                     }
                     if isEditingReceiver {
                         receiverControls
+                    } else if isEditingGroundShadow {
+                        groundShadowControls
                     } else if photography.needsDepthScale {
                         HStack {
                             Text("点选照片上的参考点")
@@ -166,10 +186,14 @@ private struct PhotoPreviewView: View {
             }
             .onChange(of: photography.photoSourceRevision, initial: true) {
                 receiverDraft = nil
+                groundShadowDraft = nil
                 referenceMetres = photography.alignedReferenceMetres
             }
             .onChange(of: photography.isPhotorealistic) {
                 if !photography.isPhotorealistic { receiverDraft = nil }
+            }
+            .onChange(of: canCalibrateGroundShadow) {
+                if !canCalibrateGroundShadow { groundShadowDraft = nil }
             }
             .task(id: revision) {
                 if rendered?.revision != revision { rendered = nil }
@@ -248,6 +272,9 @@ private struct PhotoPreviewView: View {
                 if isEditingReceiver {
                     receiverOutline(width: width, height: height)
                         .allowsHitTesting(false)
+                } else if isEditingGroundShadow {
+                    groundShadowOutline(width: width, height: height)
+                        .allowsHitTesting(false)
                 } else if let reference = photography.reference {
                     Circle()
                         .strokeBorder(.white, lineWidth: 2)
@@ -262,9 +289,14 @@ private struct PhotoPreviewView: View {
             Group {
                 if isEditingReceiver {
                     photo.gesture(receiverSelection(width: width, height: height))
+                } else if isEditingGroundShadow {
+                    photo.gesture(SpatialTapGesture().onEnded { event in
+                        guard width > 0, height > 0 else { return }
+                        selectGroundShadowPoint([event.location.x / width, event.location.y / height])
+                    })
                 } else {
                     photo.gesture(SpatialTapGesture().onEnded { event in
-                        guard width > 0, height > 0, !isEditingReceiver else { return }
+                        guard width > 0, height > 0, !isSelectingOnPhoto else { return }
                         let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
                         if photography.selectReference(at: point) { referenceMetres = nil }
                     }, including: photography.needsDepthScale ? .all : .none)
@@ -273,7 +305,8 @@ private struct PhotoPreviewView: View {
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
         .background(.black)
-        .accessibilityLabel(isEditingReceiver ? "局部接收面选区" : "固定机位照片预览")
+        .accessibilityLabel(isEditingReceiver ? "局部接收面选区" :
+            isEditingGroundShadow ? "地面投影校正选点" : "固定机位照片预览")
     }
 
     private var receiverControls: some View {
@@ -315,6 +348,7 @@ private struct PhotoPreviewView: View {
     }
 
     private func beginReceiverEdit() {
+        guard canEditReceiver, !isSelectingOnPhoto else { return }
         var draft = ReceiverDraft(photoID: photography.photoSourceRevision)
         if let receiver = photography.shadowReceiver {
             draft.first = receiver.lower
@@ -328,11 +362,7 @@ private struct PhotoPreviewView: View {
     private func receiverOutline(width: CGFloat, height: CGFloat) -> some View {
         if let first = receiverDraft?.first {
             if let second = receiverDraft?.second {
-                Rectangle()
-                    .strokeBorder(.white, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    .frame(width: abs(first.x - second.x) * width, height: abs(first.y - second.y) * height)
-                    .position(x: (first.x + second.x) * width / 2, y: (first.y + second.y) * height / 2)
-                    .shadow(color: .black, radius: 2)
+                receiverBounds(first, second, width: width, height: height)
             } else {
                 Circle()
                     .strokeBorder(.white, lineWidth: 2)
@@ -341,6 +371,14 @@ private struct PhotoPreviewView: View {
                     .shadow(color: .black, radius: 2)
             }
         }
+    }
+
+    private func receiverBounds(_ first: SIMD2<Double>, _ second: SIMD2<Double>, width: CGFloat, height: CGFloat) -> some View {
+        Rectangle()
+            .strokeBorder(.white, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+            .frame(width: abs(first.x - second.x) * width, height: abs(first.y - second.y) * height)
+            .position(x: (first.x + second.x) * width / 2, y: (first.y + second.y) * height / 2)
+            .shadow(color: .black, radius: 2)
     }
 
     private func receiverSelection(width: CGFloat, height: CGFloat) -> some Gesture {
@@ -370,6 +408,84 @@ private struct PhotoPreviewView: View {
                 receiverDraft?.rejected = false
             })
     }
+
+    private func beginGroundShadowEdit() {
+        guard canCalibrateGroundShadow, !isSelectingOnPhoto else { return }
+        showsLightingControls = false
+        groundShadowDraft = GroundShadowDraft(photoID: photography.photoSourceRevision)
+    }
+
+    private func selectGroundShadowPoint(_ point: SIMD2<Double>) {
+        guard isEditingGroundShadow, let receiver = photography.shadowReceiver else { return }
+        guard receiver.contains(point) else {
+            groundShadowDraft?.error = "请在局部接收面内取点。"
+            return
+        }
+        groundShadowDraft?.error = nil
+        if groundShadowDraft?.contact == nil || groundShadowDraft?.shadow != nil {
+            groundShadowDraft?.contact = point
+            groundShadowDraft?.shadow = nil
+        } else if groundShadowDraft?.contact == point {
+            groundShadowDraft?.error = "影点需要和接触点分开。"
+        } else {
+            groundShadowDraft?.shadow = point
+        }
+    }
+
+    private var groundShadowControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if groundShadowDraft?.contact == nil {
+                Text("在接收面内点选物体与地面的接触点。")
+            } else if groundShadowDraft?.shadow == nil {
+                Text("在接收面内点选同一物体的地面影点。")
+            }
+            HStack {
+                Button("应用投影校正") {
+                    guard isEditingGroundShadow, let draft = groundShadowDraft,
+                          let contact = draft.contact, let shadow = draft.shadow else { return }
+                    if photography.applyGroundShadowDirection(from: contact, to: shadow) {
+                        groundShadowDraft = nil
+                    } else {
+                        groundShadowDraft?.error = "无法用这两点校正，请重新选点。"
+                    }
+                }
+                .disabled(groundShadowDraft?.shadow == nil)
+                Button("取消") { groundShadowDraft = nil }
+            }
+            if let error = groundShadowDraft?.error {
+                Text(error).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groundShadowOutline(width: CGFloat, height: CGFloat) -> some View {
+        if let receiver = photography.shadowReceiver {
+            receiverBounds(receiver.lower, receiver.upper, width: width, height: height)
+        }
+        if let contact = groundShadowDraft?.contact {
+            let start = CGPoint(x: contact.x * width, y: contact.y * height)
+            if let shadow = groundShadowDraft?.shadow {
+                let end = CGPoint(x: shadow.x * width, y: shadow.y * height)
+                Path { line in
+                    line.move(to: start)
+                    line.addLine(to: end)
+                }
+                .stroke(.white, lineWidth: 2)
+                .shadow(color: .black, radius: 2)
+                Circle()
+                    .strokeBorder(.white, lineWidth: 2)
+                    .frame(width: 12, height: 12)
+                    .position(end)
+                    .shadow(color: .black, radius: 2)
+            }
+            Circle()
+                .fill(.white)
+                .frame(width: 8, height: 8)
+                .position(start)
+                .shadow(color: .black, radius: 2)
+        }
+    }
 }
 
 private struct PhotoLightingControls: View {
@@ -396,11 +512,16 @@ private struct PhotoLightingControls: View {
     }
 
     let photography: PhotoBackground
+    let canCalibrateGroundShadow: Bool
+    let startGroundShadowCalibration: () -> Void
     @State private var draft: PhotoLighting
     @State private var areaDraft: AreaDraft
 
-    init(photography: PhotoBackground, lighting: PhotoLighting) {
+    init(photography: PhotoBackground, lighting: PhotoLighting, canCalibrateGroundShadow: Bool,
+         startGroundShadowCalibration: @escaping () -> Void) {
         self.photography = photography
+        self.canCalibrateGroundShadow = canCalibrateGroundShadow
+        self.startGroundShadowCalibration = startGroundShadowCalibration
         _draft = State(initialValue: lighting)
         _areaDraft = State(initialValue: AreaDraft(photography.keyLightArea))
     }
@@ -414,13 +535,27 @@ private struct PhotoLightingControls: View {
             ))
             Text("按主亮区初估相对方向与色调。")
                 .foregroundStyle(.secondary)
+            HStack {
+                Button("按地面投影校正主光", action: startGroundShadowCalibration)
+                    .disabled(!canCalibrateGroundShadow)
+                    .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
+                if photography.photoLighting?.groundDirection != nil {
+                    Button("清除地面校正", action: photography.clearGroundShadowDirection)
+                }
+            }
             Toggle("透明膜投下阴影", isOn: Binding(
                 get: { photography.usesMembraneShadows },
                 set: { photography.setMembraneShadowsEnabled($0) }
             ))
             .disabled(!photography.usesPhotoLighting)
             Group {
-                Slider(value: $draft.source.x) { Text("主亮区左右") }
+                Slider(value: Binding(
+                    get: { draft.source.x },
+                    set: {
+                        draft.source.x = $0
+                        draft.groundDirection = nil
+                    }
+                )) { Text("主亮区左右") }
                 Slider(value: $draft.source.y) { Text("主亮区上下") }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
@@ -457,8 +592,15 @@ private struct PhotoLightingControls: View {
         }
         .padding(16)
         .frame(width: 292)
-        .onChange(of: photography.photoLighting) {
-            if let lighting = photography.photoLighting { draft = lighting }
+        .onChange(of: photography.photoLighting) { previous, lighting in
+            guard let lighting else { return }
+            var lightWithNewDirection = previous
+            lightWithNewDirection?.groundDirection = lighting.groundDirection
+            if lightWithNewDirection == lighting {
+                draft.groundDirection = lighting.groundDirection
+            } else {
+                draft = lighting
+            }
         }
         .onChange(of: photography.keyLightArea) {
             areaDraft = AreaDraft(photography.keyLightArea)

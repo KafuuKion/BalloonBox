@@ -353,8 +353,7 @@ private struct PhotoRayTracer: Sendable {
         self.camera = camera
         self.lighting = lighting
         if let lighting, lighting.hasKeyLight {
-            let direction = lighting.direction
-            let axis = simd_normalize(direction.x * camera.right + direction.y * camera.up + direction.z * camera.forward)
+            let axis = lighting.worldDirection
             towardKey = axis
             keyDisk = PhotoKeyLightDisk(settings: keyLightArea, focus: focus, axis: axis, cameraRight: camera.right)
         } else {

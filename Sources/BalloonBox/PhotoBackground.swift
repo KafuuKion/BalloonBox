@@ -123,7 +123,8 @@ final class PhotoBackground {
         let lighting: SceneDocument.Photography.Lighting? = photoLighting.flatMap { settings in
             guard usesPhotoLighting || settings != initialPhotoLighting || area != nil else { return nil }
             return SceneDocument.Photography.Lighting(enabled: usesPhotoLighting, source: settings.source,
-                keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction, keyLightArea: area)
+                keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction,
+                keyLightArea: area, groundDirection: settings.groundDirection)
         }
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
@@ -183,7 +184,8 @@ final class PhotoBackground {
             registeredScale = saved.registeredScale
             if let lighting = saved.lighting {
                 photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
-                                              fillColor: lighting.fillColor, fillFraction: lighting.fillFraction)
+                                              fillColor: lighting.fillColor, fillFraction: lighting.fillFraction,
+                                              groundDirection: lighting.groundDirection)
                 keyLightArea = lighting.keyLightArea ?? PhotoKeyLightArea()
                 usesPhotoLighting = lighting.enabled
             }
@@ -324,6 +326,26 @@ final class PhotoBackground {
     func resetPhotoLighting() {
         if let initialPhotoLighting { setPhotoLighting(initialPhotoLighting) }
         setKeyLightArea(PhotoKeyLightArea())
+    }
+
+    @discardableResult
+    func applyGroundShadowDirection(from contact: SIMD2<Double>, to shadow: SIMD2<Double>) -> Bool {
+        guard usesPhotoLighting, let photo, let shadowReceiver, var settings = photoLighting,
+              let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics,
+                                                      width: photo.color.width, height: photo.color.height),
+              simd_length_squared((contact - shadow) * geometry.dimensions) >= 1,
+              let foot = shadowReceiver.groundPoint(at: contact, camera: geometry),
+              let end = shadowReceiver.groundPoint(at: shadow, camera: geometry),
+              let heading = PhotoLighting.unitGroundDirection([foot.x - end.x, foot.z - end.z]) else { return false }
+        settings.groundDirection = heading
+        setPhotoLighting(settings)
+        return true
+    }
+
+    func clearGroundShadowDirection() {
+        guard var settings = photoLighting, settings.groundDirection != nil else { return }
+        settings.groundDirection = nil
+        setPhotoLighting(settings)
     }
 
     @discardableResult

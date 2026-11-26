@@ -8,6 +8,8 @@ struct PhotoLighting: Equatable, Sendable {
     var keyColor: SIMD3<Double>
     var fillColor: SIMD3<Double>
     var fillFraction: Double
+    // A user-confirmed horizontal surface-to-light direction in workspace X/Z.
+    var groundDirection: SIMD2<Double>? = nil
 
     private static let luminance = SIMD3<Double>(0.2126, 0.7152, 0.0722)
 
@@ -20,11 +22,19 @@ struct PhotoLighting: Equatable, Sendable {
     func clamped() -> Self? {
         guard source.indices.allSatisfy({ source[$0].isFinite }),
               keyColor.indices.allSatisfy({ keyColor[$0].isFinite && fillColor[$0].isFinite }),
-              fillFraction.isFinite else { return nil }
+              fillFraction.isFinite,
+              groundDirection.map({ Self.unitGroundDirection($0) != nil }) != false else { return nil }
         return Self(source: simd_clamp(source, .zero, .init(repeating: 1)),
                     keyColor: simd_clamp(keyColor, .zero, .init(repeating: 1)),
                     fillColor: simd_clamp(fillColor, .zero, .init(repeating: 1)),
-                    fillFraction: min(1, max(0, fillFraction)))
+                    fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection)
+    }
+
+    static func unitGroundDirection(_ vector: SIMD2<Double>) -> SIMD2<Double>? {
+        guard vector.x.isFinite, vector.y.isFinite else { return nil }
+        let scale = simd_reduce_max(simd_abs(vector))
+        guard scale > 0 else { return nil }
+        return simd_normalize(vector / scale)
     }
 
     static func estimate(from image: CGImage) -> Self? {
@@ -109,6 +119,7 @@ struct PhotoLighting: Equatable, Sendable {
 
     struct Shading: Sendable {
         let direction: SIMD3<Double>
+        let worldDirection: SIMD3<Double>
         private let key: SIMD3<Double>
         private let fill: SIMD3<Double>
         private static let byteToLinear = (0...255).map { PhotoLighting.linear(Double($0) / 255) }
@@ -116,7 +127,17 @@ struct PhotoLighting: Equatable, Sendable {
         init(_ settings: PhotoLighting, camera: PhotoCameraGeometry) {
             let offset = (settings.source * camera.dimensions - camera.center) / camera.focal
             // The photo supplies an image offset. The camera-facing component is a lighting prior.
-            direction = simd_normalize(SIMD3(offset.x, -offset.y, -0.55))
+            let estimated = simd_normalize(SIMD3(offset.x, -offset.y, -0.55))
+            let world = simd_normalize(estimated.x * camera.right + estimated.y * camera.up + estimated.z * camera.forward)
+            if let heading = settings.groundDirection.flatMap(PhotoLighting.unitGroundDirection) {
+                let horizontal = sqrt(max(0, 1 - world.y * world.y))
+                let corrected = SIMD3(horizontal * heading.x, world.y, horizontal * heading.y)
+                worldDirection = corrected
+                direction = camera.viewPoint(corrected)
+            } else {
+                direction = estimated
+                worldDirection = world
+            }
             key = Self.tint(settings.keyColor, amount: 0.52) * (1 - settings.fillFraction)
             fill = Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction
         }

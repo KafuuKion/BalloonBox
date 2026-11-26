@@ -27,6 +27,14 @@ struct PhotoShadowReceiver: Equatable, Sendable {
         return distance.isFinite && distance > 0 ? distance : nil
     }
 
+    func groundPoint(at sample: SIMD2<Double>, camera: PhotoCameraGeometry) -> SIMD3<Double>? {
+        guard contains(sample) else { return nil }
+        let direction = camera.direction(for: sample * camera.dimensions)
+        guard let distance = distance(from: camera.eye, along: direction),
+              distance * simd_dot(direction, camera.forward) > PhotoCameraGeometry.nearDepth else { return nil }
+        return camera.eye + distance * direction
+    }
+
     func isVisible(from camera: PhotoCameraGeometry) -> Bool {
         for x in [lower.x, upper.x] {
             for y in [lower.y, upper.y] {
