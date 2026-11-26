@@ -106,7 +106,12 @@ struct PhotoDepthLasso {
     }
 
     func selection() -> PhotoDepthSelection? {
-        guard !isPaused, points.count >= 3 else { return nil }
+        guard !isPaused else { return nil }
+        return closedSelection()
+    }
+
+    func closedSelection() -> PhotoDepthSelection? {
+        guard points.count >= 3 else { return nil }
         let simplified = simplifiedPoints()
         if let selection = PhotoDepthSelection(points: simplified) { return selection }
         return PhotoDepthSelection(points: points)

@@ -606,6 +606,16 @@ struct PhotoDepthEditorView: View {
         lassoHistoryToken = nil
     }
 
+    private func commitLassoSelection(_ candidate: PhotoDepthSelection) {
+        if let result = selectionAfterDrawing(candidate) {
+            let changed = tools.selection != result
+            photography.depthTools.selection = result
+            finishLassoDraft(changed: changed)
+        }
+        cancelTransientSelection()
+        editMessage = nil
+    }
+
     private var gradientControls: some View {
         HStack(spacing: 8) {
             Button("重选取样点", action: resetGradient)
@@ -665,7 +675,7 @@ struct PhotoDepthEditorView: View {
                 : "在照片上依次点选至少3个顶点，再点「完成选区」。"
         }
         if isDrawingLasso {
-            if lassoDraft?.isPaused == true { return "再次拖动可续画当前套索。" }
+            if lassoDraft?.isPaused == true { return "再次拖动可续画。轮廓已有面积时，按Return完成。" }
             if isSubtractingSelection { return "按住拖动，圈出要扣除的区域后松开鼠标。" }
             if lassoNeedsArea { return "请围出一个有面积的区域，再松开鼠标。" }
             return "在照片上按住并拖动，沿边缘围出选区后松开鼠标。"
@@ -742,7 +752,15 @@ struct PhotoDepthEditorView: View {
             cancelTransientEdit()
             return true
         }
-        guard !canvasKeyboard.isNavigating, canApplySelectionDepthEdit else { return false }
+        guard !canvasKeyboard.isNavigating else { return false }
+        if key == "\r" || key == "\u{3}", isDrawingLasso, let draft = lassoDraft, draft.isPaused {
+            if tools.isEditing, photography.photoSourceRevision == photoID, canEdit(with: lassoHistoryToken),
+               let candidate = draft.closedSelection() {
+                commitLassoSelection(candidate)
+            }
+            return true
+        }
+        guard canApplySelectionDepthEdit else { return false }
         switch key {
         case "i":
             rejectedSample = false
@@ -889,13 +907,7 @@ struct PhotoDepthEditorView: View {
                     }
                     return
                 }
-                if let result = selectionAfterDrawing(candidate) {
-                    let changed = tools.selection != result
-                    photography.depthTools.selection = result
-                    finishLassoDraft(changed: changed)
-                }
-                cancelTransientSelection()
-                editMessage = nil
+                commitLassoSelection(candidate)
             }
     }
 
