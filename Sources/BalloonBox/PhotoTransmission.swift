@@ -17,6 +17,11 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
     static let pinkSurfaceShare = 0.91
     static let pinkSurfaceAlbedo = SIMD3(1.0, PhotoLighting.linear(175.0 / 255), PhotoLighting.linear(199.0 / 255))
     static let pinkAbsorptionPerMetre = SIMD3<Double>(85, 740, 490)
+
+    static func pinkPathTransmission(distance: Double) -> SIMD3<Double> {
+        let extinction = -distance * pinkAbsorptionPerMetre
+        return [exp(extinction.x), exp(extinction.y), exp(extinction.z)]
+    }
 }
 
 struct PhotoRayInterface: Equatable, Sendable {
@@ -39,10 +44,18 @@ struct PhotoRayReflectionEvidence: Equatable, Sendable {
     let terminalPoint: SIMD3<Double>?
 }
 
+struct PhotoDirectLightShadow: Equatable, Sendable {
+    let blocker: UUID?
+    let transmission: SIMD3<Double>
+    let membraneDistance: Double
+}
+
 struct PhotoReceiverShadowEvidence: Equatable, Sendable {
     let point: SIMD3<Double>
-    let blocker: UUID?
+    let directLight: PhotoDirectLightShadow
     let linearMultiplier: SIMD3<Double>
+
+    var blocker: UUID? { directLight.blocker }
 }
 
 struct PhotoRayEvidence: Equatable, Sendable {
@@ -53,8 +66,10 @@ struct PhotoRayEvidence: Equatable, Sendable {
     let terminalThroughput: SIMD3<Double>?
     let membraneDistance: Double
     let reflections: [PhotoRayReflectionEvidence]
-    let keyShadowBlocker: UUID?
+    let keyShadow: PhotoDirectLightShadow?
     let receiverShadow: PhotoReceiverShadowEvidence?
+
+    var keyShadowBlocker: UUID? { keyShadow?.blocker }
 }
 
 struct PhotoTransmissionEvidence: Equatable, Sendable {
@@ -147,6 +162,10 @@ private struct RayTriangle: Sendable {
 }
 
 private struct PhotoRayScene: Sendable {
+    enum Query {
+        case camera, opaqueShadow, membraneShadow
+    }
+
     struct Surface: Sendable {
         let owner: UUID?
         let color: SIMD4<UInt8>
@@ -237,27 +256,28 @@ private struct PhotoRayScene: Sendable {
     }
 
     func nearest(_ ray: Ray, after minimum: Double, before maximum: Double,
-                 excluding previous: Int?, opaqueShadow: Bool = false) -> Hit? {
+                 excluding previous: Int?, query: Query = .camera) -> Hit? {
         guard !nodes.isEmpty, minimum < maximum else { return nil }
         var closest = maximum
         var hit: Hit?
-        search(0, ray, minimum, previous, opaqueShadow: opaqueShadow, closest: &closest, hit: &hit)
+        search(0, ray, minimum, previous, query: query, closest: &closest, hit: &hit)
         return hit
     }
 
-    private func search(_ index: Int, _ ray: Ray, _ minimum: Double, _ previous: Int?, opaqueShadow: Bool,
+    private func search(_ index: Int, _ ray: Ray, _ minimum: Double, _ previous: Int?, query: Query,
                         closest: inout Double, hit: inout Hit?) {
         let node = nodes[index]
         guard node.bounds.intersects(ray, after: minimum, before: closest) else { return }
         if let axis = node.axis {
             let forward = ray.direction[axis] >= 0
-            search(forward ? node.start : node.end, ray, minimum, previous, opaqueShadow: opaqueShadow, closest: &closest, hit: &hit)
-            search(forward ? node.end : node.start, ray, minimum, previous, opaqueShadow: opaqueShadow, closest: &closest, hit: &hit)
+            search(forward ? node.start : node.end, ray, minimum, previous, query: query, closest: &closest, hit: &hit)
+            search(forward ? node.end : node.start, ray, minimum, previous, query: query, closest: &closest, hit: &hit)
         } else {
             for index in node.start..<node.end where index != previous {
                 let triangle = triangles[index]
                 if let intersection = triangle.intersect(ray, after: minimum, before: closest),
-                   !opaqueShadow || castsOpaqueShadow(triangle, intersection: intersection, toward: ray.direction) {
+                   query == .camera || (query == .membraneShadow && surfaces[triangle.surface].membrane != nil) ||
+                    castsOpaqueShadow(triangle, intersection: intersection, toward: ray.direction) {
                     closest = intersection.distance
                     hit = Hit(triangle: index, intersection: intersection)
                 }
@@ -310,8 +330,10 @@ private struct PhotoRayTracer: Sendable {
     private let towardKey: Point?
     private let receiver: PhotoShadowReceiver?
     private let receiverMultiplier: Point
+    private let membraneShadows: Bool
 
-    init(scene: PhotoRayScene, camera: PhotoCameraGeometry, lighting: PhotoLighting.Shading?, receiver: PhotoShadowReceiver?) {
+    init(scene: PhotoRayScene, camera: PhotoCameraGeometry, lighting: PhotoLighting.Shading?, receiver: PhotoShadowReceiver?,
+         membraneShadows: Bool) {
         self.scene = scene
         self.camera = camera
         self.lighting = lighting
@@ -323,6 +345,7 @@ private struct PhotoRayTracer: Sendable {
         }
         self.receiver = receiver
         receiverMultiplier = receiver == nil ? .one : lighting?.shadowMultiplier(facing: camera.viewPoint([0, 1, 0])) ?? .one
+        self.membraneShadows = membraneShadows
     }
 
     // Clear dielectric starting value. The asset supplies geometry, not an optical measurement.
@@ -332,18 +355,59 @@ private struct PhotoRayTracer: Sendable {
     // Skip an isolated branch below half an output code at the darkest end of sRGB.
     private static let minimumBranchWeight = 0.5 / (255 * 12.92)
 
-    private func shadowHit(at point: Point, facing normal: Point, hit: PhotoRayScene.Hit, incoming: Ray) -> PhotoRayScene.Hit? {
+    private func surfaceShadow(at point: Point, facing normal: Point, hit: PhotoRayScene.Hit, incoming: Ray) -> PhotoDirectLightShadow? {
         guard let towardKey, simd_dot(normal, towardKey) > 0 else { return nil }
         // Offset away from the visible surface without masking genuine occluders on the same object.
         let scale = max(1, simd_reduce_max(simd_abs(point)), simd_reduce_max(simd_abs(incoming.origin)), hit.intersection.distance)
-        return keyOccluder(at: point, facing: normal, toward: towardKey, scale: scale, excluding: hit.triangle)
+        return directShadow(at: point, facing: normal, toward: towardKey, scale: scale, excluding: hit.triangle)
     }
 
-    private func keyOccluder(at point: Point, facing normal: Point, toward key: Point,
-                             scale: Double, excluding triangle: Int?) -> PhotoRayScene.Hit? {
+    private func directShadow(at point: Point, facing normal: Point, toward key: Point,
+                              scale: Double, excluding triangle: Int?) -> PhotoDirectLightShadow? {
         let roundoff = 64 * scale.ulp
-        return scene.nearest(Ray(origin: point + roundoff * normal, direction: key), after: roundoff,
-                             before: .infinity, excluding: triangle, opaqueShadow: true)
+        let ray = Ray(origin: point + roundoff * normal, direction: key)
+        if membraneShadows { return membraneShadow(along: ray, after: roundoff, excluding: triangle) }
+        guard let hit = scene.nearest(ray, after: roundoff, before: .infinity, excluding: triangle, query: .opaqueShadow) else { return nil }
+        return PhotoDirectLightShadow(blocker: scene.surfaces[scene.triangles[hit.triangle].surface].owner,
+                                      transmission: .zero, membraneDistance: 0)
+    }
+
+    private func membraneShadow(along ray: Ray, after roundoff: Double, excluding triangle: Int?) -> PhotoDirectLightShadow? {
+        var firstMembrane: UUID?
+        var transmission = Point.one
+        var membraneDistance = 0.0
+        var entries: [UUID: (distance: Double, transmission: Double)] = [:]
+        var minimum = roundoff
+        var previous = triangle
+        while let hit = scene.nearest(ray, after: minimum, before: .infinity, excluding: previous, query: .membraneShadow) {
+            let triangle = scene.triangles[hit.triangle]
+            let surface = scene.surfaces[triangle.surface]
+            guard let membrane = surface.membrane, let owner = surface.owner else {
+                return PhotoDirectLightShadow(blocker: surface.owner, transmission: .zero, membraneDistance: membraneDistance)
+            }
+            let distance = hit.intersection.distance
+            minimum = distance + max(roundoff, 64 * distance.ulp)
+            previous = hit.triangle
+            let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
+            let entering = simd_dot(ray.direction, outward) < 0
+            // Trace a straight visibility ray. At exit evaluate the reciprocal Fresnel interface from air;
+            // the straight ray's angle is an exterior angle, not the angle of a refracted ray in the film.
+            let airDirection = entering ? ray.direction : -ray.direction
+            let pass = 1 - dielectricDirections(airDirection, triangle: triangle, weights: hit.intersection.barycentric,
+                normals: surface.normals, opposing: outward, ratio: 1 / Self.membraneIOR).reflectance
+            if entering {
+                entries[owner] = (distance, pass)
+            } else if let entry = entries.removeValue(forKey: owner) {
+                // Only pair crossings of the same film, so air gaps and unmatched faces do not absorb.
+                let length = distance - entry.distance
+                transmission *= entry.transmission * pass
+                if membrane == .roundPink { transmission *= PhotoMembraneMaterial.pinkPathTransmission(distance: length) }
+                membraneDistance += length
+                if firstMembrane == nil { firstMembrane = owner }
+            }
+        }
+        guard let firstMembrane else { return nil }
+        return PhotoDirectLightShadow(blocker: firstMembrane, transmission: transmission, membraneDistance: membraneDistance)
     }
 
     private func photoShadow(at sample: SIMD2<Double>, along direction: Point, depth: Double) -> PhotoReceiverShadowEvidence? {
@@ -354,14 +418,14 @@ private struct PhotoRayTracer: Sendable {
         guard receiverDepth > PhotoCameraGeometry.nearDepth, receiverDepth <= depth else { return nil }
         let point = camera.eye + distance * direction
         let scale = max(1, simd_reduce_max(simd_abs(point)), simd_reduce_max(simd_abs(camera.eye)), distance)
-        guard let hit = keyOccluder(at: point, facing: [0, 1, 0], toward: towardKey, scale: scale, excluding: nil) else { return nil }
-        return PhotoReceiverShadowEvidence(point: point, blocker: scene.surfaces[scene.triangles[hit.triangle].surface].owner,
-                                           linearMultiplier: receiverMultiplier)
+        guard let shadow = directShadow(at: point, facing: [0, 1, 0], toward: towardKey, scale: scale, excluding: nil) else { return nil }
+        return PhotoReceiverShadowEvidence(point: point, directLight: shadow,
+            linearMultiplier: receiverMultiplier + (1 - receiverMultiplier) * shadow.transmission)
     }
 
-    private func shade(_ surface: SIMD4<UInt8>, facing normal: Point, shadowed: Bool) -> SIMD4<UInt8> {
+    private func shade(_ surface: SIMD4<UInt8>, facing normal: Point, keyTransmission: Point) -> SIMD4<UInt8> {
         let viewNormal = camera.viewPoint(normal)
-        if let lighting { return lighting.color(surface, facing: viewNormal, shadowed: shadowed) }
+        if let lighting { return lighting.color(surface, facing: viewNormal, keyTransmission: keyTransmission) }
         let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(viewNormal, Self.light)))
         return [UInt8((Double(surface.x) * brightness).rounded()), UInt8((Double(surface.y) * brightness).rounded()),
                 UInt8((Double(surface.z) * brightness).rounded()), .max]
@@ -376,7 +440,7 @@ private struct PhotoRayTracer: Sendable {
     }
 
     private func materialSample(_ material: PhotoMaterial, mesh: PhotoMesh, triangle: RayTriangle, weights: Point,
-                                normals: [Point]?, facing normal: Point, shadowed: Bool) -> SIMD4<Float>? {
+                                normals: [Point]?, facing normal: Point, keyTransmission: Point) -> SIMD4<Float>? {
         var surfaceNormal = normal
         if let normals {
             let i = triangle.indices
@@ -393,7 +457,7 @@ private struct PhotoRayTracer: Sendable {
         guard var sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness) else { return nil }
         if let lighting, material.toon == nil {
             let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
-                                           facing: view, shadowed: shadowed)
+                                           facing: view, keyTransmission: keyTransmission)
             sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
         }
         return sampled
@@ -466,7 +530,7 @@ private struct PhotoRayTracer: Sendable {
         var terminalOwner: UUID?
         var terminalPoint: Point?
         var terminalThroughput: Point?
-        var keyShadowBlocker: UUID?
+        var keyShadow: PhotoDirectLightShadow?
         var receiverShadow: PhotoReceiverShadowEvidence?
         var membraneDistance = 0.0
         let base = Self.linearPixel(background)
@@ -503,9 +567,8 @@ private struct PhotoRayTracer: Sendable {
                 if path.pinkWallCount > 0 {
                     let distance = hit.intersection.distance
                     path.membraneDistance += distance
-                    let extinction = -distance * PhotoMembraneMaterial.pinkAbsorptionPerMetre
                     let before = path.throughput
-                    path.filter *= SIMD3(exp(extinction.x), exp(extinction.y), exp(extinction.z))
+                    path.filter *= PhotoMembraneMaterial.pinkPathTransmission(distance: distance)
                     // Missing rays use the original photo. Remove absorbed light from that fallback too.
                     lightChange += SIMD4(path.throughput - before, 0) * base
                 }
@@ -514,11 +577,11 @@ private struct PhotoRayTracer: Sendable {
                         // Rejected coverage continues along the same ray without taking the depth of the rear surface.
                         let visibleSide = entering || material.doubleSided
                         let shadow = visibleSide && path.interfaces == 0 && material.toon == nil && material.alphaMode != .blend
-                            ? shadowHit(at: point, facing: opposing, hit: hit, incoming: ray) : nil
+                            ? surfaceShadow(at: point, facing: opposing, hit: hit, incoming: ray) : nil
                         if visibleSide,
                            let sampled = materialSample(material, mesh: mesh, triangle: triangle,
                                                         weights: hit.intersection.barycentric, normals: surface.normals,
-                                                        facing: opposing, shadowed: shadow != nil) {
+                                                        facing: opposing, keyTransmission: shadow?.transmission ?? .one) {
                             let alpha = Double(sampled.w)
                             if alpha == 1, path.weight == 1, path.interfaces == 0, !capture {
                                 return (PhotoMaterial.display(sampled), nil)
@@ -533,7 +596,7 @@ private struct PhotoRayTracer: Sendable {
                                     terminalOwner = surface.owner
                                     terminalPoint = point
                                     terminalThroughput = alpha * path.throughput
-                                    keyShadowBlocker = shadow.flatMap { scene.surfaces[scene.triangles[$0.triangle].surface].owner }
+                                    keyShadow = shadow
                                 }
                             }
                             if alpha == 1 { break }
@@ -545,8 +608,8 @@ private struct PhotoRayTracer: Sendable {
                         path.previous = hit.triangle
                         continue
                     }
-                    let shadow = path.interfaces == 0 ? shadowHit(at: point, facing: opposing, hit: hit, incoming: ray) : nil
-                    let pixel = shade(surface.color, facing: opposing, shadowed: shadow != nil)
+                    let shadow = path.interfaces == 0 ? surfaceShadow(at: point, facing: opposing, hit: hit, incoming: ray) : nil
+                    let pixel = shade(surface.color, facing: opposing, keyTransmission: shadow?.transmission ?? .one)
                     if path.interfaces == 0 && path.weight == 1 && !capture { return (pixel, nil) }
                     if path.weight >= Self.minimumBranchWeight {
                         lightChange += SIMD4(path.throughput, path.weight) * (Self.linearPixel(pixel) - base)
@@ -559,7 +622,7 @@ private struct PhotoRayTracer: Sendable {
                             terminalOwner = surface.owner
                             terminalPoint = point
                             terminalThroughput = path.throughput
-                            keyShadowBlocker = shadow.flatMap { scene.surfaces[scene.triangles[$0.triangle].surface].owner }
+                            keyShadow = shadow
                         }
                     }
                     break
@@ -613,7 +676,7 @@ private struct PhotoRayTracer: Sendable {
             terminalPoint: terminalPoint,
             terminalProjection: terminalPoint.map { camera.project(camera.viewPoint($0 - camera.eye)) / camera.dimensions },
             terminalThroughput: terminalThroughput, membraneDistance: membraneDistance,
-            reflections: reflections, keyShadowBlocker: keyShadowBlocker, receiverShadow: receiverShadow) : nil
+            reflections: reflections, keyShadow: keyShadow, receiverShadow: receiverShadow) : nil
         // On a miss there is no off-axis photo geometry. Leave that energy at the original plate color.
         return (lightChange == .zero ? background : Self.displayPixel(base + lightChange), evidence)
     }
@@ -627,11 +690,13 @@ private struct PhotoRayRows: Sendable {
 
 func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
-    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?, receiver: PhotoShadowReceiver? = nil
+    depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
+    receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false
 ) async throws -> (RGBAImage, PhotoTransmissionEvidence?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: photo.depth?.intrinsics, width: width, height: height)
     let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry,
-                                lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver)
+                                lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
+                                membraneShadows: membraneShadows && !membranes.isEmpty)
     let background = try RGBAImage(photo.color, width: width, height: height)
     let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
     let workers = ProcessInfo.processInfo.activeProcessorCount

@@ -135,7 +135,7 @@ light_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-lighting.XXXXXXXX")"
 
 开启估光后，写实静帧从实际命中的虚拟接收面向主光方向查询同场三角面。估计和手调使用同一个方向入口。被挡时只扣掉直射主光，补光保留。单改物体明暗无法形成投影。复用已有的摄影几何查询，可让投影与原场景的位置、旋转及深度合成对齐。主光沿平行方向照射，光源距离和软阴影另行验证。[方向光的可见性查询](https://www.pbr-book.org/4ed/Light_Sources/Distant_Lights)
 
-当前范围是相机直接看到的普通不透明虚拟表面，裁切材质按文件覆盖判断。照片背景继续作为原像素与相机深度，阴影落在虚拟接收面上。薄膜透光阴影、半透明材质的光衰减、MToon受影及经膜反射或透射后的阴影另行验证。
+此处验证相机直接看到的普通不透明虚拟表面，裁切材质按文件覆盖判断。照片局部接收面和透明膜透光阴影见下文。普通半透明材质的光衰减、MToon受影及经膜反射或透射后的阴影另行验证。
 
 2026-11-26签名应用无窗口复跑同一虚拟挡块与接收面。161×161画幅中，主光从左换到右后，投影中心从横坐标约99移动到61。左右亮区的照片初估、保留左光照片后手动向右移光，三次均记录到130条被挡的接收面光线。每次有2,903个无影接收面内部像素与无遮挡对照一致。左光阴影内有68个内部像素与只开补光的对照逐点相同，保留非零颜色。
 
@@ -159,6 +159,21 @@ shadow_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-KeyShadow.XXXXXXXX")"
 ```sh
 receiver_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-PhotoReceiver.XXXXXXXX")"
 "$app/Contents/MacOS/BalloonBox" --offscreen-photo-receiver-check "$receiver_run" "$depth_run/outputs/depth.heic"
+```
+
+### 透明膜的直射阴影
+
+为有实际内外壁的USDZ选择「透明膜测试材质」或「Round P柔亮粉色」。在写实静帧的「照片估光」开启「使用照片估光」，再开启「透明膜投下阴影」。该项初始关闭。开启后，相机直接看到的普通虚拟接收面和已注册的照片局部接收面会沿主光方向查询实际网格。普通不透明遮挡仍会截断主光，透明膜按各段的透射量衰减主光，补光保留。
+
+直射查询沿固定方向对真实膜面求交，配对同一薄膜的进入与离开点。每段使用两个界面的Fresnel透射，粉色膜再按段长累计线性RGB吸收。膜内段长取自网格交点，空气间隙与未成对的交点保留原有透射。吸收参数和折射率沿用当前外观试验值。此处为平行主光的直线近似，折射聚光与面积光柔边留待进一步验证。相机侧沿用原有反射、折射和前景遮挡。[Fresnel](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission) · [路径透射](https://pbr-book.org/4ed/Volume_Scattering/Transmittance)
+
+2026-11-26签名应用以Round P的279,112个原三角面，在同一机位、照片和注册平面上比较无Round P、不透明、清膜与粉膜。两种膜各有3,821个有效阴影中心采样，清膜的主光透射均值约0.72，粉膜的线性RGB透射均值约为0.67、0.40、0.49。阴影内部同一像素`(164, 148)`的清膜、粉膜和不透明RGB分别为`115/109/103`、`114/101/98`和`87/83/79`。独立前景挡住52条原本穿过膜的相机光线，1,301个前景内部像素逐点一致。开关前后31,336条相机膜光路记录一致，关闭时43张原有回归PNG逐字节一致。`round-p-membrane-shadows.json`保存各组读数。
+
+使用本页已校验的Round P原件复跑。签名应用将合成图和光路数据写到临时目录。
+
+```sh
+membrane_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-MembraneShadow.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-photo-membrane-shadow-check "$model" "$membrane_run"
 ```
 
 ## 3D摄影布景
