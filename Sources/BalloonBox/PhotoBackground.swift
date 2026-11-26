@@ -64,6 +64,10 @@ final class PhotoBackground {
     private(set) var photoSourceRevision = UUID()
     private(set) var depthEditRevision = UUID()
     @ObservationIgnored private var depthEditing = PhotoDepthEditing()
+    @ObservationIgnored private var savedDepthEdits: (revision: UUID, edits: PhotoDepthEdits?)?
+    var depthTools = PhotoDepthToolSession()
+    var activeStrokeChangesDepth: Bool { depthEditing.strokeChangesDepth }
+
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
     private var photoResource: SceneDocument.Resource?
     private var sourceURL: URL?
@@ -200,8 +204,14 @@ final class PhotoBackground {
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
         }
-        let depthEdits = photo.depth.flatMap { source in
-            depthEditing.edited.flatMap { PhotoDepthEdits(source: source, edited: $0) }
+        let depthEdits: PhotoDepthEdits?
+        if let savedDepthEdits, savedDepthEdits.revision == depthEditRevision {
+            depthEdits = savedDepthEdits.edits
+        } else {
+            depthEdits = photo.depth.flatMap { source in
+                depthEditing.edited.flatMap { PhotoDepthEdits(source: source, edited: $0) }
+            }
+            savedDepthEdits = (depthEditRevision, depthEdits)
         }
         let referenceDepth: Float? = reference.flatMap { sample in
             Self.depthReference(in: photo, at: sample.point)?.depth == sample.depth ? nil : sample.depth
@@ -242,6 +252,43 @@ final class PhotoBackground {
         initialPhotoLighting = Self.studioLight
         photoLighting = Self.studioLight
         if let savedStudioLight { applyLighting(savedStudioLight) }
+    }
+
+    struct HistoryState {
+        fileprivate let sourceID: UUID
+        fileprivate let restore: DocumentRestore
+        fileprivate let editing: PhotoDepthEditing
+        fileprivate let editingID: UUID
+        fileprivate let tools: PhotoDepthToolSession
+
+        func hasSameEditingState(as other: Self) -> Bool {
+            sourceID == other.sourceID && tools == other.tools && editing.hasSameStrokeHistory(as: other.editing)
+        }
+    }
+
+    func historyState(for record: SceneDocument.Photography?) -> HistoryState {
+        let restore: DocumentRestore
+        if let record, let photo, let sourceURL {
+            let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting, resource: photoResource)
+            restore = .available(record, loaded, reference, shadowReceiver, nil)
+        } else if let record {
+            restore = .unavailable(record)
+        } else {
+            restore = .none
+        }
+        return HistoryState(sourceID: photoSourceRevision, restore: restore, editing: depthEditing, editingID: depthEditRevision, tools: depthTools)
+    }
+
+    func restoreHistory(_ state: HistoryState, document: SceneDocument) {
+        applyDocumentPhotography(state.restore, workspaceCamera: document.camera.value,
+                                 configuration: document.checkpoint?.photoConfiguration)
+        // The decoded source and edited samples retain their copy-on-write arrays.
+        // Restoring the source identity keeps an open depth editor on the same photo.
+        depthTools = state.tools
+        depthEditing = state.editing
+        photoSourceRevision = state.sourceID
+        depthEditRevision = state.editingID
+        savedDepthEdits = (state.editingID, document.photography?.depthEdits)
     }
 
     static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
@@ -335,6 +382,7 @@ final class PhotoBackground {
     }
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
+        depthTools = PhotoDepthToolSession()
         photo = loaded?.photo
         sourceURL = loaded?.sourceURL
         filename = loaded?.sourceURL.lastPathComponent ?? ""

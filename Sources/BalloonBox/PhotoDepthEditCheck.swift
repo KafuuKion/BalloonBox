@@ -178,6 +178,70 @@ enum PhotoDepthEditCheck {
         print("D84 repaired \(previewPixels) foreground pixels in each render mode using \(cubeDepth) sampled from the blue cube")
     }
 
+    static func runEditorHistory(photoURL: URL) async throws {
+        let hash = try await SceneDocument.Resource.fingerprint(of: photoURL)
+        try OffscreenCheck.require(hash == photoSHA256, "use the original D84 iPhone 15 IMG_1277.HEIC")
+        let photography = PhotoBackground()
+        try await photography.load(from: photoURL, camera: fixedCamera)
+        let source = try OffscreenCheck.value(photography.photo?.depth, "read the real D84 depth map")
+        try OffscreenCheck.require(photography.selectReference(at: anchor) && photography.alignDepth(referenceMetres: 1),
+                                   "register the D84 cube face for editing")
+        let scene = try await makeScene(source)
+        let wall = try sampledDepth(photography, at: wallSample)
+        let cube = try sampledDepth(photography, at: cubeSample)
+        try stroke(.paint(value: wall, radius: radius), in: photography)
+        try stroke(.paint(value: cube, radius: radius), in: photography)
+        let repaired = try depthSnapshot(photography)
+        try OffscreenCheck.require(depthDigest(repaired.map) != depthDigest(source), "start with an edited D84 map")
+        try await checkEditorHistory(scene: scene, photography: photography, startingDepth: depthDigest(repaired.map))
+    }
+
+    private static func checkEditorHistory(scene: SceneState, photography: PhotoBackground, startingDepth: String) async throws {
+        scene.installActionHistory(photography: photography, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install the D84 workspace timeline")
+        let id = photography.photoSourceRevision
+        let points: [SIMD2<Float>] = [[0.38, 0.68], [0.44, 0.68], [0.44, 0.74], [0.38, 0.74]]
+        let selection = try OffscreenCheck.value(PhotoDepthSelection(points: points), "select the blue face")
+        let first = PhotoDepthToolSession.Sample(point: cubeSample, value: try sampledDepth(photography, at: cubeSample))
+        let second = PhotoDepthToolSession.Sample(point: wallSample, value: try sampledDepth(photography, at: wallSample))
+        func edit(_ title: String, _ action: (inout PhotoDepthToolSession) -> Void) {
+            photography.editDepthTools(in: scene, photoID: id, action: title, action)
+        }
+        func currentDepth() throws -> String { try depthDigest(depthSnapshot(photography).map) }
+
+        scene.edit("编辑深度") { photography.depthTools.isEditing = true }
+        edit("开始绘制深度选区") { $0.draftVertices = [] }
+        for point in points { edit("添加深度选区顶点") { $0.draftVertices?.append(point) } }
+        let draftRow = history.cursor
+        let draft = photography.depthTools
+        edit("完成深度选区") { $0.selection = selection; $0.draftVertices = nil }
+        edit("选择深度工具") { $0.tool = .gradient }
+        edit("选取深度渐变起点") { $0.gradientStart = first }
+        edit("选取深度渐变终点") { $0.gradientEnd = second }
+        edit("调整深度笔刷边缘柔化") { $0.edgeSoftness = 25 }
+        let ready = photography.depthTools
+        let before = history.rows.count
+        let applied = photography.applySelectedDepthGradient(in: scene, photoID: id)
+        let paintedDepth = try currentDepth()
+        let painted = photography.depthTools
+        try OffscreenCheck.require(applied && history.rows.count == before + 1 && paintedDepth != startingDepth &&
+                                   painted.gradientStart == nil && painted.gradientEnd == nil,
+                                   "one gradient action changes the D84 samples and consumes both editor anchors")
+        try await history.undo()
+        let undoneDepth = try currentDepth()
+        try OffscreenCheck.require(photography.depthTools == ready && undoneDepth == startingDepth,
+                                   "undo restores the active selection, brush settings, two anchors and every D84 depth bit")
+        try await history.redo()
+        let redoneDepth = try currentDepth()
+        try OffscreenCheck.require(photography.depthTools == painted && redoneDepth == paintedDepth,
+                                   "redo restores the edited map and finished gradient tools together")
+        try await history.jump(to: draftRow)
+        let draftDepth = try currentDepth()
+        try OffscreenCheck.require(photography.depthTools == draft && draftDepth == startingDepth,
+                                   "jump directly to the unfinished blue-face selection on the same photograph")
+        print("D84 editor history restored four draft vertices, both gradient anchors and exact depth samples.")
+    }
+
     static func reopen(sceneFile: URL, output: URL) async throws {
         let saved = try JSONDecoder().decode(SaveReceipt.self, from: Data(contentsOf: output.appendingPathComponent("depth-edit-save.json")))
         let pid = ProcessInfo.processInfo.processIdentifier

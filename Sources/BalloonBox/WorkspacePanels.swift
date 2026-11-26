@@ -18,13 +18,23 @@ final class WorkspacePanelActions {
         }
     }
 
+    weak var sceneHistory: ProjectActionHistory?
     weak var controller: WorkspacePanelController? {
         didSet {
+            controller?.userActions = self
             guard let controller, let pendingLayout else { return }
             self.pendingLayout = nil
             controller.restoreLayout(pendingLayout)
         }
     }
+    func restoreHistoryLayout(_ layout: Layout?) {
+        if let layout {
+            if self.layout != layout { restoreLayout(layout) }
+        } else {
+            pendingLayout = nil
+        }
+    }
+
     private var pendingLayout: Layout?
 
     var layout: Layout? { controller?.layout ?? pendingLayout }
@@ -37,8 +47,30 @@ final class WorkspacePanelActions {
         }
     }
 
+    func trackDivider(_ track: () -> Void) {
+        guard let history = sceneHistory else {
+            track()
+            return
+        }
+        guard !history.isRestoring, !history.isAwaitingAction,
+              let token = history.begin("调整面板宽度") else { return }
+        let before = layout
+        track()
+        controller?.view.layoutSubtreeIfNeeded()
+        history.end(token, changed: layout != before)
+    }
+
     func toggle(_ panel: WorkspacePanel) {
-        controller?.toggle(panel)
+        guard let controller else { return }
+        guard let sceneHistory else {
+            controller.toggle(panel)
+            return
+        }
+        guard !sceneHistory.isRestoring, !sceneHistory.isAwaitingAction else { return }
+        sceneHistory.perform(panel == .scene ? "切换场景层级" : "切换检查器") {
+            controller.toggle(panel)
+            controller.view.layoutSubtreeIfNeeded()
+        }
     }
 }
 
@@ -64,7 +96,25 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
     }
 }
 
+// NSSplitView tracks a divider through mouse-up inside mouseDown. Layout callbacks also
+// fire for window resizes and restored projects, so they cannot identify user edits.
+private final class WorkspaceDividerView: NSSplitView {
+    weak var actions: WorkspacePanelActions?
+
+    override func mouseDown(with event: NSEvent) {
+        if let actions {
+            actions.trackDivider { super.mouseDown(with: event) }
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+}
+
 final class WorkspacePanelController: NSSplitViewController {
+    fileprivate weak var userActions: WorkspacePanelActions? {
+        didSet { dividerView.actions = userActions }
+    }
+    private let dividerView = WorkspaceDividerView(frame: .zero)
     private static let defaultSceneWidth: CGFloat = 180
     private static let defaultInspectorWidth: CGFloat = 274
     private let scenePanel: NSSplitViewItem
@@ -78,6 +128,10 @@ final class WorkspacePanelController: NSSplitViewController {
         viewportPanel = NSSplitViewItem(viewController: viewport)
         inspectorPanel = NSSplitViewItem(inspectorWithViewController: inspector)
         super.init(nibName: nil, bundle: nil)
+
+        dividerView.isVertical = true
+        dividerView.dividerStyle = .thin
+        splitView = dividerView
 
         scenePanel.minimumThickness = 155
         scenePanel.maximumThickness = 280

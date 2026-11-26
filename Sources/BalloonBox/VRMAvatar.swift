@@ -498,6 +498,13 @@ struct VRMPhotoSubject: Sendable {
         self.position = position
     }
 
+    // Posed triangles are a render cache and can be rebuilt from this exact pose.
+    fileprivate func historyCopy() -> Self {
+        var copy = self
+        copy.geometry = Geometry()
+        return copy
+    }
+
     func photoObjects() throws -> [PhotoObject] {
         try geometry.parts.withLock { parts in
             if let parts { return parts }
@@ -578,6 +585,7 @@ final class VRMPhotoStage {
     }
 
     private(set) var subject: VRMPhotoSubject?
+    private(set) var selectedPoseLimb: VRMLimbPose.Limb?
     private(set) var motion: Motion?
     private var unavailableMotion: UnavailableMotion?
     var unavailableDocumentMotion: SceneDocument.Avatar.Motion? { unavailableMotion?.record }
@@ -658,7 +666,19 @@ final class VRMPhotoStage {
         }
     }
 
+    func historyState() -> DocumentAvatarRestore {
+        DocumentAvatarRestore(subject: subject?.historyCopy(), motion: motion, unavailableMotion: unavailableMotion,
+                              spring: spring, springError: springError, unavailable: unavailableDocumentAvatar)
+    }
+
+    func applyHistory(_ state: DocumentAvatarRestore) {
+        var restored = state
+        restored.subject = state.subject?.historyCopy()
+        applyDocumentAvatar(restored, paused: true)
+    }
+
     func applyDocumentAvatar(_ restored: DocumentAvatarRestore, paused: Bool) {
+        selectedPoseLimb = nil
         isPaused = paused
         subject = restored.subject
         motion = restored.motion
@@ -794,6 +814,11 @@ final class VRMPhotoStage {
         applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
     }
 
+    func selectPoseLimb(_ limb: VRMLimbPose.Limb?) {
+        if let limb, !supportsLimbPose(limb) { return }
+        selectedPoseLimb = limb
+    }
+
     func supportsLimbPose(_ limb: VRMLimbPose.Limb) -> Bool { subject?.avatar.limbJointIndices(limb) != nil }
 
     func limbPoseSnapshot(_ limb: VRMLimbPose.Limb) -> VRMLimbPose.Snapshot? {
@@ -816,7 +841,9 @@ final class VRMPhotoStage {
 
     @discardableResult
     func applyLimbPose(_ snapshot: VRMLimbPose.Snapshot, solution: VRMLimbPose.Solution) -> Bool {
-        guard let subject, snapshot.subjectID == subject.id, snapshot.revision == revision else { return false }
+        func finite(_ angles: SIMD3<Float>) -> Bool { angles.x.isFinite && angles.y.isFinite && angles.z.isFinite }
+        guard let subject, snapshot.subjectID == subject.id, snapshot.revision == revision,
+              finite(solution.rootAngles), finite(solution.bendAngles), solution.endpointAngles.map(finite) != false else { return false }
         let bones = snapshot.limb.bones
         var angles = subject.edit.angles
         if solution.rootAngles != snapshot.chain.root.manualAngles {

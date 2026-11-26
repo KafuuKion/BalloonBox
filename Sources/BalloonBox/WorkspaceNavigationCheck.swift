@@ -13,6 +13,9 @@ enum WorkspaceNavigationCheck {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let state = SceneState()
         state.isPaused = true
+        let photo = PhotoBackground()
+        state.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(state.sceneHistory, "global action history")
         let camera = state.editorCamera
         let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -26,9 +29,7 @@ enum WorkspaceNavigationCheck {
         try OffscreenCheck.require(!window.isVisible, "the native test window stays offscreen")
         viewport.syncForOffscreenCheck(state)
         try OffscreenCheck.require(window.makeFirstResponder(viewport), "focus the real camera view")
-        let history = state.cameraHistory.undoManager
-        try OffscreenCheck.require(window.firstResponder?.undoManager === history && !history.canUndo,
-                                   "focused viewport provides its isolated undo manager")
+        try OffscreenCheck.require(!history.canUndo, "new workspace starts with empty action history")
 
         try send(.keyDown, right, flags: [.numericPad, .function], in: window)
         try send(.keyDown, right, flags: [.numericPad, .function], isRepeat: true, in: window)
@@ -37,12 +38,12 @@ enum WorkspaceNavigationCheck {
         let panned = state.editorCamera
         let screenRight = SIMD3<Float>(cos(camera.yaw), 0, -sin(camera.yaw))
         let points = (panned.focus - camera.focus) / camera.distance * (600 / (2 * tan(19 * .pi / 180)))
-        try OffscreenCheck.require(simd_length(points - 72 * screenRight) < 0.001 && history.undoActionName == "平移视角",
+        try OffscreenCheck.require(simd_length(points - 72 * screenRight) < 0.001 && history.rows.last?.title == "平移视角",
                                    "three real key events pan the angled camera by 72 screen points")
-        try menu(.undo, in: window)
+        try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == camera && !history.canUndo && history.canRedo,
                                    "one native Undo returns before the full key repeat")
-        try menu(.redo, in: window)
+        try menu(.redo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == panned && window.firstResponder === viewport,
                                    "native Redo restores the pan without losing viewport focus")
 
@@ -50,7 +51,7 @@ enum WorkspaceNavigationCheck {
         // Shift may go up first. Closing the history action follows the physical key release.
         try send(.keyUp, (plus.code, "="), in: window)
         let zoomed = state.editorCamera
-        try OffscreenCheck.require(zoomed.distance < panned.distance && zoomed.focus == panned.focus && history.undoActionName == "缩放视角",
+        try OffscreenCheck.require(zoomed.distance < panned.distance && zoomed.focus == panned.focus && history.rows.last?.title == "缩放视角",
                                    "zoom is a distinct action following a pan")
 
         try send(.keyDown, up, flags: [.numericPad, .function], in: window)
@@ -58,55 +59,58 @@ enum WorkspaceNavigationCheck {
         field.selectText(nil)
         let editor = try OffscreenCheck.value(field.currentEditor() as? NSTextView, "actual field editor owns keyboard focus")
         try OffscreenCheck.require(window.firstResponder === editor && pannedUp.focus.y > zoomed.focus.y &&
-                                   history.undoActionName == "平移视角" && editor.undoManager !== history,
+                                   history.rows.last?.title == "平移视角",
                                    "releasing navigation focus commits the held pan and yields to text editing")
         try send(.keyUp, up, in: window)
         try send(.keyDown, right, flags: [.numericPad, .function], in: window)
         try send(.keyDown, (18, "1"), in: window)
         try OffscreenCheck.require(state.editorCamera == pannedUp && editor.string != "42", "arrows and typing go to text while editing")
-        try menu(.undo, in: window)
+        try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == pannedUp && editor.string == "42", "native Undo changes the text only")
-        try menu(.redo, in: window)
+        try menu(.redo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == pannedUp && editor.string != "42", "native Redo changes the text only")
 
         try OffscreenCheck.require(window.makeFirstResponder(viewport), "return focus to the viewport")
-        try menu(.undo, in: window)
+        try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == zoomed && field.stringValue != "42", "viewport Undo preserves the edited field")
-        try menu(.undo, in: window)
+        try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == panned, "the next Undo restores the independent zoom step")
-        try menu(.redo, in: window)
+        try menu(.redo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == zoomed, "step forward to the zoom again")
 
         var imported = zoomed
         imported.yaw += 0.25
         state.applyViewCamera(imported, action: .importPhotoCamera)
         viewport.syncForOffscreenCheck(state)
-        try OffscreenCheck.require(state.editorCamera == imported && !history.canRedo && history.undoActionName == "应用照片相机参数",
+        try OffscreenCheck.require(state.editorCamera == imported && !history.canRedo && history.rows.last?.title == "应用照片相机参数",
                                    "new camera application creates one independent action and branches history")
-        try menu(.undo, in: window)
+        try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(state.editorCamera == zoomed, "undo of a camera proposal affects only the camera pose")
         viewport.syncForOffscreenCheck(state, navigationEnabled: false)
-        try OffscreenCheck.require(window.firstResponder !== viewport && viewport.undoManager !== history,
+        try OffscreenCheck.require(window.firstResponder !== viewport,
                                    "photography or a blocked workspace yields the viewport's keyboard and undo focus")
-        if let photoURL { try await checkPhotoFocus(photoURL, in: window, field: field, scene: state) }
+        if let photoURL { try await checkPhotoFocus(photoURL, in: window, field: field, scene: state, photo: photo, history: history) }
 
-        let replacement = SceneDocument(objects: [], selectedID: nil, isPaused: true, camera: .init(camera))
-        try await state.open(replacement)
-        try OffscreenCheck.require(state.editorCamera == camera && !history.canUndo && !history.canRedo,
-                                   "opening a project replaces camera and isolates its history")
+        state.edit("添加球体") { _ = state.add(.sphere) }
+        let count = state.objects.count
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(state.objects.count == count - 1, "workspace shortcut reaches a non-camera edit")
+        try menu(.redo, in: window, history: history)
+        try OffscreenCheck.require(state.objects.count == count, "redo restores the added object")
         print("Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application")
     }
 
-    private static func checkPhotoFocus(_ url: URL, in window: NSWindow, field: NSTextField, scene: SceneState) async throws {
-        let photo = PhotoBackground()
+    private static func checkPhotoFocus(_ url: URL, in window: NSWindow, field: NSTextField, scene: SceneState,
+                                        photo: PhotoBackground, history: ProjectActionHistory) async throws {
         let camera = scene.editorCamera
         try await photo.load(from: url, camera: camera)
         let point: SIMD2<Float> = [0.40, 0.72]
         let initial = try OffscreenCheck.value(photo.sampleEditedDepth(at: point), "read the visible original photo depth")
+        let token = history.begin("涂写深度")
         try OffscreenCheck.require(photo.beginDepthStroke(.paint(value: initial * 1.2, radius: 0.02), at: point),
                                    "paint a stroke in the photo editor")
         photo.finishDepthStroke()
-        let scope = WorkspaceDepthUndo(photography: photo, photoID: photo.photoSourceRevision)
+        history.end(token)
         let edited = photo.sampleEditedDepth(at: point)
         try OffscreenCheck.require(edited != initial, "the production brush changed the sampled depth")
 
@@ -114,15 +118,17 @@ enum WorkspaceNavigationCheck {
         let editor = try OffscreenCheck.value(field.currentEditor() as? NSTextView, "focus a field with depth editing open")
         let originalText = editor.string
         try send(.keyDown, (18, "1"), in: window)
-        try OffscreenCheck.require(editor.string != originalText && WorkspaceUndoCommand.undo.perform(in: window, depth: scope) &&
+        try OffscreenCheck.require(editor.string != originalText && WorkspaceUndoCommand.undo.perform(in: window, history: history) &&
                                    editor.string == originalText && photo.sampleEditedDepth(at: point) == edited,
                                    "native field undo takes priority over an active photo stroke history")
 
         try OffscreenCheck.require(window.makeFirstResponder(nil), "leave the text field for photo editing")
-        try OffscreenCheck.require(!WorkspaceUndoCommand.redo.perform(in: window, depth: scope) &&
-                                   WorkspaceUndoCommand.undo.perform(in: window, depth: scope) &&
+        try OffscreenCheck.require(!WorkspaceUndoCommand.redo.perform(in: window, history: history) &&
+                                   WorkspaceUndoCommand.undo.perform(in: window, history: history) &&
                                    photo.sampleEditedDepth(at: point) == initial && scene.editorCamera == camera,
                                    "a photo-only undo restores depth without touching the camera")
+        try OffscreenCheck.require(WorkspaceUndoCommand.redo.perform(in: window, history: history) &&
+                                   photo.sampleEditedDepth(at: point) == edited, "redo restores the photo stroke on the global timeline")
         print("Photo editor input: focused text undo takes priority, depth undo preserves the workspace camera")
     }
 
@@ -135,7 +141,7 @@ enum WorkspaceNavigationCheck {
         window.sendEvent(event)
     }
 
-    private static func menu(_ edit: WorkspaceUndoCommand, in window: NSWindow) throws {
-        try OffscreenCheck.require(edit.perform(in: window), "dispatch the standard native \(edit) action")
+    private static func menu(_ edit: WorkspaceUndoCommand, in window: NSWindow, history: ProjectActionHistory) throws {
+        try OffscreenCheck.require(edit.perform(in: window, history: history), "dispatch the standard native \(edit) action")
     }
 }

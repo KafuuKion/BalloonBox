@@ -5,6 +5,15 @@ struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
         case model, balloon, photo, vrm, vrmPhoto
 
+        var actionTitle: String {
+            switch self {
+            case .model: "导入3D物体"
+            case .balloon: "导入USDZ气球"
+            case .photo: "导入照片背景"
+            case .vrm, .vrmPhoto: "导入VRM人物"
+            }
+        }
+
         var contentTypes: [UTType] {
             switch self {
             case .model, .balloon: [.usdz]
@@ -29,12 +38,9 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
-    @State private var depthEditorPhotoID: UUID?
 
-    private var depthUndoScope: WorkspaceDepthUndo? {
-        guard !sceneFileBusy, !filePickerVisible, photography.showsPreview,
-              let id = depthEditorPhotoID, id == photography.photoSourceRevision else { return nil }
-        return WorkspaceDepthUndo(photography: photography, photoID: id)
+    private var editingBusy: Bool {
+        sceneFileBusy || importRequest != nil || state.sceneHistory?.isRestoring == true || state.sceneHistory?.isAwaitingAction == true
     }
 
     var body: some View {
@@ -43,16 +49,32 @@ struct BalloonWorkspaceView: View {
             sceneList: SceneObjectList(state: state) { record in
                 Task { await relinkResource(record) }
             },
-            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm,
-                                        navigationEnabled: !sceneFileBusy && !filePickerVisible,
-                                        depthEditorPhotoID: $depthEditorPhotoID)
+            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
-        .focusedSceneValue(\.workspaceDepthUndo, depthUndoScope)
-        .disabled(sceneFileBusy)
+        .focusedSceneValue(\.workspaceEditScene, editingBusy || filePickerVisible ? nil : state)
+        .disabled(editingBusy)
+        .overlay(alignment: .bottom) {
+            if let message = state.sceneHistory?.lastErrorMessage {
+                Text(message)
+                    .font(.callout)
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .allowsHitTesting(false)
+            }
+        }
+        .onAppear {
+            state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
+            panelActions.sceneHistory = state.sceneHistory
+        }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if let history = state.sceneHistory {
+                    ProjectHistoryButton(history: history, workspaceBusy: editingBusy || filePickerVisible)
+                }
+            }
             ToolbarItem(placement: .navigation) {
                 Button {
                     panelActions.toggle(.scene)
@@ -60,32 +82,31 @@ struct BalloonWorkspaceView: View {
                     Label("场景层级", systemImage: "sidebar.left")
                 }
                 .help("显示或隐藏场景层级")
+                .disabled(editingBusy)
             }
             ToolbarItem(placement: .navigation) {
                 Menu {
-                    Button { state.add(.balloon) } label: {
+                    Button { state.edit("添加气球") { state.add(.balloon) } } label: {
                         Label("气球", systemImage: SceneObject.Kind.balloon.symbol)
                     }
-                    Button { state.add(.sphere) } label: {
+                    Button { state.edit("添加球体") { state.add(.sphere) } } label: {
                         Label("球体", systemImage: SceneObject.Kind.sphere.symbol)
                     }
-                    Button { state.add(.box) } label: {
+                    Button { state.edit("添加方块") { state.add(.box) } } label: {
                         Label("方块", systemImage: SceneObject.Kind.box.symbol)
                     }
                     Divider()
                     Button { chooseFile(.model) } label: {
                         Label("导入3D物体…", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(importRequest != nil)
                     Button { chooseFile(.balloon) } label: {
                         Label("导入USDZ气球…", systemImage: SceneObject.Kind.balloon.symbol)
                     }
-                    .disabled(importRequest != nil)
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
-                        .disabled(importRequest != nil)
-                } label: {
+                    } label: {
                     Label("添加对象", systemImage: "plus")
                 }
+                .disabled(editingBusy)
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -94,33 +115,33 @@ struct BalloonWorkspaceView: View {
                 } label: {
                     Label("场景文件", systemImage: "doc")
                 }
-                .disabled(sceneFileBusy || filePickerVisible || importRequest != nil)
+                .disabled(editingBusy || filePickerVisible)
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("导入照片背景…", systemImage: "photo.badge.plus") { chooseFile(.photo) }
-                        .disabled(importRequest != nil)
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
-                        .disabled(importRequest != nil)
                     Toggle(photography.photo == nil ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
                         get: { photography.showsPreview },
                         set: { visible in
-                            if visible { photography.presentScene(camera: state.editorCamera) }
-                            else { photography.showsPreview = false }
+                            state.edit("切换摄影预览") {
+                                if visible { photography.presentScene(camera: state.editorCamera) }
+                                else { photography.showsPreview = false }
+                            }
                         }
                     ))
                     Toggle("HDR渲染", isOn: Binding(
                         get: { photography.isHDREnabled },
-                        set: { photography.setHDREnabled($0) }
+                        set: { value in state.edit("HDR渲染") { photography.setHDREnabled(value) } }
                     ))
                     Toggle("写实静帧", isOn: Binding(
                         get: { photography.isPhotorealistic },
-                        set: { photography.setPhotorealistic($0) }
+                        set: { value in state.edit("写实静帧") { photography.setPhotorealistic(value) } }
                     ))
                     if let selected = state.selectedObject, case .imported = selected.kind {
                         Picker("选中USDZ的摄影材质", selection: Binding(
                             get: { photography.membraneMaterials[selected.id] },
-                            set: { photography.setMembraneMaterial($0, for: selected.id) }
+                            set: { value in state.edit("修改摄影材质") { photography.setMembraneMaterial(value, for: selected.id) } }
                         )) {
                             Text("原模型材质").tag(nil as PhotoMembraneMaterial?)
                             ForEach(PhotoMembraneMaterial.allCases) { material in
@@ -131,26 +152,29 @@ struct BalloonWorkspaceView: View {
                     }
                     if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
-                            let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
-                            photography.remove()
-                            if continueScene { photography.presentScene(camera: state.editorCamera) }
+                            state.edit("移除照片背景") {
+                                let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
+                                photography.remove()
+                                if continueScene { photography.presentScene(camera: state.editorCamera) }
+                            }
                         }
                     }
                     if vrm.subject != nil || vrm.unavailableDocumentAvatar != nil {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                            state.removeVRM()
+                            state.edit("移除VRM人物") { state.removeVRM() }
                         }
                     }
                 } label: {
                     Label("摄影", systemImage: "camera")
                 }
+                .disabled(editingBusy)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     if state.isPaused, let message = physicsResumeMessage {
                         sceneFileMessage = message
                     } else {
-                        state.isPaused.toggle()
+                        state.edit(state.isPaused ? "继续物理" : "暂停物理") { state.isPaused.toggle() }
                     }
                 } label: {
                     Label(
@@ -158,7 +182,7 @@ struct BalloonWorkspaceView: View {
                         systemImage: state.isPaused ? "play.fill" : "pause.fill"
                     )
                 }
-                .disabled(state.isPaused && !state.placementPenetrationIDs.isEmpty)
+                .disabled(editingBusy || (state.isPaused && !state.placementPenetrationIDs.isEmpty))
                 .help(physicsResumeMessage ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
             }
             ToolbarItem(placement: .primaryAction) {
@@ -168,28 +192,34 @@ struct BalloonWorkspaceView: View {
                     Label("检查器", systemImage: "sidebar.right")
                 }
                 .help("显示或隐藏检查器")
+                .disabled(editingBusy)
             }
         }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
             switch result {
             case .success(let url): importRequest = ImportRequest(kind: importKind, url: url)
-            case .failure(let error): importError = error.localizedDescription
+            case .failure(let error):
+                if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+                    importError = error.localizedDescription
+                }
             }
         }
         .task(id: importRequest) {
             guard let request = importRequest else { return }
             defer { if importRequest == request { importRequest = nil } }
             do {
-                switch request.kind {
-                case .model: try await state.importModel(from: request.url)
-                case .balloon:
-                    try await state.importModel(from: request.url, asBalloon: true)
-                    if photography.showsPreview { photography.refresh() }
-                case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
-                case .vrm, .vrmPhoto:
-                    try await state.importVRM(from: request.url)
-                    if request.kind == .vrmPhoto { photography.presentVRM(camera: state.editorCamera) }
-                    else { photography.showsPreview = false }
+                try await state.asyncEdit(request.kind.actionTitle) {
+                    switch request.kind {
+                    case .model: _ = try await state.importModel(from: request.url)
+                    case .balloon:
+                        try await state.importModel(from: request.url, asBalloon: true)
+                        if photography.showsPreview { photography.refresh() }
+                    case .photo: try await photography.load(from: request.url, camera: state.editorCamera)
+                    case .vrm, .vrmPhoto:
+                        try await state.importVRM(from: request.url)
+                        if request.kind == .vrmPhoto { photography.presentVRM(camera: state.editorCamera) }
+                        else { photography.showsPreview = false }
+                    }
                 }
             } catch is CancellationError {
                 return
@@ -235,7 +265,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func chooseFile(_ kind: ImportKind) {
-        guard !sceneFileBusy else { return }
+        guard !editingBusy else { return }
         importKind = kind
         filePickerVisible = true
     }
@@ -248,7 +278,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func saveScene() async {
-        guard !sceneFileBusy, importRequest == nil else { return }
+        guard !editingBusy else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -265,7 +295,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func openScene() async {
-        guard !sceneFileBusy, importRequest == nil else { return }
+        guard !editingBusy else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -275,12 +305,14 @@ struct BalloonWorkspaceView: View {
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
             let document = try SceneDocument.read(from: url)
-            let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
-            try await state.open(document)
-            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
-                                                 configuration: document.checkpoint?.photoConfiguration)
-            if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
-            state.isPaused = true
+            try await state.asyncEdit("打开项目") {
+                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
+                try await state.open(document)
+                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                     configuration: document.checkpoint?.photoConfiguration)
+                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+                state.isPaused = true
+            }
             var notices: [String] = []
             if let message = physicsResumeMessage { notices.append(message) }
             let blockedIDs = Set(state.physicsResumeBlockers.map(\.id))
@@ -304,7 +336,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkResource(_ record: SceneDocument.Object) async {
-        guard !sceneFileBusy, !filePickerVisible, importRequest == nil else { return }
+        guard !editingBusy, !filePickerVisible else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -313,8 +345,10 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseResource(for: record) else { return }
         do {
-            try await state.relinkResource(id: record.id, to: url, allowUnverified: record.resource?.sha256 == nil)
-            if photography.showsPreview { photography.refresh() }
+            try await state.asyncEdit("重新关联" + record.name) {
+                try await state.relinkResource(id: record.id, to: url, allowUnverified: record.resource?.sha256 == nil)
+                if photography.showsPreview { photography.refresh() }
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -324,11 +358,14 @@ struct BalloonWorkspaceView: View {
 }
 
 private struct SceneObjectList: View {
-    @Bindable var state: SceneState
+    let state: SceneState
     let relink: (SceneDocument.Object) -> Void
 
     var body: some View {
-        List(selection: $state.selection) {
+        List(selection: Binding(get: { state.selection }, set: { selected in
+            guard state.selection != selected else { return }
+            state.edit("选择对象") { state.selection = selected }
+        })) {
             ForEach(state.workspaceRows) { row in
                 switch row {
                 case .object(let object):
@@ -393,15 +430,18 @@ private struct ObjectInspector: View {
                             if model.localMembraneMesh != nil {
                                 Toggle("局部试验膜", isOn: Binding(
                                     get: { state.importedMembraneEnabled(for: object.id) },
-                                    set: { state.setImportedMembrane($0, for: object.id) }
+                                    set: { value in state.edit("切换局部试验膜") { state.setImportedMembrane(value, for: object.id) } }
                                 ))
                                 .disabled(!object.fixed)
                                 .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
                                 if state.importedMembraneEnabled(for: object.id) {
                                     Picker("试验气室", selection: Binding(
                                         get: { state.importedAirChamberIsSealed(for: object.id) },
-                                        set: {
-                                            airChamberFailure = state.setImportedAirChamberSealed($0, for: object.id) ? nil : object.id
+                                        set: { sealed in
+                                            let applied = state.edit("设置试验气室") {
+                                                state.setImportedAirChamberSealed(sealed, for: object.id)
+                                            }
+                                            airChamberFailure = applied == true ? nil : object.id
                                         }
                                     )) {
                                         Text("开放").tag(false)
@@ -427,20 +467,20 @@ private struct ObjectInspector: View {
                             LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
                             Toggle("试验膜碰撞", isOn: Binding(
                                 get: { state.membrane(for: object.id) != nil },
-                                set: { state.setExperimentalMembrane($0, for: object.id) }
+                                set: { value in state.edit("切换试验膜碰撞") { state.setExperimentalMembrane(value, for: object.id) } }
                             ))
                             .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
                         }
                         Toggle("固定几何中心", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.fixed ?? true },
-                            set: { state.setFixed($0, for: object.id) }
+                            set: { value in state.edit("切换中心固定") { state.setFixed(value, for: object.id) } }
                         ))
                         .help("解除固定后，此气球受重力和场景碰撞影响")
                     } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
                         Toggle("用作摄影布景", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
-                            set: { state.setPhotographySet($0, for: object.id) }
+                            set: { value in state.edit("切换摄影布景") { state.setPhotographySet(value, for: object.id) } }
                         ))
                         .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
                         let coverage = state.importedMembraneCoverage(for: object.id)
@@ -459,10 +499,10 @@ private struct ObjectInspector: View {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {
-                                VRMPhotoControls(stage: state.vrm, subject: subject, camera: state.editorCamera,
+                                VRMPhotoControls(scene: state, stage: state.vrm, subject: subject, camera: state.editorCamera,
                                                  includesPlacement: false).id(subject.id)
                             }
-                        Button("移除VRM人物", role: .destructive) { state.removeVRM() }
+                        Button("移除VRM人物", role: .destructive) { state.edit("移除VRM人物") { state.removeVRM() } }
                     }
                 }
             }
@@ -480,15 +520,15 @@ private struct ObjectInspector: View {
                     return (rotation ? current.rotationDegrees : current.position)[axis]
                 },
                 set: { value in
-                    guard let current = state.workspaceObject(object.id) else { return }
+                    guard value.isFinite, let current = state.workspaceObject(object.id) else { return }
                     if rotation {
                         var angles = current.rotationDegrees
                         angles[axis] = value
-                        state.setRotation(angles, for: object.id)
+                        state.edit("旋转" + current.name) { state.setRotation(angles, for: object.id) }
                     } else {
                         var position = current.position
                         position[axis] = value
-                        state.setPosition(position, for: object.id)
+                        state.edit("移动" + current.name) { state.setPosition(position, for: object.id) }
                     }
                 }
             ), format: .number.precision(.fractionLength(0...3)))

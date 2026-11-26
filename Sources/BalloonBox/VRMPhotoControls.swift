@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct VRMPhotoControls: View {
+    let scene: SceneState
     let stage: VRMPhotoStage
     let subject: VRMPhotoSubject
     let camera: WorkspaceCamera?
@@ -16,7 +17,8 @@ struct VRMPhotoControls: View {
     @State private var fileActionBusy = false
     private static var presentingFilePanel = false
 
-    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
+    init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
+        self.scene = scene
         self.stage = stage
         self.subject = subject
         self.camera = camera
@@ -39,10 +41,10 @@ struct VRMPhotoControls: View {
                 Section("位置（米）") {
                     axisFields(
                         value: { stage.subject?.position[$0] ?? 0 },
-                        set: { stage.setPosition($1, axis: $0) }
+                        set: { axis, value in scene.edit("移动人物") { stage.setPosition(value, axis: axis) } }
                     )
                     TextField("朝向（度）", value: Binding<Float>(
-                        get: { stage.subject?.heading ?? 0 }, set: { stage.setHeading($0) }
+                        get: { stage.subject?.heading ?? 0 }, set: { value in scene.edit("旋转人物") { stage.setHeading(value) } }
                     ), format: .number.precision(.fractionLength(0...2)))
                 }
             }
@@ -55,7 +57,7 @@ struct VRMPhotoControls: View {
                     LabeledContent("局部旋转（度）") {
                         axisFields(
                             value: { (stage.subject?.edit.angles[bone] ?? .zero)[$0] },
-                            set: { stage.setAngle($1, axis: $0, bone: bone) }
+                            set: { axis, value in scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) } }
                         )
                     }
                 }
@@ -73,7 +75,7 @@ struct VRMPhotoControls: View {
                         set: { stage.setExpression(expression, weight: Float($0)) }
                     )
                     HStack {
-                        Slider(value: weight, in: 0...1) { Text("强度") }
+                        WorkspaceHistorySlider(scene: scene, value: weight, range: 0...1, title: "强度", action: "调整表情强度")
                         Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
                     }
@@ -94,16 +96,18 @@ struct VRMPhotoControls: View {
                     Toggle("看向场景目标", isOn: Binding(
                         get: { stage.subject?.lookTarget != nil },
                         set: { enabled in
-                            if enabled, let subject = stage.subject {
-                                let localTarget = SIMD3<Float>(0, subject.avatar.size.y / 3, 2)
-                                stage.setLookTarget(subject.position + subject.orientation.act(localTarget))
-                            } else {
-                                stage.setLookTarget(nil)
+                            scene.edit("设置人物视线") {
+                                if enabled, let subject = stage.subject {
+                                    let localTarget = SIMD3<Float>(0, subject.avatar.size.y / 3, 2)
+                                    stage.setLookTarget(subject.position + subject.orientation.act(localTarget))
+                                } else {
+                                    stage.setLookTarget(nil)
+                                }
                             }
                         }
                     ))
                     if let camera {
-                        Button("看向相机", systemImage: "camera") { stage.setLookTarget(camera.eye) }
+                        Button("看向相机", systemImage: "camera") { scene.edit("人物看向相机") { stage.setLookTarget(camera.eye) } }
                     }
                     if stage.subject?.lookTarget != nil {
                         LabeledContent("目标位置（米）") {
@@ -112,7 +116,7 @@ struct VRMPhotoControls: View {
                                 set: { axis, coordinate in
                                     guard var point = stage.subject?.lookTarget else { return }
                                     point[axis] = coordinate
-                                    stage.setLookTarget(point)
+                                    scene.edit("移动视线目标") { stage.setLookTarget(point) }
                                 }
                             )
                         }
@@ -133,22 +137,20 @@ struct VRMPhotoControls: View {
                     .lineLimit(1)
                     .help(motion.name)
                 if motion.duration.isFinite, motion.duration > 0 {
-                    Slider(value: Binding(
+                    WorkspaceHistorySlider(scene: scene, value: Binding(
                         get: { stage.motion?.time ?? motion.time },
                         set: { stage.setMotionTime($0, for: id) }
-                    ), in: 0...motion.duration) {
-                        Text("时点（秒）")
-                    }
+                    ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点")
                 }
                 Text("\(motion.time, format: .number.precision(.fractionLength(0...3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                Button("清除动作") { stage.clearMotion(for: id) }
+                Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
             } else if stage.subject?.id == id, let missing = stage.unavailableDocumentMotion {
                 LabeledContent("动作文件不可用", value: missing.resource.filename)
                     .lineLimit(1)
                     .help(missing.resource.filename)
-                Button("清除动作") { stage.clearMotion(for: id) }
+                Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
             }
         }
         .disabled(fileActionBusy || stage.subject?.id != id)
@@ -181,7 +183,9 @@ struct VRMPhotoControls: View {
                     .frame(minWidth: 38, alignment: .trailing)
             }
             Button("应用\(side.label)手势") {
-                stage.applyHandPose(gesture.wrappedValue, side: side, strength: Float(strength.wrappedValue), for: id)
+                scene.edit("应用\(side.label)手势") {
+                    stage.applyHandPose(gesture.wrappedValue, side: side, strength: Float(strength.wrappedValue), for: id)
+                }
             }
             .buttonStyle(.bordered)
             .disabled(stage.subject?.id != id)
@@ -194,7 +198,8 @@ struct VRMPhotoControls: View {
             let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
             let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", type: type)
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
-            try await stage.loadMotion(from: url, for: id)
+            guard stage.subject?.id == id else { throw CancellationError() }
+            try await scene.asyncEdit("导入人物动作") { try await stage.loadMotion(from: url, for: id) }
         }
     }
 
@@ -219,7 +224,9 @@ struct VRMPhotoControls: View {
         performFileAction(failureTitle: "无法应用姿势") { window in
             let panel = Self.openPanel(title: "应用姿势", prompt: "应用", type: .json)
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
-            try stage.applyPosePreset(VRMPosePreset.read(from: url), to: id)
+            guard stage.subject?.id == id else { throw CancellationError() }
+            let preset = try VRMPosePreset.read(from: url)
+            try scene.edit("应用人物姿势") { try stage.applyPosePreset(preset, to: id) }
         }
     }
 
