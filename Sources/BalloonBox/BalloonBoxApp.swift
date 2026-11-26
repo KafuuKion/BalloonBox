@@ -186,6 +186,13 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoAreaLightCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                   outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-ground-light-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-ground-light-check <input-directory> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoGroundLightCheck.run(inputDirectory: URL(fileURLWithPath: arguments[2]),
+                                                    outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-check":
                 guard arguments.count == 3 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-check <snapshot.png>\n".utf8))
