@@ -1,0 +1,25 @@
+README.md
+  s_5f09ef50969b81::t_9b50ea8252f1cd 45
+Docs/Progress.md
+  s_5f09ef50969b81::t_9ff145ca3dda27 69
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_9ff145ca3dda27 38-47
+Sources/BalloonBox/PhotoPreviewDeliveryCheck.swift
+  s_5f09ef50969b81::t_7571db70689338 1-402
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "3de8554a1a1879518f50b439b814e7c3ae7354c5",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
