@@ -32,6 +32,13 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
+    @State private var depthEditorPhotoID: UUID?
+
+    private var depthUndoScope: WorkspaceDepthUndo? {
+        guard !sceneFileBusy, !filePickerVisible, photography.showsPreview,
+              let id = depthEditorPhotoID, id == photography.photoSourceRevision else { return nil }
+        return WorkspaceDepthUndo(photography: photography, photoID: id)
+    }
 
     var body: some View {
         WorkspacePanels(
@@ -39,11 +46,14 @@ struct BalloonWorkspaceView: View {
             sceneList: SceneObjectList(state: state) { record in
                 Task { await relinkResource(record) }
             },
-            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm)
+            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm,
+                                        navigationEnabled: !sceneFileBusy && !filePickerVisible,
+                                        depthEditorPhotoID: $depthEditorPhotoID)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
+        .focusedSceneValue(\.workspaceDepthUndo, depthUndoScope)
         .disabled(sceneFileBusy)
         .toolbar {
             ToolbarItem(placement: .navigation) {

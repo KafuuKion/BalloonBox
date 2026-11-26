@@ -43,21 +43,50 @@ extension WorkspaceCamera {
         simd_quatf(angle: yaw, axis: [0, 1, 0]) * simd_quatf(angle: -tilt, axis: [1, 0, 0])
     }
 
+    mutating func pan(horizontalPoints: Float, verticalPoints: Float, viewportHeight: Float) {
+        guard horizontalPoints.isFinite, verticalPoints.isFinite,
+              viewportHeight.isFinite, viewportHeight > 0,
+              distance.isFinite, distance > 0 else { return }
+        let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
+        let up = simd_cross(orbitDirection, right)
+        let pointsToWorld = 2 * tan(Self.fieldOfViewDegrees * .pi / 360) * (distance / viewportHeight)
+        let nextFocus = focus + (right * horizontalPoints + up * verticalPoints) * pointsToWorld
+        guard nextFocus.x.isFinite, nextFocus.y.isFinite, nextFocus.z.isFinite else { return }
+        focus = nextFocus
+    }
+
     mutating func zoom(logarithmicDelta: Float, target: SceneObject?) {
         guard logarithmicDelta.isFinite else { return }
+        let back = orbitDirection
+        let pivot = observationPivot.flatMap { point -> (position: SIMD3<Float>, depth: Float)? in
+            let depth = distance + simd_dot(focus - point, back)
+            guard depth.isFinite, depth > 0 else { return nil }
+            return (point, depth)
+        }
         var nearest: Float = 0.9
         var farthest: Float = 24
         if let target {
             let offset = target.position - focus
             let radius = simd_length(target.size / 2)
             if simd_length(offset) <= radius {
-                let back = orbitDirection
-                nearest = max(Self.clipClearance, simd_dot(offset, back) + halfExtent(of: target, along: back) + clearance(for: target))
+                let boundary = simd_dot(offset, back) + halfExtent(of: target, along: back) + clearance(for: target)
+                if let pivot {
+                    // The zoom distance ratio also scales the pivot's axial depth.
+                    nearest = max(Self.clipClearance, distance + ((boundary - distance) / pivot.depth) * distance)
+                } else {
+                    nearest = max(Self.clipClearance, boundary)
+                }
                 farthest = max(farthest, simd_reduce_max(target.size) * 12)
             }
         }
         // A target change or restored pose may lie outside the current limits. Zoom starts at that pose.
-        distance = min(max(farthest, distance), max(min(nearest, distance), distance * exp(logarithmicDelta)))
+        let nextDistance = min(max(farthest, distance), max(min(nearest, distance), distance * exp(logarithmicDelta)))
+        guard nextDistance != distance else { return }
+        if let pivot {
+            // Scale the eye and focus about the same point to keep it on the same pixel.
+            focus = pivot.position + (focus - pivot.position) * (nextDistance / distance)
+        }
+        distance = nextDistance
     }
 
     private func halfExtent(of object: SceneObject, along direction: SIMD3<Float>) -> Float {

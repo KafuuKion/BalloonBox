@@ -39,6 +39,9 @@ struct BalloonBoxEntry {
                                                      output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
+            case "--offscreen-workspace-navigation-check":
+                guard arguments.count <= 3 else { throw OffscreenCheck(step: "expected optional depth photo for the focus check") }
+                try await WorkspaceNavigationCheck.run(photoURL: arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-membrane-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-membrane-check <ContactPads.usdz> <output-directory>\n".utf8))
@@ -479,5 +482,6 @@ struct BalloonBoxApp: App {
         }
         .defaultSize(width: 1200, height: 780)
         .windowToolbarStyle(.unified)
+        .commands { WorkspaceUndoCommands() }
     }
 }
