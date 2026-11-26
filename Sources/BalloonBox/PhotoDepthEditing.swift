@@ -230,6 +230,50 @@ private func depthEdgeWeight(_ fraction: Float) -> Float {
     return t * t * (3 - 2 * t)
 }
 
+private func resolvedSofteningEdges(_ selection: PhotoDepthSelection, size: SIMD2<Float>,
+                                    radius: Float) -> [DepthBrushSegment]? {
+    guard selection.hasInversion, selection.operations.count > 1 else { return nil }
+
+    func polygon(_ points: [SIMD2<Float>]) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points.map { CGPoint(x: CGFloat($0.x * size.x), y: CGFloat($0.y * size.y)) })
+        path.closeSubpath()
+        return path
+    }
+
+    // Put the artificial limit of the complement beyond the feather, so it cannot fade the image edge.
+    let extent = CGRect(x: 0, y: 0, width: CGFloat(size.x), height: CGFloat(size.y))
+        .insetBy(dx: -CGFloat(radius), dy: -CGFloat(radius))
+    let frame = CGPath(rect: extent, transform: nil)
+    var path = polygon(selection.points)
+    for operation in selection.operations {
+        switch operation {
+        case .subtract(let points): path = path.subtracting(polygon(points), using: .evenOdd)
+        case .invert: path = frame.subtracting(path, using: .evenOdd)
+        }
+    }
+
+    var edges: [DepthBrushSegment] = []
+    var start = SIMD2<Float>.zero
+    var previous = start
+    path.applyWithBlock { element in
+        let element = element.pointee
+        switch element.type {
+        case .moveToPoint:
+            start = SIMD2(Float(element.points[0].x), Float(element.points[0].y))
+            previous = start
+        case .addLineToPoint:
+            let next = SIMD2(Float(element.points[0].x), Float(element.points[0].y))
+            edges.append(DepthBrushSegment(from: previous, to: next))
+            previous = next
+        case .closeSubpath:
+            edges.append(DepthBrushSegment(from: previous, to: start))
+        default: break // The Boolean operations start with straight-sided polygons.
+        }
+    }
+    return edges
+}
+
 private func blendDepth(initial: Float, target: Float, coverage: Float) -> Float {
     if coverage == 1 || !initial.isFinite || initial <= 0 { return target }
     guard target.isFinite, target > 0 else { return initial }
@@ -538,6 +582,8 @@ struct PhotoDepthEditing {
         let rows = bottom - top + 1
         let area = columns * rows
         let radius = max(1, width * min(size.x, size.y))
+        let resolvedEdges = resolvedSofteningEdges(selection, size: size, radius: radius)
+        if resolvedEdges?.isEmpty == true { return false }
         var inverse = [Float](repeating: 0, count: area)
         var coverage = [Float](repeating: 0, count: area)
         var guidance = [SIMD3<Float>](repeating: .zero, count: area)
@@ -551,7 +597,16 @@ struct PhotoDepthEditing {
                 let reciprocal = 1 / depth
                 guard reciprocal.isFinite else { continue }
                 let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
-                let weight = boundary.weight(at: center, feather: radius)
+                let weight: Float
+                if let resolvedEdges {
+                    guard boundary.weight(at: center, feather: 0) > 0 else { continue }
+                    let distanceSquared = resolvedEdges.reduce(radius * radius) { nearest, edge in
+                        min(nearest, edge.distanceSquared(to: center))
+                    }
+                    weight = depthEdgeWeight(distanceSquared.squareRoot() / radius)
+                } else {
+                    weight = boundary.weight(at: center, feather: radius)
+                }
                 guard weight > 0 else { continue }
                 let local = row * columns + column
                 inverse[local] = reciprocal
