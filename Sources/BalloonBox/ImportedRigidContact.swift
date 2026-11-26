@@ -20,7 +20,7 @@ struct ImportedRigidContact: Sendable {
         let supportAxis: Point
     }
 
-    private struct Bounds: Sendable {
+    struct Bounds: Sendable {
         var lower: SIMD3<Float> = SIMD3(repeating: .infinity)
         var upper: SIMD3<Float> = SIMD3(repeating: -.infinity)
 
@@ -70,7 +70,7 @@ struct ImportedRigidContact: Sendable {
         }
     }
 
-    private struct Pose: Sendable {
+    struct Pose: Sendable {
         let position: Point
         let rotation: simd_double3x3
         let absoluteRotation: simd_double3x3
@@ -85,19 +85,19 @@ struct ImportedRigidContact: Sendable {
         func apply(_ point: Point) -> Point { position + rotation * point }
     }
 
-    private struct IndexedTriangle: Sendable {
+    struct IndexedTriangle: Sendable {
         let corners: SIMD3<Int>
         let bounds: Bounds
     }
 
-    private struct Node: Sendable {
+    struct Node: Sendable {
         let bounds: Bounds
         let range: Range<Int>
         // A leaf stores its triangles; an internal node stores its two child indices.
         let children: SIMD2<Int>?
     }
 
-    private struct Triangle {
+    struct Triangle {
         let a: Point
         let b: Point
         let c: Point
@@ -165,8 +165,8 @@ struct ImportedRigidContact: Sendable {
     }
 
     private var vertices: [SIMD3<Float>] = []
-    private var triangles: [IndexedTriangle] = []
-    private var nodes: [Node] = []
+    private(set) var triangles: [IndexedTriangle] = []
+    private(set) var nodes: [Node] = []
     private var samples: [Point] = []
     private var isClosed = false
 
@@ -285,7 +285,7 @@ struct ImportedRigidContact: Sendable {
         return index
     }
 
-    private subscript(face: Int) -> Triangle {
+    subscript(face: Int) -> Triangle {
         let indices = triangles[face].corners
         return Triangle(a: Point(vertices[indices.x]), b: Point(vertices[indices.y]), c: Point(vertices[indices.z]))
     }
