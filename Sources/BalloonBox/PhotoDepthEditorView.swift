@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 
@@ -45,6 +46,7 @@ struct PhotoDepthEditorView: View {
     @State private var lassoHistoryToken: UUID?
     @GestureState private var lassoGestureActive = false
     @GestureState private var gestureActive = false
+    @State private var canvasKeyboard = PhotoDepthCanvasKeyView()
     @Environment(\.appearsActive) private var appearsActive
 
     private var draftVertices: [SIMD2<Float>]? { subtractionVertices ?? tools.draftVertices }
@@ -124,6 +126,9 @@ struct PhotoDepthEditorView: View {
         }
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
+        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey))
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { canvasKeyboard.takeFocus() })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tools.displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
@@ -309,6 +314,7 @@ struct PhotoDepthEditorView: View {
                 .labelsHidden()
                 .fixedSize()
                 .disabled(isDrawingSelection)
+                .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
                 Spacer()
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
                     finishStroke()
@@ -361,7 +367,7 @@ struct PhotoDepthEditorView: View {
                 if tools.tool == .paint, tools.selection != nil {
                     Button("填入选区", action: fillSelectedDepth)
                         .disabled(!canApplySelectionDepthEdit)
-                        .help("将选区内的样点统一设为取样深度，可撤销。")
+                        .help("将选区内的样点统一设为取样深度。照片画布获得焦点时可按Return填入。")
                 }
             }
         }
@@ -621,6 +627,23 @@ struct PhotoDepthEditorView: View {
         editMessage = "渐变已应用，可撤销一笔。"
     }
 
+    private func handleCanvasKey(_ key: String) -> Bool {
+        guard canApplySelectionDepthEdit else { return false }
+        switch key {
+        case "i":
+            rejectedSample = false
+            editTools("选择深度工具") { $0.tool = .sample }
+        case "b" where tools.sample != nil:
+            editTools("选择深度工具") { $0.tool = .paint }
+        case "\r", "\u{3}":
+            guard tools.tool == .paint, tools.sample != nil, tools.selection != nil else { return false }
+            fillSelectedDepth()
+        default:
+            return false
+        }
+        return true
+    }
+
     private func fillSelectedDepth() {
         guard canApplySelectionDepthEdit else { return }
         if photography.fillSelectedWithSampledDepth(in: scene, photoID: photoID) {
@@ -696,6 +719,7 @@ struct PhotoDepthEditorView: View {
                 guard isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
                       let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
                 if lassoDraft == nil, let start = layout.normalized(viewportPoint: event.startLocation) {
+                    canvasKeyboard.takeFocus()
                     let action = isSubtractingSelection ? "扣除深度选区" : "完成套索选区"
                     lassoHistoryToken = scene.sceneHistory?.begin(action) { cancelTransientSelection() }
                     guard canEdit(with: lassoHistoryToken), tools.isEditing,
@@ -755,6 +779,7 @@ struct PhotoDepthEditorView: View {
         guard !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection, photography.photoSourceRevision == photoID,
               let brush, let point = layout.normalized(viewportPoint: event.location) else { return }
         if !strokeActive, let start = layout.normalized(viewportPoint: event.startLocation) {
+            canvasKeyboard.takeFocus()
             let edge = PhotoDepthBrushEdge(softness: Float(tools.edgeSoftness / 100), preservesGradient: tools.preservesGradient)
             strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度") {
                 finishStroke()
@@ -825,6 +850,45 @@ struct PhotoDepthEditorView: View {
                 guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
                 occlusionError = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
+    let view: PhotoDepthCanvasKeyView
+    let handleKey: (String) -> Bool
+
+    func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
+
+    func updateNSView(_ view: PhotoDepthCanvasKeyView, context: Context) {
+        view.handleKey = handleKey
+    }
+
+    static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
+        view.handleKey = nil
+    }
+}
+
+final class PhotoDepthCanvasKeyView: NSView {
+    fileprivate var handleKey: ((String) -> Bool)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    // The SwiftUI canvas owns all pointer input, including the click that gives this view focus.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func takeFocus() {
+        guard let window, window.firstResponder !== self else { return }
+        window.makeFirstResponder(self)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard window?.firstResponder === self, !event.isARepeat,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              let characters = event.charactersIgnoringModifiers,
+              handleKey?(characters.lowercased()) == true else {
+            super.keyDown(with: event)
+            return
         }
     }
 }
