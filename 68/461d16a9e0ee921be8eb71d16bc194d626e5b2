@@ -1,0 +1,32 @@
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_16dfe8fe9e1851 122,124,126,187
+Sources/BalloonBox/SceneDocument.swift
+  s_a85f78a7818e6e::t_16dfe8fe9e1851 66-76,82
+Experiments/FixedCameraDepth/README.md
+  s_a85f78a7818e6e::t_58ce03d846578f 181
+Sources/BalloonBox/PhotoAreaLight.swift
+  s_a85f78a7818e6e::t_16dfe8fe9e1851 4
+Sources/BalloonBox/SceneAreaLightDocumentCheck.swift
+  s_a85f78a7818e6e::t_83f3a1453d68e6 1-180
+Docs/Scene-Document.md
+  s_a85f78a7818e6e::t_58ce03d846578f 18
+  s_a85f78a7818e6e::t_4881dea7cf0055 152-164
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_ccb103b2ce1e10 239-252
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "68461d16a9e0ee921be8eb71d16bc194d626e5b2",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
