@@ -509,8 +509,8 @@ final class SceneState {
         var press: ImportedRigidContact.SurfaceContact?
         var supportRadius: Double = 0
         for obstacle in obstacles {
-            if let contact = importedMembraneContact(on: object, with: obstacle),
-               contact.contact.depth > (press?.contact.depth ?? 0) {
+            if let contact = importedMembraneContact(on: object, with: obstacle, loadedPatch: membrane.loadedPressPatch),
+               contact.contact.depth > (press?.contact.depth ?? -.infinity) {
                 press = contact
                 supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
             }
@@ -519,7 +519,8 @@ final class SceneState {
         importedMembranes[object.id] = membrane
     }
 
-    func importedMembraneContact(on object: SceneObject, with obstacle: SceneObject) -> ImportedRigidContact.SurfaceContact? {
+    func importedMembraneContact(on object: SceneObject, with obstacle: SceneObject,
+                                 loadedPatch: ImportedRigidContact.LoadedPressPatch? = nil) -> ImportedRigidContact.SurfaceContact? {
         guard let membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
               let shape = model.rigidContact, !obstacle.isBalloon,
               case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { return nil }
@@ -527,7 +528,7 @@ final class SceneState {
         let tool = MembranePose(obstacle)
         return shape.exteriorContact(with: toolMesh, obstacleOrigin: pose.local(tool.origin),
                                      obstacleRotation: pose.rotation.inverse * tool.rotation,
-                                     positions: membrane.collisionPositions)
+                                     positions: membrane.collisionPositions, loadedPatch: loadedPatch)
     }
 }
 

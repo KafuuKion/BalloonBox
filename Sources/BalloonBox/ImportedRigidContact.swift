@@ -20,6 +20,12 @@ struct ImportedRigidContact: Sendable {
         let supportAxis: Point
     }
 
+    struct LoadedPressPatch: Sendable {
+        let anchor: Point
+        let axis: Point
+        let radius: Double
+    }
+
     struct Bounds: Sendable {
         var lower: SIMD3<Float> = SIMD3(repeating: .infinity)
         var upper: SIMD3<Float> = SIMD3(repeating: -.infinity)
@@ -418,7 +424,8 @@ struct ImportedRigidContact: Sendable {
     /// Queries the deformed surface exposed to a tool approaching from its center.
     /// The original hierarchy is conservatively expanded by the sparse vertex offsets.
     func exteriorContact(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
-                         positions: [Int: SIMD3<Float>] = [:]) -> SurfaceContact? {
+                         positions: [Int: SIMD3<Float>] = [:],
+                         loadedPatch: LoadedPressPatch? = nil) -> SurfaceContact? {
         guard let toolBounds = obstacle.nodes.first?.bounds, obstacle.isClosed, !nodes.isEmpty else { return nil }
         let pose = Pose(position: obstacleOrigin, orientation: obstacleRotation)
         var padding = Point.zero
@@ -427,7 +434,16 @@ struct ImportedRigidContact: Sendable {
             padding = simd_max(padding, simd_abs(Point(position) - Point(vertices[index])))
         }
         let inverseToolRotation = pose.rotation.transpose
+        let contactResolution = loadedPatch.map { _ in
+            // Centered vertices and scene poses originate in Float coordinates.
+            let scale = max(simd_reduce_max(simd_abs(obstacleOrigin)),
+                            Double(simd_reduce_max(simd_abs(toolBounds.lower))),
+                            Double(simd_reduce_max(simd_abs(toolBounds.upper))))
+            return 8 * Double(Float(scale).ulp)
+        } ?? 0
+        let broadPadding = padding + Point(repeating: contactResolution)
         var result: SurfaceContact?
+        var tangent: SurfaceContact?
         var exitsByVertex: [Int: Point] = [:]
         var strongestFace: Int?
         var samplesByFace: [Int: [Point]] = [:]
@@ -442,13 +458,13 @@ struct ImportedRigidContact: Sendable {
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
-            guard node.bounds.overlaps(toolBounds, transformedBy: pose, padding: padding) else { continue }
+            guard node.bounds.overlaps(toolBounds, transformedBy: pose, padding: broadPadding) else { continue }
             if let children = node.children {
                 stack.append(children.x)
                 stack.append(children.y)
                 continue
             }
-            for face in node.range where triangles[face].bounds.overlaps(toolBounds, transformedBy: pose, padding: padding) {
+            for face in node.range where triangles[face].bounds.overlaps(toolBounds, transformedBy: pose, padding: broadPadding) {
                 let surface = triangle(face, positions: positions)
                 let inward = -surface.normal
                 guard simd_dot(inward, surface.a - obstacleOrigin) > 0 else { continue }
@@ -457,7 +473,21 @@ struct ImportedRigidContact: Sendable {
                 func consider(_ point: Point, rest: Point, exit: Point) {
                     // Measure actual tool overlap instead of extrapolating a crossing triangle's plane.
                     let depth = simd_dot(inward, exit)
-                    guard depth > 0 else { return }
+                    guard depth > 0 else {
+                        guard result == nil, tangent == nil, deformed, let patch = loadedPatch,
+                              simd_dot(patch.axis, inward) > 0,
+                              simd_length_squared(rest - patch.anchor) < patch.radius * patch.radius else { return }
+                        let local = inverseToolRotation * (point - obstacleOrigin)
+                        guard let nearest = obstacle.nearest(to: local, limit: contactResolution * contactResolution),
+                              simd_dot(pose.rotation * nearest.normal, inward) > 0,
+                              isExposed(face, at: point, from: obstacleOrigin, padding: padding, positions: positions)
+                        else { return }
+                        // The same finite tool face still supports the deformed patch at numerical tangency.
+                        tangent = SurfaceContact(contact: Contact(normal: inward, depth: 0, point: point),
+                                                 restPoint: rest, vertexIndices: corners, usesDeformedTriangle: true,
+                                                 supportPoint: patch.anchor, supportAxis: patch.axis)
+                        return
+                    }
                     let exposed = exposureByPoint[point] ??
                         isExposed(face, at: point, from: obstacleOrigin, padding: padding, positions: positions)
                     exposureByPoint[point] = exposed
@@ -484,7 +514,7 @@ struct ImportedRigidContact: Sendable {
                 consider(surface.center, rest: self[face].center, exit: toolExit(from: surface.center))
             }
         }
-        guard let hit = result, let strongestFace else { return nil }
+        guard let hit = result, let strongestFace else { return tangent }
 
         // Shared original vertices connect the contacted faces, including exact-position seams.
         // Only the strongest witness's connected component can guide this single patch.

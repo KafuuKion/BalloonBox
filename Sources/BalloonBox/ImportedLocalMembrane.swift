@@ -117,6 +117,11 @@ struct ImportedLocalMembrane {
         return abs(parameters.amplitude) <= amplitudeLimit(in: chamber) && airState != nil
     }
 
+    var loadedPressPatch: ImportedRigidContact.LoadedPressPatch? {
+        guard checkpoint.displacement > 0, let anchor = checkpoint.anchor, let axis = checkpoint.axis else { return nil }
+        return ImportedRigidContact.LoadedPressPatch(anchor: anchor, axis: axis, radius: checkpoint.supportRadius)
+    }
+
     var airState: AirState? {
         guard let chamber, let parameters = checkpoint.chamber, let function = chamberVolumeFunction else { return nil }
         return Self.airState(in: chamber, function: function, parameters: parameters)
@@ -186,6 +191,13 @@ struct ImportedLocalMembrane {
 
     private mutating func advancePress(contact: ImportedRigidContact.SurfaceContact?, supportRadius: Double,
                                       by seconds: Double) {
+        if contact?.contact.depth == 0, loadedPressPatch != nil {
+            // Do not unload an already deformed patch when the tool is still bearing on it.
+            checkpoint = Checkpoint(anchor: checkpoint.anchor, axis: checkpoint.axis,
+                                    supportRadius: checkpoint.supportRadius, displacement: checkpoint.displacement,
+                                    velocity: 0, chamber: checkpoint.chamber)
+            return
+        }
         let rate = Self.responseRate
         let decay = exp(-rate * seconds)
         var anchor = checkpoint.anchor
