@@ -1,0 +1,23 @@
+Sources/BalloonBox/PhotoLighting.swift
+  s_e9e047e147b730::t_4feb9597eb2fbb 66,69,113-132
+Experiments/FixedCameraDepth/README.md
+  s_e9e047e147b730::t_8c33c0b4d17edc 249-250
+Sources/BalloonBox/PhotoLightingCheck.swift
+  s_e9e047e147b730::t_5c9d9d3a379335 52,173-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "873c64c2dda75b7ba7a6edea1e25f393fbd0543a",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
