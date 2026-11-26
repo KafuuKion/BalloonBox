@@ -1,0 +1,35 @@
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_5f09ef50969b81::t_1452d5714d64d2 73-74
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_1452d5714d64d2 147,156-165
+Sources/BalloonBox/PhotoDepthTransitionCheck.swift
+  s_5f09ef50969b81::t_577c04b7543bda 148-156,164-165,217-219,221-227,230-233,245
+  s_5f09ef50969b81::t_bced8bb314b6db 160-163
+Tests/Fixtures/DisconnectedPressFixture.usda
+  s_5f09ef50969b81::t_db27f4765bcb97 1-30
+Experiments/HistorySnapshots/EditorActions.md
+  s_5f09ef50969b81::t_f0f7a6663791e9 13,15
+Sources/BalloonBox/VRMAvatar.swift
+  s_5f09ef50969b81::t_5a20b4e72d48ae 541-546
+Docs/Progress.md
+  s_5f09ef50969b81::t_f0f7a6663791e9 13-14,126,141
+  s_5f09ef50969b81::t_1452d5714d64d2 47,70
+Experiments/VRMProbe/PoseLibrary.md
+  s_5f09ef50969b81::t_f0f7a6663791e9 20-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c690a160cdfd2fc691ef236fd8d6b8dd4fbdd0fd",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
