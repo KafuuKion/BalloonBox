@@ -1,0 +1,37 @@
+Sources/BalloonBox/PhotoTransmission.swift
+  s_fc9ec212d04b64::t_76290572df3bee 18-20,224-233,241-242,305-308,311-316,620-641,649,656,671,750,770
+Sources/BalloonBox/ImportedModel.swift
+  s_fc9ec212d04b64::t_76290572df3bee 2,10-16,20,50,140,204-210
+Experiments/FixedCameraDepth/OrderedFilm/heic-readback.json
+  s_fc9ec212d04b64::t_9d435c11fb568f 1-27
+Sources/BalloonBox/D84MembraneDepthCheck.swift
+  s_fc9ec212d04b64::t_76290572df3bee 1-307
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_76290572df3bee 908-909
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_fc9ec212d04b64::t_76290572df3bee 37-41
+Experiments/FixedCameraDepth/OrderedFilm/README.md
+  s_fc9ec212d04b64::t_9d435c11fb568f 1-16
+Sources/BalloonBox/PhotoProjection.swift
+  s_fc9ec212d04b64::t_76290572df3bee 130-134
+Experiments/FixedCameraDepth/OrderedFilm/round-p-roll-stop.json
+  s_fc9ec212d04b64::t_9d435c11fb568f 1-22
+Experiments/FixedCameraDepth/OrderedFilm/d84-membrane-depth.json
+  s_fc9ec212d04b64::t_9d435c11fb568f 1-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "316f6ff907b9f54c309b13acca88a4ea17c907bf",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
