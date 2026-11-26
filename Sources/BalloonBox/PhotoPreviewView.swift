@@ -60,6 +60,7 @@ private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    @Environment(\.appearsActive) private var windowActive
     @State private var delivery = PhotoPreviewDelivery()
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
@@ -292,6 +293,12 @@ private struct PhotoPreviewView: View {
             }
             .onChange(of: canCalibrateGroundShadow) {
                 if !canCalibrateGroundShadow { groundShadowDraft = nil }
+            }
+            .onChange(of: windowActive) { _, active in
+                if !active {
+                    adjustingLensSlider = false
+                    adjustingLightingSlider = false
+                }
             }
             // A held limb or slider keeps one task identity across input samples.
             .task(id: editing ? nil : revision) {
