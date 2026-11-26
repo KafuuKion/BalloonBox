@@ -52,6 +52,12 @@ struct BalloonBoxEntry {
                 }
                 try await NotchedRampCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-photo-v5-check":
+                guard arguments.count == 6 else { throw PhotoCheckError("需要版本5项目、Twist原件、VRMA文件和输出目录。") }
+                try await VRMPhotoV5Check.run(project: URL(fileURLWithPath: arguments[2]),
+                                               model: URL(fileURLWithPath: arguments[3]),
+                                               motion: URL(fileURLWithPath: arguments[4]),
+                                               output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))

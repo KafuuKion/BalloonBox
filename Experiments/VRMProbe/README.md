@@ -65,6 +65,14 @@ cmp "$project_run/vrm-motion-selected.png" "$project_run/vrm-motion-reopened.png
 
 2026-11-26签名应用无窗口保存并从另一进程重开39,616字节项目。读取恢复了13.33秒、叠加在动作上的左手腕-17°、表情、视线、机位和发束第8步。重开前后的姿势网格哈希和960×640写实PNG完全一致。重开后修改手腕改变921个像素，所选时点和发束步数保持原值。临时动作副本被同名文件内容替换时，另一个进程仍恢复人物和手动姿势，另存项目逐字节保留原记录。恢复副本的真实字节后，新的进程从另存项目恢复同一张静帧。
 
+主线另用已修正的D84版本5项目复验同档保存。导入Twist后，可见深度变化14,243个像素，魔方修正点仍为1.009702场景米。重开后，照片参考点、修正值、两套机位、镜头与HDR显示开关保持一致，同时恢复13.33秒动作、左手腕-17°和0.67表情。轻量预览及写实静帧各自的HDR主图、SDR显示图、可见深度和人物36,470个三角面的姿势哈希均与保存前一致。回执为`vrma-photo-v5.json`。[D84版本5项目复跑](../FixedCameraDepth/Depth-Editing.md#主线同帧验收)
+
+```sh
+v5_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAPhotoV5.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-v5-check \
+  "/path/to/combined-photo.balloonbox.json" "$twist" "$motion" "$v5_run"
+```
+
 ### 人物视线
 
 支持模型声明的眼骨和网格表情两种视线。「人物设置」中开启「看向场景目标」并调整世界坐标XYZ。新导入人物默认沿用原姿势与表情，关闭后恢复手动设置。眼骨分内转和外转，表情按上下左右映射。1.0采用当前头骨、静止旋转与模型内偏移计算方向，并支持`overrideLookAt`；0.x沿用UniVRM的头骨原点和范围曲线。依赖眼部纹理或材质变化的表情还需相应渲染支持。[VRM 1.0视线](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/lookAt.md) · [VRM 1.0表情覆盖](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/expressions.md#procedural-override) · [UniVRM 0.x视线原点](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/VRMLookAtHead.cs#L190-L201) · [UniVRM 0.x范围曲线](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/CurveMapper.cs#L37-L62)

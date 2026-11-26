@@ -116,6 +116,17 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
   "/path/to/RotationExactTracks.json" "$run/rigid-rotation"
 ```
 
+## 组合平移与旋转
+
+按住Shift拖动旋转环，可让导入道具同时移动和转动。起始姿态分离时，两种动作沿同一进度推进，在原网格首次接触前共同停下。纯旋转仍走固定中心的切点路径，暂停时可继续摆放。
+
+主线签名应用用原Donut P r866和4毫米圆头杆复跑36毫米平移叠加90°转动。净空路径完整通过，受阻路径在41.2891%停止。停姿经原三角面核对仍有净空，沿同一路径再前进0.0001的进度便出现0.6034微米交叠。除运行耗时外，回执与独立签名版完全一致。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-donut-combined-motion-check \
+  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" "$run/combined"
+```
+
 ## Donut 局部试验膜
 
 将已核验的Donut P r866作为USDZ气球导入。在固定中心时开启检查器的「局部试验膜」，取消固定会退出局部试验膜并恢复常规刚体操作。每步复用原网格空间索引，在变形后的外膜上定位实际接触。压入量来自外膜采样到闭合道具真实表面的距离。由相连的外膜采样共同定位单个局部区域，内膜跟随外膜形变。原三角面连接、贯孔和锚点保留。撤去道具后形变回到原网格。视口复用原索引缓冲，只修改局部顶点与法线。
