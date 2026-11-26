@@ -49,11 +49,14 @@ extension PhotoFrameDepth {
             throw PhotoCheckError("无法核对已编码的HEIC。")
         }
         let index = CGImageSourceGetPrimaryImageIndex(source)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+        let encodedBits = (properties?[kCGImagePropertyDepth as String] as? NSNumber)?.intValue
         let options = [kCGImageSourceShouldCache: false,
                        kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary
         let primary = CGImageSourceCreateImageAtIndex(source, index, options)
         let payload = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, kCGImageAuxiliaryDataTypeDisparity) as? [String: Any]
-        guard primary?.bitsPerComponent == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ,
+        // ImageIO may expand a 10-bit PQ item into a 16-bit decoded buffer.
+        guard encodedBits == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ,
               let payload, let decoded = try? AVDepthData(fromDictionaryRepresentation: payload),
               CVPixelBufferGetWidth(decoded.depthDataMap) == width,
               CVPixelBufferGetHeight(decoded.depthDataMap) == height,

@@ -73,7 +73,6 @@ struct PhotoCompositionMetadata: Sendable {
         let uncalibrated = Self(intrinsics: nil, depthRegistration: .asStored)
         guard let json = CGImageMetadataTagCopyValue(marker) as? String,
               let record = try? JSONDecoder().decode(Record.self, from: Data(json.utf8)),
-              record.version == 1 || record.version == 2,
               width > 0, height > 0, record.width > 0, record.height > 0 else {
             return framing.hasCropEvidence ? unresolved : uncalibrated
         }
@@ -82,6 +81,11 @@ struct PhotoCompositionMetadata: Sendable {
         let rawHeight = swapsAxes ? width : height
         if let stored = properties?[kCGImagePropertyPixelWidth as String] as? Int, stored != rawWidth { return unresolved }
         if let stored = properties?[kCGImagePropertyPixelHeight as String] as? Int, stored != rawHeight { return unresolved }
+        let matchesCanvas = record.width == rawWidth && record.height == rawHeight
+        guard record.version == 1 || record.version == 2 else {
+            // The projection may be unfamiliar, but a readable canvas still exposes stale depth.
+            return matchesCanvas && !framing.hasCropEvidence ? uncalibrated : unresolved
+        }
 
         let registration: DepthRegistration
         let crop: CGRect?
@@ -92,7 +96,7 @@ struct PhotoCompositionMetadata: Sendable {
             registration = .originalCrop(width: record.width, height: record.height, pixels: pixels)
             crop = pixels
         } else {
-            guard record.width == rawWidth, record.height == rawHeight else { return unresolved }
+            guard matchesCanvas else { return unresolved }
             registration = .asStored
             crop = nil
         }
