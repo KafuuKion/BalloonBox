@@ -1,0 +1,38 @@
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_024b5b19addcfa 39-40
+  s_a85f78a7818e6e::t_7e64575a0d8ea8 43-44
+  s_a85f78a7818e6e::t_fe7ee7fe2036d9 41
+  s_a85f78a7818e6e::t_5f340ed25dfe80 35-38,42,45-50
+Sources/BalloonBox/VRMDocument.swift
+  s_a85f78a7818e6e::t_d1bd74d6277662 14-26,71,95,235-316,324,608,630,638-646,648-692
+  s_a85f78a7818e6e::t_b25bc328102886 206-230,808-816
+  s_a85f78a7818e6e::t_146f40c448752a 647
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_3b55eb88f0b9a1 123,129,132,146,149,157-161,163,227-234,241-242,259-263,439,464,472,479-512,533,583,713-738
+  s_a85f78a7818e6e::t_7aa45860a6bbbf 162,235-240,243-258
+  s_a85f78a7818e6e::t_d3f86017830c96 181-183,187-198,200-205,209,211-226
+  s_a85f78a7818e6e::t_6d7745cc802f8e 199,206-208,210
+  s_a85f78a7818e6e::t_a96aaf959b5b36 739-740
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_e24e11ca4f8bca 12-13,82,157,173-174,180-183,187-188,214-219
+  s_a85f78a7818e6e::t_7a3352ebd6d92b 45,120-154,209-213
+Sources/BalloonBox/VRMPhotoCheck.swift
+  s_a85f78a7818e6e::t_a8b1cfa778ddf3 11,13,15
+  s_a85f78a7818e6e::t_43336941f29f27 10,12,14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d67cea78d2d23e9f122c2a01473225d94e441989",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
