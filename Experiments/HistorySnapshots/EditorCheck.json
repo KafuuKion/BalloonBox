@@ -1,0 +1,12 @@
+{
+  "exitCode": 0,
+  "stdout": "Project action history passed real USDZ import, undo and redo: ContactPads.usdz\nProject action history passed photographic depth stroke and interleaved local and global undo/redo: IMG_1277.HEIC\nProject action history passed: drag, selection, camera, redo continuation, multi-step jumps, branch, cancellation and limit reduction\nWorkspace editor history passed depth registration, invalid distance, failed photo replacement and redo\n",
+  "binary": "BalloonBox.app/Contents/MacOS/BalloonBox",
+  "arguments": [
+    "--offscreen-action-history-check",
+    "ContactPads.usdz",
+    "IMG_1277.HEIC"
+  ],
+  "verifiedAt": "2026-11-26T06:36:11.991426+00:00",
+  "binarySHA256": "ae356f330caab587c2e5431205e52c726629a4215f2b624c1dd6c3d5ae14215b"
+}

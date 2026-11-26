@@ -239,10 +239,21 @@ struct PhotoDepthEditing {
     private var stroke: Stroke?
     private var undoHistory: [[Int: Float]] = []
     private var undoSampleCount = 0
+    private var undoHistoryID = UUID()
 
     init(edited: ScreenDepth? = nil) { self.edited = edited }
 
+    // Completed pointer strokes can contain NaN for the original missing-depth sample.
+    func hasSameStrokeHistory(as other: Self) -> Bool {
+        if undoHistoryID == other.undoHistoryID { return true }
+        guard undoHistory.count == other.undoHistory.count else { return false }
+        return zip(undoHistory, other.undoHistory).allSatisfy { lhs, rhs in
+            lhs.count == rhs.count && lhs.allSatisfy { rhs[$0.key]?.bitPattern == $0.value.bitPattern }
+        }
+    }
+
     var canUndo: Bool { !undoHistory.isEmpty || stroke?.touched.isEmpty == false }
+    var strokeChangesDepth: Bool { stroke?.touched.isEmpty == false }
 
     mutating func begin(_ brush: PhotoDepthBrush, at point: SIMD2<Float>, source: ScreenDepth,
                         selection: PhotoDepthSelection?, edge: PhotoDepthBrushEdge) -> Bool {
@@ -364,6 +375,7 @@ struct PhotoDepthEditing {
 
     private mutating func remember(_ previous: [Int: Float]) {
         guard !previous.isEmpty, let edited else { return }
+        undoHistoryID = UUID()
         undoHistory.append(previous)
         undoSampleCount += previous.count
         // Keep at most two full rasters' worth of undo samples, regardless of stroke sizes.
@@ -375,6 +387,7 @@ struct PhotoDepthEditing {
     mutating func undo() -> Bool {
         finish()
         guard let previous = undoHistory.popLast() else { return false }
+        undoHistoryID = UUID()
         undoSampleCount -= previous.count
         for (index, depth) in previous { edited?.replaceSample(at: index, with: depth) }
         return true

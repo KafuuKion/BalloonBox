@@ -7,7 +7,9 @@ import simd
 struct SceneViewport: View {
     let state: SceneState
     let navigationEnabled: Bool
-    @State private var tool: TransformTool = .move
+    fileprivate var toolSelection: Binding<TransformTool> {
+        Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
+    }
     @State private var framingRequest = 0
 
     static var balloonGeometryName: String {
@@ -39,16 +41,15 @@ struct SceneViewport: View {
             enabledImportedMembranes: state.enabledImportedMembranes,
             placementPenetrationIDs: state.placementPenetrationIDs,
             selection: state.selection,
-            tool: tool,
+            tool: state.transformTool,
             framingRequest: framingRequest,
-            cameraRevision: state.viewCameraRevision,
-            navigationEnabled: navigationEnabled
+            cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled
         )
         .id(state.viewportRevision)
         .overlay(alignment: .bottomLeading) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    Picker("变换工具", selection: $tool) {
+                    Picker("变换工具", selection: toolSelection) {
                         ForEach(TransformTool.allCases) { tool in
                             Label(tool.title, systemImage: tool.symbol).tag(tool)
                         }
@@ -75,7 +76,7 @@ struct SceneViewport: View {
     }
 }
 
-private enum TransformTool: String, CaseIterable, Identifiable {
+enum TransformTool: String, CaseIterable, Identifiable {
     case move, rotate
 
     var id: Self { self }
@@ -137,22 +138,24 @@ final class WorkspaceARView: ARView {
     private var framingRequest = 0
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
-    private var cameraDocumentRevision: UUID?
     private var navigationEnabled = true
-    private var cameraInteraction: (source: CameraInput, action: WorkspaceCameraAction, initial: WorkspaceCamera)?
+    private enum NavigationSource: Equatable { case key(UInt16), middleDrag }
+    private var navigationStart: (source: NavigationSource, token: UUID?, camera: WorkspaceCamera)?
     private var panPoint: CGPoint?
     private var mouseStart: CGPoint?
     private var lastPoint: CGPoint?
     private var didDrag = false
     private var pointerAction: PointerAction?
+    private var pointerStart: (token: UUID?, selection: UUID?, object: SceneObject?, camera: WorkspaceCamera)?
     private var rightClickPoint: CGPoint?
+    private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
+    private enum ZoomSource { case scroll, pinch }
+    private var zoomStart: (token: UUID?, camera: WorkspaceCamera, source: ZoomSource)?
+    private var interruptedZoom: ZoomSource?
+    private var zoomEndTask: Task<Void, Never>?
     private var surfaceMenuTask: Task<Void, Never>?
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
-
-    private enum CameraInput: Equatable {
-        case leftDrag, rightDrag, middleDrag, key(UInt16), wheel, pinch
-    }
 
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -179,18 +182,16 @@ final class WorkspaceARView: ARView {
         placementPenetrationIDs: Set<UUID> = []
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
-        if self.state !== state || self.cameraRevision != revision || cameraDocumentRevision != state.viewportRevision {
-            // History and imported cameras apply without replacing the focused native view.
-            cameraInteraction = nil
+        if self.state !== state || self.cameraRevision != revision {
+            finishInteractions()
+            self.cameraRevision = revision
             self.state = state
             self.framingRequest = framingRequest
-            self.cameraRevision = revision
-            cameraDocumentRevision = state.viewportRevision
             pose = state.editorCamera
             updateCamera()
         }
         if self.navigationEnabled && !navigationEnabled {
-            finishDrag()
+            finishInteractions()
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
         self.navigationEnabled = navigationEnabled
@@ -222,11 +223,9 @@ final class WorkspaceARView: ARView {
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
             let aspectRatio = bounds.height > 0 ? Float(bounds.width / bounds.height) : 1
-            finishCameraInteraction()
-            let before = pose
-            pose.frame(selectedObject, aspectRatio: aspectRatio)
-            updateCamera()
-            state.cameraHistory.record(.frame, from: before, to: pose, in: state)
+            var target = pose
+            target.frame(selectedObject, aspectRatio: aspectRatio)
+            setCamera(target, action: "聚焦选中物体")
             if navigationEnabled { window?.makeFirstResponder(self) }
         }
     }
@@ -505,26 +504,6 @@ final class WorkspaceARView: ARView {
         state?.editorCamera = pose
     }
 
-    private func beginCameraInteraction(_ source: CameraInput, action: WorkspaceCameraAction) {
-        if let state, cameraRevision != state.viewCameraRevision || cameraDocumentRevision != state.viewportRevision {
-            cameraInteraction = nil
-            cameraRevision = state.viewCameraRevision
-            cameraDocumentRevision = state.viewportRevision
-            pose = state.editorCamera
-            updateCamera()
-        }
-        guard cameraInteraction?.source != source else { return }
-        finishCameraInteraction()
-        cameraInteraction = (source, action, pose)
-    }
-
-    private func finishCameraInteraction(_ source: CameraInput? = nil) {
-        guard let interaction = cameraInteraction, source == nil || interaction.source == source else { return }
-        cameraInteraction = nil
-        guard let state, cameraRevision == state.viewCameraRevision, cameraDocumentRevision == state.viewportRevision else { return }
-        state.cameraHistory.record(interaction.action, from: interaction.initial, to: pose, in: state)
-    }
-
     private var handleRadius: Float {
         guard let selectedObject else { return 1 }
         return simd_reduce_max(selectedObject.size) * 0.76
@@ -576,8 +555,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        finishDrag()
-        if navigationEnabled { window?.makeFirstResponder(self) }
+        finishInteractions()
+        guard navigationEnabled else { return }
+        window?.makeFirstResponder(self)
+        guard let state, state.sceneHistory?.isBusy != true else { return }
         let point = convert(event.locationInWindow, from: nil)
         mouseStart = point
         lastPoint = point
@@ -590,7 +571,6 @@ final class WorkspaceARView: ARView {
         } else if hit?.object.isPhotographySet == true {
             pointerAction = .orbit(clearSelectionOnClick: false)
         } else if let object = hit?.object {
-            state?.selection = object.id
             let normal = camera.orientation.act([0, 0, 1])
             if tool == .move, let grabPoint = planePoint(at: point, center: object.position, normal: normal) {
                 pointerAction = .body(object, grabPoint: grabPoint, normal: normal)
@@ -600,11 +580,20 @@ final class WorkspaceARView: ARView {
         } else {
             pointerAction = .orbit(clearSelectionOnClick: true)
         }
-        if let id = pointerAction?.objectID { state?.beginManipulation(for: id) }
+        guard let pointerAction else { return }
+        let token = state.sceneHistory?.begin(pointerAction.historyLabel) { [weak self] in self?.finishDrag() }
+        guard canEdit(with: token) else { finishDrag(); return }
+        pointerStart = (token, state.selection, pointerAction.objectID.flatMap(state.workspaceObject), pose)
+        switch pointerAction {
+        case .body, .select: state.selection = hit?.object.id
+        default: break
+        }
+        if let id = pointerAction.objectID { state.beginManipulation(for: id) }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = mouseStart, let previous = lastPoint, let pointerAction else { return }
+        guard let start = mouseStart, let previous = lastPoint, let pointerAction,
+              let pointerStart, canEdit(with: pointerStart.token) else { return }
         let point = convert(event.locationInWindow, from: nil)
         let offset = SIMD2<Float>(Float(point.x - start.x), Float(point.y - start.y))
         guard didDrag || simd_length(offset) >= 3 else { return }
@@ -618,7 +607,6 @@ final class WorkspaceARView: ARView {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
             }
         case .orbit:
-            beginCameraInteraction(.leftDrag, action: .orbit)
             let dy = isFlipped ? Float(point.y - previous.y) : Float(previous.y - point.y)
             pose.orbit(yawDelta: -Float(point.x - previous.x) * 0.008, tiltDelta: dy * 0.008)
             updateCamera()
@@ -630,7 +618,7 @@ final class WorkspaceARView: ARView {
 
     override func mouseUp(with event: NSEvent) {
         defer { finishDrag() }
-        if !didDrag, case .orbit(clearSelectionOnClick: true) = pointerAction {
+        if !didDrag, let pointerStart, canEdit(with: pointerStart.token), case .orbit(clearSelectionOnClick: true) = pointerAction {
             state?.selection = nil
         }
     }
@@ -654,7 +642,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        finishDrag()
+        finishInteractions()
         if let window {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
         }
@@ -671,38 +659,72 @@ final class WorkspaceARView: ARView {
     }
 
     @objc private func windowDidResignKey(_ notification: Notification) {
+        finishInteractions()
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        finishInteractions()
+    }
+
+    private func canEdit(with token: UUID?) -> Bool {
+        state?.sceneHistory?.owns(token) ?? true
+    }
+
+    private func finishInteractions() {
+        finishNavigation()
+        panPoint = nil
         finishDrag()
+        finishRightOrbit()
+        interruptZoom()
+        cancelSurfaceMenu()
     }
 
     private func finishDrag() {
-        finishCameraInteraction()
-        cancelSurfaceMenu()
         if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
+        if let start = pointerStart {
+            let moved = start.object.map { state?.workspaceObject($0.id) != $0 } ?? false
+            let changed = moved || start.selection != state?.selection || start.camera != pose
+            state?.sceneHistory?.end(start.token, changed: changed)
+        }
+        pointerStart = nil
         mouseStart = nil
         lastPoint = nil
         didDrag = false
         pointerAction = nil
-        panPoint = nil
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        finishDrag()
-        if navigationEnabled { window?.makeFirstResponder(self) }
+        finishInteractions()
+        guard navigationEnabled else { return }
+        window?.makeFirstResponder(self)
+        guard state?.sceneHistory?.isBusy != true else { return }
         rightClickPoint = convert(event.locationInWindow, from: nil)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        guard rightClickPoint != nil || rightOrbitStart != nil else { return }
+        var target = pose
+        target.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
+        guard target != pose else { return }
+        if rightOrbitStart == nil {
+            let token = state?.sceneHistory?.begin("环绕相机") { [weak self] in self?.finishRightOrbit() }
+            guard canEdit(with: token) else { cancelSurfaceMenu(); return }
+            rightOrbitStart = (token, pose)
+        }
         cancelSurfaceMenu()
-        beginCameraInteraction(.rightDrag, action: .orbit)
-        pose.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
+        pose = target
         updateCamera()
     }
 
+    private func finishRightOrbit() {
+        guard let start = rightOrbitStart else { return }
+        rightOrbitStart = nil
+        state?.sceneHistory?.end(start.token, changed: start.camera != pose)
+    }
+
     override func rightMouseUp(with event: NSEvent) {
-        defer {
-            rightClickPoint = nil
-            finishCameraInteraction(.rightDrag)
-        }
+        defer { rightClickPoint = nil }
+        finishRightOrbit()
         guard let point = rightClickPoint, pointerAction == nil,
               let state, let ray = ray(through: point) else { return }
         let capturedPose = pose
@@ -729,11 +751,18 @@ final class WorkspaceARView: ARView {
 
     @objc private func useObservationCenter(_ item: NSMenuItem) {
         guard let point = item.representedObject as? SIMD3<Float> else { return }
-        finishCameraInteraction()
-        let previous = pose
-        pose.observationPivot = point
+        var target = pose
+        target.observationPivot = point
+        setCamera(target, action: "设置观察中心")
+    }
+
+    private func setCamera(_ target: WorkspaceCamera, action: String) {
+        guard target != pose else { return }
+        let token = state?.sceneHistory?.begin(action)
+        guard canEdit(with: token) else { return }
+        pose = target
         updateCamera()
-        if let state { state.cameraHistory.record(.observationCenter, from: previous, to: pose, in: state) }
+        state?.sceneHistory?.end(token)
     }
 
     private func cancelSurfaceMenu() {
@@ -752,47 +781,95 @@ final class WorkspaceARView: ARView {
 
     override func scrollWheel(with event: NSEvent) {
         guard navigationEnabled else { super.scrollWheel(with: event); return }
-        let phase = event.momentumPhase.isEmpty ? event.phase : event.momentumPhase
-        beginCameraInteraction(.wheel, action: .zoom)
         let scale: Float = event.hasPreciseScrollingDeltas ? 0.009 : 0.065
-        zoom(logarithmicDelta: -Float(event.scrollingDeltaY) * scale)
-        if phase.isEmpty || !phase.intersection([.ended, .cancelled]).isEmpty { finishCameraInteraction(.wheel) }
+        trackZoom(.scroll, event: event, delta: -Float(event.scrollingDeltaY) * scale)
     }
 
     override func magnify(with event: NSEvent) {
         guard navigationEnabled else { super.magnify(with: event); return }
-        beginCameraInteraction(.pinch, action: .zoom)
-        zoom(logarithmicDelta: -Float(event.magnification))
-        if event.phase.isEmpty || !event.phase.intersection([.ended, .cancelled]).isEmpty { finishCameraInteraction(.pinch) }
+        trackZoom(.pinch, event: event, delta: -Float(event.magnification))
     }
 
-    private func zoom(logarithmicDelta: Float) {
-        pose.zoom(logarithmicDelta: logarithmicDelta, target: selectedObject)
-        updateCamera()
+    private func trackZoom(_ source: ZoomSource, event: NSEvent, delta: Float) {
+        let momentum = event.momentumPhase
+        if interruptedZoom == source {
+            if event.phase.contains(.began) || (event.phase.isEmpty && momentum.isEmpty) {
+                interruptedZoom = nil
+            } else {
+                return
+            }
+        }
+        if zoomStart?.source != source || event.phase.contains(.began) { finishZoom() }
+        // A delayed momentum packet must not create an action after another edit took over.
+        if !momentum.isEmpty, zoomStart == nil { return }
+        var target = pose
+        target.zoom(logarithmicDelta: delta, target: selectedObject)
+        if target != pose {
+            if zoomStart == nil {
+                let token = state?.sceneHistory?.begin("缩放相机") { [weak self] in self?.interruptZoom() }
+                guard canEdit(with: token) else { return }
+                zoomStart = (token, pose, source)
+            }
+            pose = target
+            updateCamera()
+        }
+        guard zoomStart != nil else { return }
+        zoomEndTask?.cancel()
+        if event.phase.contains(.cancelled) || momentum.contains(.ended) ||
+            momentum.contains(.cancelled) || (source == .pinch && event.phase.contains(.ended)) {
+            finishZoom()
+        } else if (event.phase.isEmpty && momentum.isEmpty) || event.phase.contains(.ended) {
+            // Wheel mice supply no phases. The gap also joins a trackpad's finger-up to its momentum.
+            zoomEndTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                if !Task.isCancelled { self?.finishZoom() }
+            }
+        }
+    }
+
+    private func finishZoom() {
+        zoomEndTask?.cancel()
+        zoomEndTask = nil
+        guard let start = zoomStart else { return }
+        zoomStart = nil
+        state?.sceneHistory?.end(start.token, changed: start.camera != pose)
+    }
+
+    private func interruptZoom() {
+        if let start = zoomStart { interruptedZoom = start.source }
+        finishZoom()
     }
 
     override var acceptsFirstResponder: Bool { navigationEnabled }
 
-    override var undoManager: UndoManager? {
-        guard navigationEnabled else { return super.undoManager }
-        return state?.cameraHistory.undoManager ?? super.undoManager
+    private func beginNavigation(_ source: NavigationSource, title: String) -> Bool {
+        guard let state, navigationEnabled else { return false }
+        if cameraRevision != state.viewCameraRevision {
+            finishInteractions()
+            cameraRevision = state.viewCameraRevision
+            pose = state.editorCamera
+            updateCamera()
+        }
+        if let current = navigationStart, current.source == source { return canEdit(with: current.token) }
+        finishNavigation()
+        let token = state.sceneHistory?.begin(title) { [weak self] in
+            self?.finishNavigation()
+            self?.panPoint = nil
+        }
+        guard canEdit(with: token) else { return false }
+        navigationStart = (source, token, pose)
+        return true
     }
 
-    @objc func undo(_ sender: Any?) {
-        guard navigationEnabled, let state else { return }
-        finishCameraInteraction()
-        if state.cameraHistory.undoManager.canUndo { state.cameraHistory.undoManager.undo() }
-    }
-
-    @objc func redo(_ sender: Any?) {
-        guard navigationEnabled, let state else { return }
-        finishCameraInteraction()
-        if state.cameraHistory.undoManager.canRedo { state.cameraHistory.undoManager.redo() }
+    private func finishNavigation() {
+        guard let start = navigationStart else { return }
+        navigationStart = nil
+        state?.sceneHistory?.end(start.token, changed: start.camera != pose)
     }
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
-        finishCameraInteraction()
+        finishInteractions()
         return true
     }
 
@@ -801,53 +878,56 @@ final class WorkspaceARView: ARView {
             super.keyDown(with: event)
             return
         }
-        let action: WorkspaceCameraAction = key == .zoomIn || key == .zoomOut ? .zoom : .pan
-        if !event.isARepeat { finishCameraInteraction() }
-        beginCameraInteraction(.key(event.keyCode), action: action)
-        let step: Float = 24
+        let source = NavigationSource.key(event.keyCode)
+        if event.isARepeat {
+            guard navigationStart?.source == source else { return }
+        } else {
+            finishInteractions()
+        }
+        let isZoom = key == .zoomIn || key == .zoomOut
+        guard beginNavigation(source, title: isZoom ? "缩放视角" : "平移视角") else { return }
         switch key {
-        case .left: pan(horizontal: -step, vertical: 0)
-        case .right: pan(horizontal: step, vertical: 0)
-        case .up: pan(horizontal: 0, vertical: step)
-        case .down: pan(horizontal: 0, vertical: -step)
-        case .zoomIn: zoom(logarithmicDelta: -0.12)
-        case .zoomOut: zoom(logarithmicDelta: 0.12)
+        case .left: pan(horizontal: -24, vertical: 0)
+        case .right: pan(horizontal: 24, vertical: 0)
+        case .up: pan(horizontal: 0, vertical: 24)
+        case .down: pan(horizontal: 0, vertical: -24)
+        case .zoomIn, .zoomOut:
+            pose.zoom(logarithmicDelta: key == .zoomIn ? -0.12 : 0.12, target: selectedObject)
+            updateCamera()
         }
     }
 
     override func keyUp(with event: NSEvent) {
-        if cameraInteraction?.source == .key(event.keyCode) {
-            finishCameraInteraction(.key(event.keyCode))
-        } else {
-            super.keyUp(with: event)
-        }
+        if navigationStart?.source == .key(event.keyCode) { finishNavigation() }
+        else { super.keyUp(with: event) }
     }
 
     override func flagsChanged(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) { finishCameraInteraction() }
+        if event.modifierFlags.contains(.command) { finishNavigation() }
         super.flagsChanged(with: event)
     }
 
     override func otherMouseDown(with event: NSEvent) {
         guard navigationEnabled, event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
-        finishDrag()
+        finishInteractions()
         window?.makeFirstResponder(self)
+        guard beginNavigation(.middleDrag, title: "平移视角") else { return }
         panPoint = convert(event.locationInWindow, from: nil)
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        guard navigationEnabled, event.buttonNumber == 2, let previous = panPoint else { super.otherMouseDragged(with: event); return }
+        guard navigationEnabled, event.buttonNumber == 2, let previous = panPoint, let start = navigationStart,
+              start.source == .middleDrag, canEdit(with: start.token) else { super.otherMouseDragged(with: event); return }
         let point = convert(event.locationInWindow, from: nil)
         let up = Float(isFlipped ? previous.y - point.y : point.y - previous.y)
-        beginCameraInteraction(.middleDrag, action: .pan)
         pan(horizontal: Float(previous.x - point.x), vertical: -up)
         panPoint = point
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2, panPoint != nil else { super.otherMouseUp(with: event); return }
+        guard event.buttonNumber == 2, navigationStart?.source == .middleDrag else { super.otherMouseUp(with: event); return }
         panPoint = nil
-        finishCameraInteraction(.middleDrag)
+        finishNavigation()
     }
 
     private func pan(horizontal: Float, vertical: Float) {
@@ -1018,6 +1098,16 @@ final class WorkspaceARView: ARView {
             case .handle(let handle): handle.object.id
             case .body(let object, _, _): object.id
             case .select, .orbit: nil
+            }
+        }
+
+        var historyLabel: String {
+            switch self {
+            case .handle(let handle) where handle.combinesTranslation: "移动并旋转物体"
+            case .handle(let handle) where handle.tool == .rotate: "旋转物体"
+            case .handle, .body: "移动物体"
+            case .select: "选择物体"
+            case .orbit: "调整视口"
             }
         }
     }
@@ -1192,9 +1282,15 @@ extension WorkspaceARView {
         let balloon = try OffscreenCheck.value(state.selectedObject, "default balloon")
         state.selection = nil
         state.isPaused = true
+        let photography = PhotoBackground()
+        let panels = WorkspacePanelActions()
+        state.installActionHistory(photography: photography, panels: panels)
+        defer { withExtendedLifetime((photography, panels)) {} }
+        let history = try OffscreenCheck.value(state.sceneHistory, "viewport history")
+        let initialHistoryCount = history.rows.count
 
-        func updateViewport(tool: TransformTool = .move) {
-            update(state: state, objects: state.objects, selection: state.selection, tool: tool, framingRequest: 0)
+        func updateViewport(tool: TransformTool? = nil) {
+            update(state: state, objects: state.objects, selection: state.selection, tool: tool ?? state.transformTool, framingRequest: 0)
         }
 
         func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
@@ -1218,7 +1314,33 @@ extension WorkspaceARView {
         let movedPoint = try OffscreenCheck.value(project(moved.position), "project body drag")
         try OffscreenCheck.require(hypot(movedPoint.x - second.x, movedPoint.y - second.y) < 1, "body follows pointer")
         try mouse(.leftMouseUp, at: second)
+        try OffscreenCheck.require(history.rows.count == initialHistoryCount + 1,
+                                   "select and continuously drag in one history action")
+        try await history.undo()
+        try OffscreenCheck.require(state.selection == nil && state.workspaceObject(balloon.id) == balloon,
+                                   "undo to the original position and empty selection")
+        try await history.redo()
+        try OffscreenCheck.require(state.selection == balloon.id && state.workspaceObject(balloon.id) == moved,
+                                   "redo the complete pointer gesture")
         print("Heart P3 selection and continuous body drag: passed")
+
+        let picker = SceneViewport(state: state, navigationEnabled: true).toolSelection
+        let beforeToolChange = history.rows.count
+        picker.wrappedValue = .rotate
+        picker.wrappedValue = .rotate
+        updateViewport()
+        try OffscreenCheck.require(history.rows.count == beforeToolChange + 1 && rotationHandles.isEnabled && !moveHandles.isEnabled,
+                                   "choosing rotation displays rings and records one picker change")
+        try await history.undo()
+        updateViewport()
+        try OffscreenCheck.require(picker.wrappedValue == .move && moveHandles.isEnabled && !rotationHandles.isEnabled,
+                                   "undo restores the picker and its move handles")
+        try await history.redo()
+        updateViewport()
+        try OffscreenCheck.require(picker.wrappedValue == .rotate && rotationHandles.isEnabled && !moveHandles.isEnabled,
+                                   "redo restores the picker and its rotation rings")
+        try await history.undo()
+        print("Transform picker, move handles and rotation rings undo/redo: passed")
 
         for axis in Axis.allCases {
             state.setPosition(balloon.position, for: balloon.id)
@@ -1320,11 +1442,13 @@ extension WorkspaceARView {
 
         state.setFixed(false, for: balloon.id)
         state.isPaused = false
+        let beforeHold = history.rows.count
         try mouse(.leftMouseDown, at: handlePoint)
         let held = state.selectedObject
         state.advance(by: 0.1)
         try OffscreenCheck.require(state.selectedObject == held, "holding handle owns running balloon immediately")
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        try OffscreenCheck.require(history.rows.count == beforeHold, "focus loss on a motionless hold adds no history")
         state.advance(by: 0.1)
         try OffscreenCheck.require((state.selectedObject?.position.y ?? .infinity) < balloon.position.y,
                                    "lost key window releases running balloon")
@@ -1334,10 +1458,20 @@ extension WorkspaceARView {
         print("Running balloon hold and focus-loss release: passed")
 
         let cameraPosition = camera.position
+        let cameraBefore = pose
+        let beforeOrbit = history.rows.count
         try mouse(.leftMouseDown, at: CGPoint(x: 40, y: 40))
         try mouse(.leftMouseDragged, at: CGPoint(x: 97, y: 61))
-        try mouse(.leftMouseUp, at: CGPoint(x: 97, y: 61))
         try OffscreenCheck.require(simd_distance(cameraPosition, camera.position) > 0.05, "orbit from the background")
+        let cameraAfter = pose
+        try await history.undo()
+        try OffscreenCheck.require(history.rows.count == beforeOrbit + 1 && state.editorCamera == cameraBefore,
+                                   "undo a running orbit before releasing the pointer")
+        try mouse(.leftMouseDragged, at: CGPoint(x: 121, y: 83))
+        try mouse(.leftMouseUp, at: CGPoint(x: 121, y: 83))
+        try OffscreenCheck.require(state.editorCamera == cameraBefore, "late drag events preserve the restored camera")
+        try await history.redo()
+        try OffscreenCheck.require(state.editorCamera == cameraAfter, "redo the whole orbit")
         try await captureOffscreen(in: window, to: snapshotURL)
     }
 

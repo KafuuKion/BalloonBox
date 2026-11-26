@@ -1,0 +1,190 @@
+import Foundation
+
+@MainActor
+enum ProjectActionHistoryCheck {
+    static func run(modelURL: URL? = nil, photoURL: URL? = nil) async throws {
+        let scene = SceneState()
+        let photography = PhotoBackground()
+        let panels = WorkspacePanelActions()
+        let unfolded = WorkspacePanelActions.Layout(sceneVisible: true, sceneWidth: 200,
+                                                    inspectorVisible: true, inspectorWidth: 310)
+        panels.restoreLayout(unfolded)
+        let balloon = try OffscreenCheck.value(scene.selection, "the initial balloon is selected")
+        let prop = scene.add(.box)
+        scene.selection = balloon
+        scene.setFixed(false, for: balloon)
+        scene.advance(by: 1 / 100)
+        scene.installActionHistory(photography: photography, panels: panels)
+        let history = try OffscreenCheck.value(scene.sceneHistory, "the workspace owns an action history")
+        history.setLimit(12)
+
+        func snapshot() throws -> SceneDocument {
+            try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
+        }
+
+        func expect(_ document: SceneDocument, _ description: String) throws {
+            let current = try snapshot()
+            guard current != document else { return }
+            let keys: [(String, Bool)] = [
+                ("version", current.version == document.version), ("objects", current.objects == document.objects),
+                ("selection", current.selectedID == document.selectedID), ("paused", current.isPaused == document.isPaused),
+                ("camera", current.camera == document.camera), ("photo", current.photography == document.photography),
+                ("avatar", current.avatar == document.avatar), ("physics", current.checkpoint == document.checkpoint)
+            ]
+            let mismatches = keys.filter { !$0.1 }.map { $0.0 }.joined(separator: ", ")
+            throw OffscreenCheck(step: "\(description) [\(mismatches)]")
+        }
+
+        let initial = try snapshot()
+        let drag = try OffscreenCheck.value(history.begin("移动方块"), "begin moving the selected prop")
+        scene.selection = prop
+        for offset in 1...8 {
+            scene.setPosition([0.8 + Float(offset) / 100, 0.35, 0], for: prop)
+        }
+        history.end(drag)
+        let afterDrag = try snapshot()
+        try OffscreenCheck.require(history.rows.count == 1 && history.cursor == 1 && history.canUndo,
+                                   "eight updates of one drag add one undoable action")
+        try await history.undo()
+        try expect(initial, "undo the entire drag and return selection to the original balloon")
+        try await history.redo()
+        try expect(afterDrag, "redo the whole drag, object placement and selection")
+
+        let click = history.begin("点按已有选择")
+        scene.advance(by: 1 / 56)
+        history.end(click, changed: false)
+        let beforeCamera = try snapshot()
+        try OffscreenCheck.require(history.rows.count == 1 && beforeCamera != afterDrag &&
+                                   beforeCamera.checkpoint?.remainder != afterDrag.checkpoint?.remainder,
+                                   "a click with no edit leaves the live physics clock running without a history entry")
+        var camera = scene.editorCamera
+        camera.distance *= 0.75
+        history.perform("缩放视角") { scene.setViewCamera(camera) }
+        let afterCamera = try snapshot()
+        scene.advance(by: 1 / 90)
+        let nextPhysicsStep = try snapshot()
+        try await history.undo()
+        try expect(beforeCamera, "undo while running restores the exact pre-camera checkpoint, including elapsed time between edits")
+        try await history.redo()
+        try expect(afterCamera, "redo returns to camera release with its original velocity and integrator remainder")
+        scene.advance(by: 1 / 90)
+        try expect(nextPhysicsStep, "the next live physical step after redo matches direct continuation")
+        history.perform("相同相机值") { scene.setViewCamera(camera) }
+        try OffscreenCheck.require(history.rows.count == 2, "setting an unchanged camera value consumes no undo slot")
+
+        // Branch from an earlier row using a different type of user operation.
+        try await history.jump(to: 0)
+        try expect(initial, "jump directly over two actions to the starting snapshot")
+        try await history.jump(to: 2)
+        try expect(afterCamera, "jump forward to the recorded camera and physical state")
+        try await history.undo()
+        let folded = WorkspacePanelActions.Layout(sceneVisible: false, sceneWidth: 200,
+                                                  inspectorVisible: true, inspectorWidth: 310)
+        history.perform("收起场景层级") { panels.restoreLayout(folded) }
+        let afterFold = try snapshot()
+        try OffscreenCheck.require(history.rows.count == 2 && !history.canRedo && panels.layout == folded &&
+                                   scene.editorCamera == beforeCamera.camera.value,
+                                   "a different panel edit discards the abandoned camera redo")
+        try await history.undo()
+        try expect(beforeCamera, "undoing the branch restores both the panels and the live physics at its starting point")
+        try await history.redo()
+        try expect(afterFold, "redo restores the folded panel layout")
+
+        // A cancelled async import must never displace an existing redo branch.
+        try await history.undo()
+        let beforeImport = try snapshot()
+        do {
+            try await history.performAsync("导入模型") {
+                _ = scene.add(.sphere)
+                await Task.yield()
+                try OffscreenCheck.require(history.isBusy, "a suspended import owns the current transaction")
+                try OffscreenCheck.require(history.begin("重复操作") == nil, "a second gesture waits for the active import")
+                let rejected = history.perform("重复添加") { scene.add(.box) }
+                try OffscreenCheck.require(rejected == nil, "another editor cannot add an object during import")
+                let rejectedAsync = await history.performAsync("重复导入") { scene.add(.sphere) }
+                try OffscreenCheck.require(rejectedAsync == nil, "a second import cannot publish changes into the first")
+                throw CancellationError()
+            }
+            throw OffscreenCheck(step: "propagate cancellation from an async import")
+        } catch is CancellationError {}
+        try expect(beforeImport, "cancelled import removes the partially placed object and restores the old selection")
+        try OffscreenCheck.require(!history.isBusy && history.canRedo && history.rows.count == 2,
+                                   "cancelled import releases the transaction and keeps redo available")
+        try await history.redo()
+        try expect(afterFold, "redo still restores the original branch after cancellation")
+
+        // While in the middle of the timeline, trimming must keep the current scene reachable.
+        for i in 1...6 {
+            history.perform("旋转方块") { scene.setRotation([0, Float(i * 10), 0], for: prop) }
+        }
+        try await history.jump(to: 5)
+        let beforeTrim = try snapshot()
+        history.setLimit(3)
+        try expect(beforeTrim, "reducing the action limit while in the middle leaves the live scene unchanged")
+        let currentIndex = history.cursor
+        try OffscreenCheck.require(history.rows.count == 3 && (0...3).contains(currentIndex),
+                                   "the reduced history has three actions and a valid current index")
+        let otherEnd = currentIndex == 0 ? history.rows.count : 0
+        try await history.jump(to: otherEnd)
+        try await history.jump(to: currentIndex)
+        try expect(beforeTrim, "returning to the trimmed current row restores the same workspace and physical state")
+        var interrupted = false
+        let gesture = history.begin("继续拖动", onInterrupt: { interrupted = true })
+        scene.setPosition([1.6, 0.42, 0], for: prop)
+        let interruptedDrag = try snapshot()
+        history.perform("点击其他物体") { scene.selection = balloon }
+        history.end(gesture)
+        try OffscreenCheck.require(interrupted && scene.selection == balloon, "switching controls finishes the drag before applying the click")
+        try await history.undo()
+        try expect(interruptedDrag, "a delayed mouse-up cannot merge the later selection into the earlier drag")
+        try await history.undo()
+        try expect(beforeTrim, "undoing the interrupted drag restores its original position")
+        if let modelURL {
+            let imported = try await history.performAsync("导入USDZ道具") { try await scene.importModel(from: modelURL) }
+            let id = try OffscreenCheck.value(imported, "complete the real USDZ import")
+            let importedScene = try snapshot()
+            let resource = try OffscreenCheck.value(importedScene.objects.first { $0.id == id }?.resource, "bookmark for imported USDZ geometry")
+            guard case .imported(let loaded)? = scene.workspaceObject(id)?.kind else {
+                throw OffscreenCheck(step: "the importer installs a decoded USDZ model")
+            }
+            try OffscreenCheck.require(scene.selection == id && resource.sha256 != nil, "select the actual imported object and identify its source")
+            try await history.undo()
+            try expect(beforeTrim, "undo the entire USDZ import including object and selection")
+            try await history.redo()
+            try expect(importedScene, "redo the same USDZ source, UUID, placement, selection and physics")
+            guard case .imported(let model)? = scene.workspaceObject(id)?.kind else {
+                throw OffscreenCheck(step: "restore the imported model to the working scene")
+            }
+            try OffscreenCheck.require(model == loaded && !model.photoParts().parts.isEmpty,
+                                       "redo reuses the same decoded USDZ and supplies its real photography geometry")
+            print("Project action history passed real USDZ import, undo and redo: \(resource.filename)")
+        }
+        if let photoURL {
+            try await history.performAsync("导入深度照片") { try await photography.load(from: photoURL, camera: scene.editorCamera) }
+            let point = SIMD2<Float>(0.5, 0.5)
+            let initialDepth = try OffscreenCheck.value(photography.sampleEditedDepth(at: point), "read the photo's actual central depth sample")
+            let paintedDepth = initialDepth * 1.25
+            let stroke = history.begin("编辑照片深度")
+            try OffscreenCheck.require(photography.beginDepthStroke(.paint(value: paintedDepth, radius: 0.015), at: point),
+                                       "start a stroke on the decoded photographic depth map")
+            photography.moveDepthStroke(to: point + [0.01, 0])
+            photography.finishDepthStroke()
+            history.end(stroke)
+            let repaired = try snapshot()
+            try OffscreenCheck.require(photography.sampleEditedDepth(at: point) == paintedDepth && photography.canUndoDepthStroke,
+                                       "the local brush changes depth and can undo its stroke")
+            history.perform("撤销一笔") { photography.undoDepthStroke() }
+            let erased = try snapshot()
+            try OffscreenCheck.require(photography.sampleEditedDepth(at: point) == initialDepth && !photography.canUndoDepthStroke,
+                                       "local undo restores the imported depth and empties the stroke stack")
+            try await history.undo()
+            try expect(repaired, "global undo of local undo restores the exact photo depth edits")
+            try OffscreenCheck.require(photography.canUndoDepthStroke, "global undo also restores the local stroke stack")
+            try await history.redo()
+            try expect(erased, "globally redoing local undo restores the initial depth and source association")
+            try OffscreenCheck.require(!photography.canUndoDepthStroke, "redo also restores the exhausted stroke stack")
+            print("Project action history passed photographic depth stroke and interleaved local and global undo/redo: \(photoURL.lastPathComponent)")
+        }
+        print("Project action history passed: drag, selection, camera, redo continuation, multi-step jumps, branch, cancellation and limit reduction")
+    }
+}

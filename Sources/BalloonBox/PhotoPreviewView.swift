@@ -7,7 +7,6 @@ struct WorkspaceViewport: View {
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
     let navigationEnabled: Bool
-    @Binding var depthEditorPhotoID: UUID?
 
     var body: some View {
         ZStack {
@@ -16,7 +15,7 @@ struct WorkspaceViewport: View {
                 .allowsHitTesting(!photography.showsPreview)
                 .accessibilityHidden(photography.showsPreview)
             if photography.showsPreview {
-                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm, depthEditorPhotoID: $depthEditorPhotoID)
+                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm)
             }
         }
     }
@@ -79,12 +78,11 @@ private struct PhotoPreviewView: View {
     @State private var rendering = false
     @State private var exporting = false
     @State private var showsVRMControls = false
-    @State private var poseLimb: VRMLimbPose.Limb?
+    private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
     @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
-    @Binding var depthEditorPhotoID: UUID?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -97,7 +95,7 @@ private struct PhotoPreviewView: View {
     private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
     private var canEditDepth: Bool { photography.photo?.depth != nil }
     private var isEditingDepth: Bool {
-        canEditDepth && depthEditorPhotoID == photography.photoSourceRevision
+        canEditDepth && photography.depthTools.isEditing
     }
 
     private var lensContext: PhotoLensControls.Context {
@@ -115,9 +113,11 @@ private struct PhotoPreviewView: View {
     var body: some View {
         previewContent
             .onChange(of: photography.photoSourceRevision, initial: true) {
-                depthEditorPhotoID = nil
                 receiverDraft = nil
                 groundShadowDraft = nil
+                referenceMetres = photography.alignedReferenceMetres
+            }
+            .onChange(of: photography.alignedReferenceMetres) {
                 referenceMetres = photography.alignedReferenceMetres
             }
     }
@@ -125,11 +125,14 @@ private struct PhotoPreviewView: View {
     @ViewBuilder
     private var previewContent: some View {
         if isEditingDepth, let photo = photography.photo {
-            PhotoDepthEditorView(photo: photo, photoID: photography.photoSourceRevision,
+            let sourceID = photography.photoSourceRevision
+            PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
                                  photography: photography, renderOcclusion: renderDepthOcclusion) {
-                depthEditorPhotoID = nil
+                photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
+                    $0.isEditing = false
+                }
             }
-            .id(photography.photoSourceRevision)
+            .id(sourceID)
         } else {
             compositionPreview
         }
@@ -165,7 +168,7 @@ private struct PhotoPreviewView: View {
                                 .disabled(isEditingGroundShadow)
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
-                                        PhotoLightingControls(photography: photography, lighting: lighting,
+                                        PhotoLightingControls(scene: scene, photography: photography, lighting: lighting,
                                             canCalibrateGroundShadow: canCalibrateGroundShadow && !isEditingReceiver,
                                             startGroundShadowCalibration: beginGroundShadowEdit)
                                             .id(photography.photoSourceRevision)
@@ -182,7 +185,7 @@ private struct PhotoPreviewView: View {
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
-                                    VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
+                                    VRMPhotoControls(scene: scene, stage: vrm, subject: subject).id(subject.id)
                                 }
                         }
                         poseLimbPicker
@@ -190,7 +193,7 @@ private struct PhotoPreviewView: View {
                             .disabled(isSelectingOnPhoto)
                             .popover(isPresented: $showsLensControls) {
                                 PhotoLensControls(settings: photography.lensSettings, context: lensContext,
-                                                  apply: photography.setLensSettings)
+                                                  apply: { settings in scene.edit("调整摄影镜头") { photography.setLensSettings(settings) } })
                                     .id(photography.photoSourceRevision)
                             }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
@@ -242,7 +245,9 @@ private struct PhotoPreviewView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 126)
                                 .help("输入沿相机朝向到参考点的深度。试排时可指定一个场景距离。")
-                            Button("对齐深度") { photography.alignDepth(referenceMetres: referenceMetres) }
+                            Button("对齐深度") {
+                                scene.edit("对齐照片深度") { _ = photography.alignDepth(referenceMetres: referenceMetres) }
+                            }
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                                 .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
@@ -310,7 +315,7 @@ private struct PhotoPreviewView: View {
         showsLensControls = false
         showsLightingControls = false
         showsVRMControls = false
-        depthEditorPhotoID = photography.photoSourceRevision
+        scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
     private func save(_ snapshot: PhotoExportSnapshot, format: ExportFormat) {
@@ -357,7 +362,10 @@ private struct PhotoPreviewView: View {
     private var poseLimbPicker: some View {
         let available = VRMLimbPose.Limb.allCases.filter(vrm.supportsLimbPose)
         if !available.isEmpty {
-            Picker("拖动摆姿", selection: $poseLimb) {
+            Picker("拖动摆姿", selection: Binding(get: { poseLimb }, set: { target in
+                guard poseLimb != target else { return }
+                scene.edit("选择摆姿部位") { vrm.selectPoseLimb(target) }
+            })) {
                 Text("关闭").tag(VRMLimbPose.Limb?.none)
                 ForEach(available) { limb in Text(limb.label).tag(Optional(limb)) }
             }
@@ -392,10 +400,8 @@ private struct PhotoPreviewView: View {
                         .allowsHitTesting(false)
                 }
                 if let poseLimb, !isSelectingOnPhoto, let poseCamera, let pose = vrm.limbPoseSnapshot(poseLimb) {
-                    VRMLimbDragOverlay(snapshot: pose, camera: poseCamera, width: width, height: height) { snapshot, solution in
-                        vrm.applyLimbPose(snapshot, solution: solution)
-                    }
-                    .id(poseLimb)
+                    VRMLimbDragOverlay(scene: scene, snapshot: pose, camera: poseCamera, width: width, height: height)
+                        .id(poseLimb)
                 }
             }
             .frame(width: width, height: height, alignment: .topLeading)
@@ -414,7 +420,7 @@ private struct PhotoPreviewView: View {
                     photo.gesture(SpatialTapGesture().onEnded { event in
                         guard width > 0, height > 0, !isSelectingOnPhoto else { return }
                         let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
-                        if photography.selectReference(at: point) { referenceMetres = nil }
+                        if scene.edit("选择深度参考点", { photography.selectReference(at: point) }) == true { referenceMetres = nil }
                     }, including: photography.needsDepthScale ? .all : .none)
                 }
             }
@@ -441,7 +447,7 @@ private struct PhotoPreviewView: View {
                 .frame(width: 136)
                 Button("应用") {
                     guard isEditingReceiver, let receiver = receiverDraft?.receiver else { return }
-                    if photography.setShadowReceiver(receiver) {
+                    if scene.edit("设置局部接收面", { photography.setShadowReceiver(receiver) }) == true {
                         receiverDraft = nil
                     } else {
                         receiverDraft?.rejected = true
@@ -451,7 +457,7 @@ private struct PhotoPreviewView: View {
                 Button("取消") { receiverDraft = nil }
                 if photography.shadowReceiver != nil {
                     Button("移除接收面") {
-                        guard isEditingReceiver, photography.setShadowReceiver(nil) else { return }
+                        guard isEditingReceiver, scene.edit("移除局部接收面", { photography.setShadowReceiver(nil) }) == true else { return }
                         receiverDraft = nil
                     }
                 }
@@ -559,7 +565,7 @@ private struct PhotoPreviewView: View {
                 Button("应用投影校正") {
                     guard isEditingGroundShadow, let draft = groundShadowDraft,
                           let contact = draft.contact, let shadow = draft.shadow else { return }
-                    if photography.applyGroundShadowDirection(from: contact, to: shadow) {
+                    if scene.edit("校正地面投影", { photography.applyGroundShadowDirection(from: contact, to: shadow) }) == true {
                         groundShadowDraft = nil
                     } else {
                         groundShadowDraft?.error = "无法用这两点校正，请重新选点。"
@@ -627,14 +633,16 @@ private struct PhotoLightingControls: View {
         }
     }
 
+    let scene: SceneState
     let photography: PhotoBackground
     let canCalibrateGroundShadow: Bool
     let startGroundShadowCalibration: () -> Void
     @State private var draft: PhotoLighting
     @State private var areaDraft: AreaDraft
 
-    init(photography: PhotoBackground, lighting: PhotoLighting, canCalibrateGroundShadow: Bool,
+    init(scene: SceneState, photography: PhotoBackground, lighting: PhotoLighting, canCalibrateGroundShadow: Bool,
          startGroundShadowCalibration: @escaping () -> Void) {
+        self.scene = scene
         self.photography = photography
         self.canCalibrateGroundShadow = canCalibrateGroundShadow
         self.startGroundShadowCalibration = startGroundShadowCalibration
@@ -647,7 +655,7 @@ private struct PhotoLightingControls: View {
         VStack(alignment: .leading, spacing: 12) {
             Toggle(photography.isStudio ? "使用摄影棚灯光" : "使用照片估光", isOn: Binding(
                 get: { photography.usesPhotoLighting },
-                set: { photography.setPhotoLightingEnabled($0) }
+                set: { enabled in scene.edit("切换摄影灯光") { photography.setPhotoLightingEnabled(enabled) } }
             ))
             if photography.photo != nil {
                 Text("按主亮区初估相对方向与色调。")
@@ -657,13 +665,13 @@ private struct PhotoLightingControls: View {
                         .disabled(!canCalibrateGroundShadow)
                         .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
                     if photography.photoLighting?.groundDirection != nil {
-                        Button("清除地面校正", action: photography.clearGroundShadowDirection)
+                        Button("清除地面校正") { scene.edit("清除地面校正") { photography.clearGroundShadowDirection() } }
                     }
                 }
             }
             Toggle("透明膜投下阴影", isOn: Binding(
                 get: { photography.usesMembraneShadows },
-                set: { photography.setMembraneShadowsEnabled($0) }
+                set: { enabled in scene.edit("切换透明膜阴影") { photography.setMembraneShadowsEnabled(enabled) } }
             ))
             .disabled(!photography.usesPhotoLighting)
             Group {
@@ -697,15 +705,17 @@ private struct PhotoLightingControls: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     Button(photography.isStudio ? "恢复默认灯光" : "还原初估") {
-                        photography.resetPhotoLighting()
+                        scene.edit("还原摄影灯光") { photography.resetPhotoLighting() }
                         if let lighting = photography.photoLighting { draft = lighting }
                         areaDraft = AreaDraft(photography.keyLightArea)
                     }
                     Spacer()
                     Button("应用") {
                         guard let area else { return }
-                        photography.setPhotoLighting(draft)
-                        photography.setKeyLightArea(area)
+                        scene.edit("调整摄影灯光") {
+                            photography.setPhotoLighting(draft)
+                            _ = photography.setKeyLightArea(area)
+                        }
                         areaDraft = AreaDraft(photography.keyLightArea)
                     }
                     .disabled(area == nil || draft.clamped() == nil || (draft == photography.photoLighting && area == photography.keyLightArea))

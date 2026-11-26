@@ -1,0 +1,492 @@
+{
+  "environment": {
+    "machine": "arm64",
+    "os": "26.5.2",
+    "processor": "Apple M5",
+    "build": "debug",
+    "binary_sha256": "50ecbca8e88f00dec8f2f91319d38a35657e63016ad6ed71315f18757621b10f",
+    "memory_bytes": 17179869184,
+    "physical_cores": 10
+  },
+  "definitions": {
+    "workload": "One V5 iPhone photo with corrected depth, posed Twist VRM and VRMA, two additional balloons and a USDZ contact tool. Ten cycles of one six-sample tool drag with six solver steps, one orbit, one HDR toggle, one depth stroke and one motion time edit.",
+    "none": "Capture, encode, hash and discard both endpoints in the same workload. Keep small validation receipts.",
+    "shared": "Product action timeline retains the before and after live state, including decoded resources. Common audit captures and encoding match the other policies.",
+    "encoded": "Retain separately encoded project-file JSON for both ends of every action. Navigation decodes and reopens the original assets.",
+    "bytes": "Integer bytes. File encoding uses the same sorted, pretty-printed JSON as V5 disk writes. Current RSS is Darwin proc_pidinfo. Process peak is getrusage.ru_maxrss. Footprint is TASK_VM_INFO.phys_footprint.",
+    "retained": "Immediately after all 50 actions, before jumping, undoing the last depth stroke or constructing the replay workspace.",
+    "jump_ms": "Wall-clock time inside the navigation call through restoring actual physics, photography and panels, before audit encoding. Excludes screen painting. Shared is the product implementation, encoded is a disk-format comparison.",
+    "displayable_frame": "One actual jump to state 50 immediately followed by the current PhotoPreviewView composite and HDR/SDR CGImage selection, using the same sizing as the product. Excludes window presentation and display scanout.",
+    "replay_ms": "One actual simulation of all 50 user edits from a separately reopened baseline, excluding initial asset loading, capture and validation.",
+    "matching": "Normalized V5 SHA-256 covers all configuration, objects, solver state, avatar and corrected photo data. Effective pause is retained in each jump receipt. Local depth undo after global history navigation is verified separately.",
+    "scene_setup": "preview_fixture.py selects light preview in the two saved photo mode fields. The V5 scene originally opens in full-resolution photorealistic mode. The source photo, its edits, avatar, pose, animation, lighting, HDR setting and resource bookmarks are identical.",
+    "storage_sharing": "Count of actions with identical membrane-point backing addresses before and after while both Swift Array buffers are alive. Duplicate logical boundaries compare full normalized V5 values."
+  },
+  "original_v5_sha256": "d435368ed795fc9ffb94876549a1411da66208650fa1384b97e97779e59c57fc",
+  "run_environment": {
+    "binary_original_sha256": "50ecbca8e88f00dec8f2f91319d38a35657e63016ad6ed71315f18757621b10f",
+    "binary_signed_sha256": "50ecbca8e88f00dec8f2f91319d38a35657e63016ad6ed71315f18757621b10f",
+    "modes": {
+      "none": {
+        "start_utc": "2026-11-26T06:26:03.250886+00:00",
+        "start_loadavg": [
+          29.3203125,
+          30.291015625,
+          34.87109375
+        ],
+        "finish_utc": "2026-11-26T06:26:16.379091+00:00",
+        "end_loadavg": [
+          28.92138671875,
+          30.16748046875,
+          34.77294921875
+        ],
+        "exit_status": 0
+      },
+      "shared": {
+        "start_utc": "2026-11-26T06:26:16.383410+00:00",
+        "start_loadavg": [
+          28.92138671875,
+          30.16748046875,
+          34.77294921875
+        ],
+        "finish_utc": "2026-11-26T06:27:27.228498+00:00",
+        "end_loadavg": [
+          27.3583984375,
+          29.80810546875,
+          34.2939453125
+        ],
+        "exit_status": 0
+      },
+      "encoded": {
+        "start_utc": "2026-11-26T06:27:27.242527+00:00",
+        "start_loadavg": [
+          27.3583984375,
+          29.80810546875,
+          34.2939453125
+        ],
+        "finish_utc": "2026-11-26T06:28:03.799714+00:00",
+        "end_loadavg": [
+          28.9619140625,
+          29.80859375,
+          34.08154296875
+        ],
+        "exit_status": 0
+      }
+    },
+    "render_suspended_utc": "2026-11-26T06:18:23.260309+00:00",
+    "render_resumed_utc": "2026-11-26T06:28:03.925444+00:00",
+    "render_suspended_seconds": 580.630820249964
+  },
+  "modes": {
+    "none": {
+      "pid": 79650,
+      "input_scene_sha256": "8aecd05f755b12d070d008e514eca34b4fcfaeb66d2bd6a60184fb44a4ac400c",
+      "collision_fixture_sha256": "88ad0b6156058b4e8fb53ac483204ab665c37e6632f7ad4a0164d29c6d006756",
+      "initial_file_bytes": 91869,
+      "final_file_bytes": 112490,
+      "physics": {
+        "initial_membrane_step": 2,
+        "final_membrane_step": 62,
+        "final_spring_step": 62,
+        "initial_measured_contact_witness_fraction": 0.25,
+        "initial_measured_contact_penetration_m": 1.6482458885386242e-06,
+        "initial_measured_rms_deformation_m": 1.335301080033819e-06,
+        "scene_objects_excluding_avatar": 4,
+        "original_oriented_depth_raster": [
+          576,
+          768
+        ],
+        "final_depth_edit_runs": 222
+      },
+      "local_depth_undo_after_global_jumps_matched": null,
+      "start_rss": 56066048,
+      "retained_rss": 37208064,
+      "rss_growth": -18857984,
+      "start_footprint": 227345440,
+      "retained_footprint": 228328480,
+      "footprint_growth": 983040,
+      "after_each_five_edits": [
+        {
+          "edit": 5,
+          "rss": 55689216,
+          "physical_footprint": 228033568
+        },
+        {
+          "edit": 10,
+          "rss": 51806208,
+          "physical_footprint": 227869728
+        },
+        {
+          "edit": 15,
+          "rss": 43778048,
+          "physical_footprint": 228066336
+        },
+        {
+          "edit": 20,
+          "rss": 40026112,
+          "physical_footprint": 228164640
+        },
+        {
+          "edit": 25,
+          "rss": 39780352,
+          "physical_footprint": 228213792
+        },
+        {
+          "edit": 30,
+          "rss": 37371904,
+          "physical_footprint": 228312096
+        },
+        {
+          "edit": 35,
+          "rss": 37306368,
+          "physical_footprint": 228181024
+        },
+        {
+          "edit": 40,
+          "rss": 37027840,
+          "physical_footprint": 228197408
+        },
+        {
+          "edit": 45,
+          "rss": 37076992,
+          "physical_footprint": 228262944
+        },
+        {
+          "edit": 50,
+          "rss": 37208064,
+          "physical_footprint": 228328480
+        }
+      ],
+      "footprint_growth_from_edit_5_to_50": 294912,
+      "process_peak_through_capture": 249495552,
+      "process_peak_including_replay": 257294336,
+      "fifty_end_states_json_bytes": 5097889,
+      "hundred_endpoints_json_bytes": 10175157,
+      "retained_encoded_bytes": 0,
+      "before_states_matching_previous_end": 50,
+      "before_after_shared_membrane_buffers": 40,
+      "jumps": [],
+      "displayable_frame": null,
+      "edit": {
+        "median_ms": 3.0221875000000002,
+        "p95_ms": 328.040375,
+        "max_ms": 426.680459
+      },
+      "disk_format_encoding": {
+        "median_ms": 3.0688744999999997,
+        "p95_ms": 4.599167,
+        "max_ms": 6.139
+      },
+      "replay_ms": 3039.916917,
+      "replay_matched": true,
+      "all_jumps_matched": null,
+      "footprint_growth_minus_no_retention": 0,
+      "growth_minus_no_retention": 0
+    },
+    "shared": {
+      "pid": 81535,
+      "input_scene_sha256": "8aecd05f755b12d070d008e514eca34b4fcfaeb66d2bd6a60184fb44a4ac400c",
+      "collision_fixture_sha256": "88ad0b6156058b4e8fb53ac483204ab665c37e6632f7ad4a0164d29c6d006756",
+      "initial_file_bytes": 91869,
+      "final_file_bytes": 112490,
+      "physics": {
+        "initial_membrane_step": 2,
+        "final_membrane_step": 62,
+        "final_spring_step": 62,
+        "initial_measured_contact_witness_fraction": 0.25,
+        "initial_measured_contact_penetration_m": 1.6482458885386242e-06,
+        "initial_measured_rms_deformation_m": 1.335301080033819e-06,
+        "scene_objects_excluding_avatar": 4,
+        "original_oriented_depth_raster": [
+          576,
+          768
+        ],
+        "final_depth_edit_runs": 222
+      },
+      "local_depth_undo_after_global_jumps_matched": true,
+      "start_rss": 205422592,
+      "retained_rss": 51003392,
+      "rss_growth": -154419200,
+      "start_footprint": 265487392,
+      "retained_footprint": 248808504,
+      "footprint_growth": -16678888,
+      "after_each_five_edits": [
+        {
+          "edit": 5,
+          "rss": 188858368,
+          "physical_footprint": 230310944
+        },
+        {
+          "edit": 10,
+          "rss": 188366848,
+          "physical_footprint": 232653856
+        },
+        {
+          "edit": 15,
+          "rss": 91865088,
+          "physical_footprint": 234357792
+        },
+        {
+          "edit": 20,
+          "rss": 93782016,
+          "physical_footprint": 236340256
+        },
+        {
+          "edit": 25,
+          "rss": 66584576,
+          "physical_footprint": 238634040
+        },
+        {
+          "edit": 30,
+          "rss": 66535424,
+          "physical_footprint": 240665656
+        },
+        {
+          "edit": 35,
+          "rss": 58359808,
+          "physical_footprint": 242943032
+        },
+        {
+          "edit": 40,
+          "rss": 58916864,
+          "physical_footprint": 244794424
+        },
+        {
+          "edit": 45,
+          "rss": 58703872,
+          "physical_footprint": 246875192
+        },
+        {
+          "edit": 50,
+          "rss": 51003392,
+          "physical_footprint": 248808504
+        }
+      ],
+      "footprint_growth_from_edit_5_to_50": 18497560,
+      "process_peak_through_capture": 251707392,
+      "process_peak_including_replay": 276889600,
+      "fifty_end_states_json_bytes": 5097889,
+      "hundred_endpoints_json_bytes": 10175157,
+      "retained_encoded_bytes": 0,
+      "before_states_matching_previous_end": 50,
+      "before_after_shared_membrane_buffers": 40,
+      "jumps": [
+        {
+          "matched": true,
+          "ms": 37.5005,
+          "paused": false,
+          "target": 49
+        },
+        {
+          "matched": true,
+          "ms": 27.967583,
+          "paused": false,
+          "target": 12
+        },
+        {
+          "matched": true,
+          "ms": 30.223959,
+          "paused": false,
+          "target": 0
+        },
+        {
+          "matched": true,
+          "ms": 35.109208,
+          "paused": false,
+          "target": 25
+        },
+        {
+          "matched": true,
+          "ms": 29.276042,
+          "paused": false,
+          "target": 50
+        }
+      ],
+      "displayable_frame": {
+        "avatarMotionTime": 5.55,
+        "hasEditedPhotoDepth": true,
+        "hasVisibleSurfaceDepth": true,
+        "hdr": false,
+        "height": 960,
+        "incompleteModels": [],
+        "jumpMS": 45.351625,
+        "jumpToImageMS": 56092.453709,
+        "membraneMeshCount": 1,
+        "mode": "preview",
+        "renderMS": 56047.228,
+        "target": 50,
+        "width": 720
+      },
+      "edit": {
+        "median_ms": 3.7656669999999997,
+        "p95_ms": 300.454334,
+        "max_ms": 336.783167
+      },
+      "disk_format_encoding": {
+        "median_ms": 3.1421875000000004,
+        "p95_ms": 6.297208,
+        "max_ms": 7.281084
+      },
+      "replay_ms": 3278.790833,
+      "replay_matched": true,
+      "all_jumps_matched": true,
+      "footprint_growth_minus_no_retention": -17661928,
+      "growth_minus_no_retention": -135561216
+    },
+    "encoded": {
+      "pid": 90551,
+      "input_scene_sha256": "8aecd05f755b12d070d008e514eca34b4fcfaeb66d2bd6a60184fb44a4ac400c",
+      "collision_fixture_sha256": "88ad0b6156058b4e8fb53ac483204ab665c37e6632f7ad4a0164d29c6d006756",
+      "initial_file_bytes": 91869,
+      "final_file_bytes": 112490,
+      "physics": {
+        "initial_membrane_step": 2,
+        "final_membrane_step": 62,
+        "final_spring_step": 62,
+        "initial_measured_contact_witness_fraction": 0.25,
+        "initial_measured_contact_penetration_m": 1.6482458885386242e-06,
+        "initial_measured_rms_deformation_m": 1.335301080033819e-06,
+        "scene_objects_excluding_avatar": 4,
+        "original_oriented_depth_raster": [
+          576,
+          768
+        ],
+        "final_depth_edit_runs": 222
+      },
+      "local_depth_undo_after_global_jumps_matched": null,
+      "start_rss": 58474496,
+      "retained_rss": 45203456,
+      "rss_growth": -13271040,
+      "start_footprint": 263668768,
+      "retained_footprint": 237159456,
+      "footprint_growth": -26509312,
+      "after_each_five_edits": [
+        {
+          "edit": 5,
+          "rss": 55197696,
+          "physical_footprint": 226984992
+        },
+        {
+          "edit": 10,
+          "rss": 53182464,
+          "physical_footprint": 228115488
+        },
+        {
+          "edit": 15,
+          "rss": 51724288,
+          "physical_footprint": 228934688
+        },
+        {
+          "edit": 20,
+          "rss": 51740672,
+          "physical_footprint": 230081568
+        },
+        {
+          "edit": 25,
+          "rss": 49463296,
+          "physical_footprint": 231244832
+        },
+        {
+          "edit": 30,
+          "rss": 48283648,
+          "physical_footprint": 232260640
+        },
+        {
+          "edit": 35,
+          "rss": 47448064,
+          "physical_footprint": 233571360
+        },
+        {
+          "edit": 40,
+          "rss": 46268416,
+          "physical_footprint": 234767392
+        },
+        {
+          "edit": 45,
+          "rss": 46809088,
+          "physical_footprint": 235865120
+        },
+        {
+          "edit": 50,
+          "rss": 45203456,
+          "physical_footprint": 237159456
+        }
+      ],
+      "footprint_growth_from_edit_5_to_50": 10174464,
+      "process_peak_through_capture": 244711424,
+      "process_peak_including_replay": 328417280,
+      "fifty_end_states_json_bytes": 5097889,
+      "hundred_endpoints_json_bytes": 10175157,
+      "retained_encoded_bytes": 10175157,
+      "before_states_matching_previous_end": 50,
+      "before_after_shared_membrane_buffers": 40,
+      "jumps": [
+        {
+          "matched": true,
+          "ms": 3563.541208,
+          "paused": true,
+          "target": 49
+        },
+        {
+          "matched": true,
+          "ms": 2438.136417,
+          "paused": true,
+          "target": 12
+        },
+        {
+          "matched": true,
+          "ms": 3099.089792,
+          "paused": true,
+          "target": 0
+        },
+        {
+          "matched": true,
+          "ms": 2586.9305,
+          "paused": true,
+          "target": 25
+        },
+        {
+          "matched": true,
+          "ms": 2685.813208,
+          "paused": true,
+          "target": 50
+        }
+      ],
+      "displayable_frame": null,
+      "edit": {
+        "median_ms": 2.685667,
+        "p95_ms": 285.247792,
+        "max_ms": 320.554833
+      },
+      "disk_format_encoding": {
+        "median_ms": 2.6969585,
+        "p95_ms": 3.993458,
+        "max_ms": 4.824292
+      },
+      "replay_ms": 6262.342417,
+      "replay_matched": true,
+      "all_jumps_matched": true,
+      "footprint_growth_minus_no_retention": -27492352,
+      "growth_minus_no_retention": 5586944
+    }
+  },
+  "separate_full_resolution_preflight": {
+    "render_suspended_utc": "2026-11-26T06:18:23.260309+00:00",
+    "render_resumed_utc": "2026-11-26T06:28:03.925444+00:00",
+    "render_suspended_seconds": 580.630820249964,
+    "preflight_elapsed_s_floor": 1696,
+    "preflight_unpaused_elapsed_s_conservative_floor": 1115,
+    "process_start_local": "Thu Nov 26 14:02:11 2026",
+    "cpu_time": "80:43.23",
+    "terminated_utc": "2026-11-26T06:30:27.040543+00:00",
+    "initial_file_bytes": 91867,
+    "final_file_bytes": 112488,
+    "source_pixels": [
+      3024,
+      4032
+    ],
+    "final_receipt_existed": false,
+    "first_displayable_frame_observed": false,
+    "process_exited": true
+  }
+}

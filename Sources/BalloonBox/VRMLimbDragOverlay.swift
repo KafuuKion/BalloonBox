@@ -3,7 +3,7 @@ import simd
 
 struct VRMLimbDragOverlay: View {
     private struct ActiveDrag {
-        let snapshot: VRMLimbPose.Snapshot
+        let action: VRMLimbPoseAction
         let solver: VRMLimbPose.Drag
         let handle: VRMLimbPose.Handle
         let solution: VRMLimbPose.Solution?
@@ -11,14 +11,16 @@ struct VRMLimbDragOverlay: View {
         let endpointOffset: SIMD2<Double>
     }
 
+    let scene: SceneState
     let snapshot: VRMLimbPose.Snapshot
     let camera: PhotoCameraGeometry
     let width: CGFloat
     let height: CGFloat
-    let apply: @MainActor (VRMLimbPose.Snapshot, VRMLimbPose.Solution) -> Void
 
     @State private var activeDrag: ActiveDrag?
     @State private var cancelledDrag = false
+    @GestureState private var pointerDown = false
+    @Environment(\.appearsActive) private var windowActive
 
     private var canvas: SIMD2<Double> { [Double(width), Double(height)] }
 
@@ -68,11 +70,16 @@ struct VRMLimbDragOverlay: View {
         .frame(width: width, height: height, alignment: .topLeading)
         .clipped()
         .coordinateSpace(name: "vrmLimbPhotoCanvas")
-        .onChange(of: snapshot.revision) {
-            if activeDrag != nil { cancelledDrag = true }
-            activeDrag = nil
+        .onChange(of: snapshot.revision) { interruptDrag() }
+        .onChange(of: canvas) { interruptDrag() }
+        .onChange(of: windowActive) { _, active in if !active { interruptDrag() } }
+        .onChange(of: pointerDown) { _, down in
+            if !down {
+                interruptDrag()
+                cancelledDrag = false
+            }
         }
-        .onDisappear { activeDrag = nil }
+        .onDisappear { interruptDrag() }
     }
 
     private func limbHandle(at location: SIMD2<Double>, kind: VRMLimbPose.Handle, radius: CGFloat) -> some View {
@@ -88,6 +95,7 @@ struct VRMLimbDragOverlay: View {
 
     private func dragGesture(for handle: VRMLimbPose.Handle) -> some Gesture {
         DragGesture(minimumDistance: 3, coordinateSpace: .named("vrmLimbPhotoCanvas"))
+            .updating($pointerDown) { _, active, _ in active = true }
             .onChanged { value in update(translation: value.translation, handle: handle) }
             .onEnded { value in finish(translation: value.translation, handle: handle) }
     }
@@ -98,18 +106,21 @@ struct VRMLimbDragOverlay: View {
         if let activeDrag {
             current = activeDrag
         } else {
-            guard let solver = VRMLimbPose.Drag(snapshot: snapshot, camera: camera, handle: handle) else { return }
+            guard windowActive,
+                  let solver = VRMLimbPose.Drag(snapshot: snapshot, camera: camera, handle: handle),
+                  let action = VRMLimbPoseAction(scene: scene, snapshot: snapshot, handle: handle,
+                                                 onInterrupt: interruptDrag) else { return }
             let initialBend = VRMLimbPose.project(snapshot.chain.bend.position, camera: camera, canvas: canvas)
             let initialEndpoint = VRMLimbPose.project(snapshot.chain.endpoint.position, camera: camera, canvas: canvas)
             let offsets = displayOffsets(bend: initialBend, endpoint: initialEndpoint)
-            current = ActiveDrag(snapshot: snapshot, solver: solver, handle: handle, solution: nil,
+            current = ActiveDrag(action: action, solver: solver, handle: handle, solution: nil,
                                  bendOffset: offsets.0, endpointOffset: offsets.1)
         }
         guard current.handle == handle else { return }
         let solution = current.solver.solution(
             translation: SIMD2<Double>(Double(translation.width), Double(translation.height)), canvas: canvas
         )
-        activeDrag = ActiveDrag(snapshot: current.snapshot, solver: current.solver,
+        activeDrag = ActiveDrag(action: current.action, solver: current.solver,
                                 handle: current.handle, solution: solution,
                                 bendOffset: current.bendOffset, endpointOffset: current.endpointOffset)
     }
@@ -118,11 +129,22 @@ struct VRMLimbDragOverlay: View {
         let current = activeDrag
         activeDrag = nil
         defer { cancelledDrag = false }
-        guard !cancelledDrag, let current, current.handle == handle,
+        guard let current else { return }
+        guard !cancelledDrag, windowActive, current.handle == handle,
               let solution = current.solver.solution(
                 translation: SIMD2<Double>(Double(translation.width), Double(translation.height)), canvas: canvas
-              ) else { return }
-        apply(current.snapshot, solution)
+              ) else {
+            current.action.cancel()
+            return
+        }
+        current.action.commit(solution)
+    }
+
+    private func interruptDrag() {
+        guard let current = activeDrag else { return }
+        activeDrag = nil
+        cancelledDrag = true
+        current.action.cancel()
     }
 
     private func separationOffsets(bend: SIMD2<Double>?, endpoint: SIMD2<Double>?) -> (SIMD2<Double>, SIMD2<Double>) {
@@ -182,5 +204,47 @@ struct VRMLimbDragOverlay: View {
             .overlay(Circle().stroke(Color.black.opacity(0.75), lineWidth: 1.5))
             .frame(width: radius * 2, height: radius * 2)
             .position(point(value))
+    }
+}
+
+/// During a drag only the projected handle moves. The real joints are published on release.
+@MainActor
+final class VRMLimbPoseAction {
+    private let scene: SceneState
+    private let snapshot: VRMLimbPose.Snapshot
+    private let token: UUID?
+    private var ended = false
+
+    init?(scene: SceneState, snapshot: VRMLimbPose.Snapshot, handle: VRMLimbPose.Handle,
+          onInterrupt: (() -> Void)? = nil) {
+        guard scene.vrm.selectedPoseLimb == snapshot.limb, scene.vrm.subject?.id == snapshot.subjectID,
+              scene.vrm.revision == snapshot.revision,
+              handle == .endpoint || (snapshot.limb.isLeg && snapshot.chain.canMoveBend) else { return nil }
+        let joint = handle == .bend ? "膝盖" : (snapshot.limb.isLeg ? "脚踝" : "手腕")
+        let side = (snapshot.limb == .leftLeg || snapshot.limb == .leftArm) ? "左" : "右"
+        let token = scene.sceneHistory?.begin("拖动" + side + joint, onInterrupt: onInterrupt)
+        guard scene.sceneHistory == nil || token != nil else { return nil }
+        self.scene = scene
+        self.snapshot = snapshot
+        self.token = token
+    }
+
+    func cancel() {
+        guard !ended else { return }
+        ended = true
+        scene.sceneHistory?.end(token, changed: false)
+    }
+
+    @discardableResult
+    func commit(_ solution: VRMLimbPose.Solution) -> Bool {
+        guard !ended else { return false }
+        ended = true
+        let history = scene.sceneHistory
+        guard history?.owns(token) ?? true else { return false }
+        let before = scene.vrm.subject?.edit.angles
+        let applied = scene.vrm.selectedPoseLimb == snapshot.limb && scene.vrm.applyLimbPose(snapshot, solution: solution)
+        let changed = applied && before != scene.vrm.subject?.edit.angles
+        let recorded = history?.end(token, changed: changed) ?? true
+        return changed && recorded
     }
 }
