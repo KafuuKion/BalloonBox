@@ -78,6 +78,10 @@ python3 "$fixture/reconstruct_hold_geometry.py" \
 用`e376894`的保存路径跑同一场景，得到版本3存档，只有单膜记录，独立重开在持压摆位检查处失败。版本9重开时930个形变顶点的位置、法线及原索引与连续运行逐位一致，其中546个顶点由两侧共同支撑，21个顶点记录有限面修正。只撤开正侧后，该侧位移归零，斜侧压具位置和朝向保持，斜侧局部位移为10.238微米，膜上仍有736个形变顶点。三个取样时刻的孔内检测射线均畅通，壳体对照射线命中。该结果来自两个独立离屏组件进程，复用实际导入、场景保存、打开和物理步进代码。完整签名应用的V9保存和重开、V8旧档对照待验收。
 
 ```sh
-"$exe" --offscreen-joint-project-save "$donut" "$pad" Experiments/FiniteTriangleContact/JointOpenSupport/route.json "$output"
-"$exe" --offscreen-joint-project-reopen "$output/held.balloonbox.json" "$output/control.json" "$output/result.json"
+route=Experiments/FiniteTriangleContact/JointOpenSupport/route.json
+for order in front-first oblique-first; do
+  "$exe" --offscreen-joint-project-save "$donut" "$pad" "$route" "$order" "$output/$order"
+  "$exe" --offscreen-joint-project-reopen "$output/$order/held.balloonbox.json" \
+    "$output/$order/control.json" "$route" "$order" "$output/$order/result.json"
+done
 ```

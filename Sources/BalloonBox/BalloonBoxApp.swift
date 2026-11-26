@@ -56,13 +56,19 @@ struct BalloonBoxEntry {
                                                modelURL: URL(fileURLWithPath: arguments[3]), mode: arguments[4],
                                                output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-joint-project-save":
-                guard arguments.count == 6 else { throw OffscreenCheck(step: "expected Donut, pad, route and output directory") }
-                let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
-                try await DonutHeldProjectCheck.write(donut: urls[0], pad: urls[1], trajectory: urls[2], output: urls[3])
+                guard arguments.count == 7, let order = DonutHeldProjectCheck.Order(rawValue: arguments[5]) else {
+                    throw OffscreenCheck(step: "expected Donut, pad, route, front-first or oblique-first, and output directory")
+                }
+                try await DonutHeldProjectCheck.write(donut: URL(fileURLWithPath: arguments[2]),
+                    pad: URL(fileURLWithPath: arguments[3]), trajectory: URL(fileURLWithPath: arguments[4]),
+                    order: order, output: URL(fileURLWithPath: arguments[6]))
             case "--offscreen-joint-project-reopen":
-                guard arguments.count == 5 else { throw OffscreenCheck(step: "expected project, reference and output JSON") }
-                let urls = arguments.dropFirst(2).map { URL(fileURLWithPath: $0) }
-                try await DonutHeldProjectCheck.read(project: urls[0], reference: urls[1], output: urls[2])
+                guard arguments.count == 7, let order = DonutHeldProjectCheck.Order(rawValue: arguments[5]) else {
+                    throw OffscreenCheck(step: "expected project, reference, route, front-first or oblique-first, and output JSON")
+                }
+                try await DonutHeldProjectCheck.read(project: URL(fileURLWithPath: arguments[2]),
+                    reference: URL(fileURLWithPath: arguments[3]), trajectory: URL(fileURLWithPath: arguments[4]),
+                    order: order, output: URL(fileURLWithPath: arguments[6]))
             case "--self-check":
                 try SceneState.check()
                 print("BalloonBox scene check passed")

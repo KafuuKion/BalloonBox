@@ -4,10 +4,28 @@ import Foundation
 /// The writer and reader run in separate processes. The reference file is used only for comparison.
 @MainActor
 enum DonutHeldProjectCheck {
+    enum Order: String {
+        case frontFirst = "front-first"
+        case obliqueFirst = "oblique-first"
+
+        var firstPad: Int { self == .frontFirst ? 0 : 1 }
+    }
+
     private struct Waypoint: Decodable {
         let centers: [SIMD3<Float>]
         let travelSteps: Int
         let holdSteps: Int
+        let expectedHeldPads: [Int]?
+    }
+
+    private static func route(_ url: URL, order: Order) throws -> (approach: [Waypoint], withdrawal: Waypoint) {
+        let path = try JSONDecoder().decode([Waypoint].self, from: Data(contentsOf: url))
+        let first = order == .frontFirst ? 4 : 8
+        try OffscreenCheck.require(path.count == 12 && path[first].expectedHeldPads == [order.firstPad]
+            && path[first + 1].expectedHeldPads == [0, 1] && path[first + 1].holdSteps == 160
+            && path[first + 2].expectedHeldPads == [1 - order.firstPad]
+            && path[first + 2].centers.count == 2, "use the submitted two-order held-pad route")
+        return (Array(path.prefix(4)) + Array(path[first..<(first + 2)]), path[first + 2])
     }
 
     private struct Pose: Codable, Equatable {
@@ -95,20 +113,23 @@ enum DonutHeldProjectCheck {
         for _ in 0..<hold { scene.advance(by: step) }
     }
 
-    private static func withdraw(_ scene: SceneState, _ id: UUID, _ tools: [UUID]) throws -> State {
-        // Only the front pad moves back to its certified clear position.
-        try drag(scene, [tools[0]], to: [[0.031, -0.0027899222, 0.0125743684]], frames: 20, hold: 96)
+    private static func withdraw(_ scene: SceneState, _ id: UUID, _ tools: [UUID], order: Order,
+                                 along waypoint: Waypoint) throws -> State {
+        let removed = order.firstPad
+        let retained = 1 - removed
+        try drag(scene, [tools[removed]], to: [waypoint.centers[removed]],
+                 frames: waypoint.travelSteps, hold: waypoint.holdSteps)
         let state = try sample(scene, id, tools)
         try OffscreenCheck.require(
-            state.localDisplacements[0] == 0 && state.localDisplacements[1] > 0
-                && scene.doublePressPrototype(for: id)?.finiteFaceContacts[tools[1]] != nil,
+            state.localDisplacements[removed] == 0 && state.localDisplacements[retained] > 0
+                && scene.doublePressPrototype(for: id)?.finiteFaceContacts[tools[retained]] != nil,
             "remove one pad and retain actual finite support at the other")
         return state
     }
 
-    static func write(donut: URL, pad: URL, trajectory: URL, output: URL) async throws {
+    static func write(donut: URL, pad: URL, trajectory: URL, order: Order, output: URL) async throws {
+        let plan = try route(trajectory, order: order)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let path = try JSONDecoder().decode([Waypoint].self, from: Data(contentsOf: trajectory))
         let scene = SceneState()
         scene.isPaused = true
         let id = try await scene.importModel(from: donut, asBalloon: true)
@@ -124,8 +145,8 @@ enum DonutHeldProjectCheck {
             scene.enableDoublePressPrototype(for: id, tools: tools, jointOpenSupport: true),
             "enable joint open membrane")
         scene.isPaused = false
-        try OffscreenCheck.require(!scene.isPaused && path.count >= 6, "resume from the submitted clear scene")
-        for stage in path.prefix(6) {
+        try OffscreenCheck.require(!scene.isPaused, "resume from the submitted clear scene")
+        for stage in plan.approach {
             try drag(scene, tools, to: stage.centers, frames: stage.travelSteps, hold: stage.holdSteps)
         }
         let held = try sample(scene, id, tools)
@@ -135,18 +156,20 @@ enum DonutHeldProjectCheck {
             "save during verified bilateral contact")
         scene.advance(by: step / 2)
         let document = try scene.makeDocument(includingCheckpoint: true)
-        try OffscreenCheck.require(document.checkpoint?.remainder == step / 2, "save the partial physics step")
+        try OffscreenCheck.require(document.version == 9 && document.checkpoint?.remainder == step / 2,
+                                   "save the V9 project and partial physics step")
         try document.write(to: output.appendingPathComponent("held.balloonbox.json"))
         scene.advance(by: step / 2)
         let first = try sample(scene, id, tools)
-        let released = try withdraw(scene, id, tools)
+        let released = try withdraw(scene, id, tools, order: order, along: plan.withdrawal)
         let ref = Reference(
             writerPID: ProcessInfo.processInfo.processIdentifier, held: held, firstStep: first,
             afterWithdrawal: released)
         try JSONEncoder().encode(ref).write(to: output.appendingPathComponent("control.json"), options: .atomic)
     }
 
-    static func read(project: URL, reference: URL, output: URL) async throws {
+    static func read(project: URL, reference: URL, trajectory: URL, order: Order, output: URL) async throws {
+        let plan = try route(trajectory, order: order)
         let scene = SceneState()
         let document = try SceneDocument.read(from: project)
         try await scene.open(document)
@@ -157,7 +180,8 @@ enum DonutHeldProjectCheck {
         }.map(\.id)
         let ref = try JSONDecoder().decode(Reference.self, from: Data(contentsOf: reference))
         try OffscreenCheck.require(
-            ref.writerPID != ProcessInfo.processInfo.processIdentifier && tools.count == 2 && scene.isPaused
+            document.version == 9 && ref.writerPID != ProcessInfo.processInfo.processIdentifier
+                && tools.count == 2 && scene.isPaused
                 && scene.placementPenetrationIDs.isEmpty && scene.physicsResumeBlockers.isEmpty,
             "independent paused reopening at original held poses with both resources")
         let reopenedDocument = try scene.makeDocument(includingCheckpoint: true)
@@ -174,12 +198,13 @@ enum DonutHeldProjectCheck {
         let advancedDocument = try scene.makeDocument(includingCheckpoint: true)
         try OffscreenCheck.require(advancedDocument.checkpoint?.remainder == 0, "consume the saved half step")
         try OffscreenCheck.require(first == ref.firstStep, "continue to identical first physical step")
-        let released = try withdraw(scene, id, tools)
+        let released = try withdraw(scene, id, tools, order: order, along: plan.withdrawal)
+        let retainedPose = held.poses[2 - order.firstPad]
         try OffscreenCheck.require(
-            released == ref.afterWithdrawal && released.poses[2] == held.poses[2],
-            "retain fixed oblique hold through single withdrawal")
+            released == ref.afterWithdrawal && released.poses[2 - order.firstPad] == retainedPose,
+            "retain the fixed supporting pad through single withdrawal")
         let report: [String: Any] = [
-            "version": document.version, "writerPID": ref.writerPID,
+            "version": document.version, "order": order.rawValue, "writerPID": ref.writerPID,
             "readerPID": ProcessInfo.processInfo.processIdentifier, "heldVertices": held.vertexCount,
             "shared": held.sharedVertices,
             "finiteCorrected": held.correctedVertices, "reloadedMeshSHA256": held.meshDigest,
