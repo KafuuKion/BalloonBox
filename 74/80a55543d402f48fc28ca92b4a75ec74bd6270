@@ -1,0 +1,28 @@
+Sources/BalloonBox/WorkspaceView.swift
+  s_fc9ec212d04b64::t_9060371f2aa72c 57,453,566,575-576,578-586
+  s_fc9ec212d04b64::t_e2728c37747cdd 577
+Sources/BalloonBox/PhotoPreviewDelivery.swift
+  s_fc9ec212d04b64::t_db106c973e73fd 37-50,168-174,179-185,206
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_83336c766175cc 10-16
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_fc9ec212d04b64::t_db106c973e73fd 234,253,381-402,406,411,413
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_db106c973e73fd 64,79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "7480a55543d402f48fc28ca92b4a75ec74bd6270",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
