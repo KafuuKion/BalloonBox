@@ -86,9 +86,11 @@ final class SceneState {
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
     var selection: UUID?
-    var isPaused = false {
-        didSet {
-            guard isPaused != oldValue else { return }
+    var isPaused: Bool {
+        get { paused }
+        set {
+            guard newValue != paused, newValue || physicsResumeBlockers.isEmpty else { return }
+            paused = newValue
             simulationClockRevision = UUID()
             if !isPaused && preservesRestoredStep {
                 preservesRestoredStep = false
@@ -99,6 +101,12 @@ final class SceneState {
             vrm.setPaused(isPaused)
             if !membranes.isEmpty { rememberMembranePlatformPoses() }
         }
+    }
+    private var paused = false
+    private var requiredPhysicsResources: Set<UUID> = []
+
+    var physicsResumeBlockers: [SceneDocument.Object] {
+        unavailableResources.filter { requiredPhysicsResources.contains($0.id) }
     }
 
     @ObservationIgnored private var documentOperationInProgress = false
@@ -479,6 +487,7 @@ extension SceneState {
         unavailableResources = missing
         let missingIDs = Set(missing.map(\.id))
         unavailableBodyVelocities = velocities.filter { missingIDs.contains($0.key) }
+        requiredPhysicsResources = checkpoint.map { Self.missingPhysicsResources(missing, in: $0) } ?? []
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
         vrm.applyDocumentAvatar(avatar, paused: paused)
@@ -511,6 +520,16 @@ extension SceneState {
         }
     }
 
+    private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint) -> Set<UUID> {
+        let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
+        let platformIDs = Set(checkpoint.platforms.map(\.objectID))
+        // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.
+        return Set(missing.lazy.filter { object in
+            bodyIDs.contains(object.id) ||
+                (object.kind == .usdProp && (!bodyIDs.isEmpty || platformIDs.contains(object.id)))
+        }.map(\.id))
+    }
+
     func relinkResource(id: UUID, to url: URL, allowUnverified: Bool = false) async throws {
         guard let record = unavailableResources.first(where: { $0.id == id }), let original = record.resource else {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
@@ -529,7 +548,6 @@ extension SceneState {
         let previousPlatformPose = membranePlatformPoses[id]
         let object = restoredObject(record, kind: .imported(model), size: model.size, velocity: velocity)
         objects = inDocumentOrder(objects + [object], id: \.id)
-        unavailableResources.remove(at: missingIndex)
         if unavailableSelection == id {
             if selection == nil { selection = id }
             unavailableSelection = nil
@@ -538,6 +556,8 @@ extension SceneState {
             prepareMembranePlatform(object, model: model)
             if preservesRestoredStep, let previousPlatformPose { membranePlatformPoses[id] = previousPlatformPose }
         }
+        unavailableResources.remove(at: missingIndex)
+        requiredPhysicsResources.remove(id)
     }
 
     private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>,

@@ -62,6 +62,22 @@ enum ProjectCheckpointCheck {
         let next: Motion
     }
 
+    private struct RelinkReceipt: Encodable {
+        let readerPID: Int32
+        let writerPID: Int32
+        let sceneSHA256: String
+        let platformID: UUID
+        let isPhotographySet: Bool
+        let originalUSDZSHA256: String
+        let wrongUSDZSHA256: String
+        let relinkedPath: String
+        let sceneRemainderSeconds: Float
+        let springRemainderSeconds: Double
+        let blocked: Motion
+        let relinkedPaused: Motion
+        let next: Motion
+    }
+
     static func save(modelURL: URL, vrmURL: URL, sceneFile: URL, outputDirectory: URL) async throws {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         let scene = SceneState()
@@ -81,6 +97,7 @@ enum ProjectCheckpointCheck {
         }, "the native TallPad mesh")
         let rightFace = try OffscreenCheck.value(tall.mesh.positions.map(\.x).max(), "the TallPad right face")
         try OffscreenCheck.require(abs(rightFace + 0.54) <= 4 * Float.ulpOfOne, "use the original TallPad centered source geometry")
+        scene.setPhotographySet(true, for: platform)
         scene.setRotation([6, 0, 0], for: platform)
         func moveFace(_ x: Float) {
             scene.setPosition([x - rightFace, 1.34, -0.22], for: platform)
@@ -173,7 +190,8 @@ enum ProjectCheckpointCheck {
         print("Saved a falling body, rebounding membrane, and active VRM springs; recorded the original branch's first resumed step")
     }
 
-    static func reopen(sceneFile: URL, outputDirectory: URL, expectWrongUSDZ: Bool = false) async throws {
+    static func reopen(sceneFile: URL, outputDirectory: URL, expectWrongUSDZ: Bool = false,
+                       exactRelinkURL: URL? = nil) async throws {
         let receiptURL = outputDirectory.appendingPathComponent("project-checkpoint-save.json")
         let original = try JSONDecoder().decode(SaveReceipt.self, from: Data(contentsOf: receiptURL))
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -204,8 +222,11 @@ enum ProjectCheckpointCheck {
                                    photography.photo == nil && photography.camera == camera &&
                                    photography.membraneMaterials[original.fixtures.platform] == .roundPink,
                                    "independently restore the no-background studio and its imported object's material")
-        let saved = try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
-        if expectWrongUSDZ {
+        func snapshot() throws -> SceneDocument {
+            try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
+        }
+        let saved = try snapshot()
+        if expectWrongUSDZ || exactRelinkURL != nil {
             let platform = try OffscreenCheck.value(document.objects.first { $0.id == original.fixtures.platform },
                                                     "the original saved platform")
             let reference = try OffscreenCheck.value(platform.resource, "the platform's original bookmark")
@@ -218,6 +239,11 @@ enum ProjectCheckpointCheck {
                                        saved.objects == document.objects && saved.checkpoint == document.checkpoint && saved.avatar == document.avatar,
                                        "reject the wrong collision geometry but preserve original reference, configuration, and physics for resave")
             try saved.write(to: outputDirectory.appendingPathComponent("project-checkpoint-retained.balloonbox.json"))
+            if let exactRelinkURL {
+                try await verifyPhysicalRelink(scene, original: original, record: platform, wrongURL: resolved,
+                                               exactURL: exactRelinkURL, outputDirectory: outputDirectory, snapshot: snapshot)
+                return
+            }
             print("Rejected the same-name USDZ and retained the original collision state and bookmark")
             return
         }
@@ -242,6 +268,68 @@ enum ProjectCheckpointCheck {
                                     panelLayout: panelLayout, paused: paused, next: next)
         try write(receipt, to: outputDirectory.appendingPathComponent("project-checkpoint-reopened.json"))
         print("Reopened the checkpoint in process \(pid); the first genuine step matches the original live continuation")
+    }
+
+    private static func verifyPhysicalRelink(_ scene: SceneState, original: SaveReceipt, record: SceneDocument.Object,
+                                             wrongURL: URL, exactURL: URL, outputDirectory: URL,
+                                             snapshot: () throws -> SceneDocument) async throws {
+        let frozen = try snapshot()
+        let checkpoint = try OffscreenCheck.value(frozen.checkpoint, "the waiting physics checkpoint")
+        let springs = try OffscreenCheck.value(frozen.avatar?.springCheckpoint, "the waiting spring history")
+        let expectedSHA = try OffscreenCheck.value(record.resource?.sha256, "the original physical USDZ identity")
+        let wrongSHA = try await SceneDocument.Resource.fingerprint(of: wrongURL)
+        let exactSHA = try await SceneDocument.Resource.fingerprint(of: exactURL)
+        let wrongModel = try await ImportedModel.load(from: wrongURL)
+        let exactPath = exactURL.standardizedFileURL.resolvingSymlinksInPath()
+        try OffscreenCheck.require(wrongSHA != expectedSHA && exactSHA == expectedSHA &&
+                                   exactPath != wrongURL.standardizedFileURL.resolvingSymlinksInPath() &&
+                                   !wrongModel.photoParts().parts.isEmpty && record.isPhotographySet &&
+                                   scene.physicsResumeBlockers == [record] && checkpoint.remainder > 0 && springs.remainder > 0,
+                                   "use two valid USDZ files and block on the missing physical platform even when tagged as a photography set")
+
+        scene.isPaused = false
+        scene.advance(by: 1)
+        let blocked = try motion(scene, fixtures: original.fixtures)
+        let afterBlocked = try snapshot()
+        try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers == [record] && afterBlocked == frozen,
+                                   "refusing resume keeps scene and spring remainders, membrane history, and collision sweep unchanged")
+        try compare(blocked, original.paused, phase: "state after refused physics resume")
+        do {
+            try await scene.relinkResource(id: record.id, to: wrongURL)
+            throw OffscreenCheck(step: "reject the genuine same-name USDZ with different bytes")
+        } catch SceneDocument.DocumentError.identityMismatch {
+            let afterWrongRelink = try snapshot()
+            try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers == [record] && afterWrongRelink == frozen,
+                                       "reject the wrong USDZ and retain the original state and unavailable row")
+        }
+
+        try await scene.relinkResource(id: record.id, to: exactURL)
+        scene.advance(by: 1)
+        let relinkedPaused = try motion(scene, fixtures: original.fixtures)
+        let relinked = try snapshot()
+        let restored = try OffscreenCheck.value(relinked.objects.first { $0.id == record.id }, "restored physical platform record")
+        let reference = try OffscreenCheck.value(restored.resource, "relinked exact USDZ reference")
+        let restoredURL = try reference.resolve().standardizedFileURL.resolvingSymlinksInPath()
+        let expected = SceneDocument.Object(id: record.id, kind: record.kind, name: record.name,
+                                            position: record.position, rotationDegrees: record.rotationDegrees, size: record.size,
+                                            fixed: record.fixed, isPhotographySet: record.isPhotographySet, resource: reference)
+        let coverage = scene.importedMembraneCoverage(for: record.id)
+        try OffscreenCheck.require(scene.isPaused && scene.physicsResumeBlockers.isEmpty && scene.unavailableResources.isEmpty &&
+                                   reference.sha256 == expectedSHA && restoredURL == exactPath && restored == expected &&
+                                   coverage.hasSolids && coverage.isComplete &&
+                                   relinked.checkpoint == checkpoint && relinked.avatar == frozen.avatar &&
+                                   relinked.objects.map(\.id) == frozen.objects.map(\.id) && relinked.selectedID == frozen.selectedID,
+                                   "restore the exact asset and pending contact data, and wait for explicit resume")
+        try compare(relinkedPaused, blocked, phase: "paused state after exact USDZ relink")
+        let next = try resume(scene, fixtures: original.fixtures, paused: relinkedPaused)
+        try compare(next, original.referenceNext, phase: "first physical step after exact USDZ relink")
+        let receipt = RelinkReceipt(readerPID: ProcessInfo.processInfo.processIdentifier, writerPID: original.writerPID,
+                                    sceneSHA256: original.sceneSHA256, platformID: record.id, isPhotographySet: record.isPhotographySet,
+                                    originalUSDZSHA256: expectedSHA, wrongUSDZSHA256: wrongSHA, relinkedPath: exactPath.path,
+                                    sceneRemainderSeconds: checkpoint.remainder, springRemainderSeconds: springs.remainder,
+                                    blocked: blocked, relinkedPaused: relinkedPaused, next: next)
+        try write(receipt, to: outputDirectory.appendingPathComponent("project-checkpoint-relinked.json"))
+        print("Blocked physics with the original USDZ unavailable, then reproduced the original first step after explicit resume")
     }
 
     private static func compare(_ restored: Motion, _ expected: Motion, phase: String) throws {

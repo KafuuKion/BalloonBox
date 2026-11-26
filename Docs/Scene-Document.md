@@ -8,6 +8,7 @@
 - 保存工作区面板的显示和宽度、摄影的视图和材质。无照片背景的场景摄影也保存所选机位与模式。
 - 保存自由气球速度、下一固定步的时间余量、试验膜的求解顶点及速度和接触延续状态，以及VRM发束尾节点历史与求解余量。显示网格和碰撞几何由应用和原件重建。
 - 保存期间暂停推进，完成或取消后维持保存前的运行或暂停状态。打开后保持暂停，点击「继续物理」后从恢复的状态计算下一步。固定开关可单独调整。
+- 存档所需的自由USDZ气球或碰撞道具缺失时，物理保持暂停，场景仍可编辑。在场景层级重新关联全部所需原件后，可手动继续。参与碰撞的摄影布景也按此处理。照片背景缺失只影响摄影。
 - 外部USDZ、VRM人物及背景照片使用macOS文件书签引用，重开核对已记录的SHA-256。带安全范围的引用在实际读取时持有只读授权，普通引用仍须通过本机文件权限。
 - 打开时按文件恢复当前窗口的场景布置。无法读取的资源按名称提示，其他对象可以编辑。再次保存会保留暂不可用的对象记录和原引用，资源恢复可读后可重开。
 - 「资源未找到」留在场景层级的原对象行。通过「重新关联…」选择本机USDZ后，更新该对象的书签，保留对象ID、顺序、位置、旋转和固定状态。
@@ -37,12 +38,16 @@ python3 Experiments/VRMProbe/make_spring_bone_fixture.py "$run/fixtures"
 
 同一组验收复原摄影棚机位、写实开关、USDZ摄影材质和工作区面板。另启无窗口控制器实测左右面板224和331点的宽度及折叠状态。`project-checkpoint-save.json`与`project-checkpoint-reopened.json`记录写读进程、暂停状态及下一步对照。
 
-同一路径换入不同的USDZ后，另一个签名进程停在暂停状态，显示该对象资源不可用。另存保留待处理碰撞位姿、原书签和其余项目状态。可用不同的USDZ覆盖上面的临时副本进行复跑。
+要单独复跑缺少碰撞道具的路径，保存原件的逐字节副本，再用不同的USDZ覆盖临时目录中书签指向的文件。重开进程内尝试继续物理和关联同名错件，再从新路径关联原件并手动继续。运行该路径时可以省略上面的普通重开命令。
 
 ```sh
+mkdir "$run/relink"
+cp "$run/ContactPads.usdz" "$run/relink/ContactPads.usdz"
 cat "/path/to/different.usdz" > "$run/ContactPads.usdz"
-"$exe" --offscreen-project-checkpoint-reopen "$document" "$run/output" --expect-wrong-usdz
+"$exe" --offscreen-project-checkpoint-reopen "$document" "$run/output" --relink-physical-usdz "$run/relink/ContactPads.usdz"
 ```
+
+签名进程用标记为摄影布景的ContactPads验证了这条路径。同名错件被拒绝，尝试继续后，试验膜、VRM发束和各自约6.25毫秒的步进余量均保留。关联另一条路径下指纹一致的原件后仍保持暂停。手动继续的第38步与原进程完全一致。`project-checkpoint-relinked.json`记录指纹、暂停状态和第一步对照。
 
 ## 版本1场景布置复跑
 

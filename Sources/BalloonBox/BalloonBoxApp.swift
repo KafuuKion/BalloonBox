@@ -217,13 +217,16 @@ struct BalloonBoxEntry {
                                                        sceneFile: URL(fileURLWithPath: arguments[4]),
                                                        outputDirectory: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-project-checkpoint-reopen":
-                guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--expect-wrong-usdz") else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-project-checkpoint-reopen <project.json> <output-directory> [--expect-wrong-usdz]\n".utf8))
+                let expectWrongUSDZ = arguments.count == 5 && arguments[4] == "--expect-wrong-usdz"
+                let relinkUSDZ = arguments.count == 6 && arguments[4] == "--relink-physical-usdz"
+                guard arguments.count == 4 || expectWrongUSDZ || relinkUSDZ else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-project-checkpoint-reopen <project.json> <output-directory> [--expect-wrong-usdz | --relink-physical-usdz <exact-usdz-copy>]\n".utf8))
                     exit(EXIT_FAILURE)
                 }
                 try await ProjectCheckpointCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                          outputDirectory: URL(fileURLWithPath: arguments[3]),
-                                                         expectWrongUSDZ: arguments.count == 5)
+                                                         expectWrongUSDZ: expectWrongUSDZ || relinkUSDZ,
+                                                         exactRelinkURL: relinkUSDZ ? URL(fileURLWithPath: arguments[5]) : nil)
             case "--offscreen-scene-vrm-save":
                 guard arguments.count == 7 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-scene-vrm-save <Twist.vrm> <prop.usdz> <photo.heic> <scene.json> <output-directory>\n".utf8))

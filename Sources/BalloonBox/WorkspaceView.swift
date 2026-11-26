@@ -133,14 +133,18 @@ struct BalloonWorkspaceView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    state.isPaused.toggle()
+                    if state.isPaused, let message = physicsResumeMessage {
+                        sceneFileMessage = message
+                    } else {
+                        state.isPaused.toggle()
+                    }
                 } label: {
                     Label(
                         state.isPaused ? "继续物理" : "暂停物理",
                         systemImage: state.isPaused ? "play.fill" : "pause.fill"
                     )
                 }
-                .help(state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象")
+                .help(physicsResumeMessage ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -221,6 +225,13 @@ struct BalloonWorkspaceView: View {
         filePickerVisible = true
     }
 
+    private var physicsResumeMessage: String? {
+        let blockers = state.physicsResumeBlockers
+        guard !blockers.isEmpty else { return nil }
+        let names = blockers.map(\.name).joined(separator: "、")
+        return "物理保持暂停。请在场景层级中重新关联参与物理计算的USDZ原件。\n\(names)"
+    }
+
     private func saveScene() async {
         guard !sceneFileBusy, importRequest == nil else { return }
         sceneFileBusy = true
@@ -256,9 +267,12 @@ struct BalloonWorkspaceView: View {
             if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
             state.isPaused = true
             var notices: [String] = []
-            if !state.unavailableResources.isEmpty {
-                let names = state.unavailableResources.map(\.name).joined(separator: "、")
-                notices.append("暂时无法恢复以下USDZ。\n\(names)\n项目已暂停。继续物理时只使用当前可用的碰撞物体。可在场景层级中重新关联原件。")
+            if let message = physicsResumeMessage { notices.append(message) }
+            let blockedIDs = Set(state.physicsResumeBlockers.map(\.id))
+            let otherUSDZ = state.unavailableResources.filter { !blockedIDs.contains($0.id) }
+            if !otherUSDZ.isEmpty {
+                let names = otherUSDZ.map(\.name).joined(separator: "、")
+                notices.append("暂时无法恢复以下USDZ。\n\(names)\n可在场景层级中重新关联原件。")
             }
             if let saved = photography.unavailableDocumentPhotography {
                 notices.append("暂时无法恢复照片背景「\(saved.resource.filename)」。场景对象已打开，原照片引用会随场景保留。")
