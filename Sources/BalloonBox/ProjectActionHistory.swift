@@ -99,6 +99,15 @@ final class ProjectActionHistory {
         beginEdit(title, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt, needsRollback: false)
     }
 
+    func beginCancellable(_ title: String, holdsPhotographyPreview: Bool, onInterrupt: @escaping () -> Void) -> UUID? {
+        beginEdit(title, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt, needsRollback: true)
+    }
+
+    func cancel(_ token: UUID?) {
+        guard owns(token), let current = edit, current.before != nil else { return }
+        rollback(current)
+    }
+
     private func beginEdit(_ title: String, holdsPhotographyPreview: Bool = false,
                            onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
         guard !isBusy else { return nil }

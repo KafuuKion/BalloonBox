@@ -260,7 +260,7 @@ final class WorkspaceARView: ARView {
     private var lastPoint: CGPoint?
     private var didDrag = false
     private var pointerAction: PointerAction?
-    private var pointerStart: (token: UUID?, selection: UUID?, object: SceneObject?, camera: WorkspaceCamera)?
+    private var pointerStart: (token: UUID?, selection: UUID?, object: SceneObject?, camera: WorkspaceCamera, cancelsWithEscape: Bool)?
     private var rightClickPoint: CGPoint?
     private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
     private enum ScrollSource { case wheel, phasedScroll, pinch }
@@ -718,12 +718,17 @@ final class WorkspaceARView: ARView {
             pointerAction = .orbit(clearSelectionOnClick: true)
         }
         guard let pointerAction else { return }
-        let holdsPhotography = pointerAction.objectID != nil && onObjectTransformEnded != nil
-        let token = state.sceneHistory?.begin(pointerAction.historyLabel, holdsPhotographyPreview: holdsPhotography) { [weak self] in
+        let editsPhotographedObject = pointerAction.objectID != nil && onObjectTransformEnded != nil
+        let finish: () -> Void = { [weak self] in
             self?.finishDrag()
         }
+        let history = state.sceneHistory
+        let token = editsPhotographedObject
+            ? history?.beginCancellable(pointerAction.historyLabel, holdsPhotographyPreview: true, onInterrupt: finish)
+            : history?.begin(pointerAction.historyLabel, onInterrupt: finish)
         guard canEdit(with: token) else { finishDrag(); return }
-        pointerStart = (token, state.selection, pointerAction.objectID.flatMap(state.workspaceObject), pose)
+        pointerStart = (token, state.selection, pointerAction.objectID.flatMap(state.workspaceObject), pose,
+                        editsPhotographedObject && token != nil)
         switch pointerAction {
         case .body, .select: state.selection = hit?.object.id
         default: break
@@ -805,6 +810,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func cancelOperation(_ sender: Any?) {
+        if let start = pointerStart, start.cancelsWithEscape {
+            clearPointerDrag()
+            state?.sceneHistory?.cancel(start.token)
+        }
         finishInteractions()
     }
 
@@ -820,23 +829,26 @@ final class WorkspaceARView: ARView {
         cancelSurfaceMenu()
     }
 
-    private func finishDrag() {
+    private func clearPointerDrag() {
         if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
-        var transformed = false
-        if let start = pointerStart {
-            let object = start.object.flatMap { state?.workspaceObject($0.id) }
-            let changed = start.object != object || start.selection != state?.selection || start.camera != pose
-            let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
-            if committed, let original = start.object, let object {
-                transformed = original.position != object.position || original.rotationDegrees != object.rotationDegrees
-            }
-        }
         pointerStart = nil
         mouseStart = nil
         lastPoint = nil
         didDrag = false
         pointerAction = nil
-        if transformed { onObjectTransformEnded?() }
+    }
+
+    private func finishDrag() {
+        let start = pointerStart
+        clearPointerDrag()
+        guard let start else { return }
+        let object = start.object.flatMap { state?.workspaceObject($0.id) }
+        let changed = start.object != object || start.selection != state?.selection || start.camera != pose
+        let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
+        if committed, let original = start.object, let object,
+           original.position != object.position || original.rotationDegrees != object.rotationDegrees {
+            onObjectTransformEnded?()
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1089,6 +1101,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if pointerStart?.cancelsWithEscape == true, event.charactersIgnoringModifiers == "\u{1b}" {
+            cancelOperation(nil)
+            return
+        }
         guard navigationEnabled, window?.firstResponder === self, let key = WorkspaceNavigationKey(event: event) else {
             super.keyDown(with: event)
             return
