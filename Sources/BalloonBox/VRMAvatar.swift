@@ -231,6 +231,18 @@ struct VRMAvatar: Sendable {
         let restWorld: simd_quatf
     }
 
+    fileprivate func handPoseJoints(on side: VRMHandPose.Side,
+                                    motionRotations: [Int: simd_quatf]) throws -> [String: VRMHandPose.Joint] {
+        let names = [side.wrist] + VRMHandPose.fingerBones(on: side, legacy: version == .legacy)
+        return try motionJoints(names).compactMapValues { joint in
+            guard let rest = restPose.matrices[joint.index] else { return nil }
+            let children = document.nodes[joint.index].children
+            let tip = children.count == 1 ? restPose.matrices[children[0]].map { Self.xyz($0.columns.3) } : nil
+            return VRMHandPose.Joint(position: Self.xyz(rest.columns.3), tip: tip, restRotation: joint.restWorld,
+                                     motion: motionRotations[joint.index])
+        }
+    }
+
     fileprivate func motionJoints(_ bones: [String]) throws -> [String: MotionJoint] {
         var parents = [Int?](repeating: nil, count: document.nodes.count)
         for (index, node) in document.nodes.enumerated() {
@@ -801,5 +813,24 @@ final class VRMPhotoStage {
         var angles = subject?.edit.angles[bone] ?? .zero
         angles[axis] = degrees
         applyEdit { $0.edit.angles[bone] = angles == .zero ? nil : angles }
+    }
+
+    func supportsHandPose(_ side: VRMHandPose.Side, for id: UUID) -> Bool {
+        guard let subject, subject.id == id else { return false }
+        return VRMHandPose.supports(side, bones: subject.avatar.bones)
+    }
+
+    func applyHandPose(_ gesture: VRMHandPose.Gesture, side: VRMHandPose.Side, strength: Float, for id: UUID) {
+        guard let subject, strength.isFinite, supportsHandPose(side, for: id) else { return }
+        let legacy = subject.avatar.version == .legacy
+        var edit = subject.edit
+        if gesture == .rest || strength <= 0 {
+            for bone in VRMHandPose.fingerBones(on: side, legacy: legacy) { edit.angles[bone] = nil }
+        } else {
+            guard let joints = try? subject.avatar.handPoseJoints(on: side, motionRotations: subject.motionRotations) else { return }
+            let angles = VRMHandPose.angles(for: gesture, side: side, strength: min(strength, 1), legacy: legacy, joints: joints)
+            for (bone, rotation) in angles { edit.angles[bone] = rotation == .zero ? nil : rotation }
+        }
+        if edit != subject.edit { applyEdit { $0.edit = edit } }
     }
 }

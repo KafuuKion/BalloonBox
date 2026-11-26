@@ -9,6 +9,10 @@ struct VRMPhotoControls: View {
     let includesPlacement: Bool
     @State private var bone: String
     @State private var expression: String
+    @State private var leftHandGesture: VRMHandPose.Gesture = .rest
+    @State private var rightHandGesture: VRMHandPose.Gesture = .rest
+    @State private var leftHandStrength = 1.0
+    @State private var rightHandStrength = 1.0
     @State private var fileActionBusy = false
     private static var presentingFilePanel = false
 
@@ -55,6 +59,9 @@ struct VRMPhotoControls: View {
                         )
                     }
                 }
+            }
+            if stage.supportsHandPose(.left, for: subject.id) || stage.supportsHandPose(.right, for: subject.id) {
+                handPoseControls
             }
             if !subject.avatar.expressions.isEmpty {
                 Section("表情") {
@@ -145,6 +152,40 @@ struct VRMPhotoControls: View {
             }
         }
         .disabled(fileActionBusy || stage.subject?.id != id)
+    }
+
+    private var handPoseControls: some View {
+        let id = subject.id
+        return Section("手势") {
+            if stage.supportsHandPose(.left, for: id) {
+                handPoseControls(side: .left, gesture: $leftHandGesture, strength: $leftHandStrength, id: id)
+            }
+            if stage.supportsHandPose(.right, for: id) {
+                handPoseControls(side: .right, gesture: $rightHandGesture, strength: $rightHandStrength, id: id)
+            }
+        }
+    }
+
+    private func handPoseControls(side: VRMHandPose.Side, gesture: Binding<VRMHandPose.Gesture>,
+                                  strength: Binding<Double>, id: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker(side.label, selection: gesture) {
+                ForEach(VRMHandPose.Gesture.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            HStack {
+                Slider(value: strength, in: 0...1) { Text("力度") }
+                Text(strength.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit()
+                    .frame(minWidth: 38, alignment: .trailing)
+            }
+            Button("应用\(side.label)手势") {
+                stage.applyHandPose(gesture.wrappedValue, side: side, strength: Float(strength.wrappedValue), for: id)
+            }
+            .buttonStyle(.bordered)
+            .disabled(stage.subject?.id != id)
+        }
     }
 
     private func importMotion() {
