@@ -1,0 +1,35 @@
+{
+  "axes" : [
+    {
+      "admittedHeldRequests" : 0,
+      "axis" : "x",
+      "changedDepthPixels" : 100418,
+      "rejectedHeldRequests" : 2,
+      "releaseRequests" : 1
+    },
+    {
+      "admittedHeldRequests" : 0,
+      "axis" : "y",
+      "changedDepthPixels" : 95284,
+      "rejectedHeldRequests" : 2,
+      "releaseRequests" : 1
+    },
+    {
+      "admittedHeldRequests" : 0,
+      "axis" : "z",
+      "changedDepthPixels" : 87279,
+      "rejectedHeldRequests" : 2,
+      "releaseRequests" : 1
+    }
+  ],
+  "finalMatchesDirectSDRHDRDepth" : true,
+  "fixedCamera" : true,
+  "frameSize" : [
+    720,
+    960
+  ],
+  "input" : "real-HEIC",
+  "layoutSwitchDeleteStandardUndoRedo" : true,
+  "originalInputUnchanged" : true,
+  "sourceSHA256" : "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef"
+}

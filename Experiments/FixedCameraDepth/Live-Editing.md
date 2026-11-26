@@ -28,6 +28,14 @@
 
 局部驱动与深度夹具在本机临时目录`/private/tmp/bb-photo-object-drag.N6HQvBxH`。本次验证覆盖原生手势与摄影交付路径，前台并排呈现和连续帧率待实测。
 
+2026-11-27，`135aca9`签名Release应用完成标配场景自检及两组无窗口三轴编辑。两个输入分别为144×96带注册深度的HEIC夹具与720×960的D84实拍预览。每根轴发送两次真实ARView拖动事件。摄影交付层拒绝两次尝试，继续展示原完成帧。松手回调只发起一次新修订，撤下旧帧的保存入口。最后的SDR、线性HDR和可见深度与最新姿态的直接合成逐值一致。两组各轴均实测到可见深度变化，原HEIC指纹一致。[夹具回执](FixedPhotoObjectEdit/fixture.json) · [D84回执](FixedPhotoObjectEdit/d84.json)
+
+同一次实拍检查继续走真实AppKit分栏、布局偏好和操作历史。切到「摄影」布局、删掉该预设、恢复标准、撤回及重做，检查分栏状态及偏好重读。固定机位、所选物体姿态和最近完成的摄影帧保留一致。签名二进制SHA-256为`f0d305680b765443d35fefdd67268816c803fb452ae0e3bec70fbf4aeafbe290`。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-fixed-photo-object-edit-check "$output" "$d84"
+```
+
 ## 待实测
 
 - 在同一D84 V5项目中拖腕、脚踝和膝部，拉表情与动作时点滑块。分别记录屏幕呈现间隔、指针到控点反馈、松手到合成更新的耗时。
