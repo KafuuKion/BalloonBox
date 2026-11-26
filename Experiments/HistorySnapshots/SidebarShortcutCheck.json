@@ -1,0 +1,31 @@
+{
+  "baseRevision": "c65f0db16f069709417ca4ec28f29e4d0d147c57",
+  "macOS": "26.5.2",
+  "verifiedAt": "2026-11-26T15:06:35+08:00",
+  "entry": "--offscreen-layout-check",
+  "menuProbe": [
+    "menu s option true command true hidden true whenHidden true targetNil true",
+    "focused true true isKey false targetMatches false visible false",
+    "menuEventHandled true visibility true true rowsAdded 0",
+    "separateResponderAction true visibility true false rowsAdded 0",
+    "visibleWindows 0 refusedOrders 0 policy 2"
+  ],
+  "before": {
+    "binarySHA256": "557d0962f48c5c6f9db4161aba5085c1e882e55ac08b65d936d7b44d9c21a2a7",
+    "exitStatus": 1,
+    "output": [
+      "BalloonBox check failed: Offscreen check failed: native toggleSidebar: hid the scene pane, recorded 0 actions",
+      "Workspace divider widths restored: scene 224.0, inspector 331.0 points",
+      "Both panel visibility states and widths restored from preferences and project settings without a window"
+    ]
+  },
+  "after": {
+    "binarySHA256": "8c2a7c30f5a283dcb6471486a814d9be2d1f57b7af0e9977de948bdbd22bc6f1",
+    "exitStatus": 0,
+    "output": [
+      "Workspace divider widths restored: scene 224.0, inspector 331.0 points",
+      "Both panel visibility states and widths restored from preferences and project settings without a window",
+      "Native sidebar history passed: hide, reveal, undo, redo and toolbar branch; both widths stayed at 224/331 points."
+    ]
+  }
+}

@@ -156,6 +156,15 @@ final class WorkspacePanelController: NSSplitViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Workspace panels are created in code") }
 
+    override func toggleSidebar(_ sender: Any?) {
+        guard let userActions, userActions.sceneHistory != nil else {
+            super.toggleSidebar(sender)
+            return
+        }
+        // Use the toolbar's synchronous layout change when recording the native shortcut.
+        userActions.toggle(.scene)
+    }
+
     override func viewDidLayout() {
         super.viewDidLayout()
         applyPendingLayout()

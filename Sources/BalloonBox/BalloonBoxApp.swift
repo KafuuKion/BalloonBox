@@ -100,6 +100,7 @@ struct BalloonBoxEntry {
                                                              output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
+                try await WorkspacePanelHistoryCheck.run()
             case "--offscreen-workspace-navigation-check":
                 guard arguments.count <= 3 else { throw OffscreenCheck(step: "expected optional depth photo for the focus check") }
                 try await WorkspaceNavigationCheck.run(photoURL: arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
