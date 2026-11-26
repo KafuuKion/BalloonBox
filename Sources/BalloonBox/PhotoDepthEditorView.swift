@@ -501,6 +501,10 @@ struct PhotoDepthEditorView: View {
             } else if isDrawingLasso {
                 Button("取消绘制", action: cancelTransientSelection)
                     .keyboardShortcut(.cancelAction)
+                if lassoDraft?.isPaused == true, tools.displayMode == .occlusion, occlusionError != nil {
+                    Text(toolInstruction)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
             } else {
                 Picker("选区工具", selection: setting(\.selectionTool, action: "选择深度选区工具")) {
