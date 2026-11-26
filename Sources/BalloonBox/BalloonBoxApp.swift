@@ -587,5 +587,9 @@ struct BalloonBoxApp: App {
         .defaultSize(width: 1200, height: 780)
         .windowToolbarStyle(.unified)
         .commands { WorkspaceUndoCommands() }
+
+        Settings {
+            WorkspaceNavigationSettings()
+        }
     }
 }

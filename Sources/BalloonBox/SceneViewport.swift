@@ -57,7 +57,36 @@ struct SceneViewport: View {
 
     private func applyFocalLength(_ focal: Double?) {
         showsFocalLength = false
+        guard navigationEnabled else { return }
         state.applyViewFocalLength(focal)
+    }
+
+    private func navigationButtons(_ commands: [WorkspaceNavigationCommand]) -> some View {
+        ForEach(commands) { command in
+            Button(command.rawValue) {
+                command.perform(in: state, viewportSize: viewportSize, navigationEnabled: navigationEnabled)
+            }
+            .disabled(command == .frameSelected && state.selectedObject == nil)
+        }
+    }
+
+    private var navigationMenu: some View {
+        Menu {
+            navigationButtons([.orbitLeft, .orbitRight, .orbitUp, .orbitDown])
+            Divider()
+            navigationButtons([.panLeft, .panRight, .panUp, .panDown])
+            Divider()
+            navigationButtons([.zoomIn, .zoomOut, .frameSelected])
+            Divider()
+            SettingsLink { Text("导航设置…") }
+        } label: {
+            Label("视图导航", systemImage: "move.3d")
+                .labelStyle(.titleAndIcon)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.glass)
+        .disabled(!navigationEnabled)
+        .help(WorkspaceNavigationSettings.viewportHelp(for: WorkspaceMouseNavigation.shared.active))
     }
 
     private var viewport: some View {
@@ -91,6 +120,8 @@ struct SceneViewport: View {
                     .glassEffect(.regular, in: .capsule)
                     .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
 
+                    navigationMenu
+
                     Button {
                         focalLengthText = inputValue(for: state.editorCamera, asAngle: editsVerticalAngle)
                         showsFocalLength = true
@@ -99,6 +130,7 @@ struct SceneViewport: View {
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.glass)
+                    .disabled(!navigationEnabled)
                     .help("调整垂直视角或35mm等效焦段")
                     .popover(isPresented: $showsFocalLength) {
                         VStack(alignment: .leading, spacing: 10) {
@@ -132,13 +164,15 @@ struct SceneViewport: View {
                     }
 
                     Button {
+                        guard navigationEnabled, state.selectedObject != nil else { return }
                         framingRequest += 1
                     } label: {
                         Label("聚焦选中物体", systemImage: "viewfinder")
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.glass)
-                    .help("方向键或中键拖动平移视角，+和-缩放。右键点按物体表面可设为观察中心。")
+                    .disabled(!navigationEnabled || state.selectedObject == nil)
+                    .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。")
                 }
             }
             .padding(16)
@@ -209,9 +243,15 @@ final class WorkspaceARView: ARView {
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
     private var navigationEnabled = true
-    private enum NavigationSource: Equatable { case key(UInt16), middleDrag }
+    var mouseNavigation = WorkspaceMouseNavigation.shared
+    private enum NavigationSource: Equatable {
+        case key(UInt16)
+        case mouse(button: Int, action: WorkspaceMouseNavigation.Action)
+    }
     private var navigationStart: (source: NavigationSource, token: UUID?, camera: WorkspaceCamera)?
-    private var panPoint: CGPoint?
+    private var navigationDragPoint: CGPoint?
+    // A release or drag can arrive after Undo, focus loss, or another physical button's down.
+    private var capturedNavigationButtons = Set<Int>()
     private var mouseStart: CGPoint?
     private var lastPoint: CGPoint?
     private var didDrag = false
@@ -219,10 +259,22 @@ final class WorkspaceARView: ARView {
     private var pointerStart: (token: UUID?, selection: UUID?, object: SceneObject?, camera: WorkspaceCamera)?
     private var rightClickPoint: CGPoint?
     private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
-    private enum ZoomSource { case scroll, pinch }
-    private var zoomStart: (token: UUID?, camera: WorkspaceCamera, source: ZoomSource)?
-    private var interruptedZoom: ZoomSource?
-    private var zoomEndTask: Task<Void, Never>?
+    private enum ScrollSource { case wheel, phasedScroll, pinch }
+    private enum ScrollAction: String {
+        case orbit = "环绕相机", pan = "平移相机", zoom = "缩放相机"
+    }
+    private struct ScrollGesture {
+        let source: ScrollSource
+        let action: ScrollAction
+        let token: UUID?
+        let start: WorkspaceCamera
+        let unphased: Bool
+        var fingerLifted = false
+    }
+    private var scrolling: ScrollGesture?
+    private var interruptedBurst: (source: ScrollSource, lastEvent: ContinuousClock.Instant)?
+    private var scrollEndTask: Task<Void, Never>?
+    private static let scrollTail = Duration.milliseconds(200)
     private var surfaceMenuTask: Task<Void, Never>?
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
@@ -292,6 +344,7 @@ final class WorkspaceARView: ARView {
 
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
+            guard navigationEnabled, let selectedObject else { return }
             let aspectRatio = bounds.height > 0 ? Float(bounds.width / bounds.height) : 1
             var target = pose
             target.frame(selectedObject, aspectRatio: aspectRatio)
@@ -637,6 +690,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if beginMappedMouseDrag(event) { return }
         finishInteractions()
         guard navigationEnabled else { return }
         window?.makeFirstResponder(self)
@@ -644,10 +698,8 @@ final class WorkspaceARView: ARView {
         let point = convert(event.locationInWindow, from: nil)
         mouseStart = point
         lastPoint = point
-        let hit = event.modifierFlags.contains(.option) ? nil : objectHit(at: point)
-        if event.modifierFlags.contains(.option) {
-            pointerAction = .orbit(clearSelectionOnClick: false)
-        } else if var handle = handle(at: point, objectHit: hit) {
+        let hit = objectHit(at: point)
+        if var handle = handle(at: point, objectHit: hit) {
             handle.combinesTranslation = handle.tool == .rotate && event.modifierFlags.contains(.shift)
             pointerAction = .handle(handle)
         } else if hit?.object.isPhotographySet == true {
@@ -674,6 +726,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if updateMappedMouseDrag(event) { return }
         guard let start = mouseStart, let previous = lastPoint, let pointerAction,
               let pointerStart, canEdit(with: pointerStart.token) else { return }
         let point = convert(event.locationInWindow, from: nil)
@@ -699,6 +752,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if endMappedMouseDrag(event) { return }
         defer { finishDrag() }
         if !didDrag, let pointerStart, canEdit(with: pointerStart.token), case .orbit(clearSelectionOnClick: true) = pointerAction {
             state?.selection = nil
@@ -754,7 +808,6 @@ final class WorkspaceARView: ARView {
 
     private func finishInteractions() {
         finishNavigation()
-        panPoint = nil
         finishDrag()
         finishRightOrbit()
         interruptZoom()
@@ -776,6 +829,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if beginMappedMouseDrag(event) { return }
         finishInteractions()
         guard navigationEnabled else { return }
         window?.makeFirstResponder(self)
@@ -784,6 +838,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        if updateMappedMouseDrag(event) { return }
         guard rightClickPoint != nil || rightOrbitStart != nil else { return }
         var target = pose
         target.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
@@ -805,6 +860,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if endMappedMouseDrag(event) { return }
         defer { rightClickPoint = nil }
         finishRightOrbit()
         guard let point = rightClickPoint, pointerAction == nil,
@@ -863,80 +919,145 @@ final class WorkspaceARView: ARView {
 
     override func scrollWheel(with event: NSEvent) {
         guard navigationEnabled else { super.scrollWheel(with: event); return }
-        let scale: Float = event.hasPreciseScrollingDeltas ? 0.009 : 0.065
-        trackZoom(.scroll, event: event, delta: -Float(event.scrollingDeltaY) * scale)
+        handleScrolling(deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY,
+                        precise: event.hasPreciseScrollingDeltas, phase: event.phase, momentum: event.momentumPhase,
+                        modifiers: event.modifierFlags, invertedFromDevice: event.isDirectionInvertedFromDevice)
     }
 
     override func magnify(with event: NSEvent) {
         guard navigationEnabled else { super.magnify(with: event); return }
-        trackZoom(.pinch, event: event, delta: -Float(event.magnification))
+        handleMagnification(event.magnification, phase: event.phase)
     }
 
-    private func trackZoom(_ source: ZoomSource, event: NSEvent, delta: Float) {
-        let momentum = event.momentumPhase
-        if interruptedZoom == source {
-            if event.phase.contains(.began) || (event.phase.isEmpty && momentum.isEmpty) {
-                interruptedZoom = nil
-            } else {
+    func handleScrolling(deltaX: CGFloat, deltaY: CGFloat, precise: Bool, phase: NSEvent.Phase,
+                         momentum: NSEvent.Phase, modifiers: NSEvent.ModifierFlags, invertedFromDevice: Bool = false) {
+        let source: ScrollSource = phase.isEmpty && momentum.isEmpty ? .wheel : .phasedScroll
+        let action: ScrollAction
+        if source == .wheel || !precise {
+            action = .zoom
+        } else if modifiers.contains(.shift) {
+            action = .pan
+        } else if modifiers.contains(.control) || modifiers.contains(.command) {
+            action = .zoom
+        } else {
+            action = .orbit
+        }
+
+        // AppKit can deliver Shift + vertical wheel on the horizontal axis.
+        let wheelAmount = source == .wheel && deltaY == 0 && modifiers.contains(.shift) ? deltaX : deltaY
+        let zoom = -Float(wheelAmount) * (precise ? 0.009 : 0.065)
+        let dx = Float(deltaX), dy = Float(deltaY)
+        trackScrolling(source, action: action, phase: phase, momentum: momentum,
+                       hasDelta: source == .wheel ? zoom != 0 : dx != 0 || dy != 0) { target, lockedAction in
+            guard dx.isFinite, dy.isFinite else { return }
+            switch lockedAction {
+            case .orbit:
+                // Compensate for natural scrolling only for rotation. Pan follows the system scroll direction.
+                let direction: Float = invertedFromDevice ? 1 : -1
+                target.orbit(yawDelta: -dx * direction * 0.008, tiltDelta: dy * direction * 0.008)
+            case .pan:
+                target.pan(horizontalPoints: -dx, verticalPoints: dy,
+                           viewportWidth: Float(bounds.width), viewportHeight: Float(bounds.height))
+            case .zoom:
+                target.zoom(logarithmicDelta: zoom, target: selectedObject)
+            }
+        }
+    }
+
+    func handleMagnification(_ magnification: CGFloat, phase: NSEvent.Phase) {
+        trackScrolling(.pinch, action: .zoom, phase: phase, momentum: [], hasDelta: magnification != 0) { target, _ in
+            target.zoom(logarithmicDelta: -Float(magnification), target: selectedObject)
+        }
+    }
+
+    private func trackScrolling(_ source: ScrollSource, action: ScrollAction, phase: NSEvent.Phase,
+                                momentum: NSEvent.Phase, hasDelta: Bool,
+                                apply: (inout WorkspaceCamera, ScrollAction) -> Void) {
+        guard navigationEnabled, let state, !phase.contains(.mayBegin) else { return }
+        let unphased = phase.isEmpty && momentum.isEmpty
+        if unphased {
+            guard hasDelta else { return }
+            if let interruptedBurst, interruptedBurst.source == source,
+               interruptedBurst.lastEvent.duration(to: .now) < Self.scrollTail {
+                self.interruptedBurst = (source, .now)
                 return
             }
         }
-        if zoomStart?.source != source || event.phase.contains(.began) { finishZoom() }
-        // A delayed momentum packet must not create an action after another edit took over.
-        if !momentum.isEmpty, zoomStart == nil { return }
-        var target = pose
-        target.zoom(logarithmicDelta: delta, target: selectedObject)
-        if target != pose {
-            if zoomStart == nil {
-                let token = state?.sceneHistory?.begin("缩放相机") { [weak self] in self?.interruptZoom() }
-                guard canEdit(with: token) else { return }
-                zoomStart = (token, pose, source)
-            }
-            pose = target
-            updateCamera()
+
+        if !momentum.isEmpty {
+            // A tail belongs only to the scroll whose fingers have just lifted. It cannot interrupt a
+            // pinch, a new finger-down scroll or another kind of edit.
+            guard let current = scrolling, current.source == source,
+                  current.fingerLifted || phase.contains(.ended) else { return }
+        } else if phase.contains(.began) || (unphased && scrolling?.source != source) {
+            syncNavigationCamera()
+            finishInteractions()
+            let token = state.sceneHistory?.begin(action.rawValue) { [weak self] in self?.interruptZoom() }
+            guard canEdit(with: token) else { return }
+            scrolling = ScrollGesture(source: source, action: action, token: token, start: pose, unphased: unphased)
+        } else {
+            // Changed/ended packets alone cannot resurrect an interrupted phased input.
+            guard let current = scrolling, current.source == source, !current.fingerLifted else { return }
         }
-        guard zoomStart != nil else { return }
-        zoomEndTask?.cancel()
-        if event.phase.contains(.cancelled) || momentum.contains(.ended) ||
-            momentum.contains(.cancelled) || (source == .pinch && event.phase.contains(.ended)) {
-            finishZoom()
-        } else if (event.phase.isEmpty && momentum.isEmpty) || event.phase.contains(.ended) {
-            // Wheel mice supply no phases. The gap also joins a trackpad's finger-up to its momentum.
-            zoomEndTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(200))
-                if !Task.isCancelled { self?.finishZoom() }
+
+        guard let current = scrolling, canEdit(with: current.token) else { return }
+        scrollEndTask?.cancel()
+        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
+            finishScrolling()
+            return
+        }
+        if hasDelta {
+            var target = pose
+            apply(&target, current.action)
+            if target != pose {
+                pose = target
+                updateCamera()
+            }
+        }
+        if momentum.contains(.ended) || (source == .pinch && phase.contains(.ended)) {
+            finishScrolling()
+        } else if phase.contains(.ended) || unphased {
+            scrolling?.fingerLifted = phase.contains(.ended)
+            // Unphased wheel events form one burst. The same grace period joins finger-up to momentum.
+            scrollEndTask = Task { [weak self] in
+                try? await Task.sleep(for: Self.scrollTail)
+                if !Task.isCancelled { self?.finishScrolling() }
             }
         }
     }
 
-    private func finishZoom() {
-        zoomEndTask?.cancel()
-        zoomEndTask = nil
-        guard let start = zoomStart else { return }
-        zoomStart = nil
-        state?.sceneHistory?.end(start.token, changed: start.camera != pose)
+    private func finishScrolling() {
+        scrollEndTask?.cancel()
+        scrollEndTask = nil
+        guard let current = scrolling else { return }
+        scrolling = nil
+        state?.sceneHistory?.end(current.token, changed: current.start != pose)
     }
 
     private func interruptZoom() {
-        if let start = zoomStart { interruptedZoom = start.source }
-        finishZoom()
+        if let current = scrolling, current.unphased { interruptedBurst = (current.source, .now) }
+        finishScrolling()
     }
 
     override var acceptsFirstResponder: Bool { navigationEnabled }
 
-    private func beginNavigation(_ source: NavigationSource, title: String) -> Bool {
-        guard let state, navigationEnabled else { return false }
+    private func syncNavigationCamera() {
+        guard let state else { return }
         if cameraRevision != state.viewCameraRevision {
             finishInteractions()
             cameraRevision = state.viewCameraRevision
             pose = state.editorCamera
             updateCamera()
         }
+    }
+
+    private func beginNavigation(_ source: NavigationSource, title: String) -> Bool {
+        guard let state, navigationEnabled else { return false }
+        syncNavigationCamera()
         if let current = navigationStart, current.source == source { return canEdit(with: current.token) }
         finishNavigation()
         let token = state.sceneHistory?.begin(title) { [weak self] in
             self?.finishNavigation()
-            self?.panPoint = nil
         }
         guard canEdit(with: token) else { return false }
         navigationStart = (source, token, pose)
@@ -944,6 +1065,7 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishNavigation() {
+        navigationDragPoint = nil
         guard let start = navigationStart else { return }
         navigationStart = nil
         state?.sceneHistory?.end(start.token, changed: start.camera != pose)
@@ -990,26 +1112,66 @@ final class WorkspaceARView: ARView {
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        guard navigationEnabled, event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
-        finishInteractions()
-        window?.makeFirstResponder(self)
-        guard beginNavigation(.middleDrag, title: "平移视角") else { return }
-        panPoint = convert(event.locationInWindow, from: nil)
+        if !beginMappedMouseDrag(event) { super.otherMouseDown(with: event) }
     }
 
     override func otherMouseDragged(with event: NSEvent) {
-        guard navigationEnabled, event.buttonNumber == 2, let previous = panPoint, let start = navigationStart,
-              start.source == .middleDrag, canEdit(with: start.token) else { super.otherMouseDragged(with: event); return }
-        let point = convert(event.locationInWindow, from: nil)
-        let up = Float(isFlipped ? previous.y - point.y : point.y - previous.y)
-        pan(horizontal: Float(previous.x - point.x), vertical: -up)
-        panPoint = point
+        if !updateMappedMouseDrag(event) { super.otherMouseDragged(with: event) }
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2, navigationStart?.source == .middleDrag else { super.otherMouseUp(with: event); return }
-        panPoint = nil
-        finishNavigation()
+        if !endMappedMouseDrag(event) { super.otherMouseUp(with: event) }
+    }
+
+    private func beginMappedMouseDrag(_ event: NSEvent) -> Bool {
+        let button = event.buttonNumber
+        capturedNavigationButtons.remove(button)
+        guard navigationEnabled, let motion = mouseNavigation.action(buttonNumber: button, modifiers: event.modifierFlags) else {
+            return false
+        }
+        finishInteractions()
+        capturedNavigationButtons.insert(button)
+        window?.makeFirstResponder(self)
+        let action: WorkspaceCameraAction
+        switch motion {
+        case .orbit: action = .orbit
+        case .pan: action = .pan
+        case .zoom: action = .zoom
+        }
+        if beginNavigation(.mouse(button: button, action: motion), title: action.rawValue) {
+            navigationDragPoint = convert(event.locationInWindow, from: nil)
+        }
+        return true
+    }
+
+    private func updateMappedMouseDrag(_ event: NSEvent) -> Bool {
+        guard capturedNavigationButtons.contains(event.buttonNumber) else { return false }
+        guard navigationEnabled, let previous = navigationDragPoint, let start = navigationStart,
+              case let .mouse(button, motion) = start.source, button == event.buttonNumber,
+              canEdit(with: start.token) else { return true }
+        let point = convert(event.locationInWindow, from: nil)
+        let dx = Float(point.x - previous.x)
+        let down = Float(isFlipped ? point.y - previous.y : previous.y - point.y)
+        switch motion {
+        case .orbit:
+            pose.orbit(yawDelta: -dx * 0.008, tiltDelta: down * 0.008)
+            updateCamera()
+        case .pan:
+            pan(horizontal: -dx, vertical: down)
+        case .zoom:
+            pose.zoom(logarithmicDelta: down * 0.009, target: selectedObject)
+            updateCamera()
+        }
+        navigationDragPoint = point
+        return true
+    }
+
+    private func endMappedMouseDrag(_ event: NSEvent) -> Bool {
+        guard capturedNavigationButtons.remove(event.buttonNumber) != nil else { return false }
+        if case let .mouse(button, _)? = navigationStart?.source, button == event.buttonNumber {
+            finishNavigation()
+        }
+        return true
     }
 
     private func pan(horizontal: Float, vertical: Float) {

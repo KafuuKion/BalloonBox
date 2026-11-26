@@ -1,0 +1,206 @@
+import AppKit
+import Observation
+
+@MainActor
+@Observable
+final class WorkspaceMouseNavigation {
+    enum Action: String, CaseIterable, Codable, Hashable {
+        case orbit, pan, zoom
+
+        var label: String {
+            switch self {
+            case .orbit: "环绕"
+            case .pan: "平移"
+            case .zoom: "缩放"
+            }
+        }
+    }
+
+    enum Preset: String, CaseIterable, Codable, Hashable {
+        case blender, maya, custom
+
+        var label: String {
+            switch self {
+            case .blender: "Blender"
+            case .maya: "Maya"
+            case .custom: "自定义"
+            }
+        }
+    }
+
+    enum Button: Int, CaseIterable, Codable, Hashable {
+        case left = 0, middle = 2, right = 1
+
+        var label: String {
+            switch self {
+            case .left: "左键"
+            case .middle: "中键"
+            case .right: "右键"
+            }
+        }
+    }
+
+    struct Modifiers: OptionSet, Codable, Hashable {
+        let rawValue: UInt8
+        static let shift = Self(rawValue: 1 << 0)
+        static let control = Self(rawValue: 1 << 1)
+        static let option = Self(rawValue: 1 << 2)
+        fileprivate static let supported: Self = [.shift, .control, .option]
+
+        init(rawValue: UInt8) { self.rawValue = rawValue }
+
+        fileprivate init?(eventFlags: NSEvent.ModifierFlags) {
+            // Ignore key-lock state and device-specific bits. Leave system chords
+            // such as Command and Fn to AppKit.
+            let flags = eventFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad])
+            guard flags.subtracting([.shift, .control, .option]).isEmpty else { return nil }
+            self = []
+            if flags.contains(.shift) { insert(.shift) }
+            if flags.contains(.control) { insert(.control) }
+            if flags.contains(.option) { insert(.option) }
+        }
+    }
+
+    struct Chord: Codable, Hashable {
+        var button: Button
+        var modifiers: Modifiers = []
+    }
+
+    enum BindingError: LocalizedError {
+        case unsupported(Action)
+        case systemContextMenu(Action)
+        case optionRequired(Action, Button)
+        case duplicate(Action, Action)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupported(let action):
+                "「\(action.label)」可使用Shift、Control和Option组合。"
+            case .systemContextMenu(let action):
+                "Control+左键用于macOS快捷菜单。请为「\(action.label)」选择其他组合。"
+            case .optionRequired(let action, let button):
+                "「\(action.label)」使用\(button.label)时需要Option，以保留物体选择和快捷菜单。"
+            case .duplicate(let first, let second):
+                "「\(first.label)」和「\(second.label)」使用了相同组合。请为其中一项更换按键。"
+            }
+        }
+    }
+
+    struct Mapping: Codable, Equatable {
+        var orbit: Chord
+        var pan: Chord
+        var zoom: Chord
+
+        static let blender = Self(orbit: Chord(button: .middle), pan: Chord(button: .middle, modifiers: .shift),
+                                  zoom: Chord(button: .middle, modifiers: .control))
+        static let maya = Self(orbit: Chord(button: .left, modifiers: .option),
+                               pan: Chord(button: .middle, modifiers: .option),
+                               zoom: Chord(button: .right, modifiers: .option))
+
+        subscript(_ action: Action) -> Chord {
+            get {
+                switch action {
+                case .orbit: orbit
+                case .pan: pan
+                case .zoom: zoom
+                }
+            }
+            set {
+                switch action {
+                case .orbit: orbit = newValue
+                case .pan: pan = newValue
+                case .zoom: zoom = newValue
+                }
+            }
+        }
+
+        func validate() throws {
+            var owners: [Chord: Action] = [:]
+            for action in Action.allCases {
+                let chord = self[action]
+                guard chord.modifiers.isSubset(of: .supported) else { throw BindingError.unsupported(action) }
+                if chord.button == .left && chord.modifiers.contains(.control) {
+                    throw BindingError.systemContextMenu(action)
+                }
+                if chord.button != .middle && !chord.modifiers.contains(.option) {
+                    throw BindingError.optionRequired(action, chord.button)
+                }
+                if let first = owners.updateValue(action, forKey: chord) {
+                    throw BindingError.duplicate(first, action)
+                }
+            }
+        }
+    }
+
+    private struct Configuration: Codable, Equatable {
+        var version: Int
+        var preset: Preset
+        var custom: Mapping
+        static let initial = Self(version: 1, preset: .blender, custom: .blender)
+    }
+
+    static let shared = WorkspaceMouseNavigation()
+    static let preferenceKey = "workspace.mouseNavigation"
+    @ObservationIgnored private let defaults: UserDefaults
+    private var configuration: Configuration
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.preferenceKey),
+           let stored = try? JSONDecoder().decode(Configuration.self, from: data),
+           stored.version == Configuration.initial.version,
+           (try? stored.custom.validate()) != nil {
+            configuration = stored
+        } else {
+            configuration = .initial
+        }
+    }
+
+    var preset: Preset { configuration.preset }
+    var custom: Mapping { configuration.custom }
+    var active: Mapping {
+        switch preset {
+        case .blender: .blender
+        case .maya: .maya
+        case .custom: custom
+        }
+    }
+
+    func select(_ preset: Preset) {
+        var next = configuration
+        next.preset = preset
+        save(next)
+    }
+
+    func setCustom(_ mapping: Mapping) throws {
+        try mapping.validate()
+        var next = configuration
+        next.custom = mapping
+        next.preset = .custom
+        save(next)
+    }
+
+    func restoreDefaults() {
+        defaults.removeObject(forKey: Self.preferenceKey)
+        configuration = .initial
+    }
+
+    private func save(_ next: Configuration) {
+        guard next != configuration else { return }
+        // All fields are validated enums, integers or their fixed-size records.
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        defaults.set(data, forKey: Self.preferenceKey)
+        configuration = next
+    }
+
+    func action(buttonNumber: Int, modifiers: NSEvent.ModifierFlags) -> Action? {
+        // AppKit numbers the first side button (Mouse4) as 3. It follows the
+        // current middle-button binding including all of its modifier keys.
+        guard let button = Button(rawValue: buttonNumber == 3 ? Button.middle.rawValue : buttonNumber),
+              let modifiers = Modifiers(eventFlags: modifiers) else { return nil }
+        let chord = Chord(button: button, modifiers: modifiers)
+        if preset == .blender && chord == Chord(button: .left, modifiers: .option) { return .orbit }
+        let bindings = active
+        return Action.allCases.first { bindings[$0] == chord }
+    }
+}
