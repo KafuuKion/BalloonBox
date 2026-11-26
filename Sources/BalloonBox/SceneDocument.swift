@@ -173,10 +173,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let showsPreview: Bool
         let isPhotorealistic: Bool
         let materials: [Material]
+        var lens: CameraLensSettings? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
-            return camera.isValid && Set(ids).count == ids.count &&
+            return camera.isValid && lens?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
     }

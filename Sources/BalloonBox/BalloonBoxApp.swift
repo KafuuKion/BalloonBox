@@ -97,6 +97,13 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoBackground.checkRealPhotoDepthWithoutWindow(photo: URL(fileURLWithPath: arguments[2]),
                                                                             output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-camera-lens-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-camera-lens-check <depth.heic> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await CameraLensCheck.run(depthURL: URL(fileURLWithPath: arguments[2]),
+                                             outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-export-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-export-check <depth.heic> <output-directory>\n".utf8))

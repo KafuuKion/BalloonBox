@@ -21,6 +21,8 @@ final class PhotoBackground {
 
     struct Frame {
         let image: CGImage
+        let sourceURL: URL?
+        let sourceResource: SceneDocument.Resource?
         let mode: RenderMode
         let incompleteModels: [String]
         let transmission: PhotoTransmissionEvidence?
@@ -33,6 +35,7 @@ final class PhotoBackground {
 
     struct LoadedPhoto {
         let photo: FixedCameraPhoto
+        let sourceURL: URL
         let filename: String
         let lighting: PhotoLighting?
         let resource: SceneDocument.Resource?
@@ -52,6 +55,7 @@ final class PhotoBackground {
     private(set) var photoSourceRevision = UUID()
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
     private var photoResource: SceneDocument.Resource?
+    private var sourceURL: URL?
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
@@ -61,6 +65,7 @@ final class PhotoBackground {
     private(set) var revision = UUID()
     private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
     private(set) var isPhotorealistic = false
+    private(set) var lensSettings = CameraLensSettings()
     var showsPreview = false
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -167,7 +172,14 @@ final class PhotoBackground {
         let materials = membraneMaterials.map { SceneDocument.PhotoConfiguration.Material(objectID: $0.key, value: $0.value) }
             .sorted { $0.objectID.uuidString < $1.objectID.uuidString }
         return SceneDocument.PhotoConfiguration(camera: SceneDocument.Camera(camera), showsPreview: showsPreview,
-                                                isPhotorealistic: isPhotorealistic, materials: materials)
+                                                isPhotorealistic: isPhotorealistic, materials: materials,
+                                                lens: lensSettings == CameraLensSettings() ? nil : lensSettings)
+    }
+
+    func setLensSettings(_ settings: CameraLensSettings) {
+        guard settings.isValid, settings != lensSettings else { return }
+        lensSettings = settings
+        refresh()
     }
 
     func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera,
@@ -199,6 +211,7 @@ final class PhotoBackground {
             isPhotorealistic = saved.isPhotorealistic
         }
         membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
+        lensSettings = configuration?.lens ?? CameraLensSettings()
         if let configuration {
             if photo == nil { camera = configuration.camera.value }
             showsPreview = configuration.showsPreview
@@ -209,6 +222,7 @@ final class PhotoBackground {
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
         photo = loaded?.photo
+        sourceURL = loaded?.sourceURL
         filename = loaded?.filename ?? ""
         self.camera = camera
         photoResource = loaded?.resource
@@ -253,7 +267,7 @@ final class PhotoBackground {
         }
         let reference = savedResource?.recordingFingerprint(digest) ??
             (try? SceneDocument.Resource.capture(url, sha256: digest))
-        return LoadedPhoto(photo: photo, filename: url.lastPathComponent, lighting: lighting, resource: reference)
+        return LoadedPhoto(photo: photo, sourceURL: url, filename: url.lastPathComponent, lighting: lighting, resource: reference)
     }
 
     @discardableResult
@@ -386,6 +400,10 @@ final class PhotoBackground {
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
+        let fixedPhoto = self.photo != nil
+        let lens = lensSettings
+        let sourceURL = sourceURL
+        let sourceResource = photoResource
         let depthScale = depthScale
         let lighting = usesPhotoLighting ? photoLighting : nil
         let keyLightArea = keyLightArea
@@ -395,27 +413,38 @@ final class PhotoBackground {
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
+        let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: photo.depth?.intrinsics,
+                                                   width: width, height: height)
         let worker = Task.detached(priority: .userInitiated) { () async throws -> (CGImage, PhotoTransmissionEvidence?) in
             let avatars = try vrm?.photoObjects() ?? []
             let renderObjects = photoObjects + avatars
+            func applyLens(_ image: CGImage, surface: ProjectedSurface) throws -> CGImage {
+                try CameraLensFrame.apply(to: image, surface: surface, photoDepth: photo.depth, depthScale: depthScale, lens: lens)
+            }
             switch mode {
             case .preview:
-                let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
+                let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                       width: width, height: height)
                 try Task.checkCancellation()
-                return (try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage(), nil)
+                let image = try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage()
+                return (try applyLens(image, surface: surface), nil)
             case .photorealistic(let membranes):
                 let (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                     width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
-                    receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea
+                    receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, intrinsics: intrinsics
                 )
                 try Task.checkCancellation()
-                return (try image.cgImage(), evidence)
+                let rendered = try image.cgImage()
+                guard lens.isEnabled else { return (rendered, evidence) }
+                let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
+                                                      width: width, height: height)
+                return (try applyLens(rendered, surface: surface), evidence)
             }
         }
         let (image, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return Frame(image: image, mode: mode, incompleteModels: incompleteModels, transmission: evidence)
+        return Frame(image: image, sourceURL: sourceURL, sourceResource: sourceResource,
+                     mode: mode, incompleteModels: incompleteModels, transmission: evidence)
     }
 
     private static let studioPhoto: FixedCameraPhoto? = {

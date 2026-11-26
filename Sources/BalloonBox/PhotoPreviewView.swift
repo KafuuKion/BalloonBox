@@ -66,6 +66,7 @@ private struct PhotoPreviewView: View {
     @State private var exporting = false
     @State private var showsVRMControls = false
     @State private var showsLightingControls = false
+    @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
 
@@ -78,6 +79,13 @@ private struct PhotoPreviewView: View {
         canCalibrateGroundShadow && groundShadowDraft?.photoID == photography.photoSourceRevision
     }
     private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
+
+    private var lensContext: PhotoLensControls.Context {
+        guard let photo = photography.photo else { return .studio }
+        guard photo.depth != nil else { return .flatPhoto }
+        guard photography.needsDepthScale else { return .registeredPhoto }
+        return photography.depthScale == nil ? .unalignedRelativePhoto : .alignedRelativePhoto
+    }
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
@@ -126,6 +134,13 @@ private struct PhotoPreviewView: View {
                                     VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
                                 }
                         }
+                        Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
+                            .disabled(isSelectingOnPhoto)
+                            .popover(isPresented: $showsLensControls) {
+                                PhotoLensControls(settings: photography.lensSettings, context: lensContext,
+                                                  apply: photography.setLensSettings)
+                                    .id(photography.photoSourceRevision)
+                            }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
                                systemImage: "arrow.clockwise", action: photography.refresh)
                     }
