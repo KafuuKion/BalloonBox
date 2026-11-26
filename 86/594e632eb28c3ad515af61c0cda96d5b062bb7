@@ -1,0 +1,41 @@
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_83254f6a61b296 66-75,796
+  s_a85f78a7818e6e::t_57b607980eb3ac 197-209,214,218
+  s_a85f78a7818e6e::t_4e0c8892663c63 63-65,76-78,797-821
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_4e0c8892663c63 61-64
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_fad89ab3be07c8 80,186-194,387,391-392,404
+  s_a85f78a7818e6e::t_2d046a57aefc0f 148-149,195,363,388-390,405
+Sources/BalloonBox/VRMArmDragOverlay.swift
+  s_a85f78a7818e6e::t_2d046a57aefc0f 17-88
+Experiments/VRMProbe/ArmPosing.md
+  s_a85f78a7818e6e::t_3964396ba70c8f 1-17
+  s_a85f78a7818e6e::t_d188bbbb43a474 18-21
+Sources/BalloonBox/VRMArmPose.swift
+  s_a85f78a7818e6e::t_4e0c8892663c63 6-59
+  s_a85f78a7818e6e::t_57b607980eb3ac 5,100
+Sources/BalloonBox/VRMArmPoseCheck.swift
+  s_a85f78a7818e6e::t_39648ab5bebb8d 1,74,118
+  s_a85f78a7818e6e::t_c93c62f27622dd 2-11,13-22,28-53,55-73,75-85,89-92,97-99,104-105,111-117,119-137,180-184,186-190,193-196,202-206,239-264
+  s_a85f78a7818e6e::t_f369c7d6188df1 23-27,93-96,100-103,106-110,138-140,142-179,185,197-201
+  s_a85f78a7818e6e::t_7aa23ed79e80f2 12,54,86-88,141,191-192,207-238
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_4e0c8892663c63 35,530,567-568
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "86594e632eb28c3ad515af61c0cda96d5b062bb7",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
