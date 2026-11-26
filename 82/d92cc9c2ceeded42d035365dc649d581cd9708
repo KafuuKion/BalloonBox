@@ -1,0 +1,111 @@
+Experiments/HistorySnapshots/NativeChecks.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-204
+Experiments/HistorySnapshots/Measurements/50ecbca8/native-checks.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-138
+Sources/BalloonBox/HistoryBenchmark.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-365
+Sources/BalloonBox/ProjectHistoryPanel.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-145
+Experiments/HistorySnapshots/summarize.py
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-123
+Sources/BalloonBox/PhotoDepthEditCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 181-244
+Experiments/HistorySnapshots/README.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-53
+Sources/BalloonBox/HistorySnapshot.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-35
+Sources/BalloonBox/WorkspacePanels.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 21,24,30-37,50-62,64-73,99-112,114-117,132-134
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 5-7,9,16,18-28,35-36,38,41-42,46,58-59,66-69,72-77,86,90,98,102,109-110,123,127,131,149,155,158,190,195,198,200,216,234,237,244,248-250,252,258,260-261,263-264,266,270,275,277-278,280,282,286-287,290,292,295-296,307,311-314,317,322,325,328,330,344,346,348-349,354,372,378,387-389,404,411,418,420,426,432,454-457,463-480,488,493,498,501-514,516-520,526-530,534
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 10-12,44,46,52,79,142-143,149,151-155,185-187,194,226-228,558-561,583-591,595-596,621,645,662-675,677-679,684-689,697-700,705-713,715,719-724,726-727,754-763,765,785,790,793-827,830-836,838-840,843-861,864-867,872,881-888,890-896,901-902,906,912,914,919-920,928,930,1103-1112,1285-1293,1317-1324,1327-1344,1445,1451,1461-1462,1466-1474
+Sources/BalloonBox/HistoryPlacementIntegrationCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-134
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 67-70,207-214,257-293,385
+Experiments/HistorySnapshots/preview_fixture.py
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-11
+Sources/BalloonBox/WorkspaceHistorySlider.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-62
+Experiments/HistorySnapshots/Measurements/50ecbca8/full-frame-observation.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-19
+Sources/BalloonBox/VRMLegPoseCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 217-293
+Sources/BalloonBox/VRMAvatar.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 501-507,588,669-679,681,817-821,844-846
+Docs/Progress.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 9-12,15
+Experiments/HistorySnapshots/Measurements/50ecbca8/summary.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-492
+Experiments/HistorySnapshots/ExifActionIntegrationCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-60
+Sources/BalloonBox/PhotoDepthToolSession.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-70
+Experiments/HistorySnapshots/ConnectPhotoExifHistory.patch
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-284
+Experiments/HistorySnapshots/EditorActions.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-19
+Experiments/HistorySnapshots/run-exif-integration.sh
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-32
+Experiments/HistorySnapshots/PhotoExifHistoryReceipt.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-102
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 6,20-21,44,47,60,78,99-105,110,119,140,143,148,153,186-188,201-202,227-229
+Experiments/HistorySnapshots/PhotoExifHistory.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-28
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 18,81,98,120-122,128-129,131-133,135,171,188,196,248-250,318,365-368,403-404,423,450,460,568,636,643,645,658,668,674,708,715-718
+Sources/BalloonBox/WorkspaceHistoryEditing.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-15
+Sources/BalloonBox/VRMLimbDragOverlay.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 6,14,22-23,73-80,82,98,109-112,116,123,132-133,136-147,209-248
+Experiments/HistorySnapshots/EditorCheck.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-12
+Docs/Action-History.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 3-9,14-15,17,25,27,34
+Experiments/HistorySnapshots/benchmark.sh
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-16
+Experiments/HistorySnapshots/run-placement-integration.sh
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-16
+Experiments/HistorySnapshots/PlacementIntegration.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-21
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-218
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 10-28,109-111,231-236
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 80-86,129,291-292,669,754-846,848-849
+Sources/BalloonBox/WorkspaceEditorHistoryCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-48
+Sources/BalloonBox/WorkspaceUndoCommands.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 4-5,9-11,20,29-38,40,45,49,51
+Sources/BalloonBox/WorkspaceNavigationCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 16-18,32,41,43,46,54,62,68,70,74,76,78,85,87,90,92,94-99,103-104,109,113,121,126-127,130-131,144-145
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 242,246-254,256,378,390
+Experiments/HistorySnapshots/Measurements/ae356f33/summary.json
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-470
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 8-16,42-43,52,57-71,73-77,85,89,92,95,106,109,118,127-130,135,139,144,155-159,164,170,177,185,195,201-204,211-222,268,281,298,308-315,339,348-351,361,365-368,433,440-444,470,476,483,502,505,523,527,531
+README.md
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 11
+Sources/BalloonBox/ProjectActionHistoryCheck.swift
+  s_5f09ef50969b81::t_bd03cb51e2a6c6 1-190
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "82d92cc9c2ceeded42d035365dc649d581cd9708",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
