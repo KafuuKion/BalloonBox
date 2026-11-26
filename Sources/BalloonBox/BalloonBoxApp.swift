@@ -371,6 +371,11 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoLightingCheck.run(output: URL(fileURLWithPath: arguments[2]),
                                                   depthPhoto: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-photo-lighting-hdr-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要D84照片、Round P原版USDZ及输出目录。") }
+                try await PhotoLightingCheck.runHDR(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                     filmURL: URL(fileURLWithPath: arguments[3]),
+                                                     output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-photo-shadow-check":
                 guard (3...4).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-shadow-check <output-directory> [depth.heic]\n".utf8))
