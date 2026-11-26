@@ -45,6 +45,12 @@ struct BalloonBoxEntry {
                 try await DonutPlacementGateCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                       rod: URL(fileURLWithPath: arguments[3]),
                                                       output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-donut-history-placement-check":
+                guard arguments.count == 4 else {
+                    throw OffscreenCheck(step: "expected --offscreen-donut-history-placement-check <Donut.usdz> <rod.usdz>")
+                }
+                try await DonutPlacementGateCheck.runHistoryPlacement(
+                    donut: URL(fileURLWithPath: arguments[2]), rod: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-workspace-navigation-check":

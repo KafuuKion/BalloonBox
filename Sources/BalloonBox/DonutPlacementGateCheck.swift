@@ -148,6 +148,78 @@ enum DonutPlacementGateCheck {
         print("Placement gate: real crossing blocked; exact tangency, gas and bore open; history and project reload mark exact poses")
     }
 
+    static func runHistoryPlacement(donut: URL, rod: URL) async throws {
+        let scene = SceneState()
+        scene.isPaused = true
+        let balloonID = try await scene.importModel(from: donut, asBalloon: true)
+        let rodID = try await scene.importModel(from: rod)
+        try verify(scene, id: balloonID, sha: donutSHA, triangles: 911_240)
+        try verify(scene, id: rodID, sha: rodSHA, triangles: 3_072)
+        scene.setPosition(base, for: balloonID)
+        scene.setPosition(base + inside, for: rodID)
+        scene.setRotation(turned, for: rodID)
+        let witnessID = scene.add(.balloon)
+        scene.setPosition([3, 2, 0], for: witnessID)
+        scene.setFixed(false, for: witnessID)
+
+        func snapshot() throws -> SceneDocument {
+            try scene.makeDocument(includingCheckpoint: true)
+        }
+
+        func witness() throws -> SceneObject {
+            try OffscreenCheck.value(scene.workspaceObject(witnessID), "read the separate falling balloon")
+        }
+
+        scene.isPaused = false
+        try OffscreenCheck.require(!scene.isPaused, "the rod starts clear of both walls")
+        let seed: Float = 3.0 / 4096
+        let slice: Float = 1.0 / 256
+        scene.advance(by: seed)
+        // Install the crossing pose as a restore caller would before the shared finalizer.
+        scene.setPosition(base + crossing, for: rodID)
+        let saved = try snapshot()
+        try OffscreenCheck.require(saved.checkpoint?.remainder == seed && !saved.isPaused,
+                                   "capture a running crossing state with a nonzero fractional step")
+        let affected: Set<UUID> = [balloonID, rodID]
+        let marked = scene.revalidatePlacementAfterHistoryRestore()
+        try OffscreenCheck.require(marked == affected && scene.isPaused, "the finalizer pauses and marks the restored pair")
+        scene.isPaused = false
+        scene.advance(by: 0.05)
+        let blocked = try snapshot()
+        try OffscreenCheck.require(blocked.isPaused && blocked.objects == saved.objects && blocked.checkpoint == saved.checkpoint,
+                                   "attempted resume at the crossing preserves the exact saved poses and checkpoint")
+
+        try await scene.open(saved)
+        let reopened = try snapshot()
+        try OffscreenCheck.require(reopened.isPaused && scene.placementPenetrationIDs == affected &&
+                                   reopened.objects == saved.objects && reopened.checkpoint == saved.checkpoint,
+                                   "opening the checkpoint restores the exact crossing and fractional step")
+
+        scene.setPosition(base + inside, for: rodID)
+        scene.isPaused = false
+        let resumed = try snapshot()
+        let stationary = try witness()
+        try OffscreenCheck.require(!resumed.isPaused && scene.placementPenetrationIDs.isEmpty &&
+                                   resumed.checkpoint?.remainder == seed,
+                                   "moving the rod clear and resuming preserves the separate balloon's pending step")
+
+        // Both slices together are shorter than one 120 Hz tick, but with the saved phase they cross it.
+        scene.advance(by: slice)
+        let first = try snapshot()
+        let beforeTick = try witness()
+        try OffscreenCheck.require(first.checkpoint?.remainder == seed + slice &&
+                                   beforeTick.position == stationary.position && beforeTick.velocity == stationary.velocity,
+                                   "the first substep advances only the clock accumulator")
+        scene.advance(by: slice)
+        let second = try snapshot()
+        let afterTick = try witness()
+        let expectedRemainder = seed + slice + slice - (1.0 / 120)
+        try OffscreenCheck.require(second.checkpoint?.remainder == expectedRemainder &&
+                                   afterTick.position.y < stationary.position.y && afterTick.velocity.y < stationary.velocity.y,
+                                   "the second substep runs one fixed tick at the restored phase")
+        print("Donut history placement passed: saved remainder \(seed) s, resumed remainder \(expectedRemainder) s after one fixed tick")
+    }
+
     private static func checkFiniteControls() throws {
         let sheet = ImportedRigidContact(meshes: [
             PhotoMesh(positions: [[-2, -2, 0], [2, -2, 0], [0, 2, 0]], indices: [0, 1, 2])
