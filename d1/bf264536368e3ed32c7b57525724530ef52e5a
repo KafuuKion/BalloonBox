@@ -1,0 +1,61 @@
+Sources/BalloonBox/ImportedLocalMembrane.swift
+  s_5f09ef50969b81::t_cdbc84f7af73eb 64
+  s_5f09ef50969b81::t_c5d5b1699a4421 1-63,65-164
+README.md
+  s_5f09ef50969b81::t_c15c5119efb773 25-26
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_cdbc84f7af73eb 121,509-511,513-514,517-518,529,546-549,564-566,582,622,625,644-646,650,671
+  s_5f09ef50969b81::t_fd6ed2c0a7550c 85,119-120,254,266-275,281-294,367,400-402,411-415,419-438,504-507,516,528,533,559-563,567,581,594-595,621,647-649,651-655
+  s_5f09ef50969b81::t_b85bf6c6e3d507 512
+  s_5f09ef50969b81::t_d74c615f506303 276-280
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_c15c5119efb773 105-116
+  s_5f09ef50969b81::t_01c1701336a395 117-118
+  s_5f09ef50969b81::t_cc8f941b892a20 119-120
+Sources/BalloonBox/ImportedMembraneViewportMesh.swift
+  s_5f09ef50969b81::t_ae39c4d47f0083 1-95
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_d74c615f506303 38,90,101-102,156-157,181,871
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 37,89,107-113,120,155,171,180,182-183,197-231,870
+Docs/Progress.md
+  s_5f09ef50969b81::t_01c1701336a395 46,78
+  s_5f09ef50969b81::t_ed13427372da6c 62
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 361-362,364-365,417-418,448-449
+Sources/BalloonBox/ImportedModel.swift
+  s_5f09ef50969b81::t_fd6ed2c0a7550c 7-8,46-52
+Sources/BalloonBox/WorkspaceSurfacePicker.swift
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 22,25,27-28
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 165-173
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 188-189,192
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_a4eb4a5998d2e0 368-377
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_cdbc84f7af73eb 8,214,218,226,233,250-251,363-367,383,423-424
+  s_5f09ef50969b81::t_fd6ed2c0a7550c 191-195,213,215-217,219-225,227,232,234-237,248-249
+Sources/BalloonBox/DonutImportedMembraneCheck.swift
+  s_5f09ef50969b81::t_8bb089ee97110f 1-10,12-13,16-89,91-139,142,148-157,159-161,163-306
+  s_5f09ef50969b81::t_b85bf6c6e3d507 140-141,143-147,158,162
+  s_5f09ef50969b81::t_eabb4f86b8a0d9 15,90
+  s_5f09ef50969b81::t_7ba6b851706434 11,14
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_c15c5119efb773 3,10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d1bf264536368e3ed32c7b57525724530ef52e5a",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
