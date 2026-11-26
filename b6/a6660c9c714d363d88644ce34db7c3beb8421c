@@ -1,0 +1,33 @@
+Sources/BalloonBox/DonutObliqueBoreAudit.swift
+  s_5f09ef50969b81::t_2cda60097106e6 1-71
+Sources/BalloonBox/DonutSealedResumeCheck.swift
+  s_5f09ef50969b81::t_2cda60097106e6 1-153
+Docs/Progress.md
+  s_5f09ef50969b81::t_224a8ab324c74c 68
+Sources/BalloonBox/ImportedDoublePressMembrane.swift
+  s_5f09ef50969b81::t_2cda60097106e6 103,112-134,143,148,154
+Experiments/FiniteTriangleContact/Sealed-Opposed.md
+  s_5f09ef50969b81::t_c1232a48398064 1,3-4,24-32,35-44
+  s_5f09ef50969b81::t_224a8ab324c74c 5,11,33-34,45
+Sources/BalloonBox/DonutNoncoaxialCheck.swift
+  s_5f09ef50969b81::t_2cda60097106e6 1-275
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_2cda60097106e6 92-100
+  s_5f09ef50969b81::t_94eee1f24d1752 110-114
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b6a6660c9c714d363d88644ce34db7c3beb8421c",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
