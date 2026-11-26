@@ -1,0 +1,21 @@
+Sources/BalloonBox/DonutRigidRotationCheck.swift
+  s_5f09ef50969b81::t_da3868ea08d8c4 39-54,103,121-122,129-130,138-196
+Sources/BalloonBox/ImportedRotationContact.swift
+  s_5f09ef50969b81::t_da3868ea08d8c4 3,9-11,14,16-21,29,32,42-43,47,52-57,59,112-113,117,143-147,152,177-178,180-189,251-252,254-263,265-266,272-273,279-282,285-296,299-357,360-362,367,370,376-377,380,385-386,393-396,399,404,407-422
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c987f1a77ebf161b0da63b34d6ca5f30715a69f7",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
