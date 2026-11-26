@@ -7,6 +7,7 @@ import simd
 struct SceneViewport: View {
     let state: SceneState
     let navigationEnabled: Bool
+    var onObjectTransformEnded: (() -> Void)? = nil
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
@@ -101,7 +102,8 @@ struct SceneViewport: View {
             selection: state.selection,
             tool: state.transformTool,
             framingRequest: framingRequest,
-            cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled
+            cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
+            onObjectTransformEnded: onObjectTransformEnded
         )
         .id(state.viewportRevision)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
@@ -203,6 +205,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let framingRequest: Int
     let cameraRevision: UUID
     let navigationEnabled: Bool
+    let onObjectTransformEnded: (() -> Void)?
 
     func makeNSView(context: Context) -> WorkspaceARView {
         WorkspaceARView(frame: .zero)
@@ -213,7 +216,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
                     framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
-                    placementPenetrationIDs: placementPenetrationIDs)
+                    placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
     }
 }
 
@@ -243,6 +246,7 @@ final class WorkspaceARView: ARView {
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
     private var navigationEnabled = true
+    private var onObjectTransformEnded: (() -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
     private enum NavigationSource: Equatable {
         case key(UInt16)
@@ -298,7 +302,8 @@ final class WorkspaceARView: ARView {
         enabledImportedMembranes: Set<UUID> = [],
         cameraRevision: UUID? = nil,
         navigationEnabled: Bool = true,
-        placementPenetrationIDs: Set<UUID> = []
+        placementPenetrationIDs: Set<UUID> = [],
+        onObjectTransformEnded: (() -> Void)? = nil
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
@@ -314,6 +319,7 @@ final class WorkspaceARView: ARView {
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
         self.navigationEnabled = navigationEnabled
+        self.onObjectTransformEnded = onObjectTransformEnded
         self.tool = tool
 
         let identifiers = Set(objects.map(\.id))
@@ -712,7 +718,10 @@ final class WorkspaceARView: ARView {
             pointerAction = .orbit(clearSelectionOnClick: true)
         }
         guard let pointerAction else { return }
-        let token = state.sceneHistory?.begin(pointerAction.historyLabel) { [weak self] in self?.finishDrag() }
+        let holdsPhotography = pointerAction.objectID != nil && onObjectTransformEnded != nil
+        let token = state.sceneHistory?.begin(pointerAction.historyLabel, holdsPhotographyPreview: holdsPhotography) { [weak self] in
+            self?.finishDrag()
+        }
         guard canEdit(with: token) else { finishDrag(); return }
         pointerStart = (token, state.selection, pointerAction.objectID.flatMap(state.workspaceObject), pose)
         switch pointerAction {
@@ -813,16 +822,21 @@ final class WorkspaceARView: ARView {
 
     private func finishDrag() {
         if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
+        var transformed = false
         if let start = pointerStart {
-            let moved = start.object.map { state?.workspaceObject($0.id) != $0 } ?? false
-            let changed = moved || start.selection != state?.selection || start.camera != pose
-            state?.sceneHistory?.end(start.token, changed: changed)
+            let object = start.object.flatMap { state?.workspaceObject($0.id) }
+            let changed = start.object != object || start.selection != state?.selection || start.camera != pose
+            let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
+            if committed, let original = start.object, let object {
+                transformed = original.position != object.position || original.rotationDegrees != object.rotationDegrees
+            }
         }
         pointerStart = nil
         mouseStart = nil
         lastPoint = nil
         didDrag = false
         pointerAction = nil
+        if transformed { onObjectTransformEnded?() }
     }
 
     override func rightMouseDown(with event: NSEvent) {

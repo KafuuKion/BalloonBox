@@ -8,15 +8,29 @@ struct WorkspaceViewport: View {
     let vrm: VRMPhotoStage
     let navigationEnabled: Bool
 
+    @State private var showsObjectEditor = false
+
     var body: some View {
-        ZStack {
-            SceneViewport(state: scene, navigationEnabled: navigationEnabled && !photography.showsPreview)
-                .opacity(photography.showsPreview ? 0 : 1)
-                .allowsHitTesting(!photography.showsPreview)
-                .accessibilityHidden(photography.showsPreview)
-            if photography.showsPreview {
-                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm)
+        let showsPhoto = photography.showsPreview
+        let showsBoth = showsPhoto && photography.photo != nil && showsObjectEditor
+        VStack(spacing: 0) {
+            if showsBoth {
+                SceneViewport(state: scene, navigationEnabled: navigationEnabled,
+                              onObjectTransformEnded: { photography.refresh() })
+            } else if !showsPhoto {
+                SceneViewport(state: scene, navigationEnabled: navigationEnabled)
             }
+            if showsBoth { Divider() }
+            if showsPhoto {
+                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
+                                 showsObjectEditor: $showsObjectEditor)
+            }
+        }
+        .onChange(of: showsPhoto) { _, visible in
+            if !visible { showsObjectEditor = false }
+        }
+        .onChange(of: photography.photoSourceRevision) {
+            showsObjectEditor = false
         }
     }
 }
@@ -60,6 +74,7 @@ private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    @Binding var showsObjectEditor: Bool
     @Environment(\.appearsActive) private var windowActive
     @State private var delivery = PhotoPreviewDelivery()
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
@@ -140,7 +155,7 @@ private struct PhotoPreviewView: View {
     private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
-            let visible = delivery.visible(for: revision)
+            let visible = delivery.visible(for: revision, preferCompleted: showsObjectEditor)
             let frame = delivery.finished(for: revision)
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             VStack(spacing: 0) {
@@ -154,6 +169,13 @@ private struct PhotoPreviewView: View {
                             .lineLimit(1)
                         Spacer()
                         if photography.photo != nil {
+                            Toggle(isOn: $showsObjectEditor) {
+                                Label("3D物体编辑", systemImage: "move.3d")
+                            }
+                            .toggleStyle(.button)
+                            .labelStyle(.iconOnly)
+                            .help("同时查看3D物体调整和固定机位照片")
+                            .disabled(isSelectingOnPhoto || editing)
                             Text(photography.modeLabel)
                                 .foregroundStyle(.secondary)
                         }
@@ -362,6 +384,7 @@ private struct PhotoPreviewView: View {
         showsLensControls = false
         showsLightingControls = false
         showsVRMControls = false
+        showsObjectEditor = false
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
@@ -521,6 +544,7 @@ private struct PhotoPreviewView: View {
 
     private func beginReceiverEdit() {
         guard canEditReceiver, !isSelectingOnPhoto else { return }
+        showsObjectEditor = false
         var draft = ReceiverDraft(photoID: photography.photoSourceRevision)
         if let receiver = photography.shadowReceiver {
             draft.first = receiver.lower
@@ -583,6 +607,7 @@ private struct PhotoPreviewView: View {
 
     private func beginGroundShadowEdit() {
         guard canCalibrateGroundShadow, !isSelectingOnPhoto else { return }
+        showsObjectEditor = false
         showsLightingControls = false
         groundShadowDraft = GroundShadowDraft(photoID: photography.photoSourceRevision)
     }

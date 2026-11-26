@@ -127,6 +127,15 @@ final class PhotoPreviewDelivery {
 
     private var displayed: (revision: Revision, presentation: Presentation)?
 
+    private var lastCompleted: (revision: Revision, presentation: Presentation)?
+
+    func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
+        if preferCompleted, let lastCompleted, lastCompleted.revision.source == revision.source {
+            return lastCompleted.presentation
+        }
+        return visible(for: revision)
+    }
+
     func visible(for revision: Revision) -> Presentation? {
         guard displayed?.revision.source == revision.source else { return nil }
         return displayed?.presentation
@@ -153,7 +162,10 @@ final class PhotoPreviewDelivery {
                 revision == Revision(scene: scene, photography: photography, vrm: vrm)
         }
         guard isCurrent() else { throw CancellationError() }
-        if displayed?.revision.source != revision.source { displayed = nil }
+        if displayed?.revision.source != revision.source {
+            displayed = nil
+            lastCompleted = nil
+        }
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
         var onLensInput: PhotoBackground.LensInputHandler?
@@ -172,6 +184,8 @@ final class PhotoPreviewDelivery {
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.
         let output: PhotoPreviewOutput = quality == .standard ? .ready(PhotoExportSnapshot(frame: frame)) : .render(request)
-        displayed = (revision, .complete(frame, output))
+        let completed = (revision: revision, presentation: Presentation.complete(frame, output))
+        lastCompleted = completed
+        displayed = completed
     }
 }
