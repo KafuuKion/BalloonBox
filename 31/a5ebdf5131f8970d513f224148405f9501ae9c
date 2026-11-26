@@ -1,0 +1,23 @@
+Docs/Progress.md
+  s_5f09ef50969b81::t_dda1a42dee0183 69
+Experiments/FiniteTriangleContact/JointOpenSupport/README.md
+  s_5f09ef50969b81::t_dda1a42dee0183 7-17
+Experiments/FiniteTriangleContact/JointOpenSupport/signed-product-receipt.json
+  s_5f09ef50969b81::t_dda1a42dee0183 1-625
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "31a5ebdf5131f8970d513f224148405f9501ae9c",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
