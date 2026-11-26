@@ -1,0 +1,27 @@
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_4519f04a09098c::t_6415e5a259ac8c 26-29,31,47-70
+Sources/BalloonBox/RealPhotoDepthCheck.swift
+  s_4519f04a09098c::t_6415e5a259ac8c 1-134
+Docs/Progress.md
+  s_4519f04a09098c::t_6415e5a259ac8c 51,102
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_4519f04a09098c::t_6415e5a259ac8c 84-90
+Experiments/FixedCameraDepth/README.md
+  s_4519f04a09098c::t_6415e5a259ac8c 36-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ed6d33736882557c8e1b70329614b2c677ca5ddf",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
