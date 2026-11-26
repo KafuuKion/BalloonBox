@@ -24,7 +24,12 @@ private struct PhotoPreviewView: View {
     private enum ExportFormat: String {
         case heic, png
 
-        var label: String { self == .heic ? "HDR HEIC" : "SDR PNG" }
+        func label(hasDepth: Bool) -> String {
+            switch self {
+            case .heic: hasDepth ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）"
+            case .png: "SDR PNG"
+            }
+        }
         var type: UTType { self == .heic ? .heic : .png }
     }
 
@@ -108,8 +113,8 @@ private struct PhotoPreviewView: View {
                             Text(photography.modeLabel)
                                 .foregroundStyle(.secondary)
                         }
-                        if photography.photo != nil {
-                            Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
+                        if photography.unavailableDocumentPhotography == nil {
+                            Button(photography.isStudio ? "摄影棚灯光" : "照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
                                 .disabled(isEditingGroundShadow)
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
@@ -151,7 +156,7 @@ private struct PhotoPreviewView: View {
                         }
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
                             ForEach([ExportFormat.heic, .png], id: \.self) { format in
-                                Button("\(format.label)…") {
+                                Button("\(format.label(hasDepth: frame?.depth != nil))…") {
                                     guard let frame, revision == renderRevision else { return }
                                     save(PhotoExportSnapshot(frame: frame), format: format)
                                 }
@@ -179,6 +184,10 @@ private struct PhotoPreviewView: View {
                             Button("对齐深度") { photography.alignDepth(referenceMetres: referenceMetres) }
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                         }
+                    }
+                    if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
+                        Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
+                            .foregroundStyle(.secondary)
                     }
                     if let models = frame?.incompleteModels, !models.isEmpty {
                         Text("\(models.joined(separator: "、"))的部分几何无法预览。")
@@ -243,11 +252,13 @@ private struct PhotoPreviewView: View {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
-        panel.title = "保存\(snapshot.mode.label)（\(format.label)）"
+        panel.title = "保存\(snapshot.mode.label) · \(format.label(hasDepth: snapshot.depth != nil))"
         panel.allowedContentTypes = [format.type]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
+        let metadataOption = PhotoExportMetadataOption(hasMetadata: snapshot.captureMetadata != nil)
+        panel.accessoryView = metadataOption
         panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
@@ -255,13 +266,14 @@ private struct PhotoPreviewView: View {
                 exporting = false
                 return
             }
+            let includeMetadata = metadataOption.state == .on
             Task { @MainActor in
                 defer { exporting = false }
                 do {
                     try await Task.detached(priority: .userInitiated) {
                         switch format {
-                        case .heic: try snapshot.writeHDRHEIC(to: url)
-                        case .png: try snapshot.writePNG(to: url)
+                        case .heic: try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata)
+                        case .png: try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata)
                         }
                     }.value
                 } catch {
@@ -546,18 +558,20 @@ private struct PhotoLightingControls: View {
     var body: some View {
         let area = areaDraft.area
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("使用照片估光", isOn: Binding(
+            Toggle(photography.isStudio ? "使用摄影棚灯光" : "使用照片估光", isOn: Binding(
                 get: { photography.usesPhotoLighting },
                 set: { photography.setPhotoLightingEnabled($0) }
             ))
-            Text("按主亮区初估相对方向与色调。")
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("按地面投影校正主光", action: startGroundShadowCalibration)
-                    .disabled(!canCalibrateGroundShadow)
-                    .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
-                if photography.photoLighting?.groundDirection != nil {
-                    Button("清除地面校正", action: photography.clearGroundShadowDirection)
+            if photography.photo != nil {
+                Text("按主亮区初估相对方向与色调。")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("按地面投影校正主光", action: startGroundShadowCalibration)
+                        .disabled(!canCalibrateGroundShadow)
+                        .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
+                    if photography.photoLighting?.groundDirection != nil {
+                        Button("清除地面校正", action: photography.clearGroundShadowDirection)
+                    }
                 }
             }
             Toggle("透明膜投下阴影", isOn: Binding(
@@ -572,8 +586,8 @@ private struct PhotoLightingControls: View {
                         draft.source.x = $0
                         draft.groundDirection = nil
                     }
-                )) { Text("主亮区左右") }
-                Slider(value: $draft.source.y) { Text("主亮区上下") }
+                )) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
+                Slider(value: $draft.source.y) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }
                 LabeledContent("主光相对强度") {
                     TextField("主光相对强度", value: $draft.keyExposure, format: .number)
                         .labelsHidden()
@@ -595,7 +609,7 @@ private struct PhotoLightingControls: View {
                 Text("距离从相机对准点量起。直径为0时使用硬光。")
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("还原初估") {
+                    Button(photography.isStudio ? "恢复默认灯光" : "还原初估") {
                         photography.resetPhotoLighting()
                         if let lighting = photography.photoLighting { draft = lighting }
                         areaDraft = AreaDraft(photography.keyLightArea)

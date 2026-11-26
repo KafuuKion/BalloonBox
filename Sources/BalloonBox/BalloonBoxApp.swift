@@ -97,6 +97,19 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoBackground.checkRealPhotoDepthWithoutWindow(photo: URL(fileURLWithPath: arguments[2]),
                                                                             output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-depth-export-write", "--offscreen-depth-export-read":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone原片和导出目录。") }
+                let photo = URL(fileURLWithPath: arguments[2])
+                let output = URL(fileURLWithPath: arguments[3])
+                if arguments[1] == "--offscreen-depth-export-write" {
+                    try await PhotoDepthExportCheck.write(photoURL: photo, outputDirectory: output)
+                } else {
+                    try await PhotoDepthExportCheck.read(photoURL: photo, outputDirectory: output)
+                }
+            case "--offscreen-photo-exif-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要检查阶段、照片原件和导出目录。") }
+                try await PhotoExifCheck.run(phase: arguments[2], photoURL: URL(fileURLWithPath: arguments[3]),
+                                             output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-photo-hdr-read":
                 guard arguments.count == 3 else { throw PhotoCheckError("需要已导出的HDR HEIC文件路径。") }
                 try PhotoHDRCheck.readExport(url: URL(fileURLWithPath: arguments[2]))

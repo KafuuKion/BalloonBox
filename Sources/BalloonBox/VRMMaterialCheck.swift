@@ -288,7 +288,7 @@ enum VRMMaterialCheck {
 
     private static func transmittedBoard(_ object: PhotoObject, photo: FixedCameraPhoto, camera: WorkspaceCamera,
                                          size: SIMD2<Int>) async throws -> RGBAImage {
-        let (pixels, _) = try await renderPhotoTransmission([object], membranes: [:], camera: camera, photo: photo,
+        let (pixels, _, _) = try await renderPhotoTransmission([object], membranes: [:], camera: camera, photo: photo,
                                                             depthScale: nil, width: size.x, height: size.y,
                                                             captureEvidence: false, lighting: nil)
         return try RGBAImage(pixels.cgImage())

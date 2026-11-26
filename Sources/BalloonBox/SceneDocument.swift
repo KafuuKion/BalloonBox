@@ -179,10 +179,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let materials: [Material]
         var hdrEnabled: Bool? = nil
         var membraneShadows: Bool? = nil
+        var studioLighting: Photography.Lighting? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
-            return camera.isValid && Set(ids).count == ids.count &&
+            return camera.isValid && studioLighting?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
     }

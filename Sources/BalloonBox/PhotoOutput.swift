@@ -47,9 +47,21 @@ enum PhotoOutput {
         return rendered
     }
 
-    static func hdrHEICData(_ master: CGImage) throws -> Data {
-        let image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
+    static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
+                            exif: PhotoCaptureMetadata? = nil) throws -> Data {
+        var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return try context.heif10Representation(of: image, colorSpace: pq, options: [quality: 0.97])
+        if let exif { image = image.settingProperties(exif.imageProperties) }
+        var options: [CIImageRepresentationOption: Any] = [quality: 0.97]
+        if let depth {
+            guard depth.width == master.width, depth.height == master.height,
+                  depth.metres.count == depth.width * depth.height else {
+                throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
+            }
+            options[.avDepthData] = try depth.heifDisparity()
+        }
+        let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
+        try depth?.verifyDisparity(in: encoded)
+        return encoded
     }
 }

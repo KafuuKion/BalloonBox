@@ -42,6 +42,29 @@ struct ScreenDepth: Sendable {
             let start = base.advanced(by: row * stride).assumingMemoryBound(to: Float.self)
             packed.append(contentsOf: UnsafeBufferPointer(start: start, count: width))
         }
+        // AVDepthData can convert an invalid zero disparity into a finite distance near 10 km.
+        // Retain its conversion for valid samples and restore the holes from the oriented source map.
+        let sourceType = depth.depthDataType
+        if sourceType == kCVPixelFormatType_DisparityFloat16 || sourceType == kCVPixelFormatType_DisparityFloat32 {
+            let disparities = depth.depthDataMap
+            guard CVPixelBufferGetWidth(disparities) == width, CVPixelBufferGetHeight(disparities) == height,
+                  CVPixelBufferLockBaseAddress(disparities, .readOnly) == kCVReturnSuccess else {
+                throw PhotoCheckError("无法读取原始视差图。")
+            }
+            defer { CVPixelBufferUnlockBaseAddress(disparities, .readOnly) }
+            guard let source = CVPixelBufferGetBaseAddress(disparities) else { throw PhotoCheckError("缺少原始视差数据。") }
+            let sourceStride = CVPixelBufferGetBytesPerRow(disparities)
+            func preserveUnknowns<T: BinaryFloatingPoint>(_ type: T.Type) {
+                for row in 0..<height {
+                    let samples = source.advanced(by: row * sourceStride).assumingMemoryBound(to: type)
+                    for column in 0..<width where !samples[column].isFinite || samples[column] <= 0 {
+                        packed[row * width + column] = .infinity
+                    }
+                }
+            }
+            if sourceType == kCVPixelFormatType_DisparityFloat16 { preserveUnknowns(Float16.self) }
+            else { preserveUnknowns(Float.self) }
+        }
         values = packed
     }
 
@@ -88,6 +111,7 @@ struct FixedCameraPhoto: Sendable {
     let auxiliaryKind: AuxiliaryKind?
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
+    private(set) var captureMetadata: PhotoCaptureMetadata? = nil
 
     private static let decodeContext = CIContext(options: [
         .workingColorSpace: LinearPhotoImage.colorSpace,
@@ -105,6 +129,7 @@ struct FixedCameraPhoto: Sendable {
         }
         let index = type == .heic || type.conforms(to: .heif) ? CGImageSourceGetPrimaryImageIndex(source) : 0
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+        let captureMetadata = PhotoCaptureMetadata(properties: properties)
         let rawOrientation = (properties?[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 1
         guard let orientation = CGImagePropertyOrientation(rawValue: rawOrientation) else {
             throw PhotoCheckError("无法识别图片方向。")
@@ -129,13 +154,13 @@ struct FixedCameraPhoto: Sendable {
                     let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
                     if abs(registeredWidth - Double(depth.width)) <= 1 {
                         return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
-                                    auxiliaryUnavailable: false)
+                                    auxiliaryUnavailable: false, captureMetadata: captureMetadata)
                     }
                 }
             }
         }
         return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation,
-                    auxiliaryUnavailable: auxiliaryUnavailable)
+                    auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata)
     }
 }
 
