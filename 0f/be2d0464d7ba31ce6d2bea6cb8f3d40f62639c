@@ -1,0 +1,25 @@
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_fc9ec212d04b64::t_35a108584413e4 74-75,166,168,191-193,317-319,683,689,693,730-731,739
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_742c7efdc5addc 1,3,5-8
+Sources/BalloonBox/PhotoLensControls.swift
+  s_fc9ec212d04b64::t_35a108584413e4 62,69-70,74,228
+Docs/Progress.md
+  s_fc9ec212d04b64::t_7b801661062261 128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "0fbe2d0464d7ba31ce6d2bea6cb8f3d40f62639c",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
