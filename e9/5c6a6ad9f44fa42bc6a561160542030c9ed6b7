@@ -1,0 +1,24 @@
+Sources/BalloonBox/DonutDualTouchCheck.swift
+  s_5f09ef50969b81::t_69ad4a487aa2e6 1-54,80,90,95,122,127,170-171
+  s_5f09ef50969b81::t_b97c3c77a7f120 55-79,81-89,91-94,96-121,123-126,128-169
+Sources/BalloonBox/DonutDualFreeCheck.swift
+  s_5f09ef50969b81::t_69ad4a487aa2e6 141-144,230-272
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_69ad4a487aa2e6 62-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "e95c6a6ad9f44fa42bc6a561160542030c9ed6b7",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
