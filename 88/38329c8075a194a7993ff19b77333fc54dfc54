@@ -1,0 +1,24 @@
+Docs/Progress.md
+  s_4519f04a09098c::t_e827cd2d41e786 73
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_4519f04a09098c::t_12d356aa71dc47 51,66-90,134,139-140,148,155-181
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_4519f04a09098c::t_e827cd2d41e786 62-65,72-73
+  s_4519f04a09098c::t_5b446940c661cc 58-61,66-71,74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "8838329c8075a194a7993ff19b77333fc54dfc54",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
