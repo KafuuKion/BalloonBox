@@ -1,0 +1,82 @@
+Sources/BalloonBox/PhotoDepthEditCheck.swift
+  s_5f09ef50969b81::t_1e81ed47ff7441 1-340
+Sources/BalloonBox/CameraPhotoIntegrationCheck.swift
+  s_5f09ef50969b81::t_7951bdeafb86e9 1-161,170-321
+  s_5f09ef50969b81::t_d5aa5c7121d452 162-169
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_1e81ed47ff7441 309-310
+  s_4519f04a09098c::t_06681c5960aba3 126,133-138
+  s_a85f78a7818e6e::t_682cb06e17b433 117
+  s_4519f04a09098c::t_3e5456fc912039 234-235,239,242
+  s_5f09ef50969b81::t_7951bdeafb86e9 305
+  s_4519f04a09098c::t_c2b99c5feb764d 84,95-98,113-116,118-125,127-132,139-142,203-206,303-304,306-308
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_5f09ef50969b81::t_1e81ed47ff7441 1-215
+README.md
+  s_4519f04a09098c::t_4b1a2791e243cd 35
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 36
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_4519f04a09098c::t_3e2902624282f2 23
+  s_4519f04a09098c::t_12cac1ba63fc58 7-10
+  s_4519f04a09098c::t_4b1a2791e243cd 3
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 1-2,4-6,11-22,24-25
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_4519f04a09098c::t_b7641b5c861d66 138-151
+  s_5f09ef50969b81::t_7951bdeafb86e9 134-137
+Experiments/FixedCameraDepth/README.md
+  s_4519f04a09098c::t_3e5456fc912039 57-65
+Sources/BalloonBox/SceneDocument.swift
+  s_4519f04a09098c::t_9b097dd5cb41cc 116,119-120,129,134-135
+  s_4519f04a09098c::t_be4ed13a616e04 433-434,439,441-444
+  s_5f09ef50969b81::t_7951bdeafb86e9 10,435-438,440
+  s_5f09ef50969b81::t_282af5ded2eea7 387,403,455
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_7951bdeafb86e9 555
+  s_4519f04a09098c::t_9b097dd5cb41cc 33-34,54,64-65,98-135,192-197,204,235,241-245,254,291,293,324-325,497-499,503
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_5f09ef50969b81::t_7951bdeafb86e9 119-123
+  s_4519f04a09098c::t_9b097dd5cb41cc 17,105-106
+  s_4519f04a09098c::t_be4ed13a616e04 98
+Docs/Progress.md
+  s_4519f04a09098c::t_12cac1ba63fc58 60
+  s_4519f04a09098c::t_3e5456fc912039 16
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_5f09ef50969b81::t_1e81ed47ff7441 1-325
+Docs/Scene-Document.md
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 20
+  s_5f09ef50969b81::t_ec905ac25bdacf 3
+  s_4519f04a09098c::t_5c38e52804816d 137
+  s_4519f04a09098c::t_3e5456fc912039 135-136,138-140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "5b80c40ffd343bbadc33a8ffc14f338fbace9924",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    },
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
