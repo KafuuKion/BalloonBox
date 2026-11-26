@@ -142,6 +142,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     struct Avatar: Codable, Equatable, Sendable {
+        struct Motion: Codable, Equatable, Sendable {
+            let resource: Resource
+            let time: Double
+
+            fileprivate var isValid: Bool {
+                resource.isVRMAReference && resource.sha256 != nil && time.isFinite && time >= 0
+            }
+        }
+
         let id: UUID
         let resource: Resource
         let position: SIMD3<Float>
@@ -150,10 +159,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let expressions: [String: Float]
         let lookTarget: SIMD3<Float>?
         let springCheckpoint: VRMSpringBone.Checkpoint?
+        let motion: Motion?
 
         init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
-             springCheckpoint: VRMSpringBone.Checkpoint? = nil) {
+             springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil) {
             self.id = id
             self.resource = resource
             self.position = position
@@ -162,12 +172,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.expressions = expressions
             self.lookTarget = lookTarget
             self.springCheckpoint = springCheckpoint
+            self.motion = motion
         }
 
         fileprivate var isValid: Bool {
             resource.isVRMReference && position.allFinite && rotationDegrees.allFinite &&
             angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
-            lookTarget?.allFinite != false && springCheckpoint?.isValid != false &&
+            lookTarget?.allFinite != false && springCheckpoint?.isValid != false && motion?.isValid != false &&
             (springCheckpoint == nil || resource.sha256 != nil)
         }
     }
@@ -293,6 +304,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
         fileprivate var isVRMReference: Bool {
             let name = filename.lowercased()
             return isValid && (name.hasSuffix(".vrm") || name.hasSuffix(".vrm.glb"))
+        }
+
+        fileprivate var isVRMAReference: Bool {
+            isValid && (filename as NSString).pathExtension.lowercased() == "vrma"
         }
 
         static func capture(_ url: URL, sha256: String? = nil) throws -> Self {

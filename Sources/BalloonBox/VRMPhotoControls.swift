@@ -137,6 +137,11 @@ struct VRMPhotoControls: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Button("清除动作") { stage.clearMotion(for: id) }
+            } else if stage.subject?.id == id, let missing = stage.unavailableDocumentMotion {
+                LabeledContent("动作文件不可用", value: missing.resource.filename)
+                    .lineLimit(1)
+                    .help(missing.resource.filename)
+                Button("清除动作") { stage.clearMotion(for: id) }
             }
         }
         .disabled(fileActionBusy || stage.subject?.id != id)
