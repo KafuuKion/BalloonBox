@@ -44,13 +44,14 @@
 
 - 已有签名版`31a5ebd`与主线`2764bb4`的应用源码一致。其`--offscreen-vrm-limb-history-check`直接导入Alicia原件，腕、踝、膝摆姿及撤回和重做均通过。
 - 独立签名验证版沿用该产物，只重新编译离屏命令入口和发束验证文件。隔离入口通过工作区导入同一原件，保持人物摆位，从暂停第0步运行至第12步。摄影输入包含31,798个三角面及52,849个蒙皮顶点，顶点最大位移为4.18毫米。回执为`spring-import-photo.json`。
-- 空摄影棚离屏输出报「无法生成SDR画面」，同时记录`kIOSurfaceMethodSetCoreVideoBridgedKeys failed: 10000003`。角色可见像素和前后帧差异待在可正常输出SDR的会话验证。
+- 在已解锁的Mac会话中，同一签名版用默认受限命令环境执行时，空棚的Core Image延迟16位Display P3转换返回空结果，日志记录`kIOSurfaceMethodSetCoreVideoBridgedKeys failed: 10000003`。在同一会话以获准的本机离屏方式执行，空棚和角色均可输出SDR。两次使用的可执行文件SHA-256为`2577cb61cc1cae339120364912d2e1e4247552771bceda50f40de0177165ef12`。
+- 签名版输出两张576×384的同机位PNG。暂停帧相对空棚有10,893个可见角色像素，第12步相对暂停帧有1,471个变化像素，位于发束和裙摆所在区域。独立回读两张PNG复核了计数。暂停帧SHA-256为`5e9b47d80c8bb8d4cad8eda7a09b3ac06db3d93e8835cc25ad9a65171a8f277d`，第12步为`095fbc8b8c4e8a287b05b5a61c6e5e46e6dafd9bdc983eece83200c9e04d7400`。
 
 ```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-spring-photo "$alicia" "$output" --geometry-only
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-spring-photo "$alicia" "$output"
 ```
 
-验证版省略`--geometry-only`时，会先写网格回执，再输出同机位的暂停与步进图像及像素计数。Alicia原件一直由本机临时路径引用。
+命令先写网格回执，再输出同机位的暂停与步进图像及像素计数。只需网格回执时可追加`--geometry-only`。Alicia原件一直由本机临时路径引用。
 
 ### 0.x轻量复跑
 

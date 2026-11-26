@@ -99,7 +99,7 @@ enum VRMSpringPhotoCheck {
         report["visiblePixels"] = visiblePixels
         report["changedPixels"] = changedPixels
         try writeReport()
-        print("Imported VRM \\(avatar.avatar.version.rawValue): \\(visiblePixels) visible pixels, \\(changedPixels) pixels changed after 12 spring steps")
+        print("Imported VRM \(avatar.avatar.version.rawValue): \(visiblePixels) visible pixels, \(changedPixels) pixels changed after 12 spring steps")
     }
 
     static func run(modelURL: URL, output: URL) async throws {
