@@ -1,0 +1,30 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_9f9bc4371708a0 220-223,228-229
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_9ee44e700b1f99 11,41,44-45,47
+  s_5f09ef50969b81::t_5aa6cdc6fea2ff 50-51
+Docs/Progress.md
+  s_5f09ef50969b81::t_5aa6cdc6fea2ff 18
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_a342875eec52c7 136-140,147,228-234,270-275
+Sources/BalloonBox/SceneState.swift
+  s_5f09ef50969b81::t_a342875eec52c7 89-93,105-110,490,523-532,559-560
+Sources/BalloonBox/ProjectCheckpointCheck.swift
+  s_5f09ef50969b81::t_48bd798f3a538c 65-80,100,193-194,225-229,242-246,272-332
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "57761217fb2ab785d913a16c5314f3cab935e7e8",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
