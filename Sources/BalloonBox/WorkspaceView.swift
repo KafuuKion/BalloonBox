@@ -563,6 +563,8 @@ private struct ObjectInspector: View {
                 },
                 set: { value in
                     guard value.isFinite, let current = state.workspaceObject(object.id) else { return }
+                    let currentValue = rotation ? current.rotationDegrees[axis] : current.position[axis]
+                    guard value != currentValue else { return }
                     if rotation {
                         var angles = current.rotationDegrees
                         angles[axis] = value
