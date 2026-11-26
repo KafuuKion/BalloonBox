@@ -1,0 +1,23 @@
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_3dc7669e85a0cb 774-813,927,930-931
+Sources/BalloonBox/ImportedRigidContact.swift
+  s_5f09ef50969b81::t_3dc7669e85a0cb 231-253
+Docs/Progress.md
+  s_5f09ef50969b81::t_3dc7669e85a0cb 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ba34544b3d5296285f5c1bdc9c9973320c3ddb8f",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
