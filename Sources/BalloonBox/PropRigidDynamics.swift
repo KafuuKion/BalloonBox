@@ -356,9 +356,9 @@ enum PropRigidDynamics {
         case (.mesh(let meshA), .mesh(let meshB)):
             return meshMesh(meshA, on: a, meshB, on: b)
         case (.box(let box), .mesh(let mesh)):
-            return meshMesh(box.mesh(), on: a, mesh, on: b)
+            return meshBox(mesh, on: b, box, on: a)?.reversed
         case (.mesh(let mesh), .box(let box)):
-            return meshMesh(box.mesh(), on: b, mesh, on: a)?.reversed
+            return meshBox(mesh, on: a, box, on: b)
         }
     }
 
@@ -376,6 +376,33 @@ enum PropRigidDynamics {
               hit.depth > 0 else { return nil }
         return Contact(normal: bodyA.rotation.act(hit.normal), depth: hit.depth,
                        point: bodyA.position + bodyA.rotation.act(hit.point))
+    }
+
+    private static func meshBox(_ mesh: ImportedRigidContact, on meshBody: Body, _ box: Box, on boxBody: Body) -> Contact? {
+        let frame = OrientedBox(box, on: boxBody)
+        let center = frame.rotation.inverse.act(meshBody.position + meshBody.rotation.act(meshBody.bounds.center) - frame.center)
+        let basis = simd_double3x3(frame.rotation.inverse * meshBody.rotation)
+        let half = simd_abs(basis[0]) * meshBody.bounds.half.x + simd_abs(basis[1]) * meshBody.bounds.half.y +
+            simd_abs(basis[2]) * meshBody.bounds.half.z
+        let inside = simd_abs(center) + half
+        var result: Contact?
+        for axis in 0..<3 where (0..<3).allSatisfy({ $0 == axis || inside[$0] <= frame.half[$0] }) {
+            let outward = center[axis] >= 0 ? frame.axes[axis] : -frame.axes[axis]
+            let face = frame.center + frame.half[axis] * outward
+            let plane = simd_dot(face - meshBody.position, outward)
+            let localNormal = meshBody.rotation.inverse.act(outward)
+            // When the mesh projects fully onto the face, its deepest source
+            // feature witnesses contact if it lies inside the two face planes.
+            // The support centre avoids an arbitrary edge intersection applying torque.
+            guard let support = mesh.propSupport(along: localNormal, maximum: plane, tolerance: meshBody.contactTolerance)
+            else { continue }
+            let depth = plane - simd_dot(support, localNormal)
+            guard depth > 0, depth < 2 * frame.half[axis], depth < (result?.depth ?? .infinity) else { continue }
+            if boxBody.inverseMass == 0 && depth * outward.y < -meshBody.floorClearance - 1e-7 { continue }
+            let point = meshBody.position + meshBody.rotation.act(support) + (depth / 2) * outward
+            result = Contact(normal: outward, depth: depth, point: point)
+        }
+        return result ?? meshMesh(box.mesh(), on: boxBody, mesh, on: meshBody)?.reversed
     }
 
     private struct OrientedBox {

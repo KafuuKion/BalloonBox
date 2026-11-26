@@ -157,16 +157,23 @@ enum PropFixingCheck {
                                    falling.rotationDegrees == stillFixed.rotationDegrees && falling.angularVelocity == .zero,
                                    "released rod free fall, observed displacement \(fall) m, velocity \(falling.velocity) m/s and angular velocity \(falling.angularVelocity)")
 
+        let restingHeight = supportTop + rodInitial.size.y / 2
         var lowestRodY = falling.position.y
-        for _ in 0..<100 {
+        var peakDrift: Float = 0
+        var peakSpin: Float = 0
+        for _ in 0..<350 {
             advance(scene, ticks: 1)
-            let height = try object(rodID, in: scene).position.y
-            lowestRodY = min(lowestRodY, height)
+            let current = try object(rodID, in: scene)
+            lowestRodY = min(lowestRodY, current.position.y)
+            let displacement = current.position - suspended
+            peakDrift = max(peakDrift, hypot(displacement.x, displacement.z))
+            peakSpin = max(peakSpin, simd_length(current.angularVelocity))
         }
         let resting = try object(rodID, in: scene)
-        try OffscreenCheck.require(lowestRodY >= supportTop - 0.003 && resting.position.y < supportTop + 0.018 &&
+        try OffscreenCheck.require(lowestRodY >= restingHeight - 0.00002 && abs(resting.position.y - restingHeight) < 0.00002 &&
+                                   peakDrift < 0.00002 && peakSpin < 0.05 && simd_length(resting.velocity) < 0.001 &&
                                    scene.workspaceObject(supportID)?.position == support.position,
-                                   "original rod contact: lowest centre \(lowestRodY), final \(resting.position), support top \(supportTop)")
+                                   "original rod support after 3 s: lowest centre \(lowestRodY), final \(resting.position), peak drift \(peakDrift) m, peak spin \(peakSpin) rad/s")
         scene.setFixed(true, for: rodID)
         let repinned = try object(rodID, in: scene)
         advance(scene, ticks: 10)
@@ -174,6 +181,17 @@ enum PropFixingCheck {
                                    repinned.velocity == .zero && repinned.angularVelocity == .zero &&
                                    scene.workspaceObject(rodID)?.position == repinned.position && !scene.isPaused,
                                    "refixing keeps the current pose and stops dynamic motion without pausing the scene")
+
+        scene.setPosition(suspended, for: rodID)
+        scene.setRotation([16, 28, 3], for: rodID)
+        scene.setFixed(false, for: rodID)
+        var tiltedPeakSpin: Float = 0
+        for _ in 0..<24 {
+            advance(scene, ticks: 1)
+            tiltedPeakSpin = max(tiltedPeakSpin, simd_length(try object(rodID, in: scene).angularVelocity))
+        }
+        try OffscreenCheck.require(tiltedPeakSpin > 1, "the tilted rod gains angular velocity from its off-centre impact")
+        print("Original rod support over 3 s: metres \(resting.position.y), peak drift \(peakDrift) m, peak spin \(peakSpin) rad/s, tilted impact spin \(tiltedPeakSpin) rad/s.")
         return (rodSHA, fall, resting)
     }
 
