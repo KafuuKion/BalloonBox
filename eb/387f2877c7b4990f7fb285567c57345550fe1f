@@ -1,0 +1,19 @@
+Experiments/HistorySnapshots/ViewportNavigationCheck.json
+  s_d5298a6d3b1e67::t_2566037b68d439 1-127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "eb387f2877c7b4990f7fb285567c57345550fe1f",
+  "prompts": {},
+  "sessions": {
+    "s_d5298a6d3b1e67": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21653-d7b7-7493-bb0b-5c7324e60da1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
