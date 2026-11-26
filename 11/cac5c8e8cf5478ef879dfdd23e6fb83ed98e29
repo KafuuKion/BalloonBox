@@ -1,0 +1,62 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_4519f04a09098c::t_b7641b5c861d66 91-104
+Docs/Scene-Document.md
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 3,18
+Sources/BalloonBox/PhotoDepthEditCheck.swift
+  s_4519f04a09098c::t_9c716635a6ebc6 104,120,159,162-163,165,315-318
+  s_4519f04a09098c::t_12cac1ba63fc58 100-102,114,147-150,260-262,268-271
+  s_4519f04a09098c::t_8fb97c4e6c1bf2 1,4,61,115,126,278-279,281-283,307
+  s_4519f04a09098c::t_20d6bce4097abb 59,127-129,256-259,267,272,275,280
+  s_4519f04a09098c::t_1b55b33ed2b2a2 2-3,5-58,60,62-99,103,105-113,116-119,121-125,130-146,151-158,160-161,164,166-255,263-266,273-274,276-277,284-306,308-314,319-340
+Docs/BalloonBox-Requirements.md
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 24
+Docs/Progress.md
+  s_4519f04a09098c::t_12cac1ba63fc58 52
+Sources/BalloonBox/SceneDocument.swift
+  s_4519f04a09098c::t_9b097dd5cb41cc 9,111,114-115,124,129-130,387
+  s_4519f04a09098c::t_be4ed13a616e04 371,417-422,433
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_4519f04a09098c::t_5a463f99ef1feb 239,242-243,262-265
+  s_4519f04a09098c::t_7bb03c09ca12aa 290,292-297
+  s_4519f04a09098c::t_94ab1612de8240 6-14,29,40-41,62-68,82,131,141,147,187-189,191-195,301-305,307-309,311-322
+  s_4519f04a09098c::t_7436e4f31f8fce 151-153
+  s_4519f04a09098c::t_a3d2db9aab948d 1-5,15-28,30-39,42-61,69-81,83-130,132-140,142-146,148-150,154-186,196-238,240-241,244-261,266-289,291,298-300,323-325
+  s_4519f04a09098c::t_46f2a18d9e9e9b 190,306,310
+Sources/BalloonBox/PhotoDepthEditing.swift
+  s_4519f04a09098c::t_c2f6357ba960ff 1-68,70-215
+  s_4519f04a09098c::t_be4ed13a616e04 69
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_4519f04a09098c::t_06681c5960aba3 106,113-118
+  s_4519f04a09098c::t_c2b99c5feb764d 71,82-85,93-105,107-112,119-122,176-179,269-273
+README.md
+  s_4519f04a09098c::t_4b1a2791e243cd 33
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 34
+Sources/BalloonBox/PhotoBackground.swift
+  s_4519f04a09098c::t_9b097dd5cb41cc 27-28,45,55-56,80-117,174-179,186,192,198-202,211,234,236,272-273,441-444,448,477
+Docs/BalloonBox-Requirements-History.md
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 22-25
+Experiments/FixedCameraDepth/Depth-Editing.md
+  s_4519f04a09098c::t_4b1a2791e243cd 3
+  s_4519f04a09098c::t_3e2902624282f2 23
+  s_4519f04a09098c::t_12cac1ba63fc58 7-10
+  s_4519f04a09098c::t_2bb5d8ac1b55b7 1-2,4-6,11-22,24-25
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_4519f04a09098c::t_be4ed13a616e04 74
+  s_4519f04a09098c::t_9b097dd5cb41cc 16,81-82
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "11cac5c8e8cf5478ef879dfdd23e6fb83ed98e29",
+  "prompts": {},
+  "sessions": {
+    "s_4519f04a09098c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215b2-5a5c-7a00-93ac-3f216711da53",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
