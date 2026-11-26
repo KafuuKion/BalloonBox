@@ -120,16 +120,16 @@ struct VRMAvatar: Sendable {
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
     }
 
-    fileprivate func photoObjects(edit: Edit, position: SIMD3<Float>, orientation: simd_quatf, objectID: UUID,
+    fileprivate func photoObjects(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf, objectID: UUID,
                                   lookTarget: SIMD3<Float>?, springPose: SkinPose?) throws -> [PhotoObject] {
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
         let parts: [Part]
         if let springPose {
             parts = try Self.meshParts(document, pose: springPose.pose, expressions: springPose.expressions)
-        } else if edit == Edit() && modelTarget == nil {
+        } else if edit == Edit() && motionRotations.isEmpty && modelTarget == nil {
             parts = rest
         } else {
-            let authored = try authoredPose(edit: edit, lookTarget: modelTarget)
+            let authored = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: modelTarget)
             parts = try Self.meshParts(document, pose: authored.pose, expressions: authored.expressions)
         }
         return try parts.map { part in
@@ -143,10 +143,10 @@ struct VRMAvatar: Sendable {
         }
     }
 
-    fileprivate func springInput(edit: Edit, position: SIMD3<Float>, orientation: simd_quatf,
+    fileprivate func springInput(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf,
                                  lookTarget: SIMD3<Float>?) throws -> SpringInput {
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
-        let authored = try authoredPose(edit: edit, lookTarget: modelTarget)
+        let authored = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: modelTarget)
         var worldFromModel = simd_float4x4(orientation)
         worldFromModel.columns.3 = SIMD4(position - orientation.act(center), 1)
         return SpringInput(worldMatrices: authored.pose.matrices.map { $0.map { worldFromModel * $0 } },
@@ -154,11 +154,13 @@ struct VRMAvatar: Sendable {
                            expressions: authored.expressions)
     }
 
-    private func authoredPose(edit: Edit, lookTarget: SIMD3<Float>?) throws -> SkinPose {
-        var rotations = Dictionary(edit.angles.keys.sorted().compactMap { bone -> (Int, simd_quatf)? in
-            guard let node = document.humanoid[bone], let angle = edit.angles[bone] else { return nil }
-            return (node, workspaceOrientation(angle))
-        }, uniquingKeysWith: { _, last in last })
+    private func authoredPose(edit: Edit, motionRotations: [Int: simd_quatf], lookTarget: SIMD3<Float>?) throws -> SkinPose {
+        var rotations = motionRotations
+        for bone in edit.angles.keys.sorted() {
+            guard let node = document.humanoid[bone], let angle = edit.angles[bone] else { continue }
+            let authored = workspaceOrientation(angle)
+            rotations[node] = motionRotations[node].map { simd_normalize($0 * authored) } ?? authored
+        }
         var pose = rotations.isEmpty ? restPose : try Self.pose(document, rotations: rotations)
         var expressions = edit.expressions
         if let lookTarget, let lookAt = document.lookAt, let head = document.humanoid["head"],
@@ -176,7 +178,87 @@ struct VRMAvatar: Sendable {
                 expressions = gazeExpressions(lookAt.expressionWeights(angles), manual: expressions)
             }
         }
+        if !motionRotations.isEmpty && !document.motionConstraints.isEmpty {
+            pose = try applyMotionConstraints(to: pose, rotations: rotations)
+        }
         return SkinPose(pose: pose, expressions: expressions)
+    }
+
+    private func applyMotionConstraints(to pose: Pose, rotations: [Int: simd_quatf]) throws -> Pose {
+        let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        var matrices = pose.matrices
+        var deltas = rotations
+        for constraint in document.motionConstraints {
+            let index = constraint.destination
+            guard let destination = matrices[index], let source = matrices[constraint.source] else { continue }
+            let parent = constraint.parent.flatMap { matrices[$0] } ?? matrix_identity_float4x4
+            let local = document.nodes[index].local
+            let requested: simd_quatf
+            switch constraint.operation {
+            case .aim(let axis):
+                // Find the shortest rotation to the source in the destination's rest axes.
+                let worldDirection = Self.xyz(source.columns.3 - destination.columns.3)
+                let direction = Self.xyz((parent * local).inverse * SIMD4(worldDirection, 0))
+                let length = simd_length(direction)
+                guard length.isFinite, length > 0 else { continue }
+                requested = simd_quatf(from: axis, to: direction / length)
+            case .roll(let axis):
+                guard let sourceRest = try? VRMAnimation.restOrientation(document.nodes[constraint.source].local),
+                      let destinationRest = try? VRMAnimation.restOrientation(local) else { continue }
+                let basis = destinationRest.inverse * sourceRest
+                let delta = simd_normalize(basis * (deltas[constraint.source] ?? identity) * basis.inverse)
+                // Remove swing so the auxiliary joint receives only roll around its axis.
+                let swing = simd_quatf(from: axis, to: simd_normalize(delta.act(axis)))
+                requested = simd_normalize(swing.inverse * delta)
+            }
+            deltas[index] = simd_slerp(identity, requested, constraint.weight)
+
+            var subtree = [(index, parent)]
+            while let (nodeIndex, worldFromParent) = subtree.popLast() {
+                try Task.checkCancellation()
+                let node = document.nodes[nodeIndex]
+                let local = try deltas[nodeIndex].map { try Self.rotated(node.local, by: $0) } ?? node.local
+                let world = worldFromParent * local
+                matrices[nodeIndex] = world
+                subtree.append(contentsOf: node.children.map { ($0, world) })
+            }
+        }
+        return Pose(matrices: matrices, meshNodes: pose.meshNodes)
+    }
+
+    fileprivate struct MotionJoint: Sendable {
+        let index: Int
+        let restWorld: simd_quatf
+    }
+
+    fileprivate func motionJoints(_ bones: [String]) throws -> [String: MotionJoint] {
+        var parents = [Int?](repeating: nil, count: document.nodes.count)
+        for (index, node) in document.nodes.enumerated() {
+            for child in node.children { parents[child] = index }
+        }
+        let axes = document.version == .legacy ? simd_quatf(ix: 0, iy: 1, iz: 0, r: 0) : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        var orientations: [Int: simd_quatf] = [:]
+        var mapped: [String: MotionJoint] = [:]
+        for bone in bones {
+            guard let index = document.humanoid[bone], restPose.matrices[index] != nil else { continue }
+            var chain: [Int] = []
+            var cursor: Int? = index
+            while let parent = cursor, orientations[parent] == nil {
+                chain.append(parent)
+                cursor = parents[parent]
+            }
+            var orientation = cursor.flatMap { orientations[$0] } ?? axes
+            for joint in chain.reversed() {
+                guard let local = try? VRMAnimation.restOrientation(document.nodes[joint].local) else {
+                    throw VRMPhotoStage.MotionFailure.invalidRig
+                }
+                orientation = simd_normalize(orientation * local)
+                orientations[joint] = orientation
+            }
+            mapped[bone] = MotionJoint(index: index, restWorld: orientation)
+        }
+        guard !mapped.isEmpty else { throw VRMPhotoStage.MotionFailure.noMatchingBones }
+        return mapped
     }
 
     private static func pose(_ document: VRMDocument, rotations: [Int: simd_quatf]) throws -> Pose {
@@ -354,6 +436,7 @@ struct VRMPhotoSubject: Sendable {
     var position: SIMD3<Float> { didSet { springPose = nil } }
     var rotationDegrees: SIMD3<Float> = .zero { didSet { springPose = nil } }
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
+    fileprivate var motionRotations: [Int: simd_quatf] = [:] { didSet { springPose = nil } }
     var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
     var heading: Float {
         get { rotationDegrees.y }
@@ -378,7 +461,7 @@ struct VRMPhotoSubject: Sendable {
     func photoObjects() throws -> [PhotoObject] {
         try geometry.parts.withLock { parts in
             if let parts { return parts }
-            let posed = try avatar.photoObjects(edit: edit, position: position, orientation: orientation, objectID: id,
+            let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, objectID: id,
                                                lookTarget: lookTarget, springPose: springPose)
             parts = posed
             return posed
@@ -386,13 +469,47 @@ struct VRMPhotoSubject: Sendable {
     }
 
     fileprivate func springInput() throws -> VRMAvatar.SpringInput {
-        try avatar.springInput(edit: edit, position: position, orientation: orientation, lookTarget: lookTarget)
+        try avatar.springInput(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, lookTarget: lookTarget)
     }
 }
 
 @MainActor
 @Observable
 final class VRMPhotoStage {
+    enum MotionFailure: LocalizedError {
+        case changedSubject
+        case noMatchingBones
+        case invalidRig
+
+        var errorDescription: String? {
+            switch self {
+            case .changedSubject: "当前人物已更换，请重新选择要应用动作的人物。"
+            case .noMatchingBones: "当前人物没有可应用这段动作的骨骼。"
+            case .invalidRig: "当前人物的骨骼变换无法用于此动作。"
+            }
+        }
+    }
+
+    struct Motion {
+        let name: String
+        fileprivate let clip: VRMAnimation
+        fileprivate let joints: [String: VRMAvatar.MotionJoint]
+        fileprivate(set) var time: Double
+        var duration: Double { clip.duration }
+
+        fileprivate func localRotations() -> [Int: simd_quatf] {
+            let values = clip.rotations(at: time)
+            var rotations: [Int: simd_quatf] = [:]
+            for bone in joints.keys.sorted() {
+                guard let value = values[bone], let joint = joints[bone] else { continue }
+                // Convert the normalized rotation back into this avatar's rest bone axes.
+                let rest = joint.restWorld
+                rotations[joint.index] = simd_normalize(rest.inverse * value * rest)
+            }
+            return rotations
+        }
+    }
+
     fileprivate struct SpringPlayback {
         var simulation: VRMSpringBone.Simulation
         var input: VRMAvatar.SpringInput
@@ -413,6 +530,7 @@ final class VRMPhotoStage {
     }
 
     private(set) var subject: VRMPhotoSubject?
+    private(set) var motion: Motion?
     private(set) var revision = UUID()
     private(set) var springError: String?
     private(set) var unavailableDocumentAvatar: SceneDocument.Avatar?
@@ -462,6 +580,7 @@ final class VRMPhotoStage {
     func applyDocumentAvatar(_ restored: DocumentAvatarRestore, paused: Bool) {
         isPaused = paused
         subject = restored.subject
+        motion = nil
         spring = restored.spring
         springError = restored.springError
         unavailableDocumentAvatar = restored.unavailable
@@ -589,6 +708,34 @@ final class VRMPhotoStage {
         let edit = try preset.edit(for: subject.avatar)
         guard subject.edit != edit else { return }
         applyEdit { $0.edit = edit }
+    }
+
+    func loadMotion(from url: URL, for id: UUID) async throws {
+        guard subject?.id == id else { throw MotionFailure.changedSubject }
+        let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url) }
+        let clip = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        guard let subject, subject.id == id else { throw MotionFailure.changedSubject }
+        let clipMotion = try Motion(name: url.lastPathComponent, clip: clip, joints: subject.avatar.motionJoints(clip.boneNames), time: 0)
+        let rotations = clipMotion.localRotations()
+        applyEdit { $0.motionRotations = rotations }
+        motion = clipMotion
+    }
+
+    func setMotionTime(_ time: Double, for id: UUID) {
+        guard subject?.id == id, var current = motion, time.isFinite else { return }
+        let bounded = min(current.duration, max(0, time))
+        guard current.time != bounded else { return }
+        current.time = bounded
+        let rotations = current.localRotations()
+        applyEdit { $0.motionRotations = rotations }
+        motion = current
+    }
+
+    func clearMotion(for id: UUID) {
+        guard subject?.id == id, motion != nil else { return }
+        applyEdit { $0.motionRotations = [:] }
+        motion = nil
     }
 
     func setAngle(_ degrees: Float, axis: Int, bone: String) {

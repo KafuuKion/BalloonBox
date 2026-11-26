@@ -9,8 +9,8 @@ struct VRMPhotoControls: View {
     let includesPlacement: Bool
     @State private var bone: String
     @State private var expression: String
-    @State private var poseFileBusy = false
-    private static var presentingPoseFilePanel = false
+    @State private var fileActionBusy = false
+    private static var presentingFilePanel = false
 
     init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
         self.stage = stage
@@ -42,6 +42,7 @@ struct VRMPhotoControls: View {
                     ), format: .number.precision(.fractionLength(0...2)))
                 }
             }
+            motionControls
             if !subject.avatar.bones.isEmpty {
                 Section("姿势") {
                     Picker("骨骼", selection: $bone) {
@@ -78,7 +79,7 @@ struct VRMPhotoControls: View {
                         Button("应用姿势…", systemImage: "folder", action: applyPose)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(poseFileBusy || stage.subject?.id != subject.id)
+                    .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
             }
             if subject.avatar.supportsLookAt {
@@ -116,9 +117,44 @@ struct VRMPhotoControls: View {
         .frame(width: 360)
     }
 
+    private var motionControls: some View {
+        let id = subject.id
+        return Section("动作时点") {
+            Button("导入VRM动作…", systemImage: "folder", action: importMotion)
+            if stage.subject?.id == id, let motion = stage.motion {
+                LabeledContent("动作文件", value: motion.name)
+                    .lineLimit(1)
+                    .help(motion.name)
+                if motion.duration.isFinite, motion.duration > 0 {
+                    Slider(value: Binding(
+                        get: { stage.motion?.time ?? motion.time },
+                        set: { stage.setMotionTime($0, for: id) }
+                    ), in: 0...motion.duration) {
+                        Text("时点（秒）")
+                    }
+                }
+                Text("\(motion.time, format: .number.precision(.fractionLength(0...3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Button("清除动作") { stage.clearMotion(for: id) }
+            }
+        }
+        .disabled(fileActionBusy || stage.subject?.id != id)
+    }
+
+    private func importMotion() {
+        let id = subject.id
+        performFileAction(failureTitle: "无法导入VRM动作") { window in
+            let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
+            let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", type: type)
+            guard let url = await Self.selectedURL(from: panel, window: window) else { return }
+            try await stage.loadMotion(from: url, for: id)
+        }
+    }
+
     private func savePose() {
         let id = subject.id
-        performPoseFileAction(failureTitle: "无法保存姿势") { window in
+        performFileAction(failureTitle: "无法保存姿势") { window in
             let preset = try stage.makePosePreset(for: id)
             let panel = NSSavePanel()
             panel.title = "保存姿势"
@@ -134,28 +170,22 @@ struct VRMPhotoControls: View {
 
     private func applyPose() {
         let id = subject.id
-        performPoseFileAction(failureTitle: "无法应用姿势") { window in
-            let panel = NSOpenPanel()
-            panel.title = "应用姿势"
-            panel.prompt = "应用"
-            panel.allowedContentTypes = [.json]
-            panel.canChooseFiles = true
-            panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
+        performFileAction(failureTitle: "无法应用姿势") { window in
+            let panel = Self.openPanel(title: "应用姿势", prompt: "应用", type: .json)
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             try stage.applyPosePreset(VRMPosePreset.read(from: url), to: id)
         }
     }
 
-    private func performPoseFileAction(failureTitle: String, action: @escaping @MainActor (NSWindow?) async throws -> Void) {
-        guard !Self.presentingPoseFilePanel else { return }
-        Self.presentingPoseFilePanel = true
-        poseFileBusy = true
+    private func performFileAction(failureTitle: String, action: @escaping @MainActor (NSWindow?) async throws -> Void) {
+        guard !Self.presentingFilePanel else { return }
+        Self.presentingFilePanel = true
+        fileActionBusy = true
         let window = NSApp?.mainWindow ?? NSApp?.keyWindow
         Task { @MainActor in
             defer {
-                Self.presentingPoseFilePanel = false
-                poseFileBusy = false
+                Self.presentingFilePanel = false
+                fileActionBusy = false
             }
             do {
                 try await action(window)
@@ -174,6 +204,17 @@ struct VRMPhotoControls: View {
                 }
             }
         }
+    }
+
+    private static func openPanel(title: String, prompt: String, type: UTType) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.prompt = prompt
+        panel.allowedContentTypes = [type]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        return panel
     }
 
     private static func selectedURL(from panel: NSSavePanel, window: NSWindow?) async -> URL? {

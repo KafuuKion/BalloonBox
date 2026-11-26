@@ -11,6 +11,19 @@ struct VRMDocument: Sendable {
         let local: simd_float4x4
     }
 
+    struct NodeConstraint: Sendable {
+        enum Operation: Sendable {
+            case aim(SIMD3<Float>)
+            case roll(SIMD3<Float>)
+        }
+
+        let destination: Int
+        let source: Int
+        let parent: Int?
+        let weight: Float
+        let operation: Operation
+    }
+
     struct Primitive: Sendable {
         let positions: [SIMD3<Float>]
         let indices: [UInt32]
@@ -55,6 +68,7 @@ struct VRMDocument: Sendable {
     let humanoid: [String: Int]
     let expressions: [String: Expression]
     let lookAt: VRMLookAt?
+    let motionConstraints: [NodeConstraint]
 
     init(data: Data) throws {
         try Task.checkCancellation()
@@ -78,6 +92,7 @@ struct VRMDocument: Sendable {
         lookAt = metadata.lookAt
         nodes = hierarchy.nodes
         sceneRoots = hierarchy.roots
+        motionConstraints = version == .modern ? source.motionConstraints(parents: hierarchy.parents) : []
         let (geometries, bindSkins) = try data.withUnsafeBytes { raw in
             let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
                 ?? UnsafeRawBufferPointer(start: nil, count: 0)
@@ -188,10 +203,117 @@ private extension UnsafeRawBufferPointer {
     }
 }
 
+extension VRMAnimation {
+    init(glb data: Data) throws {
+        try Task.checkCancellation()
+        let chunks = try GLBChunks(data)
+        let source: VRMSource
+        do {
+            source = try JSONDecoder().decode(VRMSource.self, from: chunks.json)
+        } catch {
+            throw Failure.invalidFile
+        }
+        guard source.asset.version == "2.0", source.asset.minVersion.map({ $0 <= "2.0" }) != false else {
+            throw Failure.invalidFile
+        }
+        let hierarchy = try source.hierarchy()
+        self = try data.withUnsafeBytes { raw in
+            let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
+                ?? UnsafeRawBufferPointer(start: nil, count: 0)
+            var reader = try VRMGeometryReader(source: source, binary: binary)
+            return try VRMAnimation(description: chunks.json, nodes: hierarchy.nodes,
+                readTimes: { try reader.animationTimes($0) },
+                readRotations: { try reader.animationQuaternions($0) })
+        }
+    }
+}
+
 private struct VRMSource: Decodable {
     struct Asset: Decodable { let version: String; let minVersion: String? }
     struct Scene: Decodable { let nodes: [Int]? }
     struct Node: Decodable {
+        struct Extensions: Decodable {
+            struct NodeConstraint: Decodable {
+                struct Constraint: Decodable {
+                    enum AimAxis: String, Decodable {
+                        case positiveX = "PositiveX", negativeX = "NegativeX"
+                        case positiveY = "PositiveY", negativeY = "NegativeY"
+                        case positiveZ = "PositiveZ", negativeZ = "NegativeZ"
+
+                        var vector: SIMD3<Float> {
+                            switch self {
+                            case .positiveX: SIMD3(1, 0, 0)
+                            case .negativeX: SIMD3(-1, 0, 0)
+                            case .positiveY: SIMD3(0, 1, 0)
+                            case .negativeY: SIMD3(0, -1, 0)
+                            case .positiveZ: SIMD3(0, 0, 1)
+                            case .negativeZ: SIMD3(0, 0, -1)
+                            }
+                        }
+                    }
+
+                    enum RollAxis: String, Decodable {
+                        case x = "X", y = "Y", z = "Z"
+
+                        var vector: SIMD3<Float> {
+                            switch self {
+                            case .x: SIMD3(1, 0, 0)
+                            case .y: SIMD3(0, 1, 0)
+                            case .z: SIMD3(0, 0, 1)
+                            }
+                        }
+                    }
+
+                    struct Aim: Decodable {
+                        let source: Int
+                        let weight: Float?
+                        let aimAxis: AimAxis
+                    }
+
+                    struct Roll: Decodable {
+                        let source: Int
+                        let weight: Float?
+                        let rollAxis: RollAxis
+                    }
+
+                    let source: Int
+                    let weight: Float
+                    let operation: VRMDocument.NodeConstraint.Operation
+
+                    private enum CodingKeys: String, CodingKey { case aim, roll, rotation }
+
+                    init(from decoder: Decoder) throws {
+                        let fields = try decoder.container(keyedBy: CodingKeys.self)
+                        guard fields.contains(.aim) != fields.contains(.roll), !fields.contains(.rotation) else {
+                            throw VRMDecodeError.unsupported("节点约束类型")
+                        }
+                        if let aim = try fields.decodeIfPresent(Aim.self, forKey: .aim) {
+                            source = aim.source
+                            weight = aim.weight ?? 1
+                            operation = .aim(aim.aimAxis.vector)
+                        } else {
+                            let roll = try fields.decode(Roll.self, forKey: .roll)
+                            source = roll.source
+                            weight = roll.weight ?? 1
+                            operation = .roll(roll.rollAxis.vector)
+                        }
+                    }
+                }
+
+                let specVersion: String
+                let constraint: Constraint
+            }
+
+            let nodeConstraint: NodeConstraint?
+
+            private enum CodingKeys: String, CodingKey { case nodeConstraint = "VRMC_node_constraint" }
+
+            init(from decoder: Decoder) {
+                let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                nodeConstraint = try? fields?.decode(NodeConstraint.self, forKey: .nodeConstraint)
+            }
+        }
+
         let children: [Int]?
         let mesh: Int?
         let skin: Int?
@@ -199,6 +321,7 @@ private struct VRMSource: Decodable {
         let translation: [Float]?
         let rotation: [Float]?
         let scale: [Float]?
+        let extensions: Extensions?
 
         func transform() throws -> simd_float4x4 {
             if let matrix {
@@ -482,7 +605,7 @@ private struct VRMSource: Decodable {
     let samplers: [Sampler]?
     let extensions: Extensions?
 
-    func hierarchy() throws -> (nodes: [VRMDocument.Node], roots: [Int]) {
+    func hierarchy() throws -> (nodes: [VRMDocument.Node], roots: [Int], parents: [Int?]) {
         var parents = Array<Int?>(repeating: nil, count: nodes.count)
         let converted = try nodes.enumerated().map { index, node in
             let children = node.children ?? []
@@ -504,7 +627,7 @@ private struct VRMSource: Decodable {
         guard visited == nodes.count else { throw VRMDecodeError.malformed("节点层级循环") }
         guard let scenes, !scenes.isEmpty else {
             guard scene == nil else { throw VRMDecodeError.malformed("场景索引") }
-            return (converted, parentless)
+            return (converted, parentless, parents)
         }
         let index = scene ?? 0
         guard scenes.indices.contains(index) else { throw VRMDecodeError.malformed("场景索引") }
@@ -512,7 +635,61 @@ private struct VRMSource: Decodable {
         guard Set(roots).count == roots.count, roots.allSatisfy({ parents.indices.contains($0) && parents[$0] == nil }) else {
             throw VRMDecodeError.malformed("场景根节点索引")
         }
-        return (converted, roots)
+        return (converted, roots, parents)
+    }
+
+    func motionConstraints(parents: [Int?]) -> [VRMDocument.NodeConstraint] {
+        var constraints: [Int: VRMDocument.NodeConstraint] = [:]
+        for (destination, node) in nodes.enumerated() {
+            guard let metadata = node.extensions?.nodeConstraint, metadata.specVersion == "1.0" else { continue }
+            let constraint = metadata.constraint
+            guard nodes.indices.contains(constraint.source), constraint.source != destination,
+                  constraint.weight.isFinite, (0...1).contains(constraint.weight) else { continue }
+            constraints[destination] = .init(destination: destination, source: constraint.source,
+                                             parent: parents[destination], weight: constraint.weight,
+                                             operation: constraint.operation)
+        }
+        guard !constraints.isEmpty else { return [] }
+
+        // Each constrained ancestor depends on its own nearest constrained ancestor.
+        var constrainedAncestors = Array<Int?>(repeating: nil, count: nodes.count)
+        var pending = parents.indices.filter { parents[$0] == nil }
+        while let index = pending.popLast() {
+            let ancestor = constraints[index] == nil ? constrainedAncestors[index] : index
+            for child in nodes[index].children ?? [] {
+                constrainedAncestors[child] = ancestor
+                pending.append(child)
+            }
+        }
+
+        var dependents: [Int: [Int]] = [:]
+        var remaining: [Int: Int] = [:]
+        var ready: [Int] = []
+        for destination in constraints.keys.sorted() {
+            guard let constraint = constraints[destination] else { continue }
+            let sourceDependency = constraints[constraint.source] == nil
+                ? constrainedAncestors[constraint.source] : constraint.source
+            let dependencies = Set([sourceDependency, constrainedAncestors[destination]].compactMap { $0 })
+            remaining[destination] = dependencies.count
+            for dependency in dependencies {
+                dependents[dependency, default: []].append(destination)
+            }
+            if dependencies.isEmpty { ready.append(destination) }
+        }
+
+        // Cycles and constraints that depend on them retain their imported transforms.
+        var ordered: [VRMDocument.NodeConstraint] = []
+        var next = 0
+        while next < ready.count {
+            let destination = ready[next]
+            next += 1
+            if let constraint = constraints[destination] { ordered.append(constraint) }
+            for dependent in dependents[destination] ?? [] {
+                remaining[dependent, default: 0] -= 1
+                if remaining[dependent] == 0 { ready.append(dependent) }
+            }
+        }
+        return ordered
     }
 
     struct Avatar {
@@ -625,6 +802,18 @@ private struct VRMGeometryReader {
             self.binary = UnsafeRawBufferPointer(rebasing: binary[..<size])
         } else {
             self.binary = binary
+        }
+    }
+
+    mutating func animationTimes(_ accessor: Int) throws -> [Float] {
+        try values(accessor, type: "SCALAR", width: 1, allowed: [.float], zero: Float(0)) { data, row in
+            data.floating(row, 0)
+        }
+    }
+
+    mutating func animationQuaternions(_ accessor: Int) throws -> [SIMD4<Float>] {
+        try values(accessor, type: "VEC4", width: 4, allowed: [.float], zero: SIMD4<Float>.zero) { data, row in
+            data.vector4(row)
         }
     }
 

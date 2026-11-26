@@ -7,8 +7,12 @@ import simd
 enum VRMPhotoCheck {
     static func run(fixtures: URL, output: URL, depthPhoto: URL?) async throws {
         if (try? fixtures.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-            let photo = try OffscreenCheck.value(depthPhoto, "provide a photo for the Twist pose-file check")
-            try await VRMPosePresetCheck.run(model: fixtures, photo: photo, output: output)
+            let source = try OffscreenCheck.value(depthPhoto, "provide a photo or a VRM animation for the Twist check")
+            if source.pathExtension.lowercased() == "vrma" {
+                try await VRMAnimationCheck.run(model: fixtures, motion: source, output: output)
+            } else {
+                try await VRMPosePresetCheck.run(model: fixtures, photo: source, output: output)
+            }
             return
         }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
