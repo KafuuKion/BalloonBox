@@ -1,0 +1,625 @@
+{
+  "donutSHA256" : "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5",
+  "padSHA256" : "580ebb8038613590df4bcbc7324a3144c115505645b75bcedd9bed5113642ce8",
+  "posesSHA256" : "176a94a5a8af4279a7e43d6d2da63c61f9139d93aaca91e86ce68a7aa5bc67cb",
+  "samples" : [
+    {
+      "action" : "submitted approach, two clear pads",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.020820448,
+          0.012002468,
+          0.013499192
+        ],
+        [
+          0.031039586,
+          0.013702512,
+          -0.003791022
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.005639595621280669,
+      "padSeparationLowerBoundMetres" : 0.006612040050300302,
+      "projectedSharedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "submitted noncoaxial live hold",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.011775466613471508,
+        "shellControlRayIntersections" : 4
+      },
+      "candidateAnchorDistanceMetres" : 0.018572100885284437,
+      "combinedEditedVertices" : 2879,
+      "contactingPads" : 2,
+      "editedVertices" : [
+        1027,
+        575
+      ],
+      "heldAnchorDistanceMetres" : 0.018572100885284437,
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.020820448,
+          0.012002468,
+          0.013169195
+        ],
+        [
+          0.030714603,
+          0.013702512,
+          -0.0037337188
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0.0001099899215556209,
+        9.056946592822883e-05
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.005639595621280669,
+      "padSeparationLowerBoundMetres" : 0.006224739313098134,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        1031,
+        578
+      ]
+    },
+    {
+      "action" : "submitted oblique withdrawal, front held",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.011775466613471508,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 2304,
+      "contactingPads" : 1,
+      "editedVertices" : [
+        1027,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.020820448,
+          0.012002468,
+          0.013169195
+        ],
+        [
+          0.03348191,
+          0.013702512,
+          -0.00422167
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0.00010998992160131935,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.005639595621280669,
+      "padSeparationLowerBoundMetres" : 0.006224739313098134,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        1031,
+        0
+      ]
+    },
+    {
+      "action" : "slide the positive pad with its face clear",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.013499192
+        ],
+        [
+          0.031039586,
+          0.013702512,
+          -0.003791022
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.006612040050300302,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "offset the oblique pad vertically while clear",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.013499192
+        ],
+        [
+          0.031039586,
+          0.026789904,
+          -0.003791022
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.006612040050300302,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "slide the oblique pad laterally with its face clear",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.013499192
+        ],
+        [
+          0.034659013,
+          0.026789904,
+          0.01673578
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "move outside both clipping planes",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012574368
+        ],
+        [
+          0.026376506,
+          0.026789904,
+          0.018196208
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "pad 1 arrives and holds first",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01955101266503334,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 738,
+      "contactingPads" : 1,
+      "editedVertices" : [
+        738,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012303868
+        ],
+        [
+          0.026376506,
+          0.026789904,
+          0.018196208
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        8.30066131208091e-06,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        746,
+        0
+      ]
+    },
+    {
+      "action" : "second pad arrives and both hold",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01955101266503334,
+        "shellControlRayIntersections" : 4
+      },
+      "candidateAnchorDistanceMetres" : 0.001268501875974551,
+      "combinedEditedVertices" : 930,
+      "contactingPads" : 2,
+      "editedVertices" : [
+        735,
+        736
+      ],
+      "heldAnchorDistanceMetres" : 0.001268501875974551,
+      "jointlyDeterminedVertices" : 2,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012303868
+        ],
+        [
+          0.026036747,
+          0.026789904,
+          0.018256119
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        8.343998723831391e-06,
+        1.0238011445463278e-05
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 546,
+      "resumedInPlace" : true,
+      "sharedCandidateEditedVertices" : 541,
+      "sharedCommittedVertices" : 541,
+      "supportVertices" : [
+        739,
+        745
+      ],
+      "verifiedHeldSteps" : 160
+    },
+    {
+      "action" : "withdraw pad 1 first",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01958644390106201,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 736,
+      "contactingPads" : 1,
+      "editedVertices" : [
+        0,
+        736
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012574368
+        ],
+        [
+          0.026036747,
+          0.026789904,
+          0.018256119
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        1.0238011445463271e-05
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        745
+      ]
+    },
+    {
+      "action" : "withdraw both pads and settle",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012574368
+        ],
+        [
+          0.026376506,
+          0.026789904,
+          0.018196208
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    },
+    {
+      "action" : "pad 2 arrives and holds first",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01958644390106201,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 736,
+      "contactingPads" : 1,
+      "editedVertices" : [
+        0,
+        736
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012574368
+        ],
+        [
+          0.026036747,
+          0.026789904,
+          0.018256119
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        1.023797831089757e-05
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        745
+      ]
+    },
+    {
+      "action" : "second pad arrives and both hold",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01955101266503334,
+        "shellControlRayIntersections" : 4
+      },
+      "candidateAnchorDistanceMetres" : 0.001268501875974551,
+      "combinedEditedVertices" : 930,
+      "contactingPads" : 2,
+      "editedVertices" : [
+        735,
+        736
+      ],
+      "heldAnchorDistanceMetres" : 0.001268501875974551,
+      "jointlyDeterminedVertices" : 2,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012303868
+        ],
+        [
+          0.026036747,
+          0.026789904,
+          0.018256119
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        8.343998723831422e-06,
+        1.0238011445463271e-05
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 546,
+      "resumedInPlace" : true,
+      "sharedCandidateEditedVertices" : 541,
+      "sharedCommittedVertices" : 541,
+      "supportVertices" : [
+        739,
+        745
+      ],
+      "verifiedHeldSteps" : 160
+    },
+    {
+      "action" : "withdraw pad 2 first",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "nearestEditedTriangleXMetres" : 0.01955101266503334,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 738,
+      "contactingPads" : 1,
+      "editedVertices" : [
+        738,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012303868
+        ],
+        [
+          0.026376506,
+          0.026789904,
+          0.018196208
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        8.30075487926735e-06,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        746,
+        0
+      ]
+    },
+    {
+      "action" : "withdraw both pads and settle",
+      "bore" : {
+        "apertureRayIntersections" : 0,
+        "shellControlRayIntersections" : 4
+      },
+      "combinedEditedVertices" : 0,
+      "contactingPads" : 0,
+      "editedVertices" : [
+        0,
+        0
+      ],
+      "jointlyDeterminedVertices" : 0,
+      "localCentersMetres" : [
+        [
+          0.031,
+          -0.0027899742,
+          0.012574368
+        ],
+        [
+          0.026376506,
+          0.026789904,
+          0.018196208
+        ]
+      ],
+      "localDisplacementsMetres" : [
+        0,
+        0
+      ],
+      "overlapStepRejected" : false,
+      "padApertureXMarginMetres" : 0.01581914693956852,
+      "padSeparationLowerBoundMetres" : 0.0003000330179929768,
+      "projectedSharedVertices" : 0,
+      "sharedCandidateEditedVertices" : 0,
+      "sharedCommittedVertices" : 0,
+      "supportVertices" : [
+        0,
+        0
+      ]
+    }
+  ],
+  "staticReferencePatchWitnessDistanceMetres" : 0.015099119915485262
+}

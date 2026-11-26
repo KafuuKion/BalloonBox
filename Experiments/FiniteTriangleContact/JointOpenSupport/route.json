@@ -82,7 +82,10 @@
       ]
     ],
     "travelSteps": 20,
-    "holdSteps": 68
+    "holdSteps": 68,
+    "expectedHeldPads": [
+      0
+    ]
   },
   {
     "name": "second pad arrives and both hold",
@@ -99,7 +102,11 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 160
+    "holdSteps": 160,
+    "expectedHeldPads": [
+      0,
+      1
+    ]
   },
   {
     "name": "withdraw pad 1 first",
@@ -116,7 +123,10 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 132
+    "holdSteps": 132,
+    "expectedHeldPads": [
+      1
+    ]
   },
   {
     "name": "withdraw both pads and settle",
@@ -133,7 +143,8 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 132
+    "holdSteps": 132,
+    "expectedHeldPads": []
   },
   {
     "name": "pad 2 arrives and holds first",
@@ -150,7 +161,10 @@
       ]
     ],
     "travelSteps": 20,
-    "holdSteps": 68
+    "holdSteps": 68,
+    "expectedHeldPads": [
+      1
+    ]
   },
   {
     "name": "second pad arrives and both hold",
@@ -167,7 +181,11 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 160
+    "holdSteps": 160,
+    "expectedHeldPads": [
+      0,
+      1
+    ]
   },
   {
     "name": "withdraw pad 2 first",
@@ -184,7 +202,10 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 132
+    "holdSteps": 132,
+    "expectedHeldPads": [
+      0
+    ]
   },
   {
     "name": "withdraw both pads and settle",
@@ -201,6 +222,7 @@
       ]
     ],
     "travelSteps": 24,
-    "holdSteps": 132
+    "holdSteps": 132,
+    "expectedHeldPads": []
   }
 ]
