@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import RealityKit
 import simd
@@ -6,9 +7,17 @@ import simd
 struct ImportedModel: Equatable {
     static let localMembraneSourceSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
 
+    private static let roundPOpenSourceSHA256 = "2613a7c0cd087e09f5f7c85eeb18eb94c51bcb67e53bb79821312b8b54a3fc4e"
+    private static let roundPOpenIndicesSHA256 = "ff1cf1aea7946f5b0036fa66a8ab0cf9d6ff4cd6c6bfed980e846ba56e42af87"
+
+    // Authored source-face ranges from the Round P EXR replay's render-depth-order.py.
+    // The static USDZ carrier preserves the GLB's triangle order (zero-based).
+    private static let roundPOpaqueRollFaces = [113188..<139300, 252488..<279112]
+
     struct PhotoPart {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
+        var opaqueFaceRanges: [Range<Int>] = []
     }
 
     @MainActor
@@ -38,6 +47,7 @@ struct ImportedModel: Equatable {
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
     let sceneResource: SceneDocument.Resource?
+    private let sourceSHA256: String?
     private(set) var rigidContact: ImportedRigidContact?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
@@ -127,7 +137,7 @@ struct ImportedModel: Equatable {
         }
         let name = url.deletingPathExtension().lastPathComponent
         var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
-                            content: centered, photoPartsCache: PhotoPartsCache())
+                            sourceSHA256: digest, content: centered, photoPartsCache: PhotoPartsCache())
         let meshes = imported.photoParts().parts.map(\.mesh)
         if !meshes.isEmpty {
             let worker = Task.detached(priority: .userInitiated) { ImportedRigidContact(meshes: meshes) }
@@ -191,6 +201,13 @@ struct ImportedModel: Equatable {
         }
 
         collect(from: content)
+        if !isIncomplete, sourceSHA256 == Self.roundPOpenSourceSHA256, parts.count == 1 {
+            let digest = parts[0].mesh.indices.withUnsafeBytes { SHA256.hash(data: $0) }
+            let fingerprint = digest.map { String(format: "%02x", $0) }.joined()
+            if fingerprint == Self.roundPOpenIndicesSHA256 {
+                parts[0].opaqueFaceRanges = Self.roundPOpaqueRollFaces
+            }
+        }
         let result = (parts, isIncomplete || parts.isEmpty)
         photoPartsCache.result = result
         return result

@@ -15,7 +15,9 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
 
     // Appearance settings for the authored geometry in metres. These coefficients are not measured.
     static let pinkSurfaceShare = 0.91
-    static let pinkSurfaceAlbedo = SIMD3(1.0, PhotoLighting.linear(175.0 / 255), PhotoLighting.linear(199.0 / 255))
+    static let pinkSwatch = SIMD4<UInt8>(255, 175, 199, 255)
+    static let pinkSurfaceAlbedo = SIMD3(1.0, PhotoLighting.linear(Double(pinkSwatch.y) / 255),
+                                         PhotoLighting.linear(Double(pinkSwatch.z) / 255))
     static let pinkAbsorptionPerMetre = SIMD3<Double>(85, 740, 490)
 
     static func pinkPathTransmission(distance: Double) -> SIMD3<Double> {
@@ -219,6 +221,16 @@ private struct PhotoRayScene: Sendable {
             surfaces.append(Surface(owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, membrane: membrane,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals))
+            let opaqueRoll: Int?
+            if let membrane, !object.opaqueFaceRanges.isEmpty {
+                opaqueRoll = surfaces.count
+                surfaces.append(Surface(owner: object.objectID,
+                                        color: membrane == .roundPink ? PhotoMembraneMaterial.pinkSwatch : object.color,
+                                        material: nil, attributedMesh: nil, membrane: nil,
+                                        reversesWinding: object.mesh.reversesWinding, normals: nil))
+            } else {
+                opaqueRoll = nil
+            }
             let positions = object.mesh.positions.map {
                 Point(object.position) + Point(object.orientation.act($0 * object.size))
             }
@@ -226,7 +238,8 @@ private struct PhotoRayScene: Sendable {
             for i in stride(from: 0, to: indices.count - 2, by: 3) {
                 let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
                 guard a < positions.count, b < positions.count, c < positions.count else { continue }
-                let triangle = RayTriangle(positions[a], positions[b], positions[c], surface: surface,
+                let faceSurface = opaqueRoll.flatMap { object.isOpaqueFace(i / 3) ? $0 : nil } ?? surface
+                let triangle = RayTriangle(positions[a], positions[b], positions[c], surface: faceSurface,
                                            indices: [indices[i], indices[i + 1], indices[i + 2]])
                 let areaSquared = simd_length_squared(simd_cross(triangle.edgeU, triangle.edgeV))
                 if areaSquared > 0 && areaSquared.isFinite { triangles.append(triangle) }
@@ -289,9 +302,18 @@ private struct PhotoRayScene: Sendable {
         } else {
             for index in node.start..<node.end where index != previous {
                 let triangle = triangles[index]
-                if let intersection = triangle.intersect(ray, after: minimum, before: closest),
+                // Include an exact tie with an existing mesh hit. The initial
+                // registered photo bound stays exclusive, including coplanar film.
+                let upper = hit == nil ? closest : closest.nextUp
+                if let intersection = triangle.intersect(ray, after: minimum, before: upper),
                    query == .camera || (query == .membraneShadow && surfaces[triangle.surface].membrane != nil) ||
                     castsOpaqueShadow(triangle, intersection: intersection, toward: ray.direction) {
+                    if intersection.distance == closest, let previousHit = hit {
+                        let previousSurface = surfaces[triangles[previousHit.triangle].surface]
+                        guard previousSurface.membrane != nil,
+                              castsOpaqueShadow(triangle, intersection: intersection,
+                                                toward: query == .camera ? -ray.direction : ray.direction) else { continue }
+                    }
                     closest = intersection.distance
                     hit = Hit(triangle: index, intersection: intersection)
                 }
@@ -595,6 +617,28 @@ private struct PhotoRayTracer: Sendable {
             }
         }
 
+        func absorbPinkWall(_ distance: Double, along path: inout Path) {
+            guard path.pinkWallCount > 0 else { return }
+            path.membraneDistance += distance
+            let before = path.throughput
+            path.filter *= PhotoMembraneMaterial.pinkPathTransmission(distance: distance)
+            lightChange += SIMD4(path.throughput - before, 0) * base
+        }
+
+        func limitAtPhoto(_ ray: Ray) -> Double {
+            let forward = simd_dot(ray.direction, camera.forward)
+            guard depth.isFinite, forward > 0 else { return .infinity }
+            let startZ = simd_dot(ray.origin - camera.eye, camera.forward)
+            let distance = (depth - startZ) / forward
+            guard distance >= 0 else { return .infinity }
+            // Use the sample's camera Z only within its pixel footprint. Do not
+            // extend one measured surface across unrelated off-axis geometry.
+            let stop = ray.origin + distance * ray.direction
+            let pixel = camera.project(camera.viewPoint(stop - camera.eye))
+            guard floor(pixel.x) == floor(sample.x), floor(pixel.y) == floor(sample.y) else { return .infinity }
+            return distance
+        }
+
         while var path = next {
             let primary = path.firstReflection == nil
             // Keep the legacy transmission-or-total-reflection path for geometry evidence.
@@ -602,13 +646,14 @@ private struct PhotoRayTracer: Sendable {
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
                 let ray = path.ray
                 guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum, excluding: path.previous) else {
+                    if path.maximum.isFinite { absorbPinkWall(path.maximum, along: &path) }
                     // Only a camera ray that actually reaches the original plate can composite a receiver shadow.
                     if primary, path.interfaces == 0, let shadow = photoShadow(at: sample, along: direction, depth: depth) {
                         lightChange += path.weight * SIMD4(shadow.linearMultiplier - 1, 0) * base
                         if capture { receiverShadow = shadow }
                     }
                     // An off-camera studio light is visible only if no actual object stopped this first specular ray.
-                    if path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
+                    if !path.maximum.isFinite, path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
                        scene.surfaces[scene.triangles[previous].surface].membrane == .roundPink {
                         let reflected = camera.viewPoint(ray.direction)
                         let radiance = lighting?.studioReflection(towards: reflected) ??
@@ -623,14 +668,7 @@ private struct PhotoRayTracer: Sendable {
                 let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
                 let entering = simd_dot(ray.direction, outward) < 0
                 let opposing = entering ? outward : -outward
-                if path.pinkWallCount > 0 {
-                    let distance = hit.intersection.distance
-                    path.membraneDistance += distance
-                    let before = path.throughput
-                    path.filter *= PhotoMembraneMaterial.pinkPathTransmission(distance: distance)
-                    // Missing rays use the original photo. Remove absorbed light from that fallback too.
-                    lightChange += SIMD4(path.throughput - before, 0) * base
-                }
+                absorbPinkWall(hit.intersection.distance, along: &path)
                 guard let membrane = surface.membrane else {
                     if let material = surface.material, let mesh = surface.attributedMesh {
                         // Rejected coverage continues along the same ray without taking the depth of the rear surface.
@@ -702,7 +740,6 @@ private struct PhotoRayTracer: Sendable {
                 }
                 // Reject numerical re-hits without shifting either wall's physical intersection.
                 path.minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
-                path.maximum = .infinity
                 path.previous = hit.triangle
                 path.interfaces += 1
                 if let transmitted = scatter.transmitted {
@@ -710,6 +747,7 @@ private struct PhotoRayTracer: Sendable {
                     if reflectedWeight >= Self.minimumBranchWeight {
                         var reflected = path
                         reflected.ray = Ray(origin: point, direction: scatter.reflected)
+                        reflected.maximum = limitAtPhoto(reflected.ray)
                         reflected.weight = reflectedWeight
                         reflected.firstReflection = path.firstReflection ?? (path.interfaces - 1)
                         pending.append(reflected)
@@ -729,6 +767,7 @@ private struct PhotoRayTracer: Sendable {
                 } else {
                     path.ray = Ray(origin: point, direction: scatter.reflected)
                 }
+                path.maximum = limitAtPhoto(path.ray)
             }
             if primary { membraneDistance = path.membraneDistance }
             next = pending.popLast()

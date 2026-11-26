@@ -34,6 +34,11 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
                 try await ExifActionIntegrationCheck.run(source: URL(fileURLWithPath: arguments[2]),
                                                         output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-d84-membrane-depth-check":
+                guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要D84原片、验收输出目录，可附原版Round P USDZ。") }
+                try await D84MembraneDepthCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                    output: URL(fileURLWithPath: arguments[3]),
+                                                    modelURL: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-action-history-check":
                 let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
