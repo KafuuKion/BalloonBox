@@ -16,6 +16,7 @@ struct VRMLimbDragOverlay: View {
     let camera: PhotoCameraGeometry
     let width: CGFloat
     let height: CGFloat
+    let photographDepth: PhotoDepthSnapshot?
 
     @State private var activeDrag: ActiveDrag?
     @State private var cancelledDrag = false
@@ -36,15 +37,9 @@ struct VRMLimbDragOverlay: View {
         let endpointDisplayPoint = endpointPoint.map { $0 + offsets.1 }
 
         ZStack(alignment: .topLeading) {
-            if let activeDrag, let rootPoint, let bendPoint, let endpointPoint {
-                Path { path in
-                    path.move(to: point(rootPoint))
-                    path.addLine(to: point(bendPoint))
-                    path.addLine(to: point(endpointPoint))
-                }
-                .stroke(activeDrag.solution?.isClamped == true ? Color.orange : Color.cyan,
-                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .allowsHitTesting(false)
+            if let activeDrag, let rootPoint {
+                poseGuide(bend: bend, endpoint: endpoint, clamped: activeDrag.solution?.isClamped == true)
+                    .allowsHitTesting(false)
 
                 jointMarker(at: rootPoint, radius: 5, color: .white)
                     .allowsHitTesting(false)
@@ -80,6 +75,50 @@ struct VRMLimbDragOverlay: View {
             }
         }
         .onDisappear { interruptDrag() }
+    }
+
+    private func poseGuide(bend: SIMD3<Float>, endpoint: SIMD3<Float>, clamped: Bool) -> some View {
+        let root = snapshot.chain.root.position
+        let color: Color = clamped ? .orange : .cyan
+        var visible = Path()
+        var behindPhoto = Path()
+        appendGuide(from: root, to: bend, visible: &visible, behindPhoto: &behindPhoto)
+        appendGuide(from: bend, to: endpoint, visible: &visible, behindPhoto: &behindPhoto)
+        let stroke = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+        return ZStack {
+            behindPhoto.stroke(color.opacity(0.32), style: stroke)
+            visible.stroke(color, style: stroke)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func appendGuide(from start: SIMD3<Float>, to end: SIMD3<Float>,
+                             visible: inout Path, behindPhoto: inout Path) {
+        let depth = photographDepth
+        let segments = depth?.scale == nil ? 1 : 16
+        let imageWidth = Int(camera.dimensions.x)
+        let imageHeight = Int(camera.dimensions.y)
+        var previous = VRMLimbPose.project(start, camera: camera, canvas: canvas)
+        for index in 1...segments {
+            let amount = Float(index) / Float(segments)
+            let next = VRMLimbPose.project(start + (end - start) * amount, camera: camera, canvas: canvas)
+            defer { previous = next }
+            guard let previous, let next else { continue }
+            // Test the photo's registered depth at the segment midpoint. The
+            // old virtual avatar in the held photo does not occlude its own guide.
+            let midpoint = start + (end - start) * ((Float(index) - 0.5) / Float(segments))
+            let view = camera.viewPoint(SIMD3<Double>(midpoint) - camera.eye)
+            let sample = camera.project(view)
+            if sample.x >= 0, sample.y >= 0, sample.x < camera.dimensions.x, sample.y < camera.dimensions.y,
+               let photoZ = depth?.cameraDepth(x: Int(sample.x), y: Int(sample.y), width: imageWidth, height: imageHeight),
+               Double(photoZ) < view.z {
+                behindPhoto.move(to: point(previous))
+                behindPhoto.addLine(to: point(next))
+            } else {
+                visible.move(to: point(previous))
+                visible.addLine(to: point(next))
+            }
+        }
     }
 
     private func limbHandle(at location: SIMD2<Double>, kind: VRMLimbPose.Handle, radius: CGFloat) -> some View {
@@ -222,7 +261,8 @@ final class VRMLimbPoseAction {
               handle == .endpoint || (snapshot.limb.isLeg && snapshot.chain.canMoveBend) else { return nil }
         let joint = handle == .bend ? "膝盖" : (snapshot.limb.isLeg ? "脚踝" : "手腕")
         let side = (snapshot.limb == .leftLeg || snapshot.limb == .leftArm) ? "左" : "右"
-        let token = scene.sceneHistory?.begin("拖动" + side + joint, onInterrupt: onInterrupt)
+        let token = scene.sceneHistory?.begin("拖动" + side + joint, holdsPhotographyPreview: true,
+                                             onInterrupt: onInterrupt)
         guard scene.sceneHistory == nil || token != nil else { return nil }
         self.scene = scene
         self.snapshot = snapshot

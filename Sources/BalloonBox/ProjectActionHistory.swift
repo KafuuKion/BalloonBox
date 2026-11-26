@@ -34,6 +34,7 @@ final class ProjectActionHistory {
     private struct Edit {
         let row: Row
         let before: ProjectHistorySnapshot?
+        let holdsPhotographyPreview: Bool
         let onInterrupt: (() -> Void)?
     }
 
@@ -46,6 +47,7 @@ final class ProjectActionHistory {
     private var inSynchronousAction = false
     private var editing = false
     var isBusy: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
+    var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
     var canUndo: Bool { !isBusy && (cursor > 0 || editing) }
     var canRedo: Bool { !isBusy && cursor < rows.count }
 
@@ -93,11 +95,12 @@ final class ProjectActionHistory {
     }
 
     @discardableResult
-    func begin(_ title: String, onInterrupt: (() -> Void)? = nil) -> UUID? {
-        beginEdit(title, onInterrupt: onInterrupt, needsRollback: false)
+    func begin(_ title: String, holdsPhotographyPreview: Bool = false, onInterrupt: (() -> Void)? = nil) -> UUID? {
+        beginEdit(title, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt, needsRollback: false)
     }
 
-    private func beginEdit(_ title: String, onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
+    private func beginEdit(_ title: String, holdsPhotographyPreview: Bool = false,
+                           onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
         guard !isBusy else { return nil }
         finishGesture()
         do {
@@ -108,7 +111,7 @@ final class ProjectActionHistory {
                 before = previous
             }
             let row = Row(id: UUID(), title: title)
-            edit = Edit(row: row, before: before, onInterrupt: onInterrupt)
+            edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt)
             editing = true
             lastErrorMessage = nil
             return row.id

@@ -432,6 +432,8 @@ func projectPhotoObjects(
 
         let indices = object.mesh.indices
         for i in stride(from: 0, to: indices.count - 2, by: 3) {
+            // One imported mesh may contain most of the frame's geometry.
+            if i.isMultiple(of: 3 * 256) { try Task.checkCancellation() }
             let first = Int(indices[i])
             let second = Int(indices[i + 1])
             let third = Int(indices[i + 2])

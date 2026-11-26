@@ -7,6 +7,7 @@ struct WorkspaceHistorySlider: View {
     let title: LocalizedStringKey
     let action: String
     var step: Double? = nil
+    var holdsPhotographyPreview = false
     @Environment(\.appearsActive) private var windowActive
     @State private var token: UUID?
     @State private var initialValue: Double?
@@ -41,7 +42,8 @@ struct WorkspaceHistorySlider: View {
         if editing {
             guard initialValue == nil || (scene.sceneHistory != nil && token == nil) else { return }
             initialValue = value.wrappedValue
-            token = scene.sceneHistory?.begin(action, onInterrupt: endRecording)
+            token = scene.sceneHistory?.begin(action, holdsPhotographyPreview: holdsPhotographyPreview,
+                                               onInterrupt: endRecording)
         } else {
             finish()
         }

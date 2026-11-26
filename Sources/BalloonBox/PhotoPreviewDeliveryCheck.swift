@@ -140,6 +140,48 @@ enum PhotoPreviewDeliveryCheck {
                                        delivery.output(for: requested) != nil, "display the requested completed quality and enable Save")
             return frame
         }
+        func checkOpenVRMActionBoundary(_ requested: PhotoPreviewDelivery.Revision,
+                                        baseline: PhotoBackground.Frame) async throws {
+            let layoutToken = try OffscreenCheck.value(history.begin("调整面板宽度"), "open a normal history action")
+            let layoutHoldsPreview = history.holdsPhotographyPreview
+            let layoutEnded = history.end(layoutToken, changed: false)
+            try OffscreenCheck.require(layoutEnded && !layoutHoldsPreview, "unrelated history actions keep photography active")
+            let limb = VRMLimbPose.Limb.leftArm
+            let previousLimb = scene.vrm.selectedPoseLimb
+            defer { scene.vrm.selectPoseLimb(previousLimb) }
+            scene.vrm.selectPoseLimb(limb)
+            let initial = try OffscreenCheck.value(scene.vrm.limbPoseSnapshot(limb), "snapshot the historical VRM drag")
+            let geometry = try OffscreenCheck.value(baseline.cameraGeometry, "reuse the displayed photo camera")
+            let solver = try OffscreenCheck.value(VRMLimbPose.Drag(snapshot: initial, camera: geometry),
+                                                  "start the historical VRM drag solver")
+            let before = try OffscreenCheck.value(scene.vrm.limbPoseSnapshot(limb), "record the untouched VRM skeleton")
+            let beforeImage = delivery.visible(for: requested)?.image(hdrEnabled: photo.isHDREnabled)
+            let action = try OffscreenCheck.value(
+                VRMLimbPoseAction(scene: scene, snapshot: initial, handle: .endpoint),
+                "hold the real VRM history action")
+            defer { action.cancel() }
+            try OffscreenCheck.require(history.holdsPhotographyPreview, "hold photography inside the VRM history boundary")
+            do {
+                try await delivery.render(scene: scene, photography: photo, vrm: scene.vrm, revision: requested)
+                throw OffscreenCheck(step: "render during an open VRM action")
+            } catch is CancellationError {}
+            try OffscreenCheck.require(delivery.visible(for: requested)?.image(hdrEnabled: photo.isHDREnabled) === beforeImage &&
+                                       delivery.finished(for: requested) != nil && delivery.output(for: requested) != nil,
+                                       "reject the open-action render before creating a request")
+            for translation in [SIMD2<Double>(18, -7), SIMD2<Double>(-12, 5), SIMD2<Double>(4, 9)] {
+                try OffscreenCheck.require(solver.solution(translation: translation, canvas: geometry.dimensions) != nil,
+                                           "solve a held VRM drag sample")
+            }
+            let after = try OffscreenCheck.value(scene.vrm.limbPoseSnapshot(limb), "read the untouched VRM skeleton")
+            try OffscreenCheck.require(after.chain.root.position == before.chain.root.position &&
+                                       after.chain.bend.position == before.chain.bend.position &&
+                                       after.chain.endpoint.position == before.chain.endpoint.position &&
+                                       after.chain.root.manualAngles == before.chain.root.manualAngles &&
+                                       after.chain.bend.manualAngles == before.chain.bend.manualAngles,
+                                       "preview drag samples do not publish the real skeleton")
+            action.cancel()
+            try OffscreenCheck.require(!history.holdsPhotographyPreview, "cancel the VRM action boundary")
+        }
 
         // Time the synchronous history operations with no renderer running.
         moveAvatar()
@@ -158,6 +200,7 @@ enum PhotoPreviewDeliveryCheck {
 
         let standardRevision = revision()
         let standardFrame = try await sample(standardRevision)
+        try await checkOpenVRMActionBoundary(standardRevision, baseline: standardFrame)
         let standardOutput = try OffscreenCheck.value(delivery.output(for: standardRevision), "lock the standard export reference")
         let standardImage = delivery.visible(for: standardRevision)?.image(hdrEnabled: photo.isHDREnabled)
         changeQuality(.balanced)

@@ -49,6 +49,7 @@ final class PhotoBackground {
         let hdr: CGImage
         let sdr: CGImage
         let camera: PhotoCameraGeometry
+        let photoDepth: PhotoDepthSnapshot?
     }
 
     typealias LensInputHandler = @MainActor @Sendable (LensInput) -> Void
@@ -130,7 +131,8 @@ final class PhotoBackground {
                         if let hdr = try? PhotoOutput.presentationImage(linear, hdrEnabled: true),
                            let sdr = try? PhotoOutput.presentationImage(hdr, hdrEnabled: false) {
                             try Task.checkCancellation()
-                            await onPreviewLensInput(LensInput(hdr: hdr, sdr: sdr, camera: cameraGeometry))
+                            await onPreviewLensInput(LensInput(hdr: hdr, sdr: sdr, camera: cameraGeometry,
+                                                               photoDepth: photoDepth))
                         }
                         try Task.checkCancellation()
                     }

@@ -78,7 +78,8 @@ struct VRMPhotoControls: View {
                         set: { stage.setExpression(expression, weight: Float($0)) }
                     )
                     HStack {
-                        WorkspaceHistorySlider(scene: scene, value: weight, range: 0...1, title: "强度", action: "调整表情强度")
+                        WorkspaceHistorySlider(scene: scene, value: weight, range: 0...1, title: "强度",
+                                               action: "调整表情强度", holdsPhotographyPreview: true)
                         Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
                     }
@@ -153,7 +154,7 @@ struct VRMPhotoControls: View {
                     WorkspaceHistorySlider(scene: scene, value: Binding(
                         get: { stage.motion?.time ?? motion.time },
                         set: { stage.setMotionTime($0, for: id) }
-                    ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点")
+                    ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点", holdsPhotographyPreview: true)
                 }
                 Text("\(motion.time, format: .number.precision(.fractionLength(0...3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
                     .foregroundStyle(.secondary)

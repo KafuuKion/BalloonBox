@@ -139,9 +139,10 @@ private struct PhotoPreviewView: View {
             let revision = renderRevision
             let visible = delivery.visible(for: revision)
             let frame = delivery.finished(for: revision)
+            let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             VStack(spacing: 0) {
                 photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
-                           poseCamera: visible?.cameraGeometry)
+                           poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -200,7 +201,9 @@ private struct PhotoPreviewView: View {
                         .pickerStyle(.menu)
                         .fixedSize()
                         .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
-                        if let frame {
+                        if editing {
+                            Text("编辑完成后更新摄影画面").foregroundStyle(.secondary)
+                        } else if let frame {
                             Text("\(frame.image.width)×\(frame.image.height)")
                                 .foregroundStyle(.secondary)
                         } else if rendering && delivery.isDevelopingLens(for: revision) {
@@ -221,13 +224,14 @@ private struct PhotoPreviewView: View {
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
                             ForEach([ExportFormat.heic, .png], id: \.self) { format in
                                 Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
-                                    guard revision == renderRevision, let frame = delivery.finished(for: revision),
+                                    guard scene.sceneHistory?.holdsPhotographyPreview != true,
+                                          revision == renderRevision, let frame = delivery.finished(for: revision),
                                           let output = delivery.output(for: revision) else { return }
                                     save(output, displayed: frame, format: format)
                                 }
                             }
                         }
-                        .disabled(frame == nil || exporting || isSelectingOnPhoto)
+                        .disabled(editing || frame == nil || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
@@ -283,7 +287,13 @@ private struct PhotoPreviewView: View {
             .onChange(of: canCalibrateGroundShadow) {
                 if !canCalibrateGroundShadow { groundShadowDraft = nil }
             }
-            .task(id: revision) {
+            // A held limb or slider keeps one task identity across input samples.
+            .task(id: editing ? nil : revision) {
+                guard !Task.isCancelled else { return }
+                if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
+                    rendering = false
+                    return
+                }
                 renderingError = nil
                 rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
@@ -399,7 +409,8 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func photoFrame(_ image: CGImage, poseCamera: PhotoCameraGeometry?) -> some View {
+    private func photoFrame(_ image: CGImage, poseCamera: PhotoCameraGeometry?,
+                            photographDepth: PhotoDepthSnapshot?) -> some View {
         GeometryReader { geometry in
             let ratio = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
             let width = CGFloat(image.width) * ratio
@@ -424,7 +435,8 @@ private struct PhotoPreviewView: View {
                         .allowsHitTesting(false)
                 }
                 if let poseLimb, !isSelectingOnPhoto, let poseCamera, let pose = vrm.limbPoseSnapshot(poseLimb) {
-                    VRMLimbDragOverlay(scene: scene, snapshot: pose, camera: poseCamera, width: width, height: height)
+                    VRMLimbDragOverlay(scene: scene, snapshot: pose, camera: poseCamera, width: width, height: height,
+                                       photographDepth: photographDepth)
                         .id(poseLimb)
                 }
             }

@@ -90,6 +90,13 @@ final class PhotoPreviewDelivery {
             }
         }
 
+        var photographDepth: PhotoDepthSnapshot? {
+            switch self {
+            case .developingLens(let input): input.photoDepth
+            case .complete(let frame, _): frame.photoDepth
+            }
+        }
+
         var isDevelopingLens: Bool {
             if case .developingLens = self { return true }
             return false
@@ -120,7 +127,8 @@ final class PhotoPreviewDelivery {
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
-            !Task.isCancelled && revision == Revision(scene: scene, photography: photography, vrm: vrm)
+            !Task.isCancelled && scene.sceneHistory?.holdsPhotographyPreview != true &&
+                revision == Revision(scene: scene, photography: photography, vrm: vrm)
         }
         guard isCurrent() else { throw CancellationError() }
         if displayed?.revision.source != revision.source { displayed = nil }
