@@ -1,0 +1,21 @@
+Sources/BalloonBox/PhotoCompositionMetadata.swift
+  s_fc9ec212d04b64::t_e50f596fb810e3 84-88,99
+Sources/BalloonBox/PhotoDepthHEIC.swift
+  s_fc9ec212d04b64::t_1cee8b6b39265d 52-53,58-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "347c923e7b9181630e55b43097b55943b8b5baab",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
