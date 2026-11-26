@@ -1,0 +1,20 @@
+Experiments/FixedCameraDepth/README.md
+  s_fc9ec212d04b64::t_da368cf27701ce 80,97-98
+  s_fc9ec212d04b64::t_fab56085f53b53 96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b5d5f40e372d710ebdb2672a3cc974418547134a",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
