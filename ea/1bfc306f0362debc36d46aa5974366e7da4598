@@ -1,0 +1,74 @@
+Sources/BalloonBox/VRMMaterialCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 286,291,294
+Sources/BalloonBox/PhotoLighting.swift
+  s_5f09ef50969b81::t_8bb105539bf573 14-16,22,27-28,32-42,56,59-61,110-111,115,122-123,127-128,155,171
+Sources/BalloonBox/WorkspaceView.swift
+  s_5f09ef50969b81::t_8bb105539bf573 102-105
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_23b5a0e41852cf 22,24-27,33-35,65-70,77,85-86,123-126,133,135,146,159-183,227-229,231,235,242,264,344-347,450-454,461,471,478,485-494
+  s_5f09ef50969b81::t_0000143a62063c 213,464-466,473-476,481-482
+  s_5f09ef50969b81::t_2ad0598b75e73b 308,495-497,499
+Sources/BalloonBox/SceneDocument.swift
+  s_5f09ef50969b81::t_0000143a62063c 187
+  s_5f09ef50969b81::t_23b5a0e41852cf 70,73-74,80,88-89,180-182
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_8bb105539bf573 12,25,36,59,69-137,206,208
+Docs/Scene-Document.md
+  s_5f09ef50969b81::t_23b5a0e41852cf 8,19,21
+Sources/BalloonBox/PhotoExportCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 111-113,137-140,143
+Sources/BalloonBox/PhotoBackgroundCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 26-27,47,60,118,121,139-141,146,148-149,171
+Sources/BalloonBox/LinearPhotoImage.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-81
+Sources/BalloonBox/PhotoProjection.swift
+  s_5f09ef50969b81::t_8bb105539bf573 174-175,179-181,190-195,198,222,230,326-328,333-335,339,341,343,346,353,441-451
+Sources/BalloonBox/CameraLensCheck.swift
+  s_5f09ef50969b81::t_75f0db02553927 340
+  s_5f09ef50969b81::t_79fb28f5bd60b9 108-109,145,218-219
+Sources/BalloonBox/PhotoOutput.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-67
+Sources/BalloonBox/PhotoCaptureMetadata.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-53
+Docs/Progress.md
+  s_5f09ef50969b81::t_23b5a0e41852cf 55-58
+Sources/BalloonBox/PhotoTransmission.swift
+  s_5f09ef50969b81::t_0000143a62063c 759
+  s_5f09ef50969b81::t_23b5a0e41852cf 372-373,495,497-498,500,570-573,587,589-596,645,647,673,675,677,693,744,750-751,767,775-776,783-785,792-793,795-806,813,816-817,821-824,827-829
+Sources/BalloonBox/PhotoExportSnapshot.swift
+  s_5f09ef50969b81::t_23b5a0e41852cf 9-10,17-18,23-42,56
+Sources/BalloonBox/PhotoDepthExportCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-260
+Sources/BalloonBox/PhotoExifCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-143
+Sources/BalloonBox/PhotoFrameDepth.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-61
+Sources/BalloonBox/PhotoHDRCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-291
+Sources/BalloonBox/PhotoDepthHEIC.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-64
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_23b5a0e41852cf 107-133
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_5f09ef50969b81::t_8bb105539bf573 3,45-67,114-120,132,138-143,157,163,222,227,232-240,243-244,262,267-270,281-282,284,289-292
+Sources/BalloonBox/PhotoExportPreferences.swift
+  s_5f09ef50969b81::t_8bb105539bf573 1-42
+Sources/BalloonBox/RealPhotoDepthCheck.swift
+  s_5f09ef50969b81::t_8bb105539bf573 31,56-58,65-67,88-90,95,110-111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ea1bfc306f0362debc36d46aa5974366e7da4598",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
