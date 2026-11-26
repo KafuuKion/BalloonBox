@@ -1,0 +1,40 @@
+Sources/BalloonBox/SurfaceObservationCheck.swift
+  s_5f09ef50969b81::t_04ae80558c9472 1-118
+Sources/BalloonBox/WorkspaceCameraControls.swift
+  s_5f09ef50969b81::t_8c461fcbad3efe 6,28-42
+Sources/BalloonBox/PhotoBackground.swift
+  s_5f09ef50969b81::t_8c461fcbad3efe 399
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_0ebe14119797e8 155-161
+Sources/BalloonBox/WorkspaceSurfacePicker.swift
+  s_5f09ef50969b81::t_0ebe14119797e8 1
+  s_5f09ef50969b81::t_667d535cd37e62 76,78-84
+  s_5f09ef50969b81::t_8c461fcbad3efe 2-75,77,85-111
+Sources/BalloonBox/PhotoProjection.swift
+  s_5f09ef50969b81::t_8c461fcbad3efe 17
+README.md
+  s_5f09ef50969b81::t_6acacfd8137eda 11-12
+Docs/Progress.md
+  s_5f09ef50969b81::t_012db35639ab22 64
+Experiments/FixedCameraDepth/README.md
+  s_5f09ef50969b81::t_012db35639ab22 216,226-227
+  s_5f09ef50969b81::t_6acacfd8137eda 213-215,217-225
+Sources/BalloonBox/SceneViewport.swift
+  s_5f09ef50969b81::t_0ebe14119797e8 64,120-122,223,228,465,520,528-532,534-535,539-582
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "ef3ca32d2872295c01c02b468c607127098bb5b0",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
