@@ -1,0 +1,147 @@
+import CoreGraphics
+import Foundation
+import Observation
+
+enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
+    case standard, balanced, fast
+
+    var label: String {
+        switch self {
+        case .standard: "标准"
+        case .balanced: "均衡"
+        case .fast: "流畅"
+        }
+    }
+
+    func editingEdge(for request: PhotoBackground.RenderRequest) -> Int? {
+        // Keep the established editing canvas for both interaction modes.
+        self == .standard ? request.outputLongestEdge : 960
+    }
+
+    func displayNote(lens: Bool, photorealistic: Bool) -> String? {
+        guard self != .standard else { return nil }
+        var effects: [String] = []
+        if lens { effects.append(self == .balanced ? "简化景深" : "暂不显示景深") }
+        if photorealistic { effects.append(self == .balanced ? "每像素双采样" : "每像素单采样") }
+        guard !effects.isEmpty else { return nil }
+        return "编辑预览" + effects.joined(separator: "，") + "。保存时使用完整效果。"
+    }
+}
+
+/// Capture the pose and photographic settings seen when Save was chosen. For a
+/// simplified editing frame, run the same request with full optics and sampling.
+enum PhotoPreviewOutput: Sendable {
+    case ready(PhotoExportSnapshot)
+    case render(PhotoBackground.RenderRequest)
+
+    var knownDepth: Bool? {
+        if case .ready(let frame) = self { return frame.depth != nil }
+        return nil
+    }
+
+    func snapshot() async throws -> PhotoExportSnapshot {
+        switch self {
+        case .ready(let frame): return frame
+        case .render(let request):
+            let frame = try await request.render(longestEdge: request.outputLongestEdge)
+            return PhotoExportSnapshot(frame: frame)
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class PhotoPreviewDelivery {
+    struct Revision: Equatable {
+        let source: UUID
+        let studioCamera: UUID?
+        let quality: PhotoPreviewQuality
+        let background: UUID
+        let avatar: UUID
+        let membraneMembership: UUID
+        let camera: WorkspaceCamera
+
+        @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage) {
+            source = photography.photoSourceRevision
+            studioCamera = photography.isStudio ? scene.viewCameraRevision : nil
+            quality = photography.editingPreviewQuality
+            background = photography.revision
+            avatar = vrm.revision
+            membraneMembership = scene.membraneMembershipRevision
+            camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
+        }
+    }
+
+    enum Presentation {
+        case developingLens(PhotoBackground.LensInput)
+        case complete(PhotoBackground.Frame, PhotoPreviewOutput)
+
+        func image(hdrEnabled: Bool) -> CGImage {
+            switch self {
+            case .developingLens(let input): hdrEnabled ? input.hdr : input.sdr
+            case .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
+            }
+        }
+
+        var cameraGeometry: PhotoCameraGeometry? {
+            switch self {
+            case .developingLens(let input): input.camera
+            case .complete(let frame, _): frame.cameraGeometry
+            }
+        }
+
+        var isDevelopingLens: Bool {
+            if case .developingLens = self { return true }
+            return false
+        }
+    }
+
+    private var displayed: (revision: Revision, presentation: Presentation)?
+
+    func visible(for revision: Revision) -> Presentation? {
+        guard displayed?.revision.source == revision.source else { return nil }
+        return displayed?.presentation
+    }
+
+    func finished(for revision: Revision) -> PhotoBackground.Frame? {
+        guard displayed?.revision == revision, case .complete(let frame, _) = displayed?.presentation else { return nil }
+        return frame
+    }
+
+    func output(for revision: Revision) -> PhotoPreviewOutput? {
+        guard displayed?.revision == revision, case .complete(_, let output) = displayed?.presentation else { return nil }
+        return output
+    }
+
+    func isDevelopingLens(for revision: Revision) -> Bool {
+        displayed?.revision == revision && displayed?.presentation.isDevelopingLens == true
+    }
+
+    func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
+                useOutputSize: Bool = false) async throws {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && revision == Revision(scene: scene, photography: photography, vrm: vrm)
+        }
+        guard isCurrent() else { throw CancellationError() }
+        if displayed?.revision.source != revision.source { displayed = nil }
+        // On simulation ticks keep the finished lens image until its replacement is
+        // complete. An explicit revision change should show the new composition early.
+        var onLensInput: PhotoBackground.LensInputHandler?
+        if displayed?.revision != revision {
+            onLensInput = { input in
+                guard isCurrent() else { return }
+                self.displayed = (revision, .developingLens(input))
+            }
+        }
+        let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
+            vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+        let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
+        let frame = try await request.render(longestEdge: quality.editingEdge(for: request),
+                                             editingQuality: quality, onPreviewLensInput: onLensInput)
+        guard isCurrent() else { throw CancellationError() }
+        // An editing frame can match the output dimensions and still have simplified optics.
+        let output: PhotoPreviewOutput = quality == .standard ? .ready(PhotoExportSnapshot(frame: frame)) : .render(request)
+        displayed = (revision, .complete(frame, output))
+    }
+}
