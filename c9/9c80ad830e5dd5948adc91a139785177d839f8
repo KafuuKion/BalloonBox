@@ -1,0 +1,21 @@
+Experiments/FixedCameraDepth/README.md
+  s_e9e047e147b730::t_333aa0f6c88e0a 12
+Docs/Scene-Document.md
+  s_e9e047e147b730::t_333aa0f6c88e0a 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c99c80ad830e5dd5948adc91a139785177d839f8",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
