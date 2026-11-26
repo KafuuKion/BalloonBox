@@ -1,0 +1,29 @@
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_bb811c2c891f7f 221,225-226
+  s_a85f78a7818e6e::t_3bffe8151456b9 222-224,227-228
+Experiments/VRMProbe/SpringBone.md
+  s_a85f78a7818e6e::t_4e5b8f66c91e87 43-54
+Sources/BalloonBox/VRMSpringPhotoCheck.swift
+  s_a85f78a7818e6e::t_fd267bf869ce25 44-50,81-93,95-97,102-104
+  s_a85f78a7818e6e::t_02d6df8d7fdb3f 43,51-80,94,98-101
+Docs/Progress.md
+  s_a85f78a7818e6e::t_0631fc6cb9267c 132
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_742b0956439178 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "c3cd5f9e1497d3deeebbd1e71bebcdd493f7b28e",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
