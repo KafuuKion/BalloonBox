@@ -68,6 +68,16 @@ final class WorkspaceLayoutPresets {
         return store(updated)
     }
 
+    func rename(_ id: UUID, to input: String) -> Bool {
+        guard let name = Self.validName(input),
+              let index = record.presets.firstIndex(where: { $0.id == id }),
+              preset(named: name).map({ $0.id == id }) ?? true else { return false }
+        var updated = record
+        let preset = updated.presets[index]
+        updated.presets[index] = Preset(id: id, name: name, layout: preset.layout)
+        return store(updated)
+    }
+
     func remember(_ layout: WorkspacePanelActions.Layout) {
         guard layout.isValid, record.startupLayout != layout else { return }
         var updated = record

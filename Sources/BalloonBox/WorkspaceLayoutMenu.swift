@@ -3,7 +3,17 @@ import SwiftUI
 struct WorkspaceLayoutMenu: View {
     private struct Draft: Identifiable {
         let id = UUID()
-        let layout: WorkspacePanelActions.Layout
+        let operation: Operation
+    }
+
+    private enum Operation {
+        case save(WorkspacePanelActions.Layout)
+        case rename(WorkspaceLayoutPresets.Preset)
+
+        var preset: WorkspaceLayoutPresets.Preset? {
+            if case .rename(let preset) = self { return preset }
+            return nil
+        }
     }
 
     let actions: WorkspacePanelActions
@@ -13,51 +23,74 @@ struct WorkspaceLayoutMenu: View {
     var body: some View {
         Menu {
             Button("保存当前布局…") {
-                if let layout = actions.layout { draft = Draft(layout: layout) }
+                if let layout = actions.layout { draft = Draft(operation: .save(layout)) }
             }
             if !presets.presets.isEmpty {
                 Divider()
                 ForEach(presets.presets) { preset in
                     Button { actions.applyPreset(preset) } label: { Text(preset.name) }
                 }
+                Divider()
+                Menu("重命名布局") {
+                    ForEach(presets.presets) { preset in
+                        Button { draft = Draft(operation: .rename(preset)) } label: { Text(preset.name) }
+                    }
+                }
             }
         } label: {
             Label("工作区布局", systemImage: "rectangle.split.3x1")
         }
         .sheet(item: $draft) { draft in
-            NameSheet(presets: presets, layout: draft.layout)
+            NameSheet(presets: presets, operation: draft.operation)
         }
     }
 
     private struct NameSheet: View {
         let presets: WorkspaceLayoutPresets
-        let layout: WorkspacePanelActions.Layout
+        let operation: Operation
         @Environment(\.dismiss) private var dismiss
-        @State private var name = ""
+        @State private var name: String
         @State private var saveFailed = false
 
+        init(presets: WorkspaceLayoutPresets, operation: Operation) {
+            self.presets = presets
+            self.operation = operation
+            _name = State(initialValue: operation.preset?.name ?? "")
+        }
+
         var body: some View {
+            let target = operation.preset
             let existing = presets.preset(named: name)
+            let duplicate = target != nil && existing != nil && existing?.id != target?.id
             VStack(alignment: .leading, spacing: 12) {
-                Text("保存工作区布局").font(.headline)
+                Text(target == nil ? "保存工作区布局" : "重命名工作区布局").font(.headline)
                 TextField("布局名称", text: $name)
                     .onChange(of: name) { saveFailed = false }
-                if let existing {
+                if duplicate {
+                    Text("已有布局使用此名称。").foregroundStyle(.red)
+                } else if target == nil, let existing {
                     Text("更新会替换「\(existing.name)」已保存的分栏宽度与显示状态。")
                         .foregroundStyle(.secondary)
                 }
                 if saveFailed {
-                    Text("无法保存此布局。请输入有效名称。").foregroundStyle(.red)
+                    Text("无法保存布局名称。请检查名称及预设是否仍存在。").foregroundStyle(.red)
                 }
                 HStack {
                     Spacer()
                     Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button(existing == nil ? "保存" : "更新布局") {
-                        if presets.save(name: name, layout: layout, replacing: existing?.id) { dismiss() }
+                    Button(target != nil ? "重命名" : existing == nil ? "保存" : "更新布局") {
+                        let saved: Bool
+                        switch operation {
+                        case .save(let layout):
+                            saved = presets.save(name: name, layout: layout, replacing: existing?.id)
+                        case .rename(let preset):
+                            saved = presets.rename(preset.id, to: name)
+                        }
+                        if saved { dismiss() }
                         else { saveFailed = true }
                     }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(duplicate || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(20)
