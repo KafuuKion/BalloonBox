@@ -9,9 +9,26 @@ final class ProjectActionHistory {
         let title: String
     }
 
+    private enum Boundary {
+        case project(ProjectHistorySnapshot)
+        case layout(WorkspacePanelActions.Layout)
+
+        var projectSnapshot: ProjectHistorySnapshot? {
+            guard case let .project(snapshot) = self else { return nil }
+            return snapshot
+        }
+
+        @MainActor var panelLayout: WorkspacePanelActions.Layout? {
+            switch self {
+            case let .project(snapshot): snapshot.document.checkpoint?.panelLayout
+            case let .layout(layout): layout
+            }
+        }
+    }
+
     private struct Boundaries {
-        let before: ProjectHistorySnapshot
-        let after: ProjectHistorySnapshot
+        let before: Boundary
+        let after: Boundary
     }
 
     private struct Edit {
@@ -52,10 +69,18 @@ final class ProjectActionHistory {
         try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
     }
 
-    private func restore(_ value: ProjectHistorySnapshot) throws {
+    private func restore(project: ProjectHistorySnapshot?, namedLayout: WorkspacePanelActions.Layout? = nil) throws {
         isRestoring = true
         defer { isRestoring = false }
-        try value.restore(scene: scene, photography: photography, panels: panels)
+        try project?.restore(scene: scene, photography: photography, panels: panels)
+        if let namedLayout { panels.restorePanelLayoutInHistory(namedLayout) }
+    }
+
+    private func restore(_ boundary: Boundary) throws {
+        switch boundary {
+        case let .project(snapshot): try restore(project: snapshot)
+        case let .layout(layout): try restore(project: nil, namedLayout: layout)
+        }
     }
 
     func owns(_ token: UUID?) -> Bool { token != nil && edit?.row.id == token && !isBusy }
@@ -78,9 +103,9 @@ final class ProjectActionHistory {
         do {
             var before = limit > 0 || needsRollback ? try snapshot() : nil
             // Coalesce identical boundary storage, while retaining intervening physics when it differs.
-            if cursor > 0, let captured = before {
-                let previous = boundaries[cursor - 1].after
-                if captured.hasSameState(as: previous) { before = previous }
+            if cursor > 0, let captured = before, let previous = boundaries[cursor - 1].after.projectSnapshot,
+               captured.hasSameState(as: previous) {
+                before = previous
             }
             let row = Row(id: UUID(), title: title)
             edit = Edit(row: row, before: before, onInterrupt: onInterrupt)
@@ -102,14 +127,7 @@ final class ProjectActionHistory {
         do {
             let after = try snapshot()
             guard !before.hasSameState(as: after) else { return true }
-            if cursor < rows.count {
-                rows.removeSubrange(cursor...)
-                boundaries.removeSubrange(cursor...)
-            }
-            boundaries.append(Boundaries(before: before, after: after))
-            rows.append(current.row)
-            cursor = rows.count
-            trim()
+            append(current.row, before: .project(before), after: .project(after))
             return true
         } catch {
             lastErrorMessage = "无法记录此操作。\(error.localizedDescription)"
@@ -122,7 +140,7 @@ final class ProjectActionHistory {
         edit = nil
         editing = false
         guard let before = current.before else { return }
-        do { try restore(before) }
+        do { try restore(project: before) }
         catch { lastErrorMessage = "无法恢复操作开始前的状态。\(error.localizedDescription)" }
     }
 
@@ -139,6 +157,18 @@ final class ProjectActionHistory {
             rollback(current)
             throw error
         }
+    }
+
+    func performLayout(_ title: String, _ action: () -> Void) {
+        guard !isBusy else { return }
+        finishGesture()
+        let before = panels.layout
+        lastErrorMessage = nil
+        inSynchronousAction = true
+        action()
+        inSynchronousAction = false
+        guard limit > 0, let before, let after = panels.layout, before != after else { return }
+        append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
     }
 
     @discardableResult
@@ -164,6 +194,17 @@ final class ProjectActionHistory {
         finishGesture()
         limit = count
         preferences?.set(count, forKey: Self.preferenceKey)
+        trim()
+    }
+
+    private func append(_ row: Row, before: Boundary, after: Boundary) {
+        if cursor < rows.count {
+            rows.removeSubrange(cursor...)
+            boundaries.removeSubrange(cursor...)
+        }
+        boundaries.append(Boundaries(before: before, after: after))
+        rows.append(row)
+        cursor = rows.count
         trim()
     }
 
@@ -197,13 +238,36 @@ final class ProjectActionHistory {
     func undo() async throws { try Task.checkCancellation(); try undoNow() }
     func redo() async throws { try Task.checkCancellation(); try redoNow() }
 
-    /// A selected row denotes its recorded end, even if time advanced before the next action began.
+    /// A selected project row denotes its recorded end when crossing project edits.
     func jump(to position: Int) async throws {
         try Task.checkCancellation()
         guard !isBusy else { return }
         finishGesture()
         guard !boundaries.isEmpty, (0...rows.count).contains(position) else { return }
-        try restore(position == 0 ? boundaries[0].before : boundaries[position - 1].after)
+        let target = position == 0 ? boundaries[0].before : boundaries[position - 1].after
+        if position == cursor {
+            try restore(target)
+            return
+        }
+
+        let crossed = boundaries[min(position, cursor)..<max(position, cursor)]
+        let project: ProjectHistorySnapshot?
+        if position > cursor {
+            project = crossed.reversed().lazy.compactMap { $0.after.projectSnapshot }.first
+        } else {
+            let firstUndone = crossed.lazy.compactMap { $0.before.projectSnapshot }.first
+            project = firstUndone.map { target.projectSnapshot ?? $0 }
+        }
+        // Layout rows keep no physical checkpoint. Restore at most one project boundary,
+        // then apply the destination layout.
+        let crossedLayout = crossed.contains { $0.before.projectSnapshot == nil }
+        let namedLayout: WorkspacePanelActions.Layout?
+        if crossedLayout || target.projectSnapshot == nil {
+            namedLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
+        } else {
+            namedLayout = nil
+        }
+        try restore(project: project, namedLayout: namedLayout)
         cursor = position
     }
 }

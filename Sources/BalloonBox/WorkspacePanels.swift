@@ -18,13 +18,23 @@ final class WorkspacePanelActions {
         }
     }
 
+    private let presets: WorkspaceLayoutPresets?
+
+    init(presets: WorkspaceLayoutPresets? = nil) {
+        self.presets = presets
+    }
+
     weak var sceneHistory: ProjectActionHistory?
     weak var controller: WorkspacePanelController? {
         didSet {
             controller?.userActions = self
-            guard let controller, let pendingLayout else { return }
-            self.pendingLayout = nil
-            controller.restoreLayout(pendingLayout)
+            guard let controller, controller !== oldValue else { return }
+            if presets != nil { controller.preservePreferredWidths() }
+            if presets?.startupLayout != nil { controller.splitView.autosaveName = nil }
+            if let initial = pendingLayout ?? presets?.startupLayout {
+                pendingLayout = nil
+                controller.restoreLayout(initial)
+            }
         }
     }
     func restoreHistoryLayout(_ layout: Layout?) {
@@ -47,30 +57,54 @@ final class WorkspacePanelActions {
         }
     }
 
-    func trackDivider(_ track: () -> Void) {
-        guard let history = sceneHistory else {
-            track()
-            return
+    func applyPreset(_ preset: WorkspaceLayoutPresets.Preset) {
+        guard preset.layout.isValid, layout != nil, sceneHistory?.isBusy != true else { return }
+        if let sceneHistory {
+            sceneHistory.performLayout("应用布局「\(preset.name)」") { restoreLayout(preset.layout) }
+        } else {
+            restoreLayout(preset.layout)
         }
-        guard !history.isRestoring, !history.isAwaitingAction,
-              let token = history.begin("调整面板宽度") else { return }
-        let before = layout
-        track()
-        controller?.view.layoutSubtreeIfNeeded()
-        history.end(token, changed: layout != before)
+        rememberCurrentLayout()
+    }
+
+    func restorePanelLayoutInHistory(_ layout: Layout) {
+        restoreHistoryLayout(layout)
+        rememberCurrentLayout()
+    }
+
+    private func rememberCurrentLayout() {
+        guard let presets, let layout else { return }
+        controller?.splitView.autosaveName = nil
+        presets.remember(layout)
+    }
+
+    func trackDivider(_ track: () -> Void) {
+        var changed = false
+        func resize() {
+            let before = layout
+            let measured = controller?.measuredLayout
+            track()
+            controller?.view.layoutSubtreeIfNeeded()
+            if let measured { controller?.finishDividerDrag(from: measured) }
+            changed = layout != before
+        }
+        if let sceneHistory { sceneHistory.performLayout("调整面板宽度", resize) }
+        else { resize() }
+        if changed { rememberCurrentLayout() }
     }
 
     func toggle(_ panel: WorkspacePanel) {
-        guard let controller else { return }
+        guard let controller, sceneHistory?.isBusy != true else { return }
         guard let sceneHistory else {
             controller.toggle(panel)
+            rememberCurrentLayout()
             return
         }
-        guard !sceneHistory.isRestoring, !sceneHistory.isAwaitingAction else { return }
-        sceneHistory.perform(panel == .scene ? "切换场景层级" : "切换检查器") {
+        sceneHistory.performLayout(panel == .scene ? "切换场景层级" : "切换检查器") {
             controller.toggle(panel)
             controller.view.layoutSubtreeIfNeeded()
         }
+        rememberCurrentLayout()
     }
 }
 
@@ -121,9 +155,13 @@ final class WorkspacePanelController: NSSplitViewController {
     private let viewportPanel: NSSplitViewItem
     private let inspectorPanel: NSSplitViewItem
     private var pendingLayout: WorkspacePanelActions.Layout?
+    private var preferredLayout: WorkspacePanelActions.Layout?
+    private var lastAppliedWidth: CGFloat?
+    private var isApplyingLayout = false
+    private var preservesPreferredWidths = false
 
     init(scene: NSViewController, viewport: NSViewController, inspector: NSViewController,
-         autosaveName: NSSplitView.AutosaveName = "BalloonBox.Workspace.Panels") {
+         autosaveName: NSSplitView.AutosaveName? = "BalloonBox.Workspace.Panels") {
         scenePanel = NSSplitViewItem(sidebarWithViewController: scene)
         viewportPanel = NSSplitViewItem(viewController: viewport)
         inspectorPanel = NSSplitViewItem(inspectorWithViewController: inspector)
@@ -171,7 +209,10 @@ final class WorkspacePanelController: NSSplitViewController {
     }
 
     var layout: WorkspacePanelActions.Layout? {
-        if let pendingLayout { return pendingLayout }
+        pendingLayout ?? preferredLayout ?? measuredLayout
+    }
+
+    fileprivate var measuredLayout: WorkspacePanelActions.Layout {
         let sceneWidth = scenePanel.viewController.view.frame.width
         let inspectorWidth = inspectorPanel.viewController.view.frame.width
         return WorkspacePanelActions.Layout(
@@ -183,28 +224,69 @@ final class WorkspacePanelController: NSSplitViewController {
 
     func restoreLayout(_ layout: WorkspacePanelActions.Layout) {
         guard layout.isValid else { return }
+        if preservesPreferredWidths { preferredLayout = layout }
         pendingLayout = layout
         applyPendingLayout()
     }
 
+    fileprivate func preservePreferredWidths() {
+        preservesPreferredWidths = true
+        inspectorPanel.canCollapseFromWindowResize = false
+    }
+
     private func applyPendingLayout() {
-        guard let layout = pendingLayout, isViewLoaded, splitView.bounds.width >= viewportPanel.minimumThickness else { return }
+        let width = splitView.bounds.width
+        guard !isApplyingLayout, isViewLoaded, width >= viewportPanel.minimumThickness,
+              let layout = pendingLayout ?? (lastAppliedWidth != width ? preferredLayout : nil) else { return }
+        isApplyingLayout = true
+        defer { isApplyingLayout = false }
         pendingLayout = nil
+        lastAppliedWidth = width
+
+        var sceneWidth = layout.sceneWidth
+        var inspectorWidth = layout.inspectorWidth
+        if preservesPreferredWidths && layout.sceneVisible && layout.inspectorVisible {
+            let sceneMinimum = Double(scenePanel.minimumThickness)
+            let inspectorMinimum = Double(inspectorPanel.minimumThickness)
+            let sceneExtra = max(0, min(sceneWidth, Double(scenePanel.maximumThickness)) - sceneMinimum)
+            let inspectorExtra = max(0, min(inspectorWidth, Double(inspectorPanel.maximumThickness)) - inspectorMinimum)
+            let available = max(0, Double(width - viewportPanel.minimumThickness - 2 * splitView.dividerThickness)
+                                - sceneMinimum - inspectorMinimum)
+            let fraction = min(1, available / max(1, sceneExtra + inspectorExtra))
+            sceneWidth = sceneMinimum + sceneExtra * fraction
+            inspectorWidth = inspectorMinimum + inspectorExtra * fraction
+        }
 
         // Size hidden panes while they have room, so their width is also restored the next time they are shown.
         if !layout.sceneVisible {
             inspectorPanel.isCollapsed = true
-            restoreSceneWidth(layout.sceneWidth)
+            restoreSceneWidth(sceneWidth)
             scenePanel.isCollapsed = true
         }
         if !layout.inspectorVisible {
             scenePanel.isCollapsed = true
-            restoreInspectorWidth(layout.inspectorWidth)
+            restoreInspectorWidth(inspectorWidth)
             inspectorPanel.isCollapsed = true
         }
-        if layout.sceneVisible { restoreSceneWidth(layout.sceneWidth) }
-        if layout.inspectorVisible { restoreInspectorWidth(layout.inspectorWidth) }
-        if layout.sceneVisible && layout.inspectorVisible { restoreSceneWidth(layout.sceneWidth) }
+        if layout.sceneVisible { restoreSceneWidth(sceneWidth) }
+        if layout.inspectorVisible { restoreInspectorWidth(inspectorWidth) }
+        if layout.sceneVisible && layout.inspectorVisible { restoreSceneWidth(sceneWidth) }
+    }
+
+    fileprivate func finishDividerDrag(from before: WorkspacePanelActions.Layout) {
+        guard preservesPreferredWidths else { return }
+        view.layoutSubtreeIfNeeded()
+        let after = measuredLayout
+        guard before != after else { return }
+        let previous = preferredLayout ?? before
+        preferredLayout = WorkspacePanelActions.Layout(
+            sceneVisible: after.sceneVisible,
+            sceneWidth: after.sceneVisible && (!before.sceneVisible || before.sceneWidth != after.sceneWidth)
+                ? after.sceneWidth : previous.sceneWidth,
+            inspectorVisible: after.inspectorVisible,
+            inspectorWidth: after.inspectorVisible && (!before.inspectorVisible || before.inspectorWidth != after.inspectorWidth)
+                ? after.inspectorWidth : previous.inspectorWidth)
+        lastAppliedWidth = splitView.bounds.width
     }
 
     private func restoreSceneWidth(_ width: Double) {
@@ -230,6 +312,13 @@ final class WorkspacePanelController: NSSplitViewController {
     }
 
     func toggle(_ panel: WorkspacePanel) {
+        if preservesPreferredWidths, let layout {
+            restoreLayout(.init(sceneVisible: panel == .scene ? !layout.sceneVisible : layout.sceneVisible,
+                                sceneWidth: layout.sceneWidth,
+                                inspectorVisible: panel == .inspector ? !layout.inspectorVisible : layout.inspectorVisible,
+                                inspectorWidth: layout.inspectorWidth))
+            return
+        }
         switch panel {
         case .scene: scenePanel.isCollapsed.toggle()
         case .inspector: inspectorPanel.isCollapsed.toggle()

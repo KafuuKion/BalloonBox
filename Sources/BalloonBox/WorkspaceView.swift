@@ -31,7 +31,7 @@ struct BalloonWorkspaceView: View {
     }
 
     @State private var state = SceneState()
-    @State private var panelActions = WorkspacePanelActions()
+    @State private var panelActions = WorkspacePanelActions(presets: .shared)
     @State private var photography = PhotoBackground()
     private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
@@ -187,6 +187,10 @@ struct BalloonWorkspaceView: View {
                 }
                 .disabled(editingBusy || (state.isPaused && !state.placementPenetrationIDs.isEmpty))
                 .help(physicsResumeMessage ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
+            }
+            ToolbarItem(placement: .primaryAction) {
+                WorkspaceLayoutMenu(actions: panelActions, presets: .shared)
+                    .disabled(editingBusy || filePickerVisible)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
