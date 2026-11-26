@@ -395,6 +395,8 @@ private struct PhotoCameraAngleControls: View {
     private func formattedInput(_ equivalent: Double?, unit: EntryUnit) -> String {
         guard let equivalent else { return "" }
         if unit == .focalLength { return number(equivalent) }
+        // The current photo may have an off-center projection rather than a symmetric field.
+        if equivalent == camera.equivalentFocalLengthMM, let verticalAngle { return number(verticalAngle) }
         guard let aspect else { return "" }
         var proposed = camera
         proposed.equivalentFocalLengthMM = equivalent
