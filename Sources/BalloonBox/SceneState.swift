@@ -125,6 +125,8 @@ final class SceneState {
     @ObservationIgnored private var openedDocumentRevision = UUID()
     @ObservationIgnored private var unavailableSelection: UUID?
     @ObservationIgnored var editorCamera = WorkspaceCamera()
+    @ObservationIgnored let cameraHistory = WorkspaceCameraHistory()
+    private(set) var viewCameraRevision = UUID()
     private static let step: Float = 1 / 120
 
     init() { add(.balloon) }
@@ -216,8 +218,14 @@ final class SceneState {
     }
 
     func setViewCamera(_ camera: WorkspaceCamera) {
+        guard editorCamera != camera else { return }
         editorCamera = camera
-        viewportRevision = UUID()
+        viewCameraRevision = UUID()
+    }
+
+    func applyViewCamera(_ camera: WorkspaceCamera, action: WorkspaceCameraAction) {
+        cameraHistory.record(action, from: editorCamera, to: camera, in: self)
+        setViewCamera(camera)
     }
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
@@ -841,6 +849,8 @@ extension SceneState {
         }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
+        cameraHistory.clear()
+        viewportRevision = UUID()
         setViewCamera(document.camera.value)
         isPaused = paused
         simulationRemainder = checkpoint?.remainder ?? 0

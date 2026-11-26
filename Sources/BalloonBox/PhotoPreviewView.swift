@@ -6,15 +6,17 @@ struct WorkspaceViewport: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    let navigationEnabled: Bool
+    @Binding var depthEditorPhotoID: UUID?
 
     var body: some View {
         ZStack {
-            SceneViewport(state: scene)
+            SceneViewport(state: scene, navigationEnabled: navigationEnabled && !photography.showsPreview)
                 .opacity(photography.showsPreview ? 0 : 1)
                 .allowsHitTesting(!photography.showsPreview)
                 .accessibilityHidden(photography.showsPreview)
             if photography.showsPreview {
-                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm)
+                PhotoPreviewView(scene: scene, photography: photography, vrm: vrm, depthEditorPhotoID: $depthEditorPhotoID)
             }
         }
     }
@@ -81,7 +83,7 @@ private struct PhotoPreviewView: View {
     @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
-    @State private var depthEditorPhotoID: UUID?
+    @Binding var depthEditorPhotoID: UUID?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }

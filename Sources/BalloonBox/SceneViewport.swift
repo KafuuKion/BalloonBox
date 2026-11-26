@@ -6,6 +6,7 @@ import simd
 
 struct SceneViewport: View {
     let state: SceneState
+    let navigationEnabled: Bool
     @State private var tool: TransformTool = .move
     @State private var framingRequest = 0
 
@@ -38,7 +39,9 @@ struct SceneViewport: View {
             enabledImportedMembranes: state.enabledImportedMembranes,
             selection: state.selection,
             tool: tool,
-            framingRequest: framingRequest
+            framingRequest: framingRequest,
+            cameraRevision: state.viewCameraRevision,
+            navigationEnabled: navigationEnabled
         )
         .id(state.viewportRevision)
         .overlay(alignment: .bottomLeading) {
@@ -63,7 +66,7 @@ struct SceneViewport: View {
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.glass)
-                    .help("聚焦选中物体。也可右键点按物体表面，设为观察中心。")
+                    .help("方向键或中键拖动平移视角，+和-缩放。右键点按物体表面可设为观察中心。")
                 }
             }
             .padding(16)
@@ -91,6 +94,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let selection: UUID?
     let tool: TransformTool
     let framingRequest: Int
+    let cameraRevision: UUID
+    let navigationEnabled: Bool
 
     func makeNSView(context: Context) -> WorkspaceARView {
         WorkspaceARView(frame: .zero)
@@ -99,7 +104,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
                     framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
-                    enabledImportedMembranes: enabledImportedMembranes)
+                    enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
+                    navigationEnabled: navigationEnabled)
     }
 }
 
@@ -126,6 +132,11 @@ final class WorkspaceARView: ARView {
     private var tool: TransformTool = .move
     private var framingRequest = 0
     private var pose = WorkspaceCamera()
+    private var cameraRevision: UUID?
+    private var cameraDocumentRevision: UUID?
+    private var navigationEnabled = true
+    private var cameraInteraction: (source: CameraInput, action: WorkspaceCameraAction, initial: WorkspaceCamera)?
+    private var panPoint: CGPoint?
     private var mouseStart: CGPoint?
     private var lastPoint: CGPoint?
     private var didDrag = false
@@ -134,6 +145,10 @@ final class WorkspaceARView: ARView {
     private var surfaceMenuTask: Task<Void, Never>?
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
+
+    private enum CameraInput: Equatable {
+        case leftDrag, rightDrag, middleDrag, key(UInt16), wheel, pinch
+    }
 
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -154,14 +169,26 @@ final class WorkspaceARView: ARView {
         framingRequest: Int,
         membranes: [UUID: MembraneSnapshot] = [:],
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
-        enabledImportedMembranes: Set<UUID> = []
+        enabledImportedMembranes: Set<UUID> = [],
+        cameraRevision: UUID? = nil,
+        navigationEnabled: Bool = true
     ) {
-        if self.state !== state {
+        let revision = cameraRevision ?? state.viewCameraRevision
+        if self.state !== state || self.cameraRevision != revision || cameraDocumentRevision != state.viewportRevision {
+            // History and imported cameras apply without replacing the focused native view.
+            cameraInteraction = nil
             self.state = state
             self.framingRequest = framingRequest
+            self.cameraRevision = revision
+            cameraDocumentRevision = state.viewportRevision
             pose = state.editorCamera
             updateCamera()
         }
+        if self.navigationEnabled && !navigationEnabled {
+            finishDrag()
+            if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+        self.navigationEnabled = navigationEnabled
         self.tool = tool
 
         let identifiers = Set(objects.map(\.id))
@@ -189,8 +216,12 @@ final class WorkspaceARView: ARView {
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
             let aspectRatio = bounds.height > 0 ? Float(bounds.width / bounds.height) : 1
+            finishCameraInteraction()
+            let before = pose
             pose.frame(selectedObject, aspectRatio: aspectRatio)
             updateCamera()
+            state.cameraHistory.record(.frame, from: before, to: pose, in: state)
+            if navigationEnabled { window?.makeFirstResponder(self) }
         }
     }
 
@@ -426,6 +457,26 @@ final class WorkspaceARView: ARView {
         state?.editorCamera = pose
     }
 
+    private func beginCameraInteraction(_ source: CameraInput, action: WorkspaceCameraAction) {
+        if let state, cameraRevision != state.viewCameraRevision || cameraDocumentRevision != state.viewportRevision {
+            cameraInteraction = nil
+            cameraRevision = state.viewCameraRevision
+            cameraDocumentRevision = state.viewportRevision
+            pose = state.editorCamera
+            updateCamera()
+        }
+        guard cameraInteraction?.source != source else { return }
+        finishCameraInteraction()
+        cameraInteraction = (source, action, pose)
+    }
+
+    private func finishCameraInteraction(_ source: CameraInput? = nil) {
+        guard let interaction = cameraInteraction, source == nil || interaction.source == source else { return }
+        cameraInteraction = nil
+        guard let state, cameraRevision == state.viewCameraRevision, cameraDocumentRevision == state.viewportRevision else { return }
+        state.cameraHistory.record(interaction.action, from: interaction.initial, to: pose, in: state)
+    }
+
     private var handleRadius: Float {
         guard let selectedObject else { return 1 }
         return simd_reduce_max(selectedObject.size) * 0.76
@@ -478,6 +529,7 @@ final class WorkspaceARView: ARView {
 
     override func mouseDown(with event: NSEvent) {
         finishDrag()
+        if navigationEnabled { window?.makeFirstResponder(self) }
         let point = convert(event.locationInWindow, from: nil)
         mouseStart = point
         lastPoint = point
@@ -518,6 +570,7 @@ final class WorkspaceARView: ARView {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
             }
         case .orbit:
+            beginCameraInteraction(.leftDrag, action: .orbit)
             let dy = isFlipped ? Float(point.y - previous.y) : Float(previous.y - point.y)
             pose.orbit(yawDelta: -Float(point.x - previous.x) * 0.008, tiltDelta: dy * 0.008)
             updateCamera()
@@ -574,27 +627,34 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishDrag() {
+        finishCameraInteraction()
         cancelSurfaceMenu()
         if let id = pointerAction?.objectID { state?.endManipulation(for: id) }
         mouseStart = nil
         lastPoint = nil
         didDrag = false
         pointerAction = nil
+        panPoint = nil
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        cancelSurfaceMenu()
+        finishDrag()
+        if navigationEnabled { window?.makeFirstResponder(self) }
         rightClickPoint = convert(event.locationInWindow, from: nil)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
         cancelSurfaceMenu()
+        beginCameraInteraction(.rightDrag, action: .orbit)
         pose.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
         updateCamera()
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        defer { rightClickPoint = nil }
+        defer {
+            rightClickPoint = nil
+            finishCameraInteraction(.rightDrag)
+        }
         guard let point = rightClickPoint, pointerAction == nil,
               let state, let ray = ray(through: point) else { return }
         let capturedPose = pose
@@ -621,8 +681,11 @@ final class WorkspaceARView: ARView {
 
     @objc private func useObservationCenter(_ item: NSMenuItem) {
         guard let point = item.representedObject as? SIMD3<Float> else { return }
+        finishCameraInteraction()
+        let previous = pose
         pose.observationPivot = point
-        state?.editorCamera = pose
+        updateCamera()
+        if let state { state.cameraHistory.record(.observationCenter, from: previous, to: pose, in: state) }
     }
 
     private func cancelSurfaceMenu() {
@@ -640,16 +703,107 @@ final class WorkspaceARView: ARView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard navigationEnabled else { super.scrollWheel(with: event); return }
+        let phase = event.momentumPhase.isEmpty ? event.phase : event.momentumPhase
+        beginCameraInteraction(.wheel, action: .zoom)
         let scale: Float = event.hasPreciseScrollingDeltas ? 0.009 : 0.065
         zoom(logarithmicDelta: -Float(event.scrollingDeltaY) * scale)
+        if phase.isEmpty || !phase.intersection([.ended, .cancelled]).isEmpty { finishCameraInteraction(.wheel) }
     }
 
     override func magnify(with event: NSEvent) {
+        guard navigationEnabled else { super.magnify(with: event); return }
+        beginCameraInteraction(.pinch, action: .zoom)
         zoom(logarithmicDelta: -Float(event.magnification))
+        if event.phase.isEmpty || !event.phase.intersection([.ended, .cancelled]).isEmpty { finishCameraInteraction(.pinch) }
     }
 
     private func zoom(logarithmicDelta: Float) {
         pose.zoom(logarithmicDelta: logarithmicDelta, target: selectedObject)
+        updateCamera()
+    }
+
+    override var acceptsFirstResponder: Bool { navigationEnabled }
+
+    override var undoManager: UndoManager? {
+        guard navigationEnabled else { return super.undoManager }
+        return state?.cameraHistory.undoManager ?? super.undoManager
+    }
+
+    @objc func undo(_ sender: Any?) {
+        guard navigationEnabled, let state else { return }
+        finishCameraInteraction()
+        if state.cameraHistory.undoManager.canUndo { state.cameraHistory.undoManager.undo() }
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard navigationEnabled, let state else { return }
+        finishCameraInteraction()
+        if state.cameraHistory.undoManager.canRedo { state.cameraHistory.undoManager.redo() }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        finishCameraInteraction()
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard navigationEnabled, window?.firstResponder === self, let key = WorkspaceNavigationKey(event: event) else {
+            super.keyDown(with: event)
+            return
+        }
+        let action: WorkspaceCameraAction = key == .zoomIn || key == .zoomOut ? .zoom : .pan
+        if !event.isARepeat { finishCameraInteraction() }
+        beginCameraInteraction(.key(event.keyCode), action: action)
+        let step: Float = 24
+        switch key {
+        case .left: pan(horizontal: -step, vertical: 0)
+        case .right: pan(horizontal: step, vertical: 0)
+        case .up: pan(horizontal: 0, vertical: step)
+        case .down: pan(horizontal: 0, vertical: -step)
+        case .zoomIn: zoom(logarithmicDelta: -0.12)
+        case .zoomOut: zoom(logarithmicDelta: 0.12)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if cameraInteraction?.source == .key(event.keyCode) {
+            finishCameraInteraction(.key(event.keyCode))
+        } else {
+            super.keyUp(with: event)
+        }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) { finishCameraInteraction() }
+        super.flagsChanged(with: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard navigationEnabled, event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
+        finishDrag()
+        window?.makeFirstResponder(self)
+        panPoint = convert(event.locationInWindow, from: nil)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard navigationEnabled, event.buttonNumber == 2, let previous = panPoint else { super.otherMouseDragged(with: event); return }
+        let point = convert(event.locationInWindow, from: nil)
+        let up = Float(isFlipped ? previous.y - point.y : point.y - previous.y)
+        beginCameraInteraction(.middleDrag, action: .pan)
+        pan(horizontal: Float(previous.x - point.x), vertical: -up)
+        panPoint = point
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2, panPoint != nil else { super.otherMouseUp(with: event); return }
+        panPoint = nil
+        finishCameraInteraction(.middleDrag)
+    }
+
+    private func pan(horizontal: Float, vertical: Float) {
+        pose.pan(horizontalPoints: horizontal, verticalPoints: vertical, viewportHeight: Float(bounds.height))
         updateCamera()
     }
 
@@ -883,10 +1037,11 @@ private final class WorkspaceAvatarFrames {
 }
 
 extension WorkspaceARView {
-    func syncForOffscreenCheck(_ state: SceneState) {
+    func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
                selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces,
-               importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes)
+               importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
+               navigationEnabled: navigationEnabled)
     }
 
     var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }

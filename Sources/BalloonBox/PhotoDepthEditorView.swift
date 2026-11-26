@@ -258,7 +258,6 @@ struct PhotoDepthEditorView: View {
                     gradientMessage = nil
                 }
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
-                .keyboardShortcut("z", modifiers: .command)
             }
             selectionControls
             if tool == .gradient { gradientControls }
