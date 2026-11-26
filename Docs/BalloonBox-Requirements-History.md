@@ -23,3 +23,7 @@
 ## 2026-11-26（UTC+08）｜v0.5 iPhone HDR 端到端
 - 用户 `Sentinel_510831ae3d98819181e811882044424c` 要求整个工作流兼容 iPhone HDR、导入时不得丢失色彩空间；随后 `Sentinel_8dd53480c93c81919b87fecccbbc7adb` 明确包含渲染，HDR 开关默认开启，关闭不能删除现有 HDR 信息，需保持无损。新增 BX-15；编码、工作空间与设备验收留在工程区。
 - 执行澄清：`Sentinel_e4d57384cb888191bfacfda72a6bb8fc` 允许本机高难任务用 Astra，直到用户另行通知；不一律改常规分工。
+
+## 2026-11-26（UTC+08）｜v0.6 iPhone 景深导出与背景 EXIF
+- 用户 `Sentinel_2c5d43dd9ebc81919e64ca3052709c5b` 要求单张导出图同时带 HDR 与 iPhone 可识别的深度，并以景深锁屏前景遮时钟举例。新增 BX-16。
+- 用户 `Sentinel_c0b9c4ef68b48191b975cf8b94a3aa95` 要求导出携带背景图 EXIF、可手动关闭、跨次记住最近状态。新增 BX-17；工程方案及实机验收范围单列。
