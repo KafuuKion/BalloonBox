@@ -1,0 +1,21 @@
+Sources/BalloonBox/PropRigidDynamics.swift
+  s_e9e047e147b730::t_2768998465f3f9 359,361,381-405
+Sources/BalloonBox/PropFixingCheck.swift
+  s_e9e047e147b730::t_b58c37a014b723 160,162-164,166-170,173-174,176,184-194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "066787f1eea5865a90f9e2852abf66f3ce373d90",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
