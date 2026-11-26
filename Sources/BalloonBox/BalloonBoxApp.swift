@@ -155,6 +155,13 @@ struct BalloonBoxEntry {
                 try await DonutComponentContainmentCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                                                              fixture: URL(fileURLWithPath: arguments[3]),
                                                              output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-fixed-photo-object-edit-check":
+                guard (3...4).contains(arguments.count) else {
+                    throw OffscreenCheck(step: "expected output directory and optional original depth HEIC")
+                }
+                try await SceneViewport.checkFixedPhotoObjectEditing(
+                    photoURL: arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) },
+                    output: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
                 try await WorkspacePanelHistoryCheck.run()

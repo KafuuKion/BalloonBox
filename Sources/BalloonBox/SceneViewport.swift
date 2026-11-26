@@ -1848,3 +1848,176 @@ extension WorkspaceARView {
 private func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
     NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
 }
+
+extension SceneViewport {
+    @MainActor
+    static func checkFixedPhotoObjectEditing(photoURL: URL?, output: URL) async throws {
+        try OffscreenCheck.require(NSApplication.shared.setActivationPolicy(.prohibited), "no application activation")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 874, height: 640))
+        try await viewport.checkFixedPhotoObjectEditing(photoURL: photoURL, output: output)
+    }
+}
+
+extension WorkspaceARView {
+    @MainActor
+    fileprivate func checkFixedPhotoObjectEditing(photoURL: URL?, output: URL) async throws {
+        let state = SceneState()
+        state.isPaused = true
+        let photo = PhotoBackground()
+        let suite = "BalloonBox.PhotoObjectEdit.\(UUID())"
+        let preferences = try OffscreenCheck.value(UserDefaults(suiteName: suite), "isolated layout preferences")
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let library = WorkspaceLayoutPresets(preferences: preferences)
+        let panels = WorkspacePanelActions(presets: library)
+        let delivery = PhotoPreviewDelivery()
+        state.installActionHistory(photography: photo, panels: panels, preferences: preferences)
+        let history = try OffscreenCheck.value(state.sceneHistory, "installed history")
+        let object = try OffscreenCheck.value(state.selectedObject, "built-in Heart P3")
+        let fixedCamera = WorkspaceCamera(focus: object.position, yaw: 0.2, tilt: 0.1, distance: 3.2)
+        let input: URL
+        if let photoURL {
+            input = photoURL
+        } else {
+            var image = RGBAImage(width: 144, height: 96)
+            for i in 0..<(image.width * image.height) { image[i] = [48, 62, 74, 255] }
+            let depths: [Float] = (0..<(image.width * image.height)).map { $0 % image.width < image.width / 2 ? 2 : 8 }
+            let registration = PhotoIntrinsics(focal: [0.9, 1.35], center: [0.48, 0.52])
+            let plate = PhotoFrameDepth(width: image.width, height: image.height, metres: depths)
+            input = output.appendingPathComponent("registered.heic")
+            try PhotoOutput.hdrHEICData(image.cgImage(), depth: plate, projection: registration).write(to: input)
+        }
+        let sourceHash = try await SceneDocument.Resource.fingerprint(of: input)
+        try await photo.load(from: input, camera: fixedCamera, applyCameraExif: false)
+        if photoURL != nil {
+            try OffscreenCheck.require(photo.selectReference(at: [0.42, 0.68]) && photo.alignDepth(referenceMetres: 8),
+                                       "align real HEIC disparity in the fixed camera")
+        }
+        try OffscreenCheck.require(photo.compositingDepth?.scale != nil, "load registered photographic depth")
+
+        var refreshes = 0
+        func sync() {
+            update(state: state, objects: state.workspaceObjects, selection: state.selection, tool: .move, framingRequest: 0,
+                   onObjectTransformEnded: { refreshes += 1; photo.refresh() })
+        }
+        func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
+        func frame(_ revision: PhotoPreviewDelivery.Revision) async throws -> PhotoBackground.Frame {
+            try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: revision)
+            return try OffscreenCheck.value(delivery.finished(for: revision), "complete photo")
+        }
+        func depth(_ frame: PhotoBackground.Frame) throws -> [UInt32] {
+            try OffscreenCheck.value(frame.depth, "nearest visible depth").metres.map(\.bitPattern)
+        }
+        func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
+            let event = try OffscreenCheck.value(NSEvent.mouseEvent(with: type, location: convert(point, to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 0), "windowless native mouse event")
+            switch type {
+            case .leftMouseDown: mouseDown(with: event)
+            case .leftMouseDragged: mouseDragged(with: event)
+            case .leftMouseUp: mouseUp(with: event)
+            default: throw OffscreenCheck(step: "unexpected event")
+            }
+        }
+
+        sync()
+        layoutSubtreeIfNeeded()
+        var latest = try await frame(revision())
+        var axes: [[String: Any]] = []
+        for axis in Axis.allCases {
+            let initial = try OffscreenCheck.value(state.selectedObject, "selected object before \(axis)")
+            let prior = revision()
+            let start = try OffscreenCheck.value(project(initial.position + axis.direction * handleRadius * 0.9),
+                                                 "project \(axis) handle")
+            let handle = try OffscreenCheck.value(handle(at: start, objectHit: objectHit(at: start)), "pick \(axis) handle")
+            try OffscreenCheck.require(handle.axis == axis, "pick the requested \(axis) translation axis")
+            let offset = CGPoint(x: CGFloat(handle.direction.x * 40), y: CGFloat(handle.direction.y * 40))
+            let mid = CGPoint(x: start.x + offset.x / 2, y: start.y + offset.y / 2)
+            let end = CGPoint(x: start.x + offset.x, y: start.y + offset.y)
+            let priorCount = refreshes
+            try mouse(.leftMouseDown, at: start)
+            try OffscreenCheck.require(history.holdsPhotographyPreview, "native handle acquires photo hold")
+            for point in [mid, end] {
+                try mouse(.leftMouseDragged, at: point)
+                sync()
+                try OffscreenCheck.require(refreshes == priorCount && revision() == prior &&
+                    delivery.visible(for: prior, preferCompleted: true)?.image(hdrEnabled: false) === latest.sdrImage,
+                    "drag keeps the same completed photo without a new revision")
+                do {
+                    try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: prior)
+                    throw OffscreenCheck(step: "admitted a camera frame during \(axis) drag")
+                } catch is CancellationError {}
+            }
+            let moved = try OffscreenCheck.value(state.selectedObject, "live object while holding \(axis)")
+            let displacement = moved.position - initial.position
+            let axialDistance = simd_dot(displacement, axis.direction)
+            try OffscreenCheck.require(axialDistance > 0 && simd_length(displacement - axialDistance * axis.direction) < 0.0001
+                && offscreenEntity(object.id)?.position == moved.position, "move the live mesh along \(axis) only")
+            try mouse(.leftMouseUp, at: end)
+            let released = revision()
+            try OffscreenCheck.require(!history.holdsPhotographyPreview && refreshes == priorCount + 1 && released != prior
+                && delivery.output(for: released) == nil && state.selectedObject?.position == moved.position,
+                "request one latest-pose frame and retire stale Save")
+            let updated = try await frame(released)
+            let changedDepth = try zip(depth(latest), depth(updated)).count { $0 != $1 }
+            try OffscreenCheck.require(changedDepth > 0 && delivery.output(for: released) != nil,
+                                       "complete the new \(axis) pose with changed visible depth")
+            axes.append(["axis": String(describing: axis), "rejectedHeldRequests": 2, "admittedHeldRequests": 0,
+                         "releaseRequests": refreshes - priorCount, "changedDepthPixels": changedDepth])
+            latest = updated
+        }
+
+        let direct = try await photo.render(objects: state.objects, longestEdge: 960, vrm: state.vrm.subject,
+                                            workspaceCamera: state.editorCamera)
+        let rgbEqual = try RGBAImage(latest.sdrImage).bytes == RGBAImage(direct.sdrImage).bytes
+        let hdrEqual = try CameraLensFrame.readLinear(latest.image) == CameraLensFrame.readLinear(direct.image)
+        let depthEqual = try depth(latest) == depth(direct)
+        try OffscreenCheck.require(rgbEqual && hdrEqual && depthEqual && photo.camera == fixedCamera && window == nil,
+                                   "final SDR, HDR and depth equal the direct fixed-camera render")
+
+        func pane() -> NSViewController {
+            let controller = NSViewController()
+            controller.view = NSView()
+            return controller
+        }
+        let split = WorkspacePanelController(scene: pane(), viewport: pane(), inspector: pane(), autosaveName: nil)
+        panels.controller = split
+        panels.sceneHistory = history
+        split.view.frame = CGRect(x: 0, y: 0, width: 1200, height: 780)
+        split.splitView.adjustSubviews()
+        split.view.layoutSubtreeIfNeeded()
+        let standard = WorkspacePanelController.standardLayout
+        panels.restoreLayout(standard)
+        let focused = WorkspacePanelActions.Layout(sceneVisible: false, sceneWidth: 220,
+                                                    inspectorVisible: true, inspectorWidth: 326)
+        try OffscreenCheck.require(library.save(name: "摄影", layout: focused), "store the photography layout")
+        let preset = try OffscreenCheck.value(library.preset(named: "摄影"), "select the photography preset")
+        let project = try state.makeProjectDocument(photography: photo)
+        let finishedRevision = revision()
+        panels.applyPreset(preset)
+        library.remove(preset.id)
+        let reopenedLibrary = WorkspaceLayoutPresets(preferences: preferences)
+        try OffscreenCheck.require(panels.layout == focused && reopenedLibrary.startupLayout == focused
+            && reopenedLibrary.presets.isEmpty, "delete the applied preset and retain the panels for reopening")
+        panels.applyStandardLayout()
+        try OffscreenCheck.require(panels.layout == standard, "return to the standard panels")
+        try await history.undo()
+        try OffscreenCheck.require(panels.layout == focused, "undo standard back to the photography panels")
+        try await history.redo()
+        let afterLayouts = try state.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(panels.layout == standard && afterLayouts == project && revision() == finishedRevision
+            && delivery.finished(for: finishedRevision)?.sdrImage === latest.sdrImage && split.view.window == nil,
+            "retain the selected pose, fixed camera, depth and latest photo across layout actions")
+        let finalHash = try await SceneDocument.Resource.fingerprint(of: input)
+        try OffscreenCheck.require(sourceHash == finalHash, "keep the HEIC input unchanged")
+        let receipt: [String: Any] = [
+            "input": photoURL == nil ? "registered-HEIC-fixture" : "real-HEIC",
+            "sourceSHA256": sourceHash, "frameSize": [latest.image.width, latest.image.height],
+            "axes": axes, "fixedCamera": true, "finalMatchesDirectSDRHDRDepth": true,
+            "layoutSwitchDeleteStandardUndoRedo": true, "originalInputUnchanged": true,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: output.appendingPathComponent("fixed-photo-object-edit.json"), options: .atomic)
+        print("X, Y and Z held frames 0 each, one release per axis; fixed photo and layout checks passed")
+    }
+}
