@@ -122,7 +122,7 @@ struct PhotoDepthEditorView: View {
         .onChange(of: scene.sceneHistory?.cursor) {
             if (isDrawingLasso || isSubtractingSelection), !lassoGestureActive { cancelTransientSelection() }
         }
-        .onDisappear(perform: loseCanvasFocus)
+        .onDisappear { loseCanvasFocus() }
         .onChange(of: appearsActive) {
             if !appearsActive { loseCanvasFocus() }
         }
@@ -142,7 +142,8 @@ struct PhotoDepthEditorView: View {
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
         .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
-                                            onFocusLost: loseCanvasFocus, onNavigationStart: interruptForNavigation,
+                                            onFocusLost: { loseCanvasFocus(keepingPausedLasso: true) },
+                                            onNavigationStart: interruptForNavigation,
                                             navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
                                             sampleDepth: sampleBrushDepth, invertSelection: invertSelection))
         .contentShape(Rectangle())
@@ -582,9 +583,10 @@ struct PhotoDepthEditorView: View {
         cancelTransientSelection()
     }
 
-    private func loseCanvasFocus() {
+    private func loseCanvasFocus(keepingPausedLasso: Bool = false) {
         canvasKeyboard.releaseSpace()
-        cancelTransientEdit()
+        cancelStroke()
+        if !keepingPausedLasso || lassoDraft?.isPaused != true { cancelTransientSelection() }
     }
 
     private func interruptForNavigation() {
@@ -872,6 +874,7 @@ struct PhotoDepthEditorView: View {
                 if lassoDraft?.isPaused == true {
                     guard canEdit(with: lassoHistoryToken), layout.visibleFrame.contains(event.startLocation),
                           let start = layout.normalized(viewportPoint: event.startLocation) else { return }
+                    canvasKeyboard.takeFocus()
                     lassoDraft?.resume(from: start, to: point)
                     return
                 }
