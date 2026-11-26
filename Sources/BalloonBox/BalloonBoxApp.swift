@@ -152,6 +152,16 @@ struct BalloonBoxEntry {
                 try await DonutCameraCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                output: URL(fileURLWithPath: arguments[3]),
                                                depthPhoto: arguments.count == 5 ? URL(fileURLWithPath: arguments[4]) : nil)
+            case "--offscreen-donut-rigid-contact-check":
+                guard arguments.count == 7 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-rigid-contact-check <Donut.usdz> <rod.usdz> <ExactTracks.json> <ContactPads.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutRigidContactCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                    rod: URL(fileURLWithPath: arguments[3]),
+                                                    tracks: URL(fileURLWithPath: arguments[4]),
+                                                    platform: URL(fileURLWithPath: arguments[5]),
+                                                    output: URL(fileURLWithPath: arguments[6]))
             case "--offscreen-surface-observation-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-surface-observation-check <Round.usdz> <output-directory>\n".utf8))

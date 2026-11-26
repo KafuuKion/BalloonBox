@@ -1,0 +1,386 @@
+import Foundation
+import simd
+
+/// Rigid queries on the centered import mesh. The same local index serves every pose.
+struct ImportedRigidContact: Sendable {
+    typealias Point = SIMD3<Double>
+
+    struct Contact: Sendable {
+        let normal: Point
+        let depth: Double
+        let point: Point
+    }
+
+    private struct Bounds: Sendable {
+        var lower: SIMD3<Float> = SIMD3(repeating: .infinity)
+        var upper: SIMD3<Float> = SIMD3(repeating: -.infinity)
+
+        mutating func include(_ other: Self) {
+            lower = simd_min(lower, other.lower)
+            upper = simd_max(upper, other.upper)
+        }
+
+        func distanceSquared(to point: Point) -> Double {
+            let distance = simd_max(Point(lower) - point, simd_max(point - Point(upper), .zero))
+            return simd_length_squared(distance)
+        }
+
+        func overlaps(_ other: Self, transformedBy transform: Pose) -> Bool {
+            let lower = Point(other.lower)
+            let upper = Point(other.upper)
+            let center = transform.position + transform.rotation * ((lower + upper) * 0.5)
+            let half = transform.absoluteRotation * ((upper - lower) * 0.5)
+            return simd_reduce_min(center + half - Point(self.lower)) >= 0 &&
+                simd_reduce_min(Point(self.upper) - (center - half)) >= 0
+        }
+
+        func crossesRay(from origin: Point, along direction: Point) -> Bool {
+            let near = (Point(lower) - origin) / direction
+            let far = (Point(upper) - origin) / direction
+            return simd_reduce_max(simd_min(near, far)) <= simd_reduce_min(simd_max(near, far)) &&
+                simd_reduce_min(simd_max(near, far)) > 0
+        }
+    }
+
+    private struct Pose: Sendable {
+        let position: Point
+        let rotation: simd_double3x3
+        let absoluteRotation: simd_double3x3
+
+        init(position: Point, orientation: simd_quatd) {
+            self.position = position
+            rotation = simd_double3x3(orientation)
+            let columns = rotation.columns
+            absoluteRotation = simd_double3x3(columns: (simd_abs(columns.0), simd_abs(columns.1), simd_abs(columns.2)))
+        }
+
+        func apply(_ point: Point) -> Point { position + rotation * point }
+    }
+
+    private struct IndexedTriangle: Sendable {
+        let corners: SIMD3<Int>
+        let bounds: Bounds
+    }
+
+    private struct Node: Sendable {
+        let bounds: Bounds
+        let range: Range<Int>
+        // A leaf stores its triangles; an internal node stores its two child indices.
+        let children: SIMD2<Int>?
+    }
+
+    private struct Triangle {
+        let a: Point
+        let b: Point
+        let c: Point
+
+        var normal: Point { simd_normalize(simd_cross(b - a, c - a)) }
+
+        func transformed(by pose: Pose) -> Self {
+            Self(a: pose.apply(a), b: pose.apply(b), c: pose.apply(c))
+        }
+
+        func nearest(to point: Point) -> Point {
+            let n = normal
+            let projected = point - n * simd_dot(point - a, n)
+            if contains(projected, normal: n) { return projected }
+
+            func onEdge(_ a: Point, _ b: Point) -> Point {
+                let edge = b - a
+                let t = simd_dot(point - a, edge) / simd_length_squared(edge)
+                return a + min(1, max(0, t)) * edge
+            }
+
+            let first = onEdge(a, b)
+            let second = onEdge(b, c)
+            let third = onEdge(c, a)
+            let firstDistance = simd_length_squared(first - point)
+            let secondDistance = simd_length_squared(second - point)
+            let thirdDistance = simd_length_squared(third - point)
+            if firstDistance <= secondDistance && firstDistance <= thirdDistance { return first }
+            return secondDistance <= thirdDistance ? second : third
+        }
+
+        private func contains(_ point: Point, normal: Point) -> Bool {
+            simd_dot(simd_cross(b - a, point - a), normal) >= 0 &&
+                simd_dot(simd_cross(c - b, point - b), normal) >= 0 &&
+                simd_dot(simd_cross(a - c, point - c), normal) >= 0
+        }
+
+        func intersection(from origin: Point, direction: Point) -> Double? {
+            let ab = b - a
+            let ac = c - a
+            let perpendicular = simd_cross(direction, ac)
+            let determinant = simd_dot(ab, perpendicular)
+            guard determinant != 0 else { return nil }
+            let offset = origin - a
+            let u = simd_dot(offset, perpendicular) / determinant
+            guard u >= 0, u <= 1 else { return nil }
+            let cross = simd_cross(offset, ab)
+            let v = simd_dot(direction, cross) / determinant
+            guard v >= 0, u + v <= 1 else { return nil }
+            return simd_dot(ac, cross) / determinant
+        }
+
+        func witness(on plane: Self) -> Point? {
+            if let t = plane.intersection(from: a, direction: b - a), (0...1).contains(t) { return a + t * (b - a) }
+            if let t = plane.intersection(from: b, direction: c - b), (0...1).contains(t) { return b + t * (c - b) }
+            if let t = plane.intersection(from: c, direction: a - c), (0...1).contains(t) { return c + t * (a - c) }
+            return nil
+        }
+
+        func penetration(into plane: Self, normal: Point) -> Double {
+            max(0, -min(simd_dot(a - plane.a, normal), simd_dot(b - plane.a, normal), simd_dot(c - plane.a, normal)))
+        }
+    }
+
+    private var vertices: [SIMD3<Float>] = []
+    private var triangles: [IndexedTriangle] = []
+    private var nodes: [Node] = []
+    private var samples: [Point] = []
+    private var isClosed = false
+
+    init(meshes: [PhotoMesh]) {
+        vertices.reserveCapacity(meshes.reduce(0) { $0 + $1.positions.count })
+        triangles.reserveCapacity(meshes.reduce(0) { $0 + $1.indices.count / 3 })
+        for mesh in meshes {
+            let vertexStart = vertices.count
+            let faceStart = triangles.count
+            vertices.append(contentsOf: mesh.positions)
+            for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                let a = Int(mesh.indices[face])
+                let b = Int(mesh.indices[face + 1])
+                let c = Int(mesh.indices[face + 2])
+                guard max(a, b, c) < mesh.positions.count else { continue }
+                let p = mesh.positions[a]
+                let q = mesh.positions[b]
+                let r = mesh.positions[c]
+                let normal = simd_cross(Point(q) - Point(p), Point(r) - Point(p))
+                let areaSquared = simd_length_squared(normal)
+                guard areaSquared > 0, areaSquared.isFinite else { continue }
+                let ordered = mesh.reversesWinding ? SIMD3(a, c, b) : SIMD3(a, b, c)
+                let bounds = Bounds(lower: simd_min(p, simd_min(q, r)), upper: simd_max(p, simd_max(q, r)))
+                triangles.append(IndexedTriangle(corners: ordered &+ SIMD3(repeating: vertexStart), bounds: bounds))
+            }
+            if faceStart < triangles.count { samples.append(Point(vertices[triangles[faceStart].corners.x])) }
+        }
+        if !triangles.isEmpty {
+            isClosed = Self.hasOnlyClosedBoundaries(vertices: vertices, triangles: triangles)
+            nodes.reserveCapacity(triangles.count / 3 + 1)
+            _ = build(0..<triangles.count)
+        }
+    }
+
+    var isEmpty: Bool { nodes.isEmpty }
+
+    private static func hasOnlyClosedBoundaries(vertices: [SIMD3<Float>], triangles: [IndexedTriangle]) -> Bool {
+        guard vertices.count <= Int(UInt32.max), triangles.count >= 4 else { return false }
+        // Weld exact position duplicates at material/UV seams before counting shared edges.
+        var indicesByPosition: [SIMD3<Float>: UInt32] = [:]
+        indicesByPosition.reserveCapacity(vertices.count)
+        let welded = vertices.enumerated().map { index, point in
+            if let previous = indicesByPosition[point] { return previous }
+            let id = UInt32(index)
+            indicesByPosition[point] = id
+            return id
+        }
+        var edges: [UInt64] = []
+        edges.reserveCapacity(triangles.count * 3)
+        for triangle in triangles {
+            let a = welded[triangle.corners.x]
+            let b = welded[triangle.corners.y]
+            let c = welded[triangle.corners.z]
+            for edge in [SIMD2(a, b), SIMD2(b, c), SIMD2(c, a)] {
+                let lower = UInt64(min(edge.x, edge.y))
+                let upper = UInt64(max(edge.x, edge.y))
+                edges.append((lower << 32) | upper)
+            }
+        }
+        edges.sort()
+        guard edges.count.isMultiple(of: 2) else { return false }
+        for position in stride(from: 0, to: edges.count, by: 2) {
+            guard edges[position] == edges[position + 1], position == 0 || edges[position - 1] != edges[position] else { return false }
+        }
+        return true
+    }
+
+    private mutating func build(_ range: Range<Int>) -> Int {
+        var bounds = Bounds()
+        for index in range { bounds.include(triangles[index].bounds) }
+        let index = nodes.count
+        nodes.append(Node(bounds: bounds, range: range, children: nil))
+        guard range.count > 8 else { return index }
+        let side = bounds.upper - bounds.lower
+        let axis = side.x >= side.y && side.x >= side.z ? 0 : side.y >= side.z ? 1 : 2
+        let split = bounds.lower[axis] * 0.5 + bounds.upper[axis] * 0.5
+        var next = range.lowerBound
+        for current in range {
+            let box = triangles[current].bounds
+            if box.lower[axis] * 0.5 + box.upper[axis] * 0.5 < split {
+                triangles.swapAt(next, current)
+                next += 1
+            }
+        }
+        if min(next - range.lowerBound, range.upperBound - next) < max(1, range.count / 16) {
+            next = range.lowerBound + range.count / 2
+        }
+        let first = build(range.lowerBound..<next)
+        let second = build(next..<range.upperBound)
+        nodes[index] = Node(bounds: bounds, range: range, children: [first, second])
+        return index
+    }
+
+    private subscript(face: Int) -> Triangle {
+        let indices = triangles[face].corners
+        return Triangle(a: Point(vertices[indices.x]), b: Point(vertices[indices.y]), c: Point(vertices[indices.z]))
+    }
+
+    private func nearest(to point: Point, limit: Double) -> (point: Point, normal: Point, squared: Double)? {
+        guard let root = nodes.first, root.bounds.distanceSquared(to: point) <= limit else { return nil }
+        var best: (point: Point, normal: Point, squared: Double)?
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.distanceSquared(to: point) <= (best?.squared ?? limit) else { continue }
+            if let children = node.children {
+                let left = nodes[children.x].bounds.distanceSquared(to: point)
+                let right = nodes[children.y].bounds.distanceSquared(to: point)
+                stack.append(left <= right ? children.y : children.x)
+                stack.append(left <= right ? children.x : children.y)
+            } else {
+                for face in node.range {
+                    guard triangles[face].bounds.distanceSquared(to: point) <= (best?.squared ?? limit) else { continue }
+                    let triangle = self[face]
+                    let witness = triangle.nearest(to: point)
+                    let squared = simd_length_squared(witness - point)
+                    if squared < (best?.squared ?? limit) { best = (witness, triangle.normal, squared) }
+                }
+            }
+        }
+        return best
+    }
+
+    private func encloses(_ point: Point) -> Bool {
+        guard isClosed, let root = nodes.first, root.bounds.distanceSquared(to: point) == 0 else { return false }
+        let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
+        // Require odd crossings on both ends of a line. An isolated open surface cannot enclose a body.
+        return oddCrossings(from: point, direction: direction) && oddCrossings(from: point, direction: -direction)
+    }
+
+    private func oddCrossings(from point: Point, direction: Point) -> Bool {
+        var distances: [Double] = []
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.crossesRay(from: point, along: direction) else { continue }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range {
+                    if let hit = self[face].intersection(from: point, direction: direction), hit > 0 { distances.append(hit) }
+                }
+            }
+        }
+        var odd = false
+        var previous: Double?
+        for distance in distances.sorted() {
+            // Merge the same intersection reported by triangles meeting at an edge.
+            if let previous, distance - previous <= 16 * max(distance.ulp, previous.ulp) { continue }
+            odd.toggle()
+            previous = distance
+        }
+        return odd
+    }
+
+    func sphereContact(at center: Point, radius: Double) -> Contact? {
+        guard radius > 0, radius.isFinite else { return nil }
+        let inside = encloses(center)
+        let limit = inside ? .infinity : radius * radius
+        guard let hit = nearest(to: center, limit: limit) else { return nil }
+        let distance = sqrt(hit.squared)
+        let offset = inside ? hit.point - center : center - hit.point
+        return Contact(normal: distance > 0 ? offset / distance : hit.normal,
+                       depth: inside ? radius + distance : radius - distance, point: hit.point)
+    }
+
+    /// Query a second mesh expressed in this mesh's local space. The normal is for moving this mesh.
+    func contact(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd) -> Contact? {
+        guard !nodes.isEmpty, !obstacle.nodes.isEmpty else { return nil }
+        let pose = Pose(position: obstacleOrigin, orientation: obstacleRotation)
+        guard nodes[0].bounds.overlaps(obstacle.nodes[0].bounds, transformedBy: pose) else { return nil }
+        var stack = [SIMD2(0, 0)]
+        var result: Contact?
+        while let pair = stack.popLast() {
+            let a = nodes[pair.x]
+            let b = obstacle.nodes[pair.y]
+            guard a.bounds.overlaps(b.bounds, transformedBy: pose) else { continue }
+            switch (a.children, b.children) {
+            case (nil, nil):
+                for aFace in a.range {
+                    let first = self[aFace]
+                    for bFace in b.range where triangles[aFace].bounds.overlaps(obstacle.triangles[bFace].bounds, transformedBy: pose) {
+                        let second = obstacle[bFace].transformed(by: pose)
+                        guard let witness = first.witness(on: second) ?? second.witness(on: first) else { continue }
+                        let firstNormal = first.normal
+                        let secondNormal = second.normal
+                        let firstDepth = second.penetration(into: first, normal: firstNormal)
+                        let secondDepth = first.penetration(into: second, normal: secondNormal)
+                        let useFirst = firstDepth > 0 && (secondDepth == 0 || firstDepth <= secondDepth)
+                        let depth = useFirst ? firstDepth : secondDepth
+                        if depth > (result?.depth ?? 0) {
+                            result = Contact(normal: useFirst ? -firstNormal : secondNormal, depth: depth, point: witness)
+                        }
+                    }
+                }
+            case (let children?, nil):
+                stack.append([children.x, pair.y])
+                stack.append([children.y, pair.y])
+            case (nil, let children?):
+                stack.append([pair.x, children.x])
+                stack.append([pair.x, children.y])
+            case (let aChildren?, let bChildren?):
+                // Split the larger group first; the other group's bounds still prune those pairs.
+                if a.range.count >= b.range.count {
+                    stack.append([aChildren.x, pair.y])
+                    stack.append([aChildren.y, pair.y])
+                } else {
+                    stack.append([pair.x, bChildren.x])
+                    stack.append([pair.x, bChildren.y])
+                }
+            }
+        }
+        return result ?? containedContact(with: obstacle, pose: pose)
+    }
+
+    private func containedContact(with obstacle: Self, pose: Pose) -> Contact? {
+        let inverse = pose.rotation.transpose
+        for point in obstacle.samples {
+            let local = pose.apply(point)
+            guard encloses(local), let nearest = nearest(to: local, limit: .infinity), nearest.squared > 0 else { continue }
+            let distance = sqrt(nearest.squared)
+            let outward = (nearest.point - local) / distance
+            let localNormal = inverse * outward
+            let overlap = simd_dot(point, localNormal) - obstacle.minimumProjection(along: localNormal)
+            return Contact(normal: -outward, depth: distance + overlap, point: nearest.point)
+        }
+        for point in samples {
+            let local = inverse * (point - pose.position)
+            guard obstacle.encloses(local), let near = obstacle.nearest(to: local, limit: .infinity), near.squared > 0 else { continue }
+            let distance = sqrt(near.squared)
+            let normal = pose.rotation * ((near.point - local) / distance)
+            let overlap = simd_dot(point, normal) - minimumProjection(along: normal)
+            return Contact(normal: normal, depth: distance + overlap, point: pose.apply(near.point))
+        }
+        return nil
+    }
+
+    private func minimumProjection(along direction: Point) -> Double {
+        var minimum = Double.infinity
+        for vertex in vertices {
+            let distance = simd_dot(Point(vertex), direction)
+            if distance < minimum { minimum = distance }
+        }
+        return minimum
+    }
+}

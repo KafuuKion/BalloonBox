@@ -35,6 +35,7 @@ struct ImportedModel: Equatable {
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
     let sceneResource: SceneDocument.Resource?
+    private(set) var rigidContact: ImportedRigidContact?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
 
@@ -106,8 +107,16 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
-                    content: centered, photoPartsCache: PhotoPartsCache())
+        var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
+                            content: centered, photoPartsCache: PhotoPartsCache())
+        let meshes = imported.photoParts().parts.map(\.mesh)
+        if !meshes.isEmpty {
+            let worker = Task.detached(priority: .userInitiated) { ImportedRigidContact(meshes: meshes) }
+            let contact = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            if !contact.isEmpty { imported.rigidContact = contact }
+        }
+        return imported
     }
 
     @MainActor

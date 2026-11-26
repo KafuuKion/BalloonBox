@@ -61,9 +61,10 @@ enum NotchedRampCheck {
         let pausedStep: Int
         let resumedStep: Int
         let reboundCageRMSMetres: Double
-        let exactDrop: DropEvidence
-        let boxDrop: DropEvidence
-        let slopeDrop: DropEvidence
+        let membraneGapDrop: DropEvidence
+        let defaultGapDrop: DropEvidence
+        let membraneSlopeDrop: DropEvidence
+        let defaultSlopeDrop: DropEvidence
         let photoDifferentPixelsAtSameRampPose: Int
         let photoDimensions: [Int]
     }
@@ -90,30 +91,34 @@ enum NotchedRampCheck {
         let photo = try await photograph(slope, rest: rest, pressed: pressed, outputDirectory: outputDirectory)
         let (pausedStep, resumedStep, rebound) = try checkPauseAndRebound(slope, pressed: pressed)
         let hullY = imported.aggregateHullContactCenterYMetres
-        let exactDrop = try drop(await load(modelURL), exact: true, z: 0, hullY: hullY)
-        let boxDrop = try drop(await load(modelURL), exact: false, z: 0, hullY: hullY)
-        let slopeDrop = try drop(await load(modelURL), exact: true, z: laneZ, hullY: hullY)
-        let expectedBoxY = rampForDrop.y + slope.model.proxies[0].halfSize.y + initial.collisionRadius
-        try OffscreenCheck.require(abs(exactDrop.finalCenterMetres[1] - initial.collisionRadius) < 0.005 &&
-                                   exactDrop.firstBelowHullStep != nil && exactDrop.cageRMSMetres.map { $0 < 0.000001 } == true &&
-                                   abs(boxDrop.finalCenterMetres[1] - expectedBoxY) < 0.005 && boxDrop.firstBelowHullStep == nil,
-                                   "the released opt-in balloon falls through the gap while the default aggregate box supports it")
-        let slopeResponse = try OffscreenCheck.value(slopeDrop.firstLateralResponseCenterMetres, "free center responds to the finite slope")
+        let membraneGapDrop = try drop(await load(modelURL), membrane: true, z: 0, hullY: hullY)
+        let defaultGapDrop = try drop(await load(modelURL), membrane: false, z: 0, hullY: hullY)
+        let membraneSlopeDrop = try drop(await load(modelURL), membrane: true, z: laneZ, hullY: hullY)
+        let defaultSlopeDrop = try drop(await load(modelURL), membrane: false, z: laneZ, hullY: hullY)
+        let gapDrops = [membraneGapDrop, defaultGapDrop]
+        try OffscreenCheck.require(gapDrops.allSatisfy {
+            abs($0.finalCenterMetres[1] - initial.collisionRadius) < 0.005 &&
+                $0.firstBelowHullStep != nil && $0.firstLateralResponseCenterMetres == nil
+        } && membraneGapDrop.cageRMSMetres.map { $0 < 0.000001 } == true && defaultGapDrop.cageRMSMetres == nil,
+                                   "both released balloons pass through the native gap and settle on the floor")
         let slopeNormal = SIMD3<Float>(imported.slopeNormal)
-        let slopeDistance = simd_dot(slopeNormal, SIMD3<Float>(slopeResponse) - rampForDrop)
-        try OffscreenCheck.require(slopeResponse[0] < 0 && abs(slopeDistance - initial.collisionRadius) < 0.001 &&
-                                   exactDrop.firstLateralResponseCenterMetres == nil && boxDrop.firstLateralResponseCenterMetres == nil,
-                                   "the released wedge lane contacts and moves down the native slope")
+        for slopeDrop in [membraneSlopeDrop, defaultSlopeDrop] {
+            let response = try OffscreenCheck.value(slopeDrop.firstLateralResponseCenterMetres, "the free center responding to the finite slope")
+            let distance = simd_dot(slopeNormal, SIMD3<Float>(response) - rampForDrop)
+            try OffscreenCheck.require(response[0] < 0 && abs(distance - initial.collisionRadius) < 0.001,
+                                       "the released sphere contacts and moves down the native slope")
+        }
 
         let report = Report(asset: modelURL.lastPathComponent, sha256: try sha256(modelURL), imported: imported,
                             rampPivotStartMetres: xyz(rampAtRest), rampPivotPressedMetres: xyz(rampPressed),
                             slopingLane: slopeResult, gapLane: gapResult, pausedStep: pausedStep, resumedStep: resumedStep,
-                            reboundCageRMSMetres: rebound, exactDrop: exactDrop, boxDrop: boxDrop, slopeDrop: slopeDrop,
+                            reboundCageRMSMetres: rebound, membraneGapDrop: membraneGapDrop, defaultGapDrop: defaultGapDrop,
+                            membraneSlopeDrop: membraneSlopeDrop, defaultSlopeDrop: defaultSlopeDrop,
                             photoDifferentPixelsAtSameRampPose: photo.changed, photoDimensions: photo.dimensions)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: outputDirectory.appendingPathComponent("notched-ramp.json"), options: .atomic)
-        print("Notched ramp: \(slopeResult.cageRMSMetres) m cage RMS on slope, \(gapResult.cageRMSMetres) m in gap; released heights \(exactDrop.finalCenterMetres[1]) / \(boxDrop.finalCenterMetres[1]) m")
+        print("Notched ramp: default and membrane balloons reached the floor through the gap at \(defaultGapDrop.finalCenterMetres[1]) / \(membraneGapDrop.finalCenterMetres[1]) m; both responded to the native slope")
     }
 
     private static func load(_ url: URL) async throws -> Workspace {
@@ -231,11 +236,11 @@ enum NotchedRampCheck {
         return (frozen.stepCount, resumed.stepCount, rebound.rmsDisplacement)
     }
 
-    private static func drop(_ workspace: Workspace, exact: Bool, z: Float, hullY: Float) throws -> DropEvidence {
+    private static func drop(_ workspace: Workspace, membrane: Bool, z: Float, hullY: Float) throws -> DropEvidence {
         let scene = workspace.scene
         let start = SIMD3<Float>(dropStart.x, dropStart.y, z)
         scene.setPosition(rampForDrop, for: workspace.ramp)
-        scene.setExperimentalMembrane(exact, for: workspace.balloon)
+        scene.setExperimentalMembrane(membrane, for: workspace.balloon)
         scene.setFixed(false, for: workspace.balloon)
         scene.isPaused = false
         scene.beginManipulation(for: workspace.balloon)

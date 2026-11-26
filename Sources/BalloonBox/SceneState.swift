@@ -597,14 +597,30 @@ private enum PreviewPhysics {
             case .imported(let model):
                 if let solids = exactImports[obstacle.id] {
                     resolveImported(solids, on: obstacle, for: &balloon)
-                } else {
-                    for proxy in model.proxies {
-                        resolveBox(center: proxy.center, halfSize: proxy.halfSize, on: obstacle, for: &balloon)
-                    }
+                } else if let surface = model.rigidContact {
+                    resolveIndexed(surface, on: obstacle, for: &balloon)
                 }
             }
         }
         resolveFloor(for: &balloon)
+    }
+
+    private static func resolveIndexed(_ surface: ImportedRigidContact, on obstacle: SceneObject, for balloon: inout SceneObject) {
+        let obstaclePose = MembranePose(obstacle)
+        let contact: ImportedRigidContact.Contact?
+        let frame: MembranePose
+        if case .imported(let moving) = balloon.kind {
+            guard let shape = moving.rigidContact else { return }
+            frame = MembranePose(balloon)
+            contact = shape.contact(with: surface, obstacleOrigin: frame.local(obstaclePose.origin),
+                                    obstacleRotation: frame.rotation.inverse * obstaclePose.rotation)
+        } else {
+            frame = obstaclePose
+            contact = surface.sphereContact(at: frame.local(MembranePoint(balloon.position)),
+                                            radius: Double(balloon.collisionRadius))
+        }
+        guard let contact else { return }
+        resolve(normal: SIMD3<Float>(frame.rotation.act(contact.normal)), depth: Float(contact.depth), for: &balloon)
     }
 
     private static func resolveImported(_ solids: [MembraneSolid], on obstacle: SceneObject, for balloon: inout SceneObject) {

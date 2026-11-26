@@ -361,9 +361,10 @@ private struct ObjectInspector: View {
                 Section {
                     LabeledContent("对象", value: object.name)
                     if object.isBalloon {
-                        if case .imported = object.kind {
+                        if case .imported(let model) = object.kind {
                             LabeledContent("几何", value: "原始USDZ网格")
-                            LabeledContent("动力学", value: "中心球形代理")
+                            LabeledContent("动力学", value: "刚体平移")
+                            LabeledContent("USDZ道具接触", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
                             LabeledContent("膜形变", value: "此网格尚未接入")
                         } else {
                             let membrane = state.membrane(for: object.id)
@@ -382,7 +383,7 @@ private struct ObjectInspector: View {
                             set: { state.setFixed($0, for: object.id) }
                         ))
                         .help("解除固定后，此气球受重力和场景碰撞影响")
-                    } else if case .imported = object.kind {
+                    } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
                         Toggle("用作摄影布景", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
@@ -391,7 +392,8 @@ private struct ObjectInspector: View {
                         .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
                         let coverage = state.importedMembraneCoverage(for: object.id)
                         let surfaces = coverage.isComplete ? "导入凸面" : "部分导入凸面"
-                        LabeledContent("碰撞", value: coverage.hasSolids ? "试验膜使用\(surfaces)" : "组件包围盒代理")
+                        LabeledContent("刚性碰撞", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
+                        if coverage.hasSolids { LabeledContent("试验膜接触", value: surfaces) }
                     }
                 }
                 Section("位置（米）") {
