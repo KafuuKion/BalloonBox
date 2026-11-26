@@ -385,7 +385,19 @@ struct PhotoDepthEditing {
 
     mutating func restoreOriginal(in selection: PhotoDepthSelection, source: ScreenDepth) -> Bool {
         finish()
-        guard var result = edited else { return false }
+        guard edited != nil else { return false }
+        return replaceSelectedSamples(in: selection, source: source) { source.values[$0] }
+    }
+
+    mutating func fill(_ value: Float, in selection: PhotoDepthSelection, source: ScreenDepth) -> Bool {
+        guard value.isFinite, value > 0 else { return false }
+        finish()
+        return replaceSelectedSamples(in: selection, source: source) { _ in value }
+    }
+
+    private mutating func replaceSelectedSamples(in selection: PhotoDepthSelection, source: ScreenDepth,
+                                                 replacement: (Int) -> Float) -> Bool {
+        var result = edited ?? source
         let size = SIMD2(Float(source.width), Float(source.height))
         let boundary = DepthSelectionBoundary(selection, size: size)
         let left = Int(floor(boundary.lower.x))
@@ -398,13 +410,13 @@ struct PhotoDepthEditing {
         for y in top...bottom {
             for x in left...right {
                 let index = y * source.width + x
-                let original = source.values[index]
+                let target = replacement(index)
                 let current = result.values[index]
-                guard current.bitPattern != original.bitPattern else { continue }
+                guard current.bitPattern != target.bitPattern else { continue }
                 let center = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
                 guard boundary.weight(at: center, feather: 0) > 0 else { continue }
                 previous[index] = current
-                result.replaceSample(at: index, with: original)
+                result.replaceSample(at: index, with: target)
             }
         }
         guard !previous.isEmpty else { return false }

@@ -63,6 +63,16 @@ extension PhotoBackground {
         scene.edit(action) { depthTools = result }
     }
 
+    func fillSelectedWithSampledDepth(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .paint,
+              depthTools.draftVertices == nil, let selection = depthTools.selection, let sample = depthTools.sample else { return false }
+        let token = scene.sceneHistory?.begin("将取样深度填入选区")
+        if let history = scene.sceneHistory, !history.owns(token) { return false }
+        let changed = fillDepth(sample.value, in: selection)
+        let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
+        return changed && committed
+    }
+
     func restoreSelectedOriginalDepth(in scene: SceneState, photoID: UUID) -> Bool {
         guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .restore,
               depthTools.draftVertices == nil, let selection = depthTools.selection else { return false }

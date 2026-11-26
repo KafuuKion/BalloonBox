@@ -49,6 +49,10 @@ struct PhotoDepthEditorView: View {
 
     private var draftVertices: [SIMD2<Float>]? { subtractionVertices ?? tools.draftVertices }
     private var isDrawingSelection: Bool { draftVertices != nil || isDrawingLasso }
+    private var canApplySelectionDepthEdit: Bool {
+        !strokeActive && !isDrawingSelection && scene.sceneHistory?.isBusy != true &&
+            photography.photoSourceRevision == photoID
+    }
 
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
@@ -354,6 +358,11 @@ struct PhotoDepthEditorView: View {
             if tools.tool != .gradient, let sample = tools.sample {
                 Text("取样深度 \(depthDescription(sample))")
                     .monospacedDigit()
+                if tools.tool == .paint, tools.selection != nil {
+                    Button("填入选区", action: fillSelectedDepth)
+                        .disabled(!canApplySelectionDepthEdit)
+                        .help("将选区内的样点统一设为取样深度，可撤销。")
+                }
             }
         }
         .disabled(isDrawingSelection)
@@ -369,8 +378,7 @@ struct PhotoDepthEditorView: View {
             Spacer()
             if tools.tool == .restore, tools.selection != nil {
                 Button("恢复选区原深度", action: restoreSelectedDepth)
-                    .disabled(strokeActive || scene.sceneHistory?.isBusy == true ||
-                              photography.photoSourceRevision != photoID)
+                    .disabled(!canApplySelectionDepthEdit)
                     .help("将选区内的深度恢复为照片原值，可撤销。")
             } else {
                 Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
@@ -551,7 +559,7 @@ struct PhotoDepthEditorView: View {
         case .sample:
             return rejectedSample ? "此处没有有效深度，请换一处取样。" : "点选深度可靠的表面，采样后可涂写到其他区域。"
         case .paint:
-            return "在需要修正的区域拖动，写入采样的深度。"
+            return editMessage ?? "在需要修正的区域拖动，写入采样的深度。"
         case .restore:
             return editMessage ?? "拖过需要恢复的区域，取回照片原有的深度。"
         case .gradient:
@@ -613,9 +621,17 @@ struct PhotoDepthEditorView: View {
         editMessage = "渐变已应用，可撤销一笔。"
     }
 
+    private func fillSelectedDepth() {
+        guard canApplySelectionDepthEdit else { return }
+        if photography.fillSelectedWithSampledDepth(in: scene, photoID: photoID) {
+            editMessage = "已填入取样深度，可撤销一笔。"
+        } else {
+            editMessage = scene.sceneHistory?.lastErrorMessage ?? "选区内的深度没有变化。"
+        }
+    }
+
     private func restoreSelectedDepth() {
-        guard !strokeActive, !isDrawingSelection, scene.sceneHistory?.isBusy != true,
-              photography.photoSourceRevision == photoID else { return }
+        guard canApplySelectionDepthEdit else { return }
         if photography.restoreSelectedOriginalDepth(in: scene, photoID: photoID) {
             editMessage = "选区深度已恢复，可撤销一笔。"
         } else {
