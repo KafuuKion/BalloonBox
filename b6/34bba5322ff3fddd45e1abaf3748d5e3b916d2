@@ -1,0 +1,23 @@
+Sources/BalloonBox/DonutComponentContainmentCheck.swift
+  s_5f09ef50969b81::t_de3ed913f217c2 1-109
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_5f09ef50969b81::t_de3ed913f217c2 77-84
+Sources/BalloonBox/ImportedRigidContact.swift
+  s_5f09ef50969b81::t_de3ed913f217c2 95-97,99-110,193,223,256-275,277-281,285-305,307-315,317-350,393-394,408,420-424,426-431,434-435,445,575,577,582,586,592,614-616,632
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b634bba5322ff3fddd45e1abaf3748d5e3b916d2",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
