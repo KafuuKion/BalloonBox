@@ -1,0 +1,35 @@
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_b4c3703067fa50 83-84
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_b4c3703067fa50 69-72
+Sources/BalloonBox/VRMPoseLibrary.swift
+  s_a85f78a7818e6e::t_941fd3c4f0f2ed 1-115
+Sources/BalloonBox/VRMPoseLibraryCheck.swift
+  s_a85f78a7818e6e::t_48915761ef1dc6 25
+  s_a85f78a7818e6e::t_13da07dfbbd3b5 69-71
+  s_a85f78a7818e6e::t_0378a40b765462 1-24,26-68,72-143
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_b4c3703067fa50 26-27
+Sources/BalloonBox/VRMPoseLibraryControls.swift
+  s_a85f78a7818e6e::t_13da07dfbbd3b5 13-14,20,54,100,103,110-114,153,156-157,166
+  s_a85f78a7818e6e::t_ecc5fa671997cf 1-12,15-19,21-53,55-99,101-102,104-109,115-152,154-155,158-165,167-168
+Experiments/VRMProbe/PoseLibrary.md
+  s_a85f78a7818e6e::t_b4c3703067fa50 1-17
+  s_a85f78a7818e6e::t_c97e8b32f08c5e 18-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "cb3f77ac90126ba0b2c6b4e7afa9922150eee548",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
