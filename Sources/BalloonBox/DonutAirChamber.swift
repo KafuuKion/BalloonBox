@@ -17,6 +17,11 @@ struct DonutAirChamber: Sendable {
     private static let outsideFace = 649947
     private static let verifiedTriangleHash = "5ebcda4c748e4d802ca9ea8179c47dd6ca6c83d2633f8db0c89d9ccc2e6c069c"
 
+    struct LocalField {
+        let axis: SIMD3<Double>
+        let amplitudes: [(index: Int, amplitude: Double)]
+    }
+
     private struct CutVertex {
         let lower: Int
         let upper: Int
@@ -68,6 +73,10 @@ struct DonutAirChamber: Sendable {
     private let positions: [SIMD3<Float>]
     let expansionCenter: SIMD3<Double>
     private let gradients: [VolumeGradient]
+    private let sourceIndices: [UInt32]
+    private let innerFaceIndices: [Int32]
+    private let maximumInnerFaceSpanSquared: Double
+    private let capSourceIndices: Set<Int>
     let activeExpansionIndices: [Int]
     let referenceVolume: Double
     let referenceExpansionDerivative: Double
@@ -123,7 +132,9 @@ struct DonutAirChamber: Sendable {
         var crossings: [SIMD2<Int>: Int] = [:]
         var cutVertices: [CutVertex] = []
         var capEdges: [(first: Int, next: Int)] = []
-        var innerFaces = 0
+        var innerFaceIndices: [Int32] = []
+        innerFaceIndices.reserveCapacity(426_238)
+        var maximumInnerFaceSpanSquared = 0.0
         var outerFaces = 0
         for ordinal in 0..<faceCount {
             let corners = face(ordinal)
@@ -134,7 +145,11 @@ struct DonutAirChamber: Sendable {
                 continue
             }
             guard root == innerRoot else { return nil }
-            innerFaces += 1
+            innerFaceIndices.append(Int32(ordinal))
+            maximumInnerFaceSpanSquared = max(maximumInnerFaceSpanSquared,
+                simd_length_squared(points[corners.x] - points[corners.y]),
+                simd_length_squared(points[corners.y] - points[corners.z]),
+                simd_length_squared(points[corners.z] - points[corners.x]))
             if above[corners.x] && above[corners.y] && above[corners.z] {
                 triangles.append(corners)
                 continue
@@ -173,7 +188,7 @@ struct DonutAirChamber: Sendable {
             capEdges.append((polygon[(cutEdge + 1) % polygon.count], polygon[cutEdge]))
         }
 
-        guard innerFaces == 426_238, outerFaces == 426_122, cutVertices.count == 512, capEdges.count == 512,
+        guard innerFaceIndices.count == 426_238, outerFaces == 426_122, cutVertices.count == 512, capEdges.count == 512,
               Self.formsSingleLoop(capEdges) else { return nil }
         let capIndex = points.count
         let capCenter = points[sourceCount...].reduce(Point.zero, +) / Double(cutVertices.count)
@@ -222,6 +237,10 @@ struct DonutAirChamber: Sendable {
         self.positions = mesh.positions
         expansionCenter = leftmost
         self.gradients = gradients
+        sourceIndices = mesh.indices
+        self.innerFaceIndices = innerFaceIndices
+        self.maximumInnerFaceSpanSquared = maximumInnerFaceSpanSquared
+        capSourceIndices = Set(cutVertices.flatMap { [$0.lower, $0.upper] })
         activeExpansionIndices = active
         referenceVolume = volume
         referenceExpansionDerivative = expansionDerivative
@@ -240,6 +259,56 @@ struct DonutAirChamber: Sendable {
             derivative += entry.amplitude * simd_dot(gradient.expansion, localAxis)
         }
         return SIMD2<Double>(volume, derivative)
+    }
+
+    /// The single-field gradient formula remains exact when no measured
+    /// tetrahedron receives contributions in two different local directions.
+    func volumeFunction(localFields: [LocalField]) -> SIMD2<Double>? {
+        guard localFields.count <= 2 else { return nil }
+        if localFields.count == 2, simd_length_squared(simd_cross(localFields[0].axis, localFields[1].axis)) > 0,
+           !haveSeparateMeasurementFaces(localFields[0], localFields[1]) { return nil }
+        var volume = referenceVolume
+        var derivative = referenceExpansionDerivative
+        for field in localFields {
+            for entry in field.amplitudes {
+                let gradient = gradients[entry.index]
+                volume += entry.amplitude * simd_dot(gradient.rest, field.axis)
+                derivative += entry.amplitude * simd_dot(gradient.expansion, field.axis)
+            }
+        }
+        return SIMD2(volume, derivative)
+    }
+
+    private func haveSeparateMeasurementFaces(_ first: LocalField, _ second: LocalField) -> Bool {
+        let firstMovesCap = first.amplitudes.contains { capSourceIndices.contains($0.index) }
+        let secondMovesCap = second.amplitudes.contains { capSourceIndices.contains($0.index) }
+        if firstMovesCap && secondMovesCap { return false }
+
+        func bounds(of field: LocalField) -> (lower: Point, upper: Point) {
+            var lower = Point(repeating: .infinity)
+            var upper = Point(repeating: -.infinity)
+            for entry in field.amplitudes {
+                let point = Point(positions[entry.index])
+                lower = simd_min(lower, point)
+                upper = simd_max(upper, point)
+            }
+            return (lower, upper)
+        }
+        let lhs = bounds(of: first)
+        let rhs = bounds(of: second)
+        let gap = simd_max(.zero, simd_max(lhs.lower - rhs.upper, rhs.lower - lhs.upper))
+        if simd_length_squared(gap) > maximumInnerFaceSpanSquared { return true }
+
+        // Source faces also cover all dependencies of their clipped descendants.
+        let firstIndices = Set(first.amplitudes.map { UInt32($0.index) })
+        let secondIndices = Set(second.amplitudes.map { UInt32($0.index) })
+        for face in innerFaceIndices {
+            let offset = Int(face) * 3
+            let a = sourceIndices[offset], b = sourceIndices[offset + 1], c = sourceIndices[offset + 2]
+            if (firstIndices.contains(a) || firstIndices.contains(b) || firstIndices.contains(c)) &&
+                (secondIndices.contains(a) || secondIndices.contains(b) || secondIndices.contains(c)) { return false }
+        }
+        return true
     }
 
     func expansionWeightAndGradient(at index: Int) -> (weight: Double, gradient: SIMD3<Double>) {

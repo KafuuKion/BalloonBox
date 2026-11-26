@@ -10,6 +10,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let photoDepthVersion = 5
     private static let correctedReferenceVersion = 6
     private static let dynamicPropVersion = 7
+    private static let sealedDoublePressVersion = 8
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -247,6 +248,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let state: ImportedLocalMembrane.Checkpoint
         }
 
+        struct ImportedDoublePress: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let state: ImportedDoublePressMembrane.Checkpoint
+        }
+
         struct Platform: Codable, Equatable, Sendable {
             let objectID: UUID
             let origin: SIMD3<Double>
@@ -266,10 +272,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let panelLayout: WorkspacePanelActions.Layout?
         let importedMembranes: [ImportedMembrane]?
         let importedMembraneProps: [UUID]?
+        let importedDoublePresses: [ImportedDoublePress]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
              photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
-             importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil) {
+             importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil,
+             importedDoublePresses: [ImportedDoublePress]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -278,17 +286,31 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.panelLayout = panelLayout
             self.importedMembranes = importedMembranes
             self.importedMembraneProps = importedMembraneProps
+            self.importedDoublePresses = importedDoublePresses
+        }
+
+        var requiredImportedPropIDs: Set<UUID> {
+            var ids = Set(importedMembraneProps ?? [])
+            for entry in importedDoublePresses ?? [] {
+                ids.formUnion(entry.state.presses.map(\.toolID))
+            }
+            return ids
         }
 
         fileprivate func isValid(for objects: [Object]) -> Bool {
             let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
             let imported = importedMembranes ?? []
+            let doublePresses = importedDoublePresses ?? []
             let requiredProps = importedMembraneProps ?? []
             let eligibleImports = Set(objects.filter {
                 $0.kind == .usdBalloon && $0.fixed &&
                     $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
             }.map(\.id))
+            let verifiedFixedProps = Set(objects.filter {
+                $0.kind == .usdProp && $0.fixed && $0.resource?.sha256 != nil
+            }.map(\.id))
+            let importedIDs = Set(imported.map(\.objectID) + doublePresses.map(\.objectID))
             let bodyIDs = bodies.map(\.objectID)
             let membraneIDs = membranes.map(\.objectID)
             let platformIDs = platforms.map(\.objectID)
@@ -303,8 +325,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     kinds[$0.objectID] == .balloon && $0.state.isValid
                 } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
                 platforms.allSatisfy { kinds[$0.objectID] == .usdProp && $0.isValid } &&
-                Set(imported.map(\.objectID)).count == imported.count &&
+                importedIDs.count == imported.count + doublePresses.count &&
                 imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
+                doublePresses.allSatisfy { entry in
+                    eligibleImports.contains(entry.objectID) && entry.state.isValid && entry.state.chamber != nil &&
+                        entry.state.presses.allSatisfy { verifiedFixedProps.contains($0.toolID) }
+                } &&
                 (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
@@ -421,6 +447,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedDoublePresses?.isEmpty == false { return sealedDoublePressVersion }
         let membranes = checkpoint.importedMembranes ?? []
         if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
         return membranes.isEmpty ? projectVersion : importedMembraneVersion
@@ -445,7 +472,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.dynamicPropVersion).contains(version) else {
+        guard (Self.layoutVersion...Self.sealedDoublePressVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -476,11 +503,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     private static func requiredVersion(objects: [Object], photography: Photography?, checkpoint: Checkpoint?) -> Int {
+        let checkpointVersion = version(for: checkpoint)
+        if checkpointVersion == sealedDoublePressVersion { return checkpointVersion }
         if objects.contains(where: { !$0.kind.isBalloon && !$0.fixed }) ||
             checkpoint?.bodies.contains(where: { $0.angularVelocity != nil }) == true { return dynamicPropVersion }
         if photography?.referenceDepth != nil { return correctedReferenceVersion }
         if photography?.depthEdits != nil { return photoDepthVersion }
-        return version(for: checkpoint)
+        return checkpointVersion
     }
 
     private var validVersion: Bool {

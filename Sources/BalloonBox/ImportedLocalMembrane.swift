@@ -90,7 +90,7 @@ struct ImportedLocalMembrane {
         }
     }
 
-    private struct PatchVertex {
+    struct PatchVertex {
         let index: Int
         let position: SIMD3<Double>
         let normal: SIMD3<Double>?
@@ -120,6 +120,18 @@ struct ImportedLocalMembrane {
     var loadedPressPatch: ImportedRigidContact.LoadedPressPatch? {
         guard checkpoint.displacement > 0, let anchor = checkpoint.anchor, let axis = checkpoint.axis else { return nil }
         return ImportedRigidContact.LoadedPressPatch(anchor: anchor, axis: axis, radius: checkpoint.supportRadius)
+    }
+
+    var activePressVertices: [PatchVertex] {
+        checkpoint.displacement > 0 ? patch : []
+    }
+
+    var localVolumeField: DonutAirChamber.LocalField? {
+        let active = activePressVertices
+        guard let axis = checkpoint.axis, !active.isEmpty else { return nil }
+        return DonutAirChamber.LocalField(axis: axis, amplitudes: active.map {
+            (index: $0.index, amplitude: $0.weight * checkpoint.displacement)
+        })
     }
 
     var airState: AirState? {
@@ -178,7 +190,8 @@ struct ImportedLocalMembrane {
             let cachedFunction = pressChanged ? nil : chamberVolumeFunction
             let function = cachedFunction ?? volumeFunction(in: chamber)
             guard function.x.isFinite, function.x > 0, function.y.isFinite,
-                  let updated = stepChamber(parameters, in: chamber, function: function, by: seconds) else {
+                  let updated = Self.stepChamber(parameters, in: chamber, function: function,
+                                                 amplitudeLimit: amplitudeLimit(in: chamber), by: seconds) else {
                 checkpoint = previous
                 patch = previousPatch
                 return
@@ -266,8 +279,8 @@ struct ImportedLocalMembrane {
         return chamber.volumeFunction(localAxis: axis, localAmplitudes: local)
     }
 
-    private static func airState(in chamber: DonutAirChamber, function: SIMD2<Double>,
-                                 parameters: ChamberCheckpoint?) -> AirState? {
+    static func airState(in chamber: DonutAirChamber, function: SIMD2<Double>,
+                         parameters: ChamberCheckpoint?) -> AirState? {
         let amplitude = parameters?.amplitude ?? 0
         let volume = function.x + function.y * amplitude
         guard function.x.isFinite, function.x > 0, volume.isFinite, volume > 0 else { return nil }
@@ -282,12 +295,12 @@ struct ImportedLocalMembrane {
         ambientPressure * ((chargeVolume - volume) / volume)
     }
 
-    private func stepChamber(_ remembered: ChamberCheckpoint, in chamber: DonutAirChamber,
-                             function: SIMD2<Double>, by seconds: Double) -> ChamberCheckpoint? {
+    static func stepChamber(_ remembered: ChamberCheckpoint, in chamber: DonutAirChamber,
+                            function: SIMD2<Double>, amplitudeLimit limit: Double,
+                            by seconds: Double) -> ChamberCheckpoint? {
         // The prototype's wall mode uses the neutral gas tangent as its elastic stiffness (N/m).
         let derivative = chamber.referenceExpansionDerivative
         let stiffness = Self.ambientPressure * derivative * derivative / chamber.referenceVolume
-        let limit = amplitudeLimit(in: chamber)
         let minimumVolume = function.x * Double.ulpOfOne
         let volumeLimit = function.y == 0 ? 0 : (minimumVolume - function.x) / function.y
         let lower = function.y > 0 ? max(-limit, volumeLimit) : -limit
@@ -330,7 +343,7 @@ struct ImportedLocalMembrane {
         return Self.airState(in: chamber, function: function, parameters: updated) == nil ? nil : updated
     }
 
-    private func amplitudeLimit(in chamber: DonutAirChamber) -> Double {
+    func amplitudeLimit(in chamber: DonutAirChamber) -> Double {
         let limit = DonutAirChamber.expansionAmplitudeLimit
         guard let anchor = checkpoint.anchor, checkpoint.displacement > 0,
               simd_distance(anchor, chamber.expansionCenter) < checkpoint.supportRadius + DonutAirChamber.expansionRadius
@@ -391,32 +404,10 @@ struct ImportedLocalMembrane {
     private mutating func rebuildSealedSurface(_ chamber: DonutAirChamber, amplitude: Double) {
         let pressPush = checkpoint.displacement * (checkpoint.axis ?? .zero)
         let chamberPush = amplitude * DonutAirChamber.expansionAxis
-        let normals = mesh.normals
         func edit(at index: Int, press: PatchVertex?, chamberWeight: Double,
                   chamberGradient: SIMD3<Double>) -> ImportedMembraneSurface.VertexEdit? {
-            let original = mesh.positions[index]
-            let pressWeight = press?.weight ?? 0
-            let position = SIMD3<Float>(SIMD3<Double>(original) + pressWeight * pressPush + chamberWeight * chamberPush)
-            guard position != original else { return nil }
-            let normal = normals.flatMap { source -> SIMD3<Float>? in
-                guard source.indices.contains(index) else { return nil }
-                let pressGradient = press?.gradient ?? .zero
-                let rest = SIMD3<Double>(source[index])
-                // Invert the transpose of the combined two rank-one displacement gradients.
-                let a = 1 + simd_dot(pressGradient, pressPush)
-                let b = simd_dot(chamberGradient, pressPush)
-                let c = simd_dot(pressGradient, chamberPush)
-                let d = 1 + simd_dot(chamberGradient, chamberPush)
-                let determinant = a * d - b * c
-                guard determinant.isFinite, determinant > 0 else { return nil }
-                let e = simd_dot(pressPush, rest)
-                let f = simd_dot(chamberPush, rest)
-                let displaced = rest - ((d * e - b * f) / determinant) * pressGradient -
-                    ((a * f - c * e) / determinant) * chamberGradient
-                let length = simd_length(displaced)
-                return length.isFinite && length > 0 ? SIMD3<Float>(displaced / length) : nil
-            }
-            return ImportedMembraneSurface.VertexEdit(index: index, position: position, normal: normal)
+            Self.sealedVertexEdit(mesh: mesh, index: index, press: press, pressPush: pressPush,
+                                  chamberWeight: chamberWeight, chamberGradient: chamberGradient, chamberPush: chamberPush)
         }
 
         let local = checkpoint.displacement > 0 ? patch : []
@@ -450,4 +441,33 @@ struct ImportedLocalMembrane {
                                                                supportRadius: checkpoint.supportRadius, edits: edits)
         collisionPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
     }
+
+    static func sealedVertexEdit(mesh: PhotoMesh, index: Int, press: PatchVertex?, pressPush: SIMD3<Double>,
+                                 chamberWeight: Double, chamberGradient: SIMD3<Double>,
+                                 chamberPush: SIMD3<Double>) -> ImportedMembraneSurface.VertexEdit? {
+        let original = mesh.positions[index]
+        let pressWeight = press?.weight ?? 0
+        let position = SIMD3<Float>(SIMD3<Double>(original) + pressWeight * pressPush + chamberWeight * chamberPush)
+        guard position != original else { return nil }
+        let normal = mesh.normals.flatMap { source -> SIMD3<Float>? in
+            guard source.indices.contains(index) else { return nil }
+            let pressGradient = press?.gradient ?? .zero
+            let rest = SIMD3<Double>(source[index])
+            // Invert the transpose of the combined two rank-one displacement gradients.
+            let a = 1 + simd_dot(pressGradient, pressPush)
+            let b = simd_dot(chamberGradient, pressPush)
+            let c = simd_dot(pressGradient, chamberPush)
+            let d = 1 + simd_dot(chamberGradient, chamberPush)
+            let determinant = a * d - b * c
+            guard determinant.isFinite, determinant > 0 else { return nil }
+            let e = simd_dot(pressPush, rest)
+            let f = simd_dot(chamberPush, rest)
+            let displaced = rest - ((d * e - b * f) / determinant) * pressGradient -
+                ((a * f - c * e) / determinant) * chamberGradient
+            let length = simd_length(displaced)
+            return length.isFinite && length > 0 ? SIMD3<Float>(displaced / length) : nil
+        }
+        return ImportedMembraneSurface.VertexEdit(index: index, position: position, normal: normal)
+    }
+
 }

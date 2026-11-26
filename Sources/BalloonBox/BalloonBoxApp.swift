@@ -76,6 +76,24 @@ struct BalloonBoxEntry {
                                                      rod: URL(fileURLWithPath: arguments[3]),
                                                      tracks: URL(fileURLWithPath: arguments[4]),
                                                      output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-donut-double-press-check":
+                guard arguments.count == 6 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-double-press-check <Donut.usdz> <press.usdz> <OpposedPadPoses.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutDoublePressCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                    pad: URL(fileURLWithPath: arguments[3]),
+                                                    positions: URL(fileURLWithPath: arguments[4]),
+                                                    output: URL(fileURLWithPath: arguments[5]))
+            case "--offscreen-donut-sealed-opposed-check":
+                guard (6...7).contains(arguments.count) else {
+                    throw OffscreenCheck(step: "expected --offscreen-donut-sealed-opposed-check <Donut.usdz> <press.usdz> <OpposedPadPoses.json> <output> [<version4-project>]")
+                }
+                try await DonutSealedOpposedCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                     pad: URL(fileURLWithPath: arguments[3]),
+                                                     positions: URL(fileURLWithPath: arguments[4]),
+                                                     output: URL(fileURLWithPath: arguments[5]),
+                                                     legacy: arguments.dropFirst(6).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-donut-placement-gate-check":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-placement-gate-check <Donut.usdz> <rod.usdz> <output>\n".utf8))
