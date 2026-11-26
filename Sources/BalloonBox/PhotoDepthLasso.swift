@@ -83,20 +83,30 @@ struct PhotoDepthLasso {
     private static let toleranceSquared: Float = 0.25
     private let rasterSize: SIMD2<Float>
     private(set) var points: [SIMD2<Float>] = []
+    private(set) var isPaused = false
 
     init(rasterWidth: Int, rasterHeight: Int) {
         rasterSize = SIMD2(Float(rasterWidth), Float(rasterHeight))
     }
 
     mutating func append(_ point: SIMD2<Float>) {
-        guard PhotoDepthEditing.contains(point), rasterSize.x > 0, rasterSize.y > 0 else { return }
+        guard !isPaused, PhotoDepthEditing.contains(point), rasterSize.x > 0, rasterSize.y > 0 else { return }
         if let previous = points.last,
            simd_length_squared((point - previous) * rasterSize) < Self.toleranceSquared { return }
         points.append(point)
     }
 
+    mutating func pause() { isPaused = true }
+
+    mutating func resume(from start: SIMD2<Float>, to point: SIMD2<Float>) {
+        guard isPaused, start != point, PhotoDepthEditing.contains(start), PhotoDepthEditing.contains(point) else { return }
+        isPaused = false
+        append(start)
+        append(point)
+    }
+
     func selection() -> PhotoDepthSelection? {
-        guard points.count >= 3 else { return nil }
+        guard !isPaused, points.count >= 3 else { return nil }
         let simplified = simplifiedPoints()
         if let selection = PhotoDepthSelection(points: simplified) { return selection }
         return PhotoDepthSelection(points: points)

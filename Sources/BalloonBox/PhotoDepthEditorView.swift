@@ -98,7 +98,7 @@ struct PhotoDepthEditorView: View {
             guard !active else { return }
             let token = lassoHistoryToken
             Task { @MainActor in
-                guard !lassoGestureActive, lassoHistoryToken == token, lassoDraft != nil else { return }
+                guard !lassoGestureActive, lassoHistoryToken == token, lassoDraft?.isPaused == false else { return }
                 cancelTransientSelection()
             }
         }
@@ -517,7 +517,7 @@ struct PhotoDepthEditorView: View {
 
     private func interruptForNavigation() {
         cancelStroke()
-        if lassoDraft != nil { cancelTransientSelection() }
+        lassoDraft?.pause()
         pointer = nil
     }
 
@@ -597,6 +597,7 @@ struct PhotoDepthEditorView: View {
                 : "在照片上依次点选至少3个顶点，再点「完成选区」。"
         }
         if isDrawingLasso {
+            if lassoDraft?.isPaused == true { return "再次拖动可续画当前套索。" }
             if isSubtractingSelection { return "按住拖动，圈出要扣除的区域后松开鼠标。" }
             if lassoNeedsArea { return "请围出一个有面积的区域，再松开鼠标。" }
             return "在照片上按住并拖动，沿边缘围出选区后松开鼠标。"
@@ -765,6 +766,12 @@ struct PhotoDepthEditorView: View {
             .onChanged { event in
                 guard !canvasKeyboard.suppressesEditing, isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
                       let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
+                if lassoDraft?.isPaused == true {
+                    guard canEdit(with: lassoHistoryToken), layout.visibleFrame.contains(event.startLocation),
+                          let start = layout.normalized(viewportPoint: event.startLocation) else { return }
+                    lassoDraft?.resume(from: start, to: point)
+                    return
+                }
                 if lassoDraft == nil, layout.visibleFrame.contains(event.startLocation),
                    let start = layout.normalized(viewportPoint: event.startLocation) {
                     canvasKeyboard.takeFocus()
@@ -782,6 +789,8 @@ struct PhotoDepthEditorView: View {
                 lassoDraft?.append(point)
             }
             .onEnded { event in
+                // The release of a press interrupted by the Hand tool closes that press only.
+                guard lassoDraft?.isPaused != true else { return }
                 guard !canvasKeyboard.suppressesEditing, isDrawingLasso, tools.isEditing, canEdit(with: lassoHistoryToken),
                       photography.photoSourceRevision == photoID,
                       let point = layout.normalized(viewportPoint: event.location),
