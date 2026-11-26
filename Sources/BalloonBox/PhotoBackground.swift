@@ -126,6 +126,14 @@ final class PhotoBackground {
 
     func finishDepthStroke() { depthEditing.finish() }
 
+    @discardableResult
+    func fillDepthGradient(_ gradient: PhotoDepthGradient, selection: PhotoDepthSelection, feather: Float = 0) -> Bool {
+        guard let source = photo?.depth,
+              depthEditing.fillGradient(gradient, selection: selection, feather: feather, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
     func undoDepthStroke() {
         if depthEditing.undo() { updateDepthEdits() }
     }

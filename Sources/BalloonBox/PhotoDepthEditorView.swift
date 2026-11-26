@@ -15,7 +15,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private enum Tool {
-        case sample, paint, restore
+        case sample, paint, restore, gradient
     }
 
     private struct Sample {
@@ -33,6 +33,9 @@ struct PhotoDepthEditorView: View {
     @State private var tool = Tool.sample
     @State private var sample: Sample?
     @State private var rejectedSample = false
+    @State private var gradientStart: Sample?
+    @State private var gradientEnd: Sample?
+    @State private var gradientMessage: String?
     @State private var brushDiameter = 6.0
     @State private var edgeSoftness = 0.0
     @State private var preservesGradient = false
@@ -49,13 +52,19 @@ struct PhotoDepthEditorView: View {
     private var brush: PhotoDepthBrush? {
         let radius = Float(brushDiameter / 200)
         switch tool {
-        case .sample:
+        case .sample, .gradient:
             return nil
         case .paint:
             return sample.map { .paint(value: $0.value, radius: radius) }
         case .restore:
             return .restore(radius: radius)
         }
+    }
+
+    private var gradient: PhotoDepthGradient? {
+        guard let gradientStart, let gradientEnd else { return nil }
+        return PhotoDepthGradient(start: gradientStart.point, startDepth: gradientStart.value,
+                                  end: gradientEnd.point, endDepth: gradientEnd.value)
     }
 
     var body: some View {
@@ -95,7 +104,11 @@ struct PhotoDepthEditorView: View {
                         .opacity(0.7)
                 }
                 selectionOutline(in: size)
-                if let sample {
+                if tool == .gradient {
+                    gradientGuide(in: size)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else if let sample {
                     Image(systemName: "plus.circle")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
@@ -124,6 +137,10 @@ struct PhotoDepthEditorView: View {
                     image.gesture(SpatialTapGesture().onEnded { event in
                         takeSample(at: event.location, in: size)
                     })
+                } else if tool == .gradient {
+                    image.gesture(SpatialTapGesture().onEnded { event in
+                        takeGradientSample(at: event.location, in: size)
+                    })
                 } else {
                     image.gesture(paintStroke(in: size))
                 }
@@ -140,6 +157,41 @@ struct PhotoDepthEditorView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
+    }
+
+    private func gradientGuide(in size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            if let gradientStart {
+                let start = CGPoint(x: CGFloat(gradientStart.point.x) * size.width,
+                                    y: CGFloat(gradientStart.point.y) * size.height)
+                if let gradientEnd {
+                    let end = CGPoint(x: CGFloat(gradientEnd.point.x) * size.width,
+                                      y: CGFloat(gradientEnd.point.y) * size.height)
+                    let line = Path { $0.addLines([start, end]) }
+                    line.stroke(.black, lineWidth: 3)
+                    line.stroke(.yellow, lineWidth: 1.5)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.yellow)
+                        .shadow(color: .black, radius: 2)
+                        .rotationEffect(.radians(atan2(end.y - start.y, end.x - start.x)))
+                        .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                    gradientMarker(2, at: end)
+                }
+                gradientMarker(1, at: start)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func gradientMarker(_ number: Int, at point: CGPoint) -> some View {
+        Text("\(number)")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.black)
+            .frame(width: 16, height: 16)
+            .background(.yellow, in: Circle())
+            .overlay { Circle().strokeBorder(.black, lineWidth: 1) }
+            .position(point)
     }
 
     @ViewBuilder
@@ -193,6 +245,7 @@ struct PhotoDepthEditorView: View {
                     Text("涂写深度").tag(Tool.paint)
                         .disabled(sample == nil)
                     Text("恢复原深度").tag(Tool.restore)
+                    Text("两点渐变").tag(Tool.gradient)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -202,24 +255,27 @@ struct PhotoDepthEditorView: View {
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
                     finishStroke()
                     photography.undoDepthStroke()
+                    gradientMessage = nil
                 }
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
                 .keyboardShortcut("z", modifiers: .command)
             }
             selectionControls
+            if tool == .gradient { gradientControls }
             HStack(spacing: 8) {
                 Slider(value: $brushDiameter, in: 1...20, step: 1) {
                     Text("笔刷直径")
                 }
                 .frame(maxWidth: 200)
                 .accessibilityValue("\(Int(brushDiameter))%")
-                .help("直径占照片短边的百分比。")
+                .help(tool == .gradient ? "笔刷半径与柔化百分比共同决定渐变的边缘过渡宽度。"
+                                        : "直径占照片短边的百分比。")
                 Text("\(Int(brushDiameter))%")
                     .monospacedDigit()
                     .accessibilityHidden(true)
                 Spacer()
-                if let sample {
-                    Text(sampleLabel(sample))
+                if tool != .gradient, let sample {
+                    Text("取样深度 \(depthDescription(sample))")
                         .monospacedDigit()
                 }
             }
@@ -271,17 +327,37 @@ struct PhotoDepthEditorView: View {
             } else {
                 Button(selection == nil ? "绘制选区" : "重绘选区", systemImage: "lasso") {
                     finishStroke()
+                    gradientMessage = nil
                     draftVertices = []
                 }
-                .help("在照片中依次点选顶点，限定深度涂写和恢复的范围。")
+                .help("在照片中依次点选顶点，限定深度涂写、恢复和渐变的范围。")
                 if selection != nil {
-                    Button("清除选区") { selection = nil }
+                    Button("清除选区") {
+                        selection = nil
+                        gradientMessage = nil
+                    }
                     Spacer()
                     Text("选区已启用")
                         .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private var gradientControls: some View {
+        HStack(spacing: 8) {
+            Button("重选取样点", action: resetGradient)
+                .disabled(gradientStart == nil)
+            Button("应用渐变", action: applyGradient)
+                .disabled(selection == nil || gradient == nil)
+            Spacer()
+            if let gradientStart {
+                Text(gradientEnd.map { "\(depthDescription(gradientStart)) → \(depthDescription($0))" }
+                     ?? depthDescription(gradientStart))
+                    .monospacedDigit()
+            }
+        }
+        .disabled(draftVertices != nil)
     }
 
     private var depthLegend: some View {
@@ -312,16 +388,62 @@ struct PhotoDepthEditorView: View {
             return "在需要修正的区域拖动，写入采样的深度。"
         case .restore:
             return "拖过需要恢复的区域，取回照片原有的深度。"
+        case .gradient:
+            if let gradientMessage { return gradientMessage }
+            if selection == nil { return "应用渐变前须先绘制选区。可在照片任意位置取样。" }
+            if gradientEnd != nil { return "确认两点的方向和深度后，点「应用渐变」。" }
+            if gradientStart != nil { return "点选渐变终点，取样该处深度。" }
+            return "点选渐变起点，取样该处深度。"
         }
     }
 
-    private func sampleLabel(_ sample: Sample) -> String {
+    private func depthDescription(_ sample: Sample) -> String {
         if let scale = photography.depthScale {
             let metres = (Double(sample.value) * Double(scale)).formatted(.number.precision(.significantDigits(1...5)))
-            return "取样深度 \(metres)米"
+            return "\(metres)米"
         }
         let value = sample.value.formatted(.number.precision(.significantDigits(1...5)))
-        return "取样深度 \(value)（相对值）"
+        return "\(value)（相对值）"
+    }
+
+    private func takeGradientSample(at location: CGPoint, in size: CGSize) {
+        guard gradientEnd == nil, photography.photoSourceRevision == photoID,
+              let point = normalized(location, in: size) else { return }
+        guard let value = photography.sampleEditedDepth(at: point) else {
+            gradientMessage = "此处没有有效深度，请换一处取样。"
+            return
+        }
+        let picked = Sample(point: point, value: value)
+        if let gradientStart {
+            guard let map = photo.depth, map.sampleCoordinate(at: gradientStart.point) != map.sampleCoordinate(at: picked.point),
+                  PhotoDepthGradient(start: gradientStart.point, startDepth: gradientStart.value,
+                                     end: picked.point, endDepth: picked.value) != nil else {
+                gradientMessage = "请点选与起点分开的渐变终点。"
+                return
+            }
+            gradientEnd = picked
+        } else {
+            gradientStart = picked
+        }
+        gradientMessage = nil
+    }
+
+    private func resetGradient() {
+        gradientStart = nil
+        gradientEnd = nil
+        gradientMessage = nil
+    }
+
+    private func applyGradient() {
+        guard draftVertices == nil, photography.photoSourceRevision == photoID, let selection, let gradient else { return }
+        finishStroke()
+        let feather = Float(brushDiameter / 200) * Float(edgeSoftness / 100)
+        guard photography.fillDepthGradient(gradient, selection: selection, feather: feather) else {
+            gradientMessage = "选区内没有可应用的深度变化。"
+            return
+        }
+        resetGradient()
+        gradientMessage = "渐变已应用，可撤销一笔。"
     }
 
     private func normalized(_ point: CGPoint, in size: CGSize) -> SIMD2<Float>? {
