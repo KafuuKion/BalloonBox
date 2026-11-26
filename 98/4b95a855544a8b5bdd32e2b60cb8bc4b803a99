@@ -1,0 +1,37 @@
+Sources/BalloonBox/SceneViewport.swift
+  s_e9e047e147b730::t_b2b3a7d9ee8828 45
+Sources/BalloonBox/PhotoCameraExif.swift
+  s_e9e047e147b730::t_c89160e35edbd9 1-12,14-19,21-36,38-42,54-159
+Sources/BalloonBox/PhotoProjection.swift
+  s_e9e047e147b730::t_b2b3a7d9ee8828 22-47
+Sources/BalloonBox/SceneDocument.swift
+  s_e9e047e147b730::t_b2b3a7d9ee8828 59
+Sources/BalloonBox/WorkspaceView.swift
+  s_e9e047e147b730::t_2530f675038c04 1,7-8,29,72,76,78,90,94-95,97,180,236,239-259
+Sources/BalloonBox/CameraLens.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 37-38,55-56,66-69,72-73,82-83
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_e9e047e147b730::t_c89160e35edbd9 118,161,163
+Sources/BalloonBox/PhotoLensControls.swift
+  s_e9e047e147b730::t_2923300af69513 417
+Sources/BalloonBox/CameraLensFrame.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 13-18,24-25,33-35,56-57,62-64,69-70,72-74,77,80-81
+Sources/BalloonBox/CameraLensRender.swift
+  s_e9e047e147b730::t_84ea98cbb8f709 52-57,90-92,95-96,98-102
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "984b95a855544a8b5bdd32e2b60cb8bc4b803a99",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
