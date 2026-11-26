@@ -104,6 +104,10 @@ struct BalloonBoxEntry {
                 }
                 try await CameraLensCheck.run(depthURL: URL(fileURLWithPath: arguments[2]),
                                              outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-refinement":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度编辑输出目录。") }
+                try await PhotoDepthRefinementCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                        output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-depth-export-write", "--offscreen-depth-export-read":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone原片和导出目录。") }
                 let photo = URL(fileURLWithPath: arguments[2])

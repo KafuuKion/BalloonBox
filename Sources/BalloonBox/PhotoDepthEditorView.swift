@@ -34,6 +34,10 @@ struct PhotoDepthEditorView: View {
     @State private var sample: Sample?
     @State private var rejectedSample = false
     @State private var brushDiameter = 6.0
+    @State private var edgeSoftness = 0.0
+    @State private var preservesGradient = false
+    @State private var selection: PhotoDepthSelection?
+    @State private var draftVertices: [SIMD2<Float>]?
     @State private var pointer: CGPoint?
     @State private var overlay: CGImage?
     @State private var overlayRevision: UUID?
@@ -90,6 +94,7 @@ struct PhotoDepthEditorView: View {
                         .frame(width: size.width, height: size.height)
                         .opacity(0.7)
                 }
+                selectionOutline(in: size)
                 if let sample {
                     Image(systemName: "plus.circle")
                         .font(.system(size: 15, weight: .semibold))
@@ -97,7 +102,7 @@ struct PhotoDepthEditorView: View {
                         .shadow(color: .black, radius: 2)
                         .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
                 }
-                if let pointer, brush != nil {
+                if let pointer, brush != nil, draftVertices == nil {
                     let diameter = min(size.width, size.height) * brushDiameter / 100
                     Circle()
                         .strokeBorder(.white, lineWidth: 1.5)
@@ -111,7 +116,11 @@ struct PhotoDepthEditorView: View {
             .contentShape(Rectangle())
 
             Group {
-                if tool == .sample {
+                if draftVertices != nil {
+                    image.gesture(SpatialTapGesture().onEnded { event in
+                        addSelectionVertex(at: event.location, in: size)
+                    })
+                } else if tool == .sample {
                     image.gesture(SpatialTapGesture().onEnded { event in
                         takeSample(at: event.location, in: size)
                     })
@@ -131,6 +140,31 @@ struct PhotoDepthEditorView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
+    }
+
+    @ViewBuilder
+    private func selectionOutline(in size: CGSize) -> some View {
+        if let vertices = draftVertices ?? selection?.points, !vertices.isEmpty {
+            Canvas { context, _ in
+                let points = vertices.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) }
+                var outline = Path()
+                outline.addLines(points)
+                if draftVertices == nil { outline.closeSubpath() }
+                context.stroke(outline, with: .color(.black.opacity(0.8)), lineWidth: 3)
+                context.stroke(outline, with: .color(.white), style: StrokeStyle(
+                    lineWidth: 1.5, dash: draftVertices == nil ? [5, 4] : []
+                ))
+                if draftVertices != nil {
+                    for point in points {
+                        let marker = Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
+                        context.fill(marker, with: .color(.white))
+                        context.stroke(marker, with: .color(.black), lineWidth: 1)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var controls: some View {
@@ -163,6 +197,7 @@ struct PhotoDepthEditorView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .disabled(draftVertices != nil)
                 Spacer()
                 Button("撤销一笔", systemImage: "arrow.uturn.backward") {
                     finishStroke()
@@ -171,6 +206,7 @@ struct PhotoDepthEditorView: View {
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
                 .keyboardShortcut("z", modifiers: .command)
             }
+            selectionControls
             HStack(spacing: 8) {
                 Slider(value: $brushDiameter, in: 1...20, step: 1) {
                     Text("笔刷直径")
@@ -187,6 +223,23 @@ struct PhotoDepthEditorView: View {
                         .monospacedDigit()
                 }
             }
+            .disabled(draftVertices != nil)
+            HStack(spacing: 8) {
+                Slider(value: $edgeSoftness, in: 0...100, step: 1) {
+                    Text("边缘柔化")
+                }
+                .frame(maxWidth: 200)
+                .accessibilityValue("\(Int(edgeSoftness))%")
+                .help("让深度在笔刷和选区的边缘向内过渡。")
+                Text("\(Int(edgeSoftness))%")
+                    .monospacedDigit()
+                    .accessibilityHidden(true)
+                Spacer()
+                Toggle("保留深度起伏", isOn: $preservesGradient)
+                    .disabled(tool != .paint)
+                    .help("涂写时保留局部深度差异，同时移向取样深度。")
+            }
+            .disabled(draftVertices != nil)
             HStack {
                 Text((displayMode == .occlusion ? occlusionError : nil) ?? toolInstruction)
                     .foregroundStyle(.secondary)
@@ -199,6 +252,36 @@ struct PhotoDepthEditorView: View {
         }
         .font(.callout)
         .padding(12)
+    }
+
+    private var selectionControls: some View {
+        HStack {
+            if let vertices = draftVertices {
+                let candidate = PhotoDepthSelection(points: vertices)
+                Button("完成选区") {
+                    guard let candidate else { return }
+                    selection = candidate
+                    draftVertices = nil
+                }
+                .disabled(candidate == nil)
+                Button("取消绘制") { draftVertices = nil }
+                Spacer()
+                Text("正在绘制选区 · \(vertices.count)个顶点")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button(selection == nil ? "绘制选区" : "重绘选区", systemImage: "lasso") {
+                    finishStroke()
+                    draftVertices = []
+                }
+                .help("在照片中依次点选顶点，限定深度涂写和恢复的范围。")
+                if selection != nil {
+                    Button("清除选区") { selection = nil }
+                    Spacer()
+                    Text("选区已启用")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 
     private var depthLegend: some View {
@@ -216,6 +299,12 @@ struct PhotoDepthEditorView: View {
     }
 
     private var toolInstruction: String {
+        if let vertices = draftVertices {
+            if vertices.count >= 3, PhotoDepthSelection(points: vertices) == nil {
+                return "请点选能围成一个区域的顶点。"
+            }
+            return "在照片上依次点选至少3个顶点，再点「完成选区」。"
+        }
         switch tool {
         case .sample:
             return rejectedSample ? "此处没有有效深度，请换一处取样。" : "点选深度可靠的表面，采样后可涂写到其他区域。"
@@ -255,6 +344,12 @@ struct PhotoDepthEditorView: View {
         tool = .paint
     }
 
+    private func addSelectionVertex(at location: CGPoint, in size: CGSize) {
+        guard photography.photoSourceRevision == photoID, let point = normalized(location, in: size),
+              draftVertices?.last != point else { return }
+        draftVertices?.append(point)
+    }
+
     private func paintStroke(in size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .updating($gestureActive) { _, active, _ in active = true }
@@ -269,10 +364,11 @@ struct PhotoDepthEditorView: View {
     }
 
     private func continueStroke(_ event: DragGesture.Value, in size: CGSize) {
-        guard photography.photoSourceRevision == photoID,
+        guard draftVertices == nil, photography.photoSourceRevision == photoID,
               let brush, let point = normalized(event.location, in: size) else { return }
         if !strokeActive, let start = normalized(event.startLocation, in: size) {
-            strokeActive = photography.beginDepthStroke(brush, at: start)
+            let edge = PhotoDepthBrushEdge(softness: Float(edgeSoftness / 100), preservesGradient: preservesGradient)
+            strokeActive = photography.beginDepthStroke(brush, at: start, selection: selection, edge: edge)
         }
         if strokeActive { photography.moveDepthStroke(to: point) }
     }

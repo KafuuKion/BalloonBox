@@ -111,8 +111,10 @@ final class PhotoBackground {
     }
 
     @discardableResult
-    func beginDepthStroke(_ brush: PhotoDepthBrush, at point: SIMD2<Float>) -> Bool {
-        guard let source = photo?.depth, depthEditing.begin(brush, at: point, source: source) else { return false }
+    func beginDepthStroke(_ brush: PhotoDepthBrush, at point: SIMD2<Float>,
+                          selection: PhotoDepthSelection? = nil, edge: PhotoDepthBrushEdge = .init()) -> Bool {
+        guard let source = photo?.depth,
+              depthEditing.begin(brush, at: point, source: source, selection: selection, edge: edge) else { return false }
         updateDepthEdits()
         return true
     }
