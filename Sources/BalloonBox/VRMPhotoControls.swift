@@ -7,6 +7,7 @@ struct VRMPhotoControls: View {
     let subject: VRMPhotoSubject
     let camera: WorkspaceCamera?
     let includesPlacement: Bool
+    let showsPhotoCameraFollow: Bool
     @State private var bone: String
     @State private var expression: String
     @State private var leftHandGesture: VRMHandPose.Gesture = .rest
@@ -16,11 +17,13 @@ struct VRMPhotoControls: View {
     @State private var fileActionBusy = false
     private static var presentingFilePanel = false
 
-    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil, includesPlacement: Bool = true) {
+    init(stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil,
+         includesPlacement: Bool = true, showsPhotoCameraFollow: Bool = false) {
         self.stage = stage
         self.subject = subject
         self.camera = camera
         self.includesPlacement = includesPlacement
+        self.showsPhotoCameraFollow = showsPhotoCameraFollow
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -104,6 +107,12 @@ struct VRMPhotoControls: View {
                             }
                         }
                     ))
+                    if showsPhotoCameraFollow {
+                        Toggle("看向摄影镜头", isOn: Binding(
+                            get: { stage.subject?.id == subject.id && (stage.subject?.followsPhotoCamera ?? false) },
+                            set: { stage.setPhotoCameraFollow($0, for: subject.id) }
+                        ))
+                    }
                     if let camera {
                         Button("看向相机", systemImage: "camera") { stage.setLookTarget(camera.eye) }
                     }

@@ -37,6 +37,7 @@ private struct PhotoPreviewView: View {
         let background: UUID
         let avatar: UUID
         let membraneMembership: UUID
+        let camera: WorkspaceCamera
     }
 
     private struct RenderedFrame {
@@ -107,7 +108,8 @@ private struct PhotoPreviewView: View {
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
-                 membraneMembership: scene.membraneMembershipRevision)
+                 membraneMembership: scene.membraneMembershipRevision,
+                 camera: photography.renderingCamera(workspaceCamera: scene.editorCamera))
     }
 
     var body: some View {
@@ -180,7 +182,7 @@ private struct PhotoPreviewView: View {
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
-                                    VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
+                                    VRMPhotoControls(stage: vrm, subject: subject, showsPhotoCameraFollow: true).id(subject.id)
                                 }
                         }
                         poseLimbPicker
@@ -283,7 +285,7 @@ private struct PhotoPreviewView: View {
                         let snapshot = vrm.subject
                         let frame = try await photography.render(objects: scene.objects,
                             longestEdge: still ? nil : 960, mode: mode,
-                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+                            vrm: snapshot, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
                             importedMembranes: scene.importedMembraneSurfaces)
                         try Task.checkCancellation()
                         rendered = RenderedFrame(revision: revision, frame: frame)

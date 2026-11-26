@@ -137,10 +137,15 @@ struct VRMAvatar: Sendable {
     }
 
     fileprivate func photoObjects(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf, objectID: UUID,
-                                  lookTarget: SIMD3<Float>?, springPose: SkinPose?) throws -> [PhotoObject] {
+                                  lookTarget: SIMD3<Float>?, springPose: SkinPose?, photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
         let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
         let parts: [Part]
-        if let springPose {
+        if let photographyEye {
+            let target = center + orientation.inverse.act(photographyEye - position)
+            let followed = try cameraPose(edit: edit, motionRotations: motionRotations, originalTarget: modelTarget,
+                                          cameraTarget: target, springPose: springPose)
+            parts = try Self.meshParts(document, pose: followed.pose, expressions: followed.expressions)
+        } else if let springPose {
             parts = try Self.meshParts(document, pose: springPose.pose, expressions: springPose.expressions)
         } else if edit == Edit() && motionRotations.isEmpty && modelTarget == nil {
             parts = rest
@@ -157,6 +162,33 @@ struct VRMAvatar: Sendable {
             return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation,
                                color: part.color, objectID: objectID, material: part.material)
         }
+    }
+
+    private func cameraPose(edit: Edit, motionRotations: [Int: simd_quatf], originalTarget: SIMD3<Float>?,
+                            cameraTarget: SIMD3<Float>, springPose: SkinPose?) throws -> SkinPose {
+        let followed = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: cameraTarget)
+        guard let springPose else { return followed }
+        if document.lookAt?.kind == .expression {
+            return SkinPose(pose: springPose.pose, expressions: followed.expressions)
+        }
+
+        // Replace the procedural gaze and keep the current spring displacement on each node.
+        let original = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: originalTarget)
+        var matrices = springPose.pose.matrices
+        for index in matrices.indices {
+            guard let posed = matrices[index], let before = original.pose.matrices[index],
+                  let after = followed.pose.matrices[index], before != after else { continue }
+            let determinant = simd_determinant(before)
+            guard determinant.isFinite, determinant != 0 else { continue }
+            let correction = posed * (before.inverse * after)
+            let columns = correction.columns
+            if [columns.0, columns.1, columns.2, columns.3].allSatisfy({ column in
+                column.indices.allSatisfy { column[$0].isFinite }
+            }) {
+                matrices[index] = correction
+            }
+        }
+        return SkinPose(pose: Pose(matrices: matrices, meshNodes: springPose.pose.meshNodes), expressions: followed.expressions)
     }
 
     fileprivate func springInput(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf,
@@ -478,6 +510,7 @@ struct VRMPhotoSubject: Sendable {
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
     fileprivate var motionRotations: [Int: simd_quatf] = [:] { didSet { springPose = nil } }
     var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
+    fileprivate(set) var followsPhotoCamera = false
     var heading: Float {
         get { rotationDegrees.y }
         set { rotationDegrees.y = newValue }
@@ -498,8 +531,12 @@ struct VRMPhotoSubject: Sendable {
         self.position = position
     }
 
-    func photoObjects() throws -> [PhotoObject] {
-        try geometry.parts.withLock { parts in
+    func photoObjects(photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
+        if followsPhotoCamera, let photographyEye, photographyEye != lookTarget {
+            return try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
+                                           objectID: id, lookTarget: lookTarget, springPose: springPose, photographyEye: photographyEye)
+        }
+        return try geometry.parts.withLock { parts in
             if let parts { return parts }
             let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, objectID: id,
                                                lookTarget: lookTarget, springPose: springPose)
@@ -616,7 +653,8 @@ final class VRMPhotoStage {
         return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
                                     rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
                                     expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
-                                    springCheckpoint: checkpoint, motion: motionRecord)
+                                    springCheckpoint: checkpoint, motion: motionRecord,
+                                    followsPhotoCamera: subject.followsPhotoCamera ? true : nil)
     }
 
     static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar?, paused: Bool) async throws -> DocumentAvatarRestore {
@@ -631,6 +669,7 @@ final class VRMPhotoStage {
             subject.rotationDegrees = saved.rotationDegrees
             subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
             subject.lookTarget = saved.lookTarget
+            subject.followsPhotoCamera = saved.followsPhotoCamera == true && avatar.supportsLookAt
             var motion: Motion?
             var unavailableMotion: UnavailableMotion?
             if let record = saved.motion {
@@ -787,6 +826,14 @@ final class VRMPhotoStage {
         guard let current = subject, current.avatar.supportsLookAt, current.lookTarget != target,
               target.map({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) != false else { return }
         applyEdit { $0.lookTarget = target }
+    }
+
+    func setPhotoCameraFollow(_ enabled: Bool, for id: UUID) {
+        guard var snapshot = subject, snapshot.id == id, snapshot.avatar.supportsLookAt,
+              snapshot.followsPhotoCamera != enabled else { return }
+        snapshot.followsPhotoCamera = enabled
+        subject = snapshot
+        revision = UUID()
     }
 
     func setExpression(_ name: String, weight: Float) {

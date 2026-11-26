@@ -83,6 +83,17 @@ v5_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAPhotoV5.XXXXXXXX")"
 
 0.x与1.0各用眼骨和表情夹具离屏验收。验收覆盖四向瞳孔坐标、人物移动和转向后对准同一相对位置、清除目标后保留手动姿势，以及1.0表情对视线强度的衰减。向左时，测试眼骨外侧转30°、内侧转10°，两个版本各改变173个投影像素。表情路径的两个版本各改变213个。每种模式的两版图像逐字节相同。像素计数只适用于这些夹具。
 
+在「摄影 → 人物设置 → 视线」可开启「看向摄影镜头」。摄影棚看向当前工作区相机，固定照片看向该照片实际使用的机位。开关默认关闭。开启期间会保留原场景目标、手调骨骼、表情和发束状态，关闭后立即使用原视线。开关随项目保存，旧项目沿用原视线。[VRoid摄影参数](https://vroid.pixiv.help/hc/en-us/articles/900006969003-I-want-to-know-more-about-the-parameters-in-Photo-Booth)
+
+用下文记录的官方Twist，从签名应用依次核对摄影棚的两套机位、固定照片机位、开关和项目重开。
+
+```sh
+look_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPhotoCameraLook.XXXXXXXX")"
+"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-camera-look-check "$twist" "$look_run"
+```
+
+2026-11-26签名应用使用官方Twist复验。摄影棚的1.68米和1.37米机位分别匹配把视线手动设到相应镜头位置的对照，跟随与原手调静帧相差99个像素。固定照片沿用导入时的机位，移动工作区相机后静帧逐字节一致。项目重开保留开关、原场景目标、骨骼和表情，固定照片与保存前逐字节一致。关闭跟随后恢复开启前的手调视线静帧。验收记录为`vrm-photo-camera-look-check.json`。
+
 在仓库根目录运行。命令读取原生摄影几何和视线代码，生成样件、检查程序和PNG均在系统临时目录。若环境限制Swift宏的嵌套沙盒，可在`swiftc`参数中增加`-disable-sandbox`。
 
 ```sh
