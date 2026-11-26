@@ -26,3 +26,12 @@ bash Experiments/HistorySnapshots/run-exif-integration.sh "$PWD" /path/to/D84_iP
 ```
 
 共同提交为`31e91c89081b353d403395d134c6f99de0c01f9c`。摄影分支从共同提交起改动23个Swift文件，修正冲突和接线的补丁覆盖8个文件。补丁已在独立副本通过应用检查，应用后的23个摄影文件及新导入接点与受测组合逐字节一致。完整产品源含129份源码及包内资源，文件清单、补丁、测试包和D84原片的SHA-256见回执。
+
+## 合流后的D84复跑
+
+完整历史和摄影提交 `d188f3e` 同档运行。D84导入记录照片、相机各一项。第一次撤回逐位保留原照片深度，第二次移除照片。第一次重做恢复同一照片和深度，第二次恢复5.96毫米、f/1.6。单独撤回相机保留后调的f/6.3。关闭匹配或原片缺少EXIF时，各只记录照片导入。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-exif-history-integration \
+  "$d84_heic" "$output_directory"
+```

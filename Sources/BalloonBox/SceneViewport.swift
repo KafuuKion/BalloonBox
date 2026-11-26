@@ -11,6 +11,10 @@ struct SceneViewport: View {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
     @State private var framingRequest = 0
+    @State private var showsFocalLength = false
+    @State private var focalLengthText = ""
+    @State private var editsVerticalAngle = false
+    @State private var viewportSize = CGSize.zero
 
     static var balloonGeometryName: String {
         guard Self.hasMetalDevice else { return "3D 几何预览" }
@@ -31,6 +35,31 @@ struct SceneViewport: View {
 
     private static let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
 
+    private var viewportAspect: Double {
+        viewportSize.height > 0 ? Double(viewportSize.width / viewportSize.height) : 1
+    }
+
+    private var enteredFocalLength: Double? {
+        guard let value = try? Double(focalLengthText, format: .number) else { return nil }
+        if editsVerticalAngle {
+            return WorkspaceCamera.equivalentFocalLengthMM(verticalFieldOfViewDegrees: value, aspectRatio: viewportAspect)
+        }
+        return WorkspaceCamera.isValidEquivalentFocalLength(value) ? value : nil
+    }
+
+    private func inputValue(for camera: WorkspaceCamera, asAngle: Bool) -> String {
+        let angle = camera.verticalFieldOfViewDegrees(aspectRatio: viewportAspect)
+        let focal = camera.equivalentFocalLengthMM ?? WorkspaceCamera.equivalentFocalLengthMM(
+            verticalFieldOfViewDegrees: angle, aspectRatio: viewportAspect)
+        let value = asAngle ? angle : focal
+        return value?.formatted(.number.grouping(.never).precision(.significantDigits(1...12))) ?? ""
+    }
+
+    private func applyFocalLength(_ focal: Double?) {
+        showsFocalLength = false
+        state.applyViewFocalLength(focal)
+    }
+
     private var viewport: some View {
         RealityViewportRepresentable(
             state: state,
@@ -46,6 +75,7 @@ struct SceneViewport: View {
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled
         )
         .id(state.viewportRevision)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
         .overlay(alignment: .bottomLeading) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
@@ -60,6 +90,46 @@ struct SceneViewport: View {
                     .padding(5)
                     .glassEffect(.regular, in: .capsule)
                     .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
+
+                    Button {
+                        focalLengthText = inputValue(for: state.editorCamera, asAngle: editsVerticalAngle)
+                        showsFocalLength = true
+                    } label: {
+                        Label("相机视角", systemImage: "camera.aperture")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.glass)
+                    .help("调整垂直视角或35mm等效焦段")
+                    .popover(isPresented: $showsFocalLength) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("视角单位", selection: Binding(get: { editsVerticalAngle }, set: { asAngle in
+                                var draft = state.editorCamera
+                                draft.equivalentFocalLengthMM = enteredFocalLength ?? draft.equivalentFocalLengthMM
+                                editsVerticalAngle = asAngle
+                                focalLengthText = inputValue(for: draft, asAngle: asAngle)
+                            })) {
+                                Text("等效焦段").tag(false)
+                                Text("垂直视角").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            TextField(editsVerticalAngle ? "垂直视角（度）" : "35mm等效焦距（毫米）", text: $focalLengthText)
+                                .onSubmit { if let focal = enteredFocalLength { applyFocalLength(focal) } }
+                            if let focal = enteredFocalLength {
+                                let angle = WorkspaceCamera(equivalentFocalLengthMM: focal).verticalFieldOfViewDegrees(aspectRatio: viewportAspect)
+                                Text(editsVerticalAngle ? "35mm等效焦段：\(focal.formatted(.number.precision(.fractionLength(0...2))))毫米"
+                                     : "垂直视角：\(angle.formatted(.number.precision(.fractionLength(0...2))))°")
+                                    .foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Button("默认垂直38°") { applyFocalLength(nil) }
+                                Spacer()
+                                Button("应用") { if let focal = enteredFocalLength { applyFocalLength(focal) } }
+                                    .disabled(enteredFocalLength == nil)
+                            }
+                        }
+                        .padding(12)
+                        .frame(width: 230)
+                    }
 
                     Button {
                         framingRequest += 1
@@ -338,7 +408,7 @@ final class WorkspaceARView: ARView {
         anchor.addChild(camera)
         anchor.addChild(objectRoot)
         anchor.addChild(gizmo)
-        camera.camera.fieldOfViewInDegrees = WorkspaceCamera.fieldOfViewDegrees
+        camera.camera.fieldOfViewOrientation = .vertical
         updateCamera()
         addFloor()
 
@@ -499,7 +569,19 @@ final class WorkspaceARView: ARView {
         return (try? MeshResource.generate(from: [descriptor])) ?? .generateSphere(radius: 0.5)
     }()
 
+    override func layout() {
+        super.layout()
+        updateFieldOfView()
+    }
+
+    private func updateFieldOfView() {
+        let aspect = bounds.height > 0 ? Double(bounds.width / bounds.height) : 1
+        let angle = Float(pose.verticalFieldOfViewDegrees(aspectRatio: aspect))
+        if angle != camera.camera.fieldOfViewInDegrees { camera.camera.fieldOfViewInDegrees = angle }
+    }
+
     private func updateCamera() {
+        updateFieldOfView()
         camera.look(at: pose.focus, from: pose.eye, relativeTo: nil)
         state?.editorCamera = pose
     }
@@ -931,7 +1013,8 @@ final class WorkspaceARView: ARView {
     }
 
     private func pan(horizontal: Float, vertical: Float) {
-        pose.pan(horizontalPoints: horizontal, verticalPoints: vertical, viewportHeight: Float(bounds.height))
+        pose.pan(horizontalPoints: horizontal, verticalPoints: vertical,
+                 viewportWidth: Float(bounds.width), viewportHeight: Float(bounds.height))
         updateCamera()
     }
 

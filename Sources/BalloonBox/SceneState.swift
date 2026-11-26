@@ -287,6 +287,14 @@ final class SceneState {
         viewCameraRevision = UUID()
     }
 
+    func applyViewFocalLength(_ focal: Double?) {
+        guard focal.map(WorkspaceCamera.isValidEquivalentFocalLength) != false,
+              editorCamera.equivalentFocalLengthMM != focal else { return }
+        var next = editorCamera
+        next.equivalentFocalLengthMM = focal
+        applyViewCamera(next, action: .fieldOfView)
+    }
+
     func applyViewCamera(_ camera: WorkspaceCamera, action: WorkspaceCameraAction) {
         guard editorCamera != camera else { return }
         edit(action.rawValue) { setViewCamera(camera) }

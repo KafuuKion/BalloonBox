@@ -115,10 +115,14 @@ struct FixedCameraPhoto: Sendable {
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
     private(set) var captureMetadata: PhotoCaptureMetadata? = nil
+    private(set) var cameraExif: PhotoCameraExif? = nil
+    private(set) var isRenderedComposite = false
+    private(set) var renderedProjection: PhotoIntrinsics? = nil
 
     func replacingDepth(_ depth: ScreenDepth?) -> Self {
         Self(color: color, depth: depth, auxiliaryKind: auxiliaryKind, orientation: orientation,
-             auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata)
+             auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+             isRenderedComposite: isRenderedComposite, renderedProjection: renderedProjection)
     }
 
     private static let decodeContext = CIContext(options: [
@@ -151,6 +155,12 @@ struct FixedCameraPhoto: Sendable {
             throw PhotoCheckError("无法按原色域和动态范围解码图片的主画面。")
         }
 
+        let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil)
+        let composition = PhotoCompositionMetadata.read(from: metadata, properties: properties, orientation: orientation,
+                                                       width: color.width, height: color.height)
+        let cameraExif = PhotoCameraExif(properties: properties, orientedWidth: color.width, orientedHeight: color.height,
+                                         orientation: orientation, metadata: metadata, isRenderedComposite: composition != nil)
+
         let kinds: [(AuxiliaryKind, CFString)] = [(.depth, kCGImageAuxiliaryDataTypeDepth),
                                                  (.disparity, kCGImageAuxiliaryDataTypeDisparity)]
         var auxiliaryUnavailable = false
@@ -162,13 +172,15 @@ struct FixedCameraPhoto: Sendable {
                     let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
                     if abs(registeredWidth - Double(depth.width)) <= 1 {
                         return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
-                                    auxiliaryUnavailable: false, captureMetadata: captureMetadata)
+                                    auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics)
                     }
                 }
             }
         }
         return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation,
-                    auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata)
+                    auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics)
     }
 }
 

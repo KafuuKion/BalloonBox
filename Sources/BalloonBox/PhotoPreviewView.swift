@@ -35,6 +35,7 @@ private struct PhotoPreviewView: View {
     }
 
     private struct Revision: Equatable {
+        let studioCamera: UUID?
         let background: UUID
         let avatar: UUID
         let membraneMembership: UUID
@@ -106,7 +107,8 @@ private struct PhotoPreviewView: View {
     }
 
     private var renderRevision: Revision {
-        Revision(background: photography.revision, avatar: vrm.revision,
+        Revision(studioCamera: photography.isStudio ? scene.viewCameraRevision : nil,
+                 background: photography.revision, avatar: vrm.revision,
                  membraneMembership: scene.membraneMembershipRevision)
     }
 
@@ -192,8 +194,7 @@ private struct PhotoPreviewView: View {
                         Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
                             .disabled(isSelectingOnPhoto)
                             .popover(isPresented: $showsLensControls) {
-                                PhotoLensControls(settings: photography.lensSettings, context: lensContext,
-                                                  apply: { settings in scene.edit("调整摄影镜头") { photography.setLensSettings(settings) } })
+                                PhotoLensControls(photography: photography, scene: scene, context: lensContext)
                                     .id(photography.photoSourceRevision)
                             }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
