@@ -1,0 +1,27 @@
+Docs/Action-History.md
+  s_5f09ef50969b81::t_7a1acb078c3488 17
+Sources/BalloonBox/WorkspaceNavigationSettings.swift
+  s_5f09ef50969b81::t_ce79fad689fd81 29-34
+Docs/Progress.md
+  s_5f09ef50969b81::t_86f11a59aacc37 30
+Sources/BalloonBox/WorkspaceMouseNavigation.swift
+  s_5f09ef50969b81::t_ce79fad689fd81 60-67,83-84,91,101-102,147,219-222
+Docs/BalloonBox-Requirements.md
+  s_5f09ef50969b81::t_86f11a59aacc37 43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "323f5e1109bef295a28898d9abafca1b141fab5b",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
