@@ -1,0 +1,29 @@
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_fc9ec212d04b64::t_f1591aa2793f7d 71-92,139,147,182-185,192,194-211,215-216,219-222
+Sources/BalloonBox/PhotoCameraExif.swift
+  s_fc9ec212d04b64::t_f1591aa2793f7d 142-147,150-179,181-184
+Sources/BalloonBox/PhotoCompositionMetadata.swift
+  s_fc9ec212d04b64::t_f1591aa2793f7d 7-12,14,63,72-73,77-79,81-99,103-105,110-122,125-126
+Experiments/FixedCameraDepth/Lens.md
+  s_fc9ec212d04b64::t_0f3da3f30d9d6b 26
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_f1591aa2793f7d 300
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_fc9ec212d04b64::t_f1591aa2793f7d 295-298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "b2689d8578cd1f44701e12d66a42844524f317e1",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
