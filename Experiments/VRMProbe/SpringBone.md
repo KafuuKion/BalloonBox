@@ -1,4 +1,4 @@
-# VRM 1.0发束与全局暂停
+# VRM发束与全局暂停
 
 原生Swift求解器读取`VRMC_springBone`的关节链、刚度、阻尼、重力、可选的`center`以及球形和胶囊碰撞器。尾点使用两个历史位置计算惯性，按源骨长约束。中心模式在中心节点坐标系中保存尾点，重力仍在世界坐标中作用。按每条发束的分组引用处理碰撞，由碰撞器节点的当前姿态将偏移和轴端点变换到世界空间，再用碰撞器半径加上关节的`hitRadius`约束尾点。[VRM 1.0弹簧骨规范](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_springBone-1.0/README.md#springbone-algorithm) · [关节默认值](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_springBone-1.0/schema/VRMC_springBone.joint.schema.json)
 
@@ -10,7 +10,7 @@
 
 ## 与摄影入口的接点
 
-摄影人物随`SceneState`创建和清除唯一发束状态，使用现有场景时钟。场景暂停时只应用人物布置和姿势编辑，以当前碰撞器重算显示位置，保留两份尾点历史和剩余的分步时间。手动姿势与视线先生成当前节点矩阵，再转换到世界空间求解，结果转回人物模型空间交给现有蒙皮。`center`按文件有效声明逐链使用，未声明的链继续在世界空间保存历史。VRM 0.x仍可布置和摄影，其弹簧骨未接入。
+摄影人物随`SceneState`创建和清除唯一发束状态，使用现有场景时钟。场景暂停时只应用人物布置和姿势编辑，以当前碰撞器重算显示位置，保留两份尾点历史和剩余的分步时间。手动姿势与视线先生成当前节点矩阵，再转换到世界空间求解，结果转回人物模型空间交给现有蒙皮。`center`按文件有效声明逐链使用，未声明的链继续在世界空间保存历史。
 
 轻量预览完成一帧后读取最新姿态。每次写实静帧请求只取一份节点与表情快照。渲染和取帧不消耗模拟时长。
 
@@ -24,7 +24,31 @@
 
 暂停后转头11°，同时转动和移动人物。发束随头部刚体变换，碰撞间隙变化小于1微米。零时间恢复保持第24步，顶点逐点一致。暂停期间两次向场景传入30秒，首个有效恢复步仍只推进至第25步，与立即恢复对照逐点一致。该步发束顶点最多移动3.12毫米，已绑定尾点的最小间隙在1微米的浮点误差内。
 
-验收覆盖文件指定的球形和胶囊尾点接触、分组选择及摄影蒙皮。扩展碰撞形状、复杂多重接触、VRM 0.x弹簧骨、MToon和完整角色待验收。
+1.0签名应用验收覆盖文件指定的球形和胶囊尾点接触、分组选择及摄影蒙皮。扩展碰撞形状、复杂多重接触、MToon和完整角色待验收。
+
+## VRM 0.x发束和配饰
+
+`extensions.VRM.secondaryAnimation`的`boneGroups[].bones`列出根节点。导入后按节点树顺序处理各根节点及其后代。每个骨段用第一个子节点定尾点，叶节点沿父节点到自身的方向在局部坐标系中延长7厘米，单叶配饰也可参与。每组使用文件的`stiffiness`、`gravityPower`、`gravityDir`、`dragForce`和`hitRadius`，缺省分别取1、0、向下、0.4和0。没有`center`或值为`-1`时用世界空间。球形碰撞器按原始分组索引绑定，节点局部偏移的Z分量按0.x规范翻转，重力使用声明的世界方向。0.x与1.0在导入后共用蒙皮、时钟、暂停状态、撤回和存档入口。[VRM 0.x骨链格式](https://github.com/vrm-c/vrm-specification/blob/master/specification/0.0/schema/vrm.secondaryanimation.spring.schema.json) · [0.x碰撞格式](https://github.com/vrm-c/vrm-specification/blob/master/specification/0.0/schema/vrm.secondaryanimation.collidergroup.schema.json) · [UniVRM末端处理](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/SpringBone/Logic/SpringBoneSystem.cs) · [Pixiv 0.x导入](https://github.com/pixiv/three-vrm/blob/dev/packages/three-vrm-springbone/src/VRMSpringBoneLoaderPlugin.ts#L307-L397)
+
+0.x支持范围为可解析、非重叠的根节点子树及标准球形碰撞器。中心取该节点求解前的姿态，弹簧产生的二次旋转不作为中心运动。零长骨段、非标准扩展碰撞器和自定义作者参数超出当前范围。无效节点或分组引用会显示发束声明提示，并保留人物原姿态。非均匀缩放、互相驱动碰撞器及与原工具的逐帧一致性需要角色对照验收。
+
+### 0.x轻量复跑
+
+2026-11-26自制文件生成4个发束骨段和1个配饰骨段。未绑定对照的发束尾点进入球形碰撞边界84.42毫米，绑定后间隙约0.015微米，未绑定的配饰尾点逐值一致。中心索引`0`和后代中心均使用声明的坐标系。人物暂停后仍保持第1步，恢复撤回快照和重开人物检查点时，蒙皮顶点逐点一致。非法分组与缺省声明分别进入提示和普通原姿态路径，1.0对照仍生成2个骨段。
+
+命令使用生产VRM读取、求解、蒙皮和人物历史代码，生成的夹具和可执行文件放在临时目录。检查包含单叶配饰、分支发束、分组球形碰撞、中心节点、暂停、撤回与重做所用的快照、人物存档和1.0末端对照。执行过程只检查矩阵和网格顶点。
+
+```sh
+legacy_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LegacySpring.XXXXXXXX")"
+python3 Experiments/VRMProbe/make_legacy_spring_fixture.py "$legacy_run/fixtures"
+python3 Experiments/VRMProbe/make_spring_bone_fixture.py "$legacy_run/fixtures"
+swiftc -j 1 -swift-version 6 -warnings-as-errors -disable-sandbox -module-cache-path "$legacy_run/modules" \
+  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting,LinearPhotoImage,PhotoCaptureMetadata,PhotoCameraExif,PhotoCompositionMetadata,CameraLens,PhotoAreaLight,PhotoDepthEditing,PhotoDepthLasso,PhotoDepthTransition,PhotoCameraAdjustment}.swift \
+  Sources/BalloonBox/{SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone,VRMAnimation,VRMHandPose,VRMLimbPose,VRMPosePreset}.swift \
+  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,DonutAirChamber,ImportedLocalMembrane,ImportedDoublePressMembrane,ImportedRigidContact,ImportedRotationContact,ImportedModel,HeartPreviewMesh}.swift \
+  Experiments/VRMProbe/check_legacy_spring.swift -o "$legacy_run/check_legacy_spring"
+"$legacy_run/check_legacy_spring" "$legacy_run/fixtures"
+```
 
 ## 复跑
 

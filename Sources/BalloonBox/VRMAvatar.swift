@@ -119,15 +119,13 @@ struct VRMAvatar: Sendable {
         let name = document.name.flatMap { $0.isEmpty ? nil : $0 } ?? defaultName
         var springRig: VRMSpringBone.Rig?
         var springNotice: String?
-        if document.version == .modern {
-            do {
-                let rig = try VRMSpringBone.Rig(file: file, document: document)
-                if rig.segmentCount > 0 {
-                    springRig = rig
-                }
-            } catch {
-                springNotice = "无法使用文件中的发束声明，当前保留发束原姿态。"
+        do {
+            let rig = try VRMSpringBone.Rig(file: file, document: document)
+            if rig.segmentCount > 0 {
+                springRig = rig
             }
+        } catch {
+            springNotice = "无法使用文件中的发束声明，当前保留发束原姿态。"
         }
         try Task.checkCancellation()
         let resource = sceneResource?.recordingFingerprint(digest) ?? (try? SceneDocument.Resource.capture(url, sha256: digest))

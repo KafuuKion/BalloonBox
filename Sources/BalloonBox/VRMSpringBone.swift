@@ -8,7 +8,7 @@ enum VRMSpringBone {
         var errorDescription: String? {
             switch self {
             case .invalidContainer: "无法读取VRM弹簧骨描述。"
-            case .unsupportedVersion: "弹簧骨试验支持VRM 1.0。"
+            case .unsupportedVersion: "无法使用该版本的VRM弹簧骨声明。"
             case .invalidChain: "VRM弹簧骨链的节点、骨长或参数无效。"
             case .invalidCollider: "VRM弹簧骨引用的碰撞器或分组无效。"
             case .invalidPose: "VRM弹簧骨无法使用当前姿势矩阵。"
@@ -41,6 +41,8 @@ enum VRMSpringBone {
             let colliders: [Collider]
         }
 
+        private typealias Topology = (order: [Int], parents: [Int?], indices: [Int?], ranges: [Range<Int>?])
+
         var hasColliderReferences: Bool { chains.contains { !$0.colliders.isEmpty } }
         var segmentCount: Int { chains.reduce(0) { $0 + $1.segments.count } }
         fileprivate let chains: [Chain]
@@ -49,12 +51,29 @@ enum VRMSpringBone {
         private let parents: [Int?]
 
         init(file: Data, document: VRMDocument) throws {
-            guard document.version == .modern else { throw Failure.unsupportedVersion }
-            let raw = try Self.describe(file)
-            if let version = raw?.specVersion, version != "1.0" { throw Failure.unsupportedVersion }
             let topology = Self.topology(document)
             let rest = Self.matrices(nodes: document.nodes, parents: topology.parents, order: topology.order,
                                      edits: [:], placement: matrix_identity_float4x4)
+            var valid: [Chain]
+            switch document.version {
+            case .modern:
+                let source = try Self.describe(file, as: Source.self).extensions?.VRMC_springBone
+                valid = try Self.modernChains(source, topology: topology, rest: rest)
+            case .legacy:
+                let source = try Self.describe(file, as: LegacySource.self).extensions?.VRM?.secondaryAnimation
+                valid = try Self.legacyChains(source, nodes: document.nodes, topology: topology, rest: rest)
+            }
+            // Ancestor chain roots precede chains attached to their descendants.
+            valid.sort { $0.segments[0].subtree.lowerBound < $1.segments[0].subtree.lowerBound }
+            chains = valid
+            order = topology.order
+            nodes = document.nodes
+            parents = topology.parents
+        }
+
+        private static func modernChains(_ raw: Source.Extension?, topology: Topology,
+                                         rest: [simd_float4x4?]) throws -> [Chain] {
+            if let version = raw?.specVersion, version != "1.0" { throw Failure.unsupportedVersion }
             var assigned = Set<Int>()
             var valid = [Chain]()
             let springs = raw?.springs ?? []
@@ -99,18 +118,83 @@ enum VRMSpringBone {
                     valid.append(Chain(center: spring.center, segments: segments, colliders: colliders))
                 }
             }
-            // Ancestor chain roots precede chains attached to their descendants.
-            valid.sort { $0.segments[0].subtree.lowerBound < $1.segments[0].subtree.lowerBound }
             for (index, chain) in valid.enumerated() {
                 guard let center = chain.center, let centerIndex = topology.indices[center] else { continue }
                 guard !valid.enumerated().contains(where: { other, candidate in
                     other != index && candidate.segments[0].subtree.contains(centerIndex)
                 }) else { throw Failure.invalidChain }
             }
-            chains = valid
-            order = topology.order
-            nodes = document.nodes
-            parents = topology.parents
+            return valid
+        }
+
+        private static func legacyChains(_ source: LegacySource.Animation?, nodes: [VRMDocument.Node],
+                                         topology: Topology, rest: [simd_float4x4?]) throws -> [Chain] {
+            var assigned = Set<Int>()
+            var chains: [Chain] = []
+            for group in source?.boneGroups ?? [] {
+                guard let roots = group.bones, !roots.isEmpty else { continue }
+                let stiffness = group.stiffiness ?? 1
+                let power = group.gravityPower ?? 0
+                let direction = group.gravityDir?.vector ?? [0, -1, 0]
+                let gravity = power * direction
+                let drag = group.dragForce ?? 0.4
+                let hitRadius = group.hitRadius ?? 0
+                guard stiffness.isFinite, stiffness >= 0, power.isFinite, finite(direction), finite(gravity),
+                      (0...1).contains(drag), hitRadius.isFinite, hitRadius >= 0 else { throw Failure.invalidChain }
+                let center = group.center == -1 ? nil : group.center
+                // A 0.x center may reference any scene node. The shared solver reads its authored matrix.
+                if let center, !topology.indices.indices.contains(center) || topology.indices[center] == nil {
+                    throw Failure.invalidChain
+                }
+                let colliders = try legacyColliders(group.colliderGroups ?? [], groups: source?.colliderGroups ?? [],
+                                                   indices: topology.indices)
+                for root in roots {
+                    guard topology.ranges.indices.contains(root), let range = topology.ranges[root] else {
+                        throw Failure.invalidChain
+                    }
+                    var segments: [Segment] = []
+                    // The roots cover these whole subtrees in child order. Each head owns a single rotation.
+                    for index in range {
+                        let head = topology.order[index]
+                        guard assigned.insert(head).inserted, let subtree = topology.ranges[head],
+                              let headMatrix = rest[head] else { throw Failure.invalidChain }
+                        let tailInHead: SIMD3<Float>
+                        if let child = nodes[head].children.first, let childMatrix = rest[child] {
+                            tailInHead = point(headMatrix.inverse, position(childMatrix))
+                        } else {
+                            // Continue the parent-to-leaf direction by 7 cm in the leaf's local frame.
+                            guard let parent = topology.parents[head], let parentMatrix = rest[parent],
+                                  let axis = unit(-point(headMatrix.inverse, position(parentMatrix))) else {
+                                throw Failure.invalidChain
+                            }
+                            tailInHead = 0.07 * axis
+                        }
+                        guard unit(tailInHead) != nil else { throw Failure.invalidChain }
+                        segments.append(Segment(head: head, tailInHead: tailInHead, stiffness: stiffness,
+                                                gravity: gravity, drag: drag, hitRadius: hitRadius, subtree: subtree))
+                    }
+                    chains.append(Chain(center: center, segments: segments, colliders: colliders))
+                }
+            }
+            return chains
+        }
+
+        private static func legacyColliders(_ requested: [Int], groups: [LegacySource.ColliderGroup],
+                                            indices: [Int?]) throws -> [Collider] {
+            var seen = Set<Int>()
+            var colliders: [Collider] = []
+            for index in requested where seen.insert(index).inserted {
+                guard groups.indices.contains(index), let node = groups[index].node,
+                      indices.indices.contains(node), indices[node] != nil else { throw Failure.invalidCollider }
+                for sphere in groups[index].colliders ?? [] {
+                    let offset = sphere.offset?.vector ?? .zero
+                    guard finite(offset) else { throw Failure.invalidCollider }
+                    // The 0.x metadata uses left-handed Y-up coordinates for node-local collider offsets.
+                    let local: SIMD3<Float> = [offset.x, offset.y, -offset.z]
+                    colliders.append(try colliderShape(node: node, start: local, end: local, radius: sphere.radius))
+                }
+            }
+            return colliders
         }
 
         private static func groupedColliders(_ requested: [Int], source: Source.Extension?, indices: [Int?]) throws -> [Collider] {
@@ -155,7 +239,7 @@ enum VRMSpringBone {
             Self.matrices(nodes: nodes, parents: parents, order: order, edits: localEdits, placement: worldFromModel)
         }
 
-        private static func describe(_ file: Data) throws -> Source.Extension? {
+        private static func describe<T: Decodable>(_ file: Data, as type: T.Type) throws -> T {
             let json = try file.withUnsafeBytes { raw -> Data in
                 func word(_ offset: Int) -> UInt32 { UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
                 guard raw.count >= 20, word(0) == 0x46546c67, word(4) == 2, Int(word(8)) == raw.count,
@@ -164,12 +248,10 @@ enum VRMSpringBone {
                 guard length.isMultiple(of: 4), length <= raw.count - 20 else { throw Failure.invalidContainer }
                 return Data(raw[20..<(20 + length)])
             }
-            return try JSONDecoder().decode(Source.self, from: json).extensions?.VRMC_springBone
+            return try JSONDecoder().decode(type, from: json)
         }
 
-        private static func topology(_ document: VRMDocument) -> (
-            order: [Int], parents: [Int?], indices: [Int?], ranges: [Range<Int>?]
-        ) {
+        private static func topology(_ document: VRMDocument) -> Topology {
             let count = document.nodes.count
             var order: [Int] = []
             var parents = [Int?](repeating: nil, count: count)
@@ -492,6 +574,43 @@ enum VRMSpringBone {
             let springs: [Spring]?
             let colliderGroups: [ColliderGroup]?
             let colliders: [Collider]?
+        }
+        let extensions: Extensions?
+    }
+
+    private struct LegacySource: Decodable {
+        struct Extensions: Decodable {
+            struct Avatar: Decodable { let secondaryAnimation: Animation? }
+            let VRM: Avatar?
+        }
+        struct Vector: Decodable {
+            let x: Float?
+            let y: Float?
+            let z: Float?
+
+            var vector: SIMD3<Float> { [x ?? 0, y ?? 0, z ?? 0] }
+        }
+        struct Animation: Decodable {
+            struct BoneGroup: Decodable {
+                let bones: [Int]?
+                let center: Int?
+                let stiffiness: Float?
+                let gravityPower: Float?
+                let gravityDir: Vector?
+                let dragForce: Float?
+                let hitRadius: Float?
+                let colliderGroups: [Int]?
+            }
+            let boneGroups: [BoneGroup]?
+            let colliderGroups: [ColliderGroup]?
+        }
+        struct ColliderGroup: Decodable {
+            struct Sphere: Decodable {
+                let offset: Vector?
+                let radius: Float?
+            }
+            let node: Int?
+            let colliders: [Sphere]?
         }
         let extensions: Extensions?
     }
