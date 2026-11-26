@@ -9,6 +9,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let sealedAirChamberVersion = 4
     private static let photoDepthVersion = 5
     private static let correctedReferenceVersion = 6
+    private static let dynamicPropVersion = 7
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -32,7 +33,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             position.allFinite && rotationDegrees.allFinite && size.allFinite &&
             size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
             (kind.isImported ? resource?.isUSDZReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
-            (kind.isBalloon || fixed) && (!isPhotographySet || kind == .usdProp)
+            (!isPhotographySet || kind == .usdProp)
         }
     }
 
@@ -216,6 +217,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
         struct Body: Codable, Equatable, Sendable {
             let objectID: UUID
             let velocity: SIMD3<Float>
+            let angularVelocity: SIMD3<Float>?
+
+            init(objectID: UUID, velocity: SIMD3<Float>, angularVelocity: SIMD3<Float>? = nil) {
+                self.objectID = objectID
+                self.velocity = velocity
+                self.angularVelocity = angularVelocity
+            }
         }
 
         struct Membrane: Codable, Equatable, Sendable {
@@ -275,7 +283,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let platformIDs = platforms.map(\.objectID)
             return (0..<(Float(1) / 120)).contains(remainder) &&
                 bodyIDs.count == freeBodies.count && Set(bodyIDs) == freeBodies &&
-                bodies.allSatisfy { $0.velocity.allFinite } &&
+                bodies.allSatisfy { body in
+                    body.velocity.allFinite && (body.angularVelocity.map {
+                        $0.allFinite && kinds[body.objectID]?.isBalloon == false
+                    } ?? true)
+                } &&
                 Set(membraneIDs).count == membraneIDs.count && membranes.allSatisfy {
                     kinds[$0.objectID] == .balloon && $0.state.isValid
                 } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
@@ -406,7 +418,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
         format = Self.identifier
-        version = Self.requiredVersion(photography: photography, checkpoint: checkpoint)
+        version = Self.requiredVersion(objects: objects, photography: photography, checkpoint: checkpoint)
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
@@ -422,7 +434,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.correctedReferenceVersion).contains(version) else {
+        guard (Self.layoutVersion...Self.dynamicPropVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -452,16 +464,19 @@ struct SceneDocument: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: url, options: .atomic)
     }
 
-    private static func requiredVersion(photography: Photography?, checkpoint: Checkpoint?) -> Int {
+    private static func requiredVersion(objects: [Object], photography: Photography?, checkpoint: Checkpoint?) -> Int {
+        if objects.contains(where: { !$0.kind.isBalloon && !$0.fixed }) ||
+            checkpoint?.bodies.contains(where: { $0.angularVelocity != nil }) == true { return dynamicPropVersion }
         if photography?.referenceDepth != nil { return correctedReferenceVersion }
         if photography?.depthEdits != nil { return photoDepthVersion }
         return version(for: checkpoint)
     }
 
     private var validVersion: Bool {
-        if version == Self.requiredVersion(photography: photography, checkpoint: checkpoint) { return true }
+        let required = Self.requiredVersion(objects: objects, photography: photography, checkpoint: checkpoint)
+        if version == required { return true }
         // The standalone depth editor already wrote version 4 without sealed gas state.
-        return version == Self.sealedAirChamberVersion && photography?.depthEdits != nil && photography?.referenceDepth == nil &&
+        return version == Self.sealedAirChamberVersion && required == Self.photoDepthVersion &&
             Self.version(for: checkpoint) < Self.sealedAirChamberVersion
     }
 

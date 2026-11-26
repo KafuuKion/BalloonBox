@@ -261,3 +261,17 @@ cp Tests/Fixtures/NotchedRamp.usda "$ramp_run/NotchedRamp.usda"
 2026-11-26，签名应用无窗口读取一个网格、16个三角面。把斜坡抬高13厘米并松开，固定气球在斜面一侧测得19.13毫米试验膜位移均方根，Heart P3有5,604个显示顶点移动。压具和机位都保持原姿态，只恢复未受压轮廓作对照，481×321写实静帧有812个像素变化。缺口侧的同轨迹对照保持零位移。暂停允许移动斜坡和切换固定，膜保持第24步，恢复的首步到第25步。撤开后，固定中心的膜位移均方根回落到11.49毫米。
 
 自由气球从相同的2米高度释放。早期组件包围盒对照在中心高1.62米处托住气球，整体凸包的计算接触中心高为1.270米。当前签名路径以实际导入分面求接触，默认气球与启用试验膜的气球均穿过间隙，落到中心高0.42米的地面位置。把释放位置移到斜坡一侧，两个模式的首个侧向接触沿实际斜面响应。回执为`notched-ramp.json`和两张同机位对照图。
+
+## 道具固定与释放的离屏复跑
+
+在仓库根目录用系统工具将`Tests/Fixtures/DonutWidePress.usda`打包。原Donut和4毫米圆头杆沿用本页「导入USDZ的刚性接触」的两个原件。压具源文件的边长是0.024米。
+
+```sh
+run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-props.XXXXXXXX")"
+cp Tests/Fixtures/DonutWidePress.usda "$run/"
+(cd "$run" && /usr/bin/usdzip --arkitAsset DonutWidePress.usda DonutWidePress.usdz)
+"$app/Contents/MacOS/BalloonBox" --offscreen-prop-rigid-interaction-check
+"$app/Contents/MacOS/BalloonBox" --offscreen-prop-fixing-check "$donut" "$run/DonutWidePress.usdz" "$rod" "$run/verification"
+```
+
+内置球与方块使用球面和有向方盒。USDZ道具从与视口一致的模型坐标读取三角面。物理每秒按120个固定步推进，释放后施加9.81米/秒²的向下重力，接触时计算法向冲量、摩擦和转动。未提供材料参数时，质量由包围体积估算，惯量以几何中心为参考。启用试验膜的固定气球用原始形面支撑自由道具；实际压膜形变由既有膜求解计算。高速物体使用有限次步内细分，极薄障碍的连续碰撞仍有覆盖边界。

@@ -471,11 +471,6 @@ private struct ObjectInspector: View {
                             ))
                             .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
                         }
-                        Toggle("固定几何中心", isOn: Binding(
-                            get: { state.objects.first(where: { $0.id == object.id })?.fixed ?? true },
-                            set: { value in state.edit("切换中心固定") { state.setFixed(value, for: object.id) } }
-                        ))
-                        .help("解除固定后，此气球受重力和场景碰撞影响")
                     } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
                         Toggle("用作摄影布景", isOn: Binding(
@@ -487,6 +482,17 @@ private struct ObjectInspector: View {
                         let surfaces = coverage.isComplete ? "导入凸面" : "部分导入凸面"
                         LabeledContent("刚性碰撞", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
                         if coverage.hasSolids { LabeledContent("试验膜接触", value: surfaces) }
+                    }
+                    if object.supportsFixing {
+                        Toggle(object.isBalloon ? "固定几何中心" : "固定", isOn: Binding(
+                            get: { state.workspaceObject(object.id)?.fixed ?? object.fixed },
+                            set: { value in
+                                let action = value ? "固定\(object.name)" : "解除\(object.name)固定"
+                                state.edit(action) { state.setFixed(value, for: object.id) }
+                            }
+                        ))
+                        .help(object.isBalloon ? "解除固定后，此气球受重力和场景碰撞影响。"
+                              : "固定后仍可手动移动和旋转。解除固定后，道具受重力和场景碰撞影响。")
                     }
                 }
                 Section("位置（米）") {

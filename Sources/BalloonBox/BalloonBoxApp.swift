@@ -7,6 +7,22 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            case "--offscreen-prop-rigid-interaction-check":
+                try PropRigidInteractionCheck.run()
+            case "--offscreen-prop-rod-check":
+                guard arguments.count == 4 else {
+                    throw OffscreenCheck(step: "expected --offscreen-prop-rod-check <ContactRod_4mm.usdz> <output-directory>")
+                }
+                try await PropFixingCheck.runRod(rod: URL(fileURLWithPath: arguments[2]),
+                                                 output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-prop-fixing-check":
+                guard arguments.count == 6 else {
+                    throw OffscreenCheck(step: "expected --offscreen-prop-fixing-check <Donut.usdz> <DonutWidePress.usdz> <ContactRod_4mm.usdz> <output-directory>")
+                }
+                try await PropFixingCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                             press: URL(fileURLWithPath: arguments[3]),
+                                             rod: URL(fileURLWithPath: arguments[4]),
+                                             output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-history-placement-integration":
                 guard arguments.count == 5 else {
                     throw PhotoCheckError("需要Donut、圆头杆USDZ和输出目录。")
