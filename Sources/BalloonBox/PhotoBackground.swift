@@ -318,7 +318,11 @@ final class PhotoBackground {
         photo.depth?.intrinsics ?? ((photo.depth != nil || matchingRenderedProjection) ? photo.renderedProjection : nil)
     }
 
-    var cameraAngleSourceLabel: String {
+    var effectivePhotoIntrinsics: PhotoIntrinsics? {
+        photo.flatMap { Self.photoIntrinsics($0, matchingRenderedProjection: matchingRenderedProjection) }
+    }
+
+    func cameraAngleSourceLabel(for camera: WorkspaceCamera) -> String {
         if photo?.depth?.intrinsics != nil { return "照片深度标定" }
         if registeredCameraIntrinsics != nil { return "成品画面与深度的投影" }
         if matchingRenderedProjection { return "成品渲染视角" }

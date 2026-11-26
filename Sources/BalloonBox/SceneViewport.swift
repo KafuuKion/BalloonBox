@@ -55,10 +55,7 @@ struct SceneViewport: View {
 
     private func applyFocalLength(_ focal: Double?) {
         showsFocalLength = false
-        var pose = state.editorCamera
-        guard pose.equivalentFocalLengthMM != focal else { return }
-        pose.equivalentFocalLengthMM = focal
-        state.setViewCamera(pose)
+        state.applyViewFocalLength(focal)
     }
 
     private var viewport: some View {
@@ -888,7 +885,8 @@ final class WorkspaceARView: ARView {
     }
 
     private func pan(horizontal: Float, vertical: Float) {
-        pose.pan(horizontalPoints: horizontal, verticalPoints: vertical, viewportHeight: Float(bounds.height))
+        pose.pan(horizontalPoints: horizontal, verticalPoints: vertical,
+                 viewportWidth: Float(bounds.width), viewportHeight: Float(bounds.height))
         updateCamera()
     }
 

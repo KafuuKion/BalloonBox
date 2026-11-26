@@ -85,9 +85,34 @@ enum WorkspaceNavigationCheck {
                                    "new camera application creates one independent action and branches history")
         try menu(.undo, in: window)
         try OffscreenCheck.require(state.editorCamera == zoomed, "undo of a camera proposal affects only the camera pose")
+        let beforeLens = state.editorCamera
+        state.applyViewFocalLength(85)
+        state.applyViewFocalLength(85)
+        viewport.syncForOffscreenCheck(state)
+        let telephoto = state.editorCamera
+        try OffscreenCheck.require(history.undoActionName == "调整相机视角" && telephoto.equivalentFocalLengthMM == 85,
+                                   "one optical framing edit records its own action")
+        try send(.keyDown, right, flags: [.numericPad, .function], in: window)
+        try send(.keyUp, right, flags: [.numericPad, .function], in: window)
+        let focalPixels = Float(hypot(Double(viewport.bounds.width), Double(viewport.bounds.height)) * 85 / hypot(36, 24))
+        let screenShift = simd_length(state.editorCamera.focus - telephoto.focus) * focalPixels / telephoto.distance
+        try OffscreenCheck.require(abs(screenShift - 24) < 0.001, "85mm camera pans the requested 24 screen points")
+        try menu(.undo, in: window)
+        try OffscreenCheck.require(state.editorCamera == telephoto, "undo only the telephoto pan")
+        try menu(.undo, in: window)
+        try OffscreenCheck.require(state.editorCamera == beforeLens, "a single undo restores the complete earlier projection")
+        try menu(.redo, in: window)
+        try OffscreenCheck.require(state.editorCamera == telephoto, "redo restores the complete edited projection")
         viewport.syncForOffscreenCheck(state, navigationEnabled: false)
         try OffscreenCheck.require(window.firstResponder !== viewport && viewport.undoManager !== history,
                                    "photography or a blocked workspace yields the viewport's keyboard and undo focus")
+        try OffscreenCheck.require(window.makeFirstResponder(nil), "focus studio photography outside a native field")
+        let revision = state.viewCameraRevision
+        try OffscreenCheck.require(WorkspaceUndoCommand.undo.perform(in: window, studioCamera: history) &&
+                                   state.editorCamera == beforeLens && state.viewCameraRevision != revision,
+                                   "studio undo restores framing and publishes a new studio render revision")
+        try OffscreenCheck.require(WorkspaceUndoCommand.redo.perform(in: window, studioCamera: history) &&
+                                   state.editorCamera == telephoto, "studio redo reapplies telephoto framing")
         if let photoURL { try await checkPhotoFocus(photoURL, in: window, field: field, scene: state) }
 
         let replacement = SceneDocument(objects: [], selectedID: nil, isPaused: true, camera: .init(camera))

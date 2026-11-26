@@ -43,13 +43,14 @@ extension WorkspaceCamera {
         simd_quatf(angle: yaw, axis: [0, 1, 0]) * simd_quatf(angle: -tilt, axis: [1, 0, 0])
     }
 
-    mutating func pan(horizontalPoints: Float, verticalPoints: Float, viewportHeight: Float) {
+    mutating func pan(horizontalPoints: Float, verticalPoints: Float, viewportWidth: Float, viewportHeight: Float) {
         guard horizontalPoints.isFinite, verticalPoints.isFinite,
-              viewportHeight.isFinite, viewportHeight > 0,
+              viewportWidth.isFinite, viewportWidth > 0, viewportHeight.isFinite, viewportHeight > 0,
               distance.isFinite, distance > 0 else { return }
         let right = SIMD3<Float>(cos(yaw), 0, -sin(yaw))
         let up = simd_cross(orbitDirection, right)
-        let pointsToWorld = 2 * tan(Self.fieldOfViewDegrees * .pi / 360) * (distance / viewportHeight)
+        let angle = Float(verticalFieldOfViewDegrees(aspectRatio: Double(viewportWidth) / Double(viewportHeight)))
+        let pointsToWorld = 2 * tan(angle * .pi / 360) * (distance / viewportHeight)
         let nextFocus = focus + (right * horizontalPoints + up * verticalPoints) * pointsToWorld
         guard nextFocus.x.isFinite, nextFocus.y.isFinite, nextFocus.z.isFinite else { return }
         focus = nextFocus

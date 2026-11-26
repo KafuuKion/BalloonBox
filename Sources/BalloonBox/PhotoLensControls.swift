@@ -287,7 +287,7 @@ private struct PhotoCameraAngleControls: View {
     private var verticalAngle: Double? {
         guard let photo = photography.previewPhoto, let aspect else { return nil }
         let intrinsics = CameraLensFrame.intrinsics(photography.lensSettings, fixedPhoto: photography.photo != nil,
-            recorded: photography.registeredCameraIntrinsics, width: photo.color.width, height: photo.color.height,
+            recorded: photography.effectivePhotoIntrinsics, width: photo.color.width, height: photo.color.height,
             equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
         guard let intrinsics else { return camera.verticalFieldOfViewDegrees(aspectRatio: aspect) }
         let center = Double(intrinsics.center.y), focal = Double(intrinsics.focal.y)
@@ -298,8 +298,8 @@ private struct PhotoCameraAngleControls: View {
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent("取景依据") {
                 if let angle = verticalAngle {
-                    Text(photography.cameraAngleSourceLabel + "，垂直" + number(angle) + "°")
-                } else { Text(photography.cameraAngleSourceLabel) }
+                    Text(photography.cameraAngleSourceLabel(for: camera) + "，垂直" + number(angle) + "°")
+                } else { Text(photography.cameraAngleSourceLabel(for: camera)) }
             }
             if let exif = photography.photo?.cameraExif {
                 let fields = [exif.focalLengthMM.map { "焦距" + number($0) + "毫米" },
@@ -351,6 +351,7 @@ private struct PhotoCameraAngleControls: View {
             }
         }
         .onChange(of: camera.equivalentFocalLengthMM, initial: true) { syncInput() }
+        .onChange(of: photography.isStudio ? scene.viewCameraRevision : nil) { syncInput() }
         .onChange(of: unit) { previous, next in
             if trimmed.isEmpty { return }
             guard let equivalent = requestedFocalLength(in: previous) else {
@@ -411,10 +412,7 @@ private struct PhotoCameraAngleControls: View {
             return
         }
         if photography.isStudio {
-            var next = scene.editorCamera
-            next.equivalentFocalLengthMM = value
-            scene.setViewCamera(next)
-            photography.refresh()
+            scene.applyViewFocalLength(value)
         }
         syncInput()
     }

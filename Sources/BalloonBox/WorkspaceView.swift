@@ -54,6 +54,8 @@ struct BalloonWorkspaceView: View {
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
         .focusedSceneValue(\.workspaceDepthUndo, depthUndoScope)
+        .focusedSceneValue(\.studioCameraUndo, photography.isStudio && photography.showsPreview && !sceneFileBusy && !filePickerVisible
+                           ? state.cameraHistory.undoManager : nil)
         .disabled(sceneFileBusy)
         .toolbar {
             ToolbarItem(placement: .navigation) {
