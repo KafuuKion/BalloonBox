@@ -181,11 +181,6 @@ struct RGBAImage: Sendable {
         }
     }
 
-    mutating func copyRows(from image: Self, at row: Int) {
-        let start = row * width * 4
-        bytes.replaceSubrange(start..<(start + image.bytes.count), with: image.bytes)
-    }
-
     func cgImage() throws -> CGImage {
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,

@@ -21,9 +21,16 @@ final class PhotoBackground {
 
     struct Frame {
         let image: CGImage
+        let sdrImage: CGImage
+        let hdrEnabled: Bool
+        let sourceURL: URL?
+        let sourceResource: SceneDocument.Resource?
         let mode: RenderMode
         let incompleteModels: [String]
         let transmission: PhotoTransmissionEvidence?
+
+        func presentationImage(hdrEnabled: Bool) -> CGImage { hdrEnabled ? image : sdrImage }
+        var displayImage: CGImage { presentationImage(hdrEnabled: hdrEnabled) }
     }
 
     struct Reference {
@@ -33,7 +40,7 @@ final class PhotoBackground {
 
     struct LoadedPhoto {
         let photo: FixedCameraPhoto
-        let filename: String
+        let sourceURL: URL
         let lighting: PhotoLighting?
         let resource: SceneDocument.Resource?
     }
@@ -52,6 +59,7 @@ final class PhotoBackground {
     private(set) var photoSourceRevision = UUID()
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
     private var photoResource: SceneDocument.Resource?
+    private var sourceURL: URL?
     private var initialPhotoLighting: PhotoLighting?
     private(set) var photoLighting: PhotoLighting?
     private(set) var usesPhotoLighting = false
@@ -60,6 +68,7 @@ final class PhotoBackground {
     private(set) var shadowReceiver: PhotoShadowReceiver?
     private(set) var revision = UUID()
     private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
+    private(set) var isHDREnabled = true
     private(set) var isPhotorealistic = false
     var showsPreview = false
 
@@ -124,7 +133,8 @@ final class PhotoBackground {
             guard usesPhotoLighting || settings != initialPhotoLighting || area != nil else { return nil }
             return SceneDocument.Photography.Lighting(enabled: usesPhotoLighting, source: settings.source,
                 keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction,
-                keyLightArea: area, groundDirection: settings.groundDirection)
+                keyLightArea: area, groundDirection: settings.groundDirection,
+                keyExposure: settings.keyExposure == 1 ? nil : settings.keyExposure)
         }
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
@@ -167,11 +177,14 @@ final class PhotoBackground {
         let materials = membraneMaterials.map { SceneDocument.PhotoConfiguration.Material(objectID: $0.key, value: $0.value) }
             .sorted { $0.objectID.uuidString < $1.objectID.uuidString }
         return SceneDocument.PhotoConfiguration(camera: SceneDocument.Camera(camera), showsPreview: showsPreview,
-                                                isPhotorealistic: isPhotorealistic, materials: materials)
+                                                isPhotorealistic: isPhotorealistic, materials: materials, hdrEnabled: isHDREnabled,
+                                                membraneShadows: usesMembraneShadows ? true : nil)
     }
 
     func applyDocumentPhotography(_ restored: DocumentRestore, workspaceCamera: WorkspaceCamera,
                                   configuration: SceneDocument.PhotoConfiguration? = nil) {
+        isHDREnabled = configuration?.hdrEnabled ?? true
+        usesMembraneShadows = configuration?.membraneShadows ?? false
         usesPhotoLighting = false
         switch restored {
         case .none:
@@ -185,7 +198,7 @@ final class PhotoBackground {
             if let lighting = saved.lighting {
                 photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
                                               fillColor: lighting.fillColor, fillFraction: lighting.fillFraction,
-                                              groundDirection: lighting.groundDirection)
+                                              groundDirection: lighting.groundDirection, keyExposure: lighting.keyExposure ?? 1)
                 keyLightArea = lighting.keyLightArea ?? PhotoKeyLightArea()
                 usesPhotoLighting = lighting.enabled
             }
@@ -209,7 +222,8 @@ final class PhotoBackground {
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
         photo = loaded?.photo
-        filename = loaded?.filename ?? ""
+        sourceURL = loaded?.sourceURL
+        filename = loaded?.sourceURL.lastPathComponent ?? ""
         self.camera = camera
         photoResource = loaded?.resource
         unavailableDocumentPhotography = nil
@@ -253,7 +267,7 @@ final class PhotoBackground {
         }
         let reference = savedResource?.recordingFingerprint(digest) ??
             (try? SceneDocument.Resource.capture(url, sha256: digest))
-        return LoadedPhoto(photo: photo, filename: url.lastPathComponent, lighting: lighting, resource: reference)
+        return LoadedPhoto(photo: photo, sourceURL: url, lighting: lighting, resource: reference)
     }
 
     @discardableResult
@@ -288,6 +302,10 @@ final class PhotoBackground {
     }
 
     func refresh() { revision = UUID() }
+
+    func setHDREnabled(_ enabled: Bool) {
+        isHDREnabled = enabled
+    }
 
     func setPhotorealistic(_ enabled: Bool) {
         isPhotorealistic = enabled
@@ -391,31 +409,40 @@ final class PhotoBackground {
         let keyLightArea = keyLightArea
         let membraneShadows = usesMembraneShadows
         let receiver = self.photo != nil ? shadowReceiver : nil
+        let sourceURL = self.sourceURL
+        let sourceResource = photoResource
+        let hdrEnabled = isHDREnabled
         let sourceEdge = max(photo.color.width, photo.color.height)
         let ratio = min(1, Double(longestEdge ?? sourceEdge) / Double(sourceEdge))
         let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
-        let worker = Task.detached(priority: .userInitiated) { () async throws -> (CGImage, PhotoTransmissionEvidence?) in
+        let worker = Task.detached(priority: .userInitiated) { () async throws -> (CGImage, CGImage, PhotoTransmissionEvidence?) in
             let avatars = try vrm?.photoObjects() ?? []
             let renderObjects = photoObjects + avatars
+            let image: LinearPhotoImage
+            let evidence: PhotoTransmissionEvidence?
             switch mode {
             case .preview:
                 let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: photo.depth?.intrinsics,
-                                                      width: width, height: height)
+                                                      width: width, height: height, lighting: lighting)
                 try Task.checkCancellation()
-                return (try composite(photo, surfaces: [surface], depthScale: depthScale).cgImage(), nil)
+                image = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale)
+                evidence = nil
             case .photorealistic(let membranes):
-                let (image, evidence) = try await renderPhotoTransmission(
+                (image, evidence) = try await renderPhotoTransmission(
                     renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                     width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                     receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea
                 )
-                try Task.checkCancellation()
-                return (try image.cgImage(), evidence)
             }
+            try Task.checkCancellation()
+            let master = try PhotoOutput.presentationImage(image.cgImage(), hdrEnabled: true)
+            let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
+            return (master, sdr, evidence)
         }
-        let (image, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return Frame(image: image, mode: mode, incompleteModels: incompleteModels, transmission: evidence)
+        let (image, sdr, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return Frame(image: image, sdrImage: sdr, hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource,
+                     mode: mode, incompleteModels: incompleteModels, transmission: evidence)
     }
 
     private static let studioPhoto: FixedCameraPhoto? = {

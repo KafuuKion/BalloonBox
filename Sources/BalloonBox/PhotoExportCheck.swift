@@ -108,9 +108,9 @@ enum PhotoExportCheck {
     }
 
     private static func depthCoverage(photo: FixedCameraPhoto, before: CGImage, after: CGImage) throws -> (Int, Int) {
-        let unaligned = try RGBAImage(before)
-        let aligned = try RGBAImage(after)
-        let base = try RGBAImage(photo.color, width: aligned.width, height: aligned.height)
+        let unaligned = try LinearPhotoImage(before)
+        let aligned = try LinearPhotoImage(after)
+        let base = try LinearPhotoImage(photo.color, width: aligned.width, height: aligned.height)
         var occluded = 0
         var visible = 0
         for pixel in 0..<(aligned.width * aligned.height) where unaligned[pixel] != base[pixel] {
@@ -134,10 +134,13 @@ enum PhotoExportCheck {
         try OffscreenCheck.require((CGImageSourceGetType(source) as String?) == UTType.png.identifier &&
                                    CGImageSourceGetCount(source) == 1, "read a single genuine PNG image")
         let decoded = try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(source, 0, nil), "decode exported PNG")
-        let sourceICC = try OffscreenCheck.value(snapshot.image.colorSpace?.copyICCData(), "frame ICC profile")
+        let sdr = try PhotoOutput.sdrPNGImage(snapshot.image)
+        let sourceICC = try OffscreenCheck.value(sdr.colorSpace?.copyICCData(), "SDR export ICC profile")
+        try OffscreenCheck.require(sdr.colorSpace?.name == CGColorSpace.sRGB && decoded.bitsPerComponent == 8,
+                                   "explicit PNG uses 8-bit sRGB")
         let decodedICC = try OffscreenCheck.value(decoded.colorSpace?.copyICCData(), "decoded PNG ICC profile")
         let iccMatches = (sourceICC as Data) == (decodedICC as Data)
-        let pixelsMatch = try changedPixels(snapshot.image, decoded) == 0
+        let pixelsMatch = try changedPixels(sdr, decoded) == 0
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         let orientation = (properties?[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
         try OffscreenCheck.require(iccMatches && pixelsMatch && orientation == 1,

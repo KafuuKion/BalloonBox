@@ -23,8 +23,8 @@ extension PhotoBackground {
             try OffscreenCheck.require(photo.depth == nil && photography.showsPreview && photography.depthScale == nil,
                                        "\(name) opens as a flat background")
             let image = try await photography.render(objects: scene.objects).image
-            let colors = try RGBAImage(image)
-            let source = try RGBAImage(photo.color)
+            let colors = try LinearPhotoImage(image)
+            let source = try LinearPhotoImage(photo.color)
             let changed = (0..<(colors.width * colors.height)).count { colors[$0] != source[$0] }
             try OffscreenCheck.require(image.width == photo.color.width && image.height == photo.color.height && changed > 0,
                                        "flat photo keeps its full frame and shows the Heart P3 mesh")
@@ -44,7 +44,7 @@ extension PhotoBackground {
             photography.presentScene(camera: scene.editorCamera)
             try OffscreenCheck.require(photography.camera == fixedCamera, "photo camera stays fixed after editing camera moves")
 
-            let unaligned = try RGBAImage(await photography.render(objects: scene.objects,
+            let unaligned = try LinearPhotoImage(await photography.render(objects: scene.objects,
                                                                   workspaceCamera: scene.editorCamera).image)
             photography.selectReference(at: [0.5, anchorY])
             try OffscreenCheck.require(!photography.alignDepth(referenceMetres: 0) && photography.depthScale == nil,
@@ -57,7 +57,7 @@ extension PhotoBackground {
                 let bound = try await photography.render(objects: scene.objects, mode: mode)
                 let reopened = try await photography.render(objects: scene.objects, mode: mode,
                                                             workspaceCamera: scene.editorCamera)
-                let samePixels = try RGBAImage(bound.image).bytes == RGBAImage(reopened.image).bytes
+                let samePixels = try LinearPhotoImage(bound.image) == LinearPhotoImage(reopened.image)
                 try OffscreenCheck.require(samePixels,
                                            "registered HEIF still keeps the imported camera after editor orbit")
             }
@@ -115,10 +115,10 @@ extension PhotoBackground {
         let photo = try OffscreenCheck.value(photography.photo, "photo for imported geometry")
         let depth = try OffscreenCheck.value(photo.depth, "photo for imported geometry has auxiliary depth")
         let flat = try await photography.render(objects: scene.objects)
-        let unaligned = try RGBAImage(flat.image)
+        let unaligned = try LinearPhotoImage(flat.image)
         try OffscreenCheck.require(flat.incompleteModels.isEmpty, "native photo renders every fixture part")
         if url.deletingPathExtension().lastPathComponent == "ContactPads" {
-            let source = try RGBAImage(photo.color)
+            let source = try LinearPhotoImage(photo.color)
             let centerX = source.width / 2
             let center = (source.height / 2) * source.width + centerX
             let painted = (0..<(source.width * source.height)).filter { unaligned[$0] != source[$0] }
@@ -136,17 +136,17 @@ extension PhotoBackground {
         try writePreview(aligned.image, to: output.appendingPathComponent("\(model.name)-depth-photo.png"))
         scene.setPosition([distance * 0.12, 1, 1], for: id)
         scene.setRotation([12, 18, 0], for: id)
-        let moved = try RGBAImage(await photography.render(objects: scene.objects).image)
-        let original = try RGBAImage(aligned.image)
-        try OffscreenCheck.require(moved.bytes != original.bytes, "photo refresh uses the edited USDZ pose")
+        let moved = try LinearPhotoImage(await photography.render(objects: scene.objects).image)
+        let original = try LinearPhotoImage(aligned.image)
+        try OffscreenCheck.require(moved != original, "photo refresh uses the edited USDZ pose")
         let faces = geometry.parts.reduce(0) { $0 + $1.mesh.indices.count / 3 }
         print("\(model.name): parts=\(geometry.parts.count), triangles=\(faces), occluded=\(occluded), visible=\(visible)")
     }
 
-    private static func checkOcclusion(photo: FixedCameraPhoto, depth: ScreenDepth, unaligned: RGBAImage,
+    private static func checkOcclusion(photo: FixedCameraPhoto, depth: ScreenDepth, unaligned: LinearPhotoImage,
                                        image: CGImage) throws -> (occluded: Int, visible: Int) {
-        let source = try RGBAImage(photo.color)
-        let aligned = try RGBAImage(image)
+        let source = try LinearPhotoImage(photo.color)
+        let aligned = try LinearPhotoImage(image)
         var occluded = 0
         var visible = 0
         for pixel in 0..<(source.width * source.height) where unaligned[pixel] != source[pixel] {
@@ -168,7 +168,7 @@ extension PhotoBackground {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             throw OffscreenCheck(step: "open photo PNG destination")
         }
-        CGImageDestinationAddImage(destination, image, nil)
+        CGImageDestinationAddImage(destination, try PhotoOutput.sdrPNGImage(image), nil)
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write photo PNG")
     }
 }

@@ -21,6 +21,13 @@ struct WorkspaceViewport: View {
 }
 
 private struct PhotoPreviewView: View {
+    private enum ExportFormat: String {
+        case heic, png
+
+        var label: String { self == .heic ? "HDR HEIC" : "SDR PNG" }
+        var type: UTType { self == .heic ? .heic : .png }
+    }
+
     private struct Revision: Equatable {
         let background: UUID
         let avatar: UUID
@@ -89,7 +96,7 @@ private struct PhotoPreviewView: View {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : frame?.image ?? photo.color)
+                photoFrame(isSelectingOnPhoto ? photo.color : frame?.presentationImage(hdrEnabled: photography.isHDREnabled) ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -101,7 +108,7 @@ private struct PhotoPreviewView: View {
                             Text(photography.modeLabel)
                                 .foregroundStyle(.secondary)
                         }
-                        if photography.isPhotorealistic && photography.photo != nil {
+                        if photography.photo != nil {
                             Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
                                 .disabled(isEditingGroundShadow)
                                 .popover(isPresented: $showsLightingControls) {
@@ -140,14 +147,17 @@ private struct PhotoPreviewView: View {
                         Spacer()
                         if exporting {
                             ProgressView().controlSize(.small)
-                                .accessibilityLabel("正在保存PNG")
+                                .accessibilityLabel("正在保存照片")
                         }
-                        Button("保存\((frame?.mode ?? photography.renderMode).label)PNG…",
-                               systemImage: "square.and.arrow.down") {
-                            guard !isEditingGroundShadow, let frame, revision == renderRevision else { return }
-                            savePNG(PhotoExportSnapshot(frame: frame))
+                        Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
+                            ForEach([ExportFormat.heic, .png], id: \.self) { format in
+                                Button("\(format.label)…") {
+                                    guard let frame, revision == renderRevision else { return }
+                                    save(PhotoExportSnapshot(frame: frame), format: format)
+                                }
+                            }
                         }
-                        .disabled(frame == nil || exporting || isEditingGroundShadow)
+                        .disabled(frame == nil || exporting || isSelectingOnPhoto)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -178,7 +188,7 @@ private struct PhotoPreviewView: View {
                         Text(renderingError).foregroundStyle(.secondary)
                     }
                     if let exportError {
-                        Text("保存PNG失败。\(exportError)").foregroundStyle(.secondary)
+                        Text("保存照片失败。\(exportError)").foregroundStyle(.secondary)
                     }
                 }
                 .font(.callout)
@@ -229,16 +239,16 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func savePNG(_ snapshot: PhotoExportSnapshot) {
+    private func save(_ snapshot: PhotoExportSnapshot, format: ExportFormat) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
-        panel.title = "保存\(snapshot.mode.label)PNG"
-        panel.allowedContentTypes = [.png]
+        panel.title = "保存\(snapshot.mode.label)（\(format.label)）"
+        panel.allowedContentTypes = [format.type]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).png"
+        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
@@ -248,7 +258,12 @@ private struct PhotoPreviewView: View {
             Task { @MainActor in
                 defer { exporting = false }
                 do {
-                    try await Task.detached(priority: .userInitiated) { try snapshot.writePNG(to: url) }.value
+                    try await Task.detached(priority: .userInitiated) {
+                        switch format {
+                        case .heic: try snapshot.writeHDRHEIC(to: url)
+                        case .png: try snapshot.writePNG(to: url)
+                        }
+                    }.value
                 } catch {
                     exportError = error.localizedDescription
                 }
@@ -268,6 +283,7 @@ private struct PhotoPreviewView: View {
             let height = CGFloat(image.height) * ratio
             let photo = ZStack(alignment: .topLeading) {
                 Image(decorative: image, scale: 1)
+                    .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                     .resizable()
                     .frame(width: width, height: height)
                 if isEditingReceiver {
@@ -558,6 +574,11 @@ private struct PhotoLightingControls: View {
                     }
                 )) { Text("主亮区左右") }
                 Slider(value: $draft.source.y) { Text("主亮区上下") }
+                LabeledContent("主光相对强度") {
+                    TextField("主光相对强度", value: $draft.keyExposure, format: .number)
+                        .labelsHidden()
+                        .frame(width: 80)
+                }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
                 Slider(value: $draft.fillFraction) { Text("补光比例") }
@@ -586,7 +607,7 @@ private struct PhotoLightingControls: View {
                         photography.setKeyLightArea(area)
                         areaDraft = AreaDraft(photography.keyLightArea)
                     }
-                    .disabled(area == nil || (draft == photography.photoLighting && area == photography.keyLightArea))
+                    .disabled(area == nil || draft.clamped() == nil || (draft == photography.photoLighting && area == photography.keyLightArea))
                 }
             }
             .disabled(!photography.usesPhotoLighting)
@@ -613,7 +634,7 @@ private struct PhotoLightingControls: View {
             let color = draft[keyPath: key]
             return Color(.sRGB, red: color.x, green: color.y, blue: color.z)
         } set: { color in
-            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            guard let rgb = NSColor(color).usingColorSpace(.extendedSRGB) else { return }
             draft[keyPath: key] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
         }
     }

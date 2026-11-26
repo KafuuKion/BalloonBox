@@ -99,6 +99,10 @@ struct BalloonWorkspaceView: View {
                             else { photography.showsPreview = false }
                         }
                     ))
+                    Toggle("HDR渲染", isOn: Binding(
+                        get: { photography.isHDREnabled },
+                        set: { photography.setHDREnabled($0) }
+                    ))
                     Toggle("写实静帧", isOn: Binding(
                         get: { photography.isPhotorealistic },
                         set: { photography.setPhotorealistic($0) }
