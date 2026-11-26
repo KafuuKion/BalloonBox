@@ -621,6 +621,10 @@ extension ScreenDepth {
     }
 
     func depthOverlay(reference: ScreenDepth? = nil) -> CGImage? {
+        depthOverlay(reference: reference, highlightingEdits: false)
+    }
+
+    func depthOverlay(reference: ScreenDepth?, highlightingEdits: Bool) -> CGImage? {
         var near = Float.infinity
         var far: Float = 0
         for value in (reference ?? self).values where value.isFinite && value > 0 {
@@ -639,6 +643,19 @@ extension ScreenDepth {
                 let distance = far > near ? max(0, min(1, (sample - near) / (far - near))) : 0.5
                 image[y * overlayWidth + x] = [UInt8(242 - distance * 196), UInt8(108 + distance * 56),
                                                UInt8(36 + distance * 193), 255]
+            }
+        }
+        if highlightingEdits, let reference, reference.width == width, reference.height == height {
+            // Map each edited sample to the overlay pixel containing its center.
+            // Sampling only the smaller overlay would miss narrow corrections.
+            for y in 0..<height {
+                if Task.isCancelled { return nil }
+                let overlayY = (2 * y + 1) * overlayHeight / (2 * height)
+                let row = y * width
+                for x in 0..<width where values[row + x].bitPattern != reference.values[row + x].bitPattern {
+                    let overlayX = (2 * x + 1) * overlayWidth / (2 * width)
+                    image[overlayY * overlayWidth + overlayX] = [215, 43, 215, 255]
+                }
             }
         }
         return try? image.cgImage()

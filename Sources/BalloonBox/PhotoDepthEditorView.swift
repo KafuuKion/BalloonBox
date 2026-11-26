@@ -32,7 +32,8 @@ struct PhotoDepthEditorView: View {
     }
     @State private var pointer: CGPoint?
     @State private var overlay: CGImage?
-    @State private var overlayRevision: UUID?
+    @State private var overlayRevision: OverlayRevision?
+    @State private var highlightsEdits = false
     @State private var occlusionImage: CGImage?
     @State private var occlusionError: String?
     @State private var strokeActive = false
@@ -49,6 +50,16 @@ struct PhotoDepthEditorView: View {
     @State private var canvasKeyboard = PhotoDepthCanvasKeyView()
     @State private var canvasViewport = PhotoDepthCanvasViewport()
     @Environment(\.appearsActive) private var appearsActive
+
+    private struct DisplayRequest: Equatable {
+        let mode: DisplayMode
+        let highlightsEdits: Bool
+    }
+
+    private struct OverlayRevision: Equatable {
+        let depth: UUID
+        let highlightsEdits: Bool
+    }
 
     private var draftVertices: [SIMD2<Float>]? { subtractionVertices ?? tools.draftVertices }
     private var isDrawingSelection: Bool { draftVertices != nil || isDrawingLasso }
@@ -72,15 +83,16 @@ struct PhotoDepthEditorView: View {
     }
 
     var body: some View {
+        let display = DisplayRequest(mode: tools.displayMode, highlightsEdits: tools.displayMode == .overlay && highlightsEdits)
         VStack(spacing: 0) {
             canvas
             Divider()
             controls
         }
-        .task(id: tools.displayMode) {
-            switch tools.displayMode {
+        .task(id: display) {
+            switch display.mode {
             case .original: break
-            case .overlay: await updateOverlay()
+            case .overlay: await updateOverlay(highlightingEdits: display.highlightsEdits)
             case .occlusion: await updateOcclusion()
             }
         }
@@ -104,6 +116,7 @@ struct PhotoDepthEditorView: View {
         }
         .onChange(of: photoID) {
             canvasViewport = PhotoDepthCanvasViewport()
+            highlightsEdits = false
             cancelTransientEdit()
         }
         .onChange(of: scene.sceneHistory?.cursor) {
@@ -149,7 +162,7 @@ struct PhotoDepthEditorView: View {
                 .resizable()
                 .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                 .frame(width: size.width, height: size.height)
-            if tools.displayMode == .overlay, let overlay {
+            if tools.displayMode == .overlay, overlayRevision?.highlightsEdits == highlightsEdits, let overlay {
                 Image(decorative: overlay, scale: 1)
                     .resizable()
                     .interpolation(.none)
@@ -382,7 +395,13 @@ struct PhotoDepthEditorView: View {
                 Text((tools.displayMode == .occlusion ? occlusionError : nil) ?? toolInstruction)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if tools.displayMode == .overlay { depthLegend }
+                if tools.displayMode == .overlay {
+                    depthLegend
+                    Toggle("紫色标出修正", isOn: $highlightsEdits)
+                        .toggleStyle(.checkbox)
+                        .fixedSize()
+                        .help("将当前深度与照片原始深度不同的区域标成紫色。")
+                }
                 if tools.displayMode == .occlusion, occlusionImage == nil, occlusionError == nil {
                     ProgressView("正在生成遮挡预览…").controlSize(.small)
                 }
@@ -935,13 +954,14 @@ struct PhotoDepthEditorView: View {
         strokeHistoryToken = nil
     }
 
-    private func updateOverlay() async {
+    private func updateOverlay(highlightingEdits: Bool) async {
         guard tools.displayMode == .overlay, let source = photo.depth else { return }
         for await revision in Observations({ photography.depthEditRevision }) {
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
-            guard revision != overlayRevision, let depth = photography.compositingDepth?.map else { continue }
+            let renderedRevision = OverlayRevision(depth: revision, highlightsEdits: highlightingEdits)
+            guard renderedRevision != overlayRevision, let depth = photography.compositingDepth?.map else { continue }
             let rendering = Task.detached(priority: .userInitiated) {
-                depth.depthOverlay(reference: source)
+                depth.depthOverlay(reference: source, highlightingEdits: highlightingEdits)
             }
             let image = await withTaskCancellationHandler {
                 await rendering.value
@@ -950,7 +970,7 @@ struct PhotoDepthEditorView: View {
             }
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
             overlay = image
-            overlayRevision = revision
+            overlayRevision = renderedRevision
         }
     }
 
