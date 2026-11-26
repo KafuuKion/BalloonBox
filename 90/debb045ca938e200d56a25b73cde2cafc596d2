@@ -1,0 +1,25 @@
+Experiments/FiniteTriangleContact/README.md
+  s_5f09ef50969b81::t_3a51e4d39a8e7c 105-108,110-116,162-169
+  s_5f09ef50969b81::t_d5c636c6ee69c2 171-172
+  s_5f09ef50969b81::t_6897c9cbcaded5 109
+Docs/Progress.md
+  s_5f09ef50969b81::t_d5c636c6ee69c2 50
+  s_5f09ef50969b81::t_f9db3521f97961 94
+  s_5f09ef50969b81::t_3a51e4d39a8e7c 32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "90debb045ca938e200d56a25b73cde2cafc596d2",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
