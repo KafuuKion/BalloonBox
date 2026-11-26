@@ -19,6 +19,9 @@ enum VRMLegPoseCheck {
         let minimumAndMaximumReachMillimetres: SIMD2<Float>
         let restingAnkleChangedPixels: Int
         let restingKneeChangedPixels: Int
+        let wristMovementMillimetres: Float
+        let wristChangedPixels: Int
+        let reopenedWristChainShiftMillimetres: Float
         let motionLeft: Applied
         let motionRight: Applied
         let motionKnee: Applied
@@ -105,14 +108,37 @@ enum VRMLegPoseCheck {
         stage.setLookTarget(camera.eye + [0.1, 0.07, 0])
         stage.applyHandPose(.peace, side: .left, strength: 1, for: id)
         stage.applyHandPose(.fist, side: .right, strength: 1, for: id)
-        let original = try OffscreenCheck.value(stage.subject, "capture the held motion and both poses")
-        try OffscreenCheck.require(stage.motion?.time == time && original.edit.angles["leftRingIntermediate"] != nil &&
-                                   original.edit.angles["rightMiddleIntermediate"] != nil,
+        let beforeWrist = try OffscreenCheck.value(stage.subject, "capture the held motion and both hand gestures")
+        try OffscreenCheck.require(stage.motion?.time == time && beforeWrist.edit.angles["leftRingIntermediate"] != nil &&
+                                   beforeWrist.edit.angles["rightMiddleIntermediate"] != nil,
                                    "author both genuine hand shapes on the held motion")
+        let wristFrame = try await render(scene, photo, output: output, name: "leg-motion-before-wrist")
+        let view = try View(wristFrame)
+        let leftBeforeWrist = try snapshot(stage, .leftLeg), rightBeforeWrist = try snapshot(stage, .rightLeg)
+        let armBefore = try snapshot(stage, .leftArm)
+        let rightArm = try snapshot(stage, .rightArm)
+        let wristTarget = view.inwardTarget(armBefore.chain, distance: 0.045, lateral: -0.010)
+        let wristDrag = try OffscreenCheck.value(VRMLimbPose.Drag(snapshot: armBefore, camera: view.geometry, handle: .endpoint),
+                                                "start a wrist drag on the same photograph as the leg drags")
+        let wristTranslation = try view.translation(from: armBefore.chain.endpoint.position, to: wristTarget)
+        let wristSolution = try OffscreenCheck.value(wristDrag.solution(translation: wristTranslation, canvas: view.canvas),
+                                                    "solve the wrist drag at the held motion time")
+        try OffscreenCheck.require(!wristSolution.isClamped && stage.applyLimbPose(armBefore, solution: wristSolution),
+                                   "commit a reachable wrist drag")
+        let leftArm = try snapshot(stage, .leftArm)
+        let wristMovement = simd_distance(armBefore.chain.endpoint.position, leftArm.chain.endpoint.position)
+        let leftBefore = try snapshot(stage, .leftLeg)
+        let rightBefore = try snapshot(stage, .rightLeg)
+        let original = try OffscreenCheck.value(stage.subject, "capture the posed wrist before editing both legs")
+        try OffscreenCheck.require(wristMovement > 0.015 && simd_distance(leftArm.chain.endpoint.position, wristTarget) < 0.003 &&
+                                   chainShift(leftBeforeWrist.chain, leftBefore.chain) < 0.000_002 &&
+                                   chainShift(rightBeforeWrist.chain, rightBefore.chain) < 0.000_002 &&
+                                   keepsOtherEdits(beforeWrist.edit, original.edit, allowing: ["leftUpperArm", "leftLowerArm"]) &&
+                                   stage.motion?.time == time,
+                                   "move the wrist while preserving both legs, hand gestures and held motion")
         let beforeMotion = try await render(scene, photo, output: output, name: "leg-motion-before")
-        let view = try View(beforeMotion)
-        let leftBefore = try snapshot(stage, .leftLeg), rightBefore = try snapshot(stage, .rightLeg)
-        let leftArm = try snapshot(stage, .leftArm), rightArm = try snapshot(stage, .rightArm)
+        let wristPixels = try changedPixels(wristFrame, beforeMotion)
+        try OffscreenCheck.require(wristPixels > 100, "show the wrist drag in the photograph before editing the legs")
         let leftTarget = view.inwardTarget(leftBefore.chain, distance: 0.067, lateral: -0.023)
         let (leftAfter, motionLeft) = try moveAnkle(stage, .leftLeg, from: leftBefore, toward: leftTarget, view: view)
         let rightHeld = try snapshot(stage, .rightLeg)
@@ -145,7 +171,9 @@ enum VRMLegPoseCheck {
                                                  target: leftHeld.chain.endpoint.position)
         let rightAfterKnee = try snapshot(stage, .rightLeg)
         let savedSubject = try OffscreenCheck.value(stage.subject, "capture the held motion after knee steering")
-        try OffscreenCheck.require(simd_distance(leftGuided.chain.bend.position, leftHeld.chain.bend.position) > 0.015 &&
+        let armAfterKnee = try snapshot(stage, .leftArm)
+        try OffscreenCheck.require(chainShift(leftArm.chain, armAfterKnee.chain) < 0.000_002 &&
+                                   simd_distance(leftGuided.chain.bend.position, leftHeld.chain.bend.position) > 0.015 &&
                                    chainShift(rightAfter.chain, rightAfterKnee.chain) < 0.000_002 &&
                                    keepsOtherEdits(final.edit, savedSubject.edit, allowing: leftLegKeys) && stage.motion?.time == time,
                                    "adjust the bent knee without moving either foot or resetting hand poses on the held motion")
@@ -159,17 +187,21 @@ enum VRMLegPoseCheck {
         try await reopened.open(SceneDocument.read(from: archive))
         let reopenedLeft = try snapshot(reopened.vrm, .leftLeg)
         let reopenedRight = try snapshot(reopened.vrm, .rightLeg)
+        let reopenedArm = try snapshot(reopened.vrm, .leftArm)
+        let reopenedArmShift = chainShift(leftArm.chain, reopenedArm.chain)
         let reopenedShift = max(chainShift(leftGuided.chain, reopenedLeft.chain), chainShift(rightAfterKnee.chain, reopenedRight.chain))
-        try OffscreenCheck.require(reopenedShift < 0.000_002 &&
+        try OffscreenCheck.require(reopenedShift < 0.000_002 && reopenedArmShift < 0.000_002 &&
                                    rotationChange(leftGuided.chain.endpoint.rotation, reopenedLeft.chain.endpoint.rotation) < 0.01 &&
                                    rotationChange(rightAfterKnee.chain.endpoint.rotation, reopenedRight.chain.endpoint.rotation) < 0.01 &&
                                    reopened.vrm.subject?.edit == savedSubject.edit && reopened.vrm.motion?.time == time &&
                                    reopened.editorCamera == camera && reopened.isPaused,
-                                   "restore both ankle locations and orientations from the written project")
+                                   "restore the posed wrist and both ankle locations and orientations from the written project")
 
         let report = Report(modelSHA256: modelHash, motionSHA256: motionHash, motionTime: time, restingAnkle: ankle, restingKnee: knee,
                             kneeGuideMovementMillimetres: kneeMovement * 1000, minimumAndMaximumReachMillimetres: reach * 1000,
-                            restingAnkleChangedPixels: anklePixels, restingKneeChangedPixels: kneePixels, motionLeft: motionLeft,
+                            restingAnkleChangedPixels: anklePixels, restingKneeChangedPixels: kneePixels,
+                            wristMovementMillimetres: wristMovement * 1000, wristChangedPixels: wristPixels,
+                            reopenedWristChainShiftMillimetres: reopenedArmShift * 1000, motionLeft: motionLeft,
                             motionRight: motionRight, motionKnee: motionKnee, motionLeftChangedPixels: motionLeftPixels,
                             motionRightChangedPixels: motionRightPixels, motionKneeChangedPixels: motionKneePixels,
                             reopenedJointShiftMillimetres: reopenedShift * 1000, pausedSpringSteps: steps)
