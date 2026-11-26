@@ -1,0 +1,23 @@
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_5f09ef50969b81::t_0df80e287153bf 138
+Sources/BalloonBox/PhotoDepthEditCheck.swift
+  s_5f09ef50969b81::t_8b6313b8b076dd 280-282
+Sources/BalloonBox/PhotoDepthEditorView.swift
+  s_5f09ef50969b81::t_0df80e287153bf 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "9c31ad85b9bb2659d62a5f93e6892c14a3d17107",
+  "prompts": {},
+  "sessions": {
+    "s_5f09ef50969b81": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a212b2-8b8d-7c03-a026-b4d239ee1e47",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
