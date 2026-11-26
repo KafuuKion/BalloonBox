@@ -1,0 +1,19 @@
+{
+  "afterReleaseSHA256" : "379a18fd82273d3df8b14bccab14735a29dad75c3ae805e029f58575d806506e",
+  "boreClear" : true,
+  "finiteCorrected" : 21,
+  "heldVertices" : 930,
+  "matchesUninterrupted" : true,
+  "nextMeshSHA256" : "abfcc2da51fbf1c1b2ba6fdf35460bbee6bc82d4cb272ee5081e3bd0d0ff94cb",
+  "order" : "front-first",
+  "readerPID" : 18305,
+  "reloadedMeshSHA256" : "abfcc2da51fbf1c1b2ba6fdf35460bbee6bc82d4cb272ee5081e3bd0d0ff94cb",
+  "remainingDisplacementMetres" : [
+    0,
+    1.0238011445463271e-05
+  ],
+  "remainingEditedVertices" : 736,
+  "shared" : 546,
+  "version" : 9,
+  "writerPID" : 18207
+}
