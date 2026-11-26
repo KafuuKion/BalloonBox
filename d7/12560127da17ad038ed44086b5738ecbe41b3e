@@ -1,0 +1,35 @@
+Sources/BalloonBox/VRMAnimation.swift
+  s_a85f78a7818e6e::t_f6df165e0ed359 83,92
+  s_a85f78a7818e6e::t_c6e3fda7a4046f 1,87,90
+  s_a85f78a7818e6e::t_f1c3ef807fd7f5 82,84,88-89,91,93
+Sources/BalloonBox/SceneDocument.swift
+  s_a85f78a7818e6e::t_c6e3fda7a4046f 145-153,162,166,175,181,309-310
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_3b55eb88f0b9a1 624,771,773-774,792,794
+  s_a85f78a7818e6e::t_e42a6773328bec 495,526-530,533-534,542-543,549,565-575,579,594-613,625-626,638-648,697,709,772,778,793,796
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_e42a6773328bec 140-144
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_0ecc6e2429f7ca 53-62
+  s_a85f78a7818e6e::t_0be10e739c61f8 63-66
+  s_a85f78a7818e6e::t_5f340ed25dfe80 37,67
+Sources/BalloonBox/VRMPhotoCheck.swift
+  s_a85f78a7818e6e::t_75798f2dbdf1e7 16-21
+  s_a85f78a7818e6e::t_4ce03cc015caf9 10-15,22-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d712560127da17ad038ed44086b5738ecbe41b3e",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
