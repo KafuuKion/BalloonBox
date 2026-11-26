@@ -1,0 +1,22 @@
+Experiments/FiniteTriangleContact/README.md
+  s_e9e047e147b730::t_83b32838fe43cd 288-290
+  s_e9e047e147b730::t_d1ec665da29017 291-299
+Docs/Progress.md
+  s_e9e047e147b730::t_09cbae46f543e8 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "829261cdbbbd85349ba4ea1e4b688976c69438e1",
+  "prompts": {},
+  "sessions": {
+    "s_e9e047e147b730": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215cd-1cbb-7e41-b64e-f3c8df468ce4",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
