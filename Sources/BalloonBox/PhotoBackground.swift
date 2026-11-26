@@ -32,6 +32,7 @@ final class PhotoBackground {
         let transmission: PhotoTransmissionEvidence?
         // The photographed surface used for this frame's occlusion, frozen with the color result.
         let photoDepth: PhotoDepthSnapshot?
+        var cameraGeometry: PhotoCameraGeometry? = nil
 
         func presentationImage(hdrEnabled: Bool) -> CGImage { hdrEnabled ? image : sdrImage }
         var displayImage: CGImage { presentationImage(hdrEnabled: hdrEnabled) }
@@ -545,6 +546,7 @@ final class PhotoBackground {
         let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
         let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: photo.depth?.intrinsics,
                                                    width: width, height: height)
+        let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
         let worker = Task.detached(priority: .userInitiated) { () async throws -> Frame in
             let avatars = try vrm?.photoObjects() ?? []
             let renderObjects = photoObjects + avatars
@@ -581,7 +583,8 @@ final class PhotoBackground {
             let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
             return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                          hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
-                         incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth)
+                         incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
+                         cameraGeometry: cameraGeometry)
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
