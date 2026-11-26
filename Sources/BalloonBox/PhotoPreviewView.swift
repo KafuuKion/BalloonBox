@@ -68,6 +68,7 @@ private struct PhotoPreviewView: View {
     @State private var showsLightingControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
+    @State private var depthEditorPhotoID: UUID?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -78,6 +79,10 @@ private struct PhotoPreviewView: View {
         canCalibrateGroundShadow && groundShadowDraft?.photoID == photography.photoSourceRevision
     }
     private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
+    private var canEditDepth: Bool { photography.photo?.depth != nil }
+    private var isEditingDepth: Bool {
+        canEditDepth && depthEditorPhotoID == photography.photoSourceRevision
+    }
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
@@ -85,6 +90,36 @@ private struct PhotoPreviewView: View {
     }
 
     var body: some View {
+        previewContent
+            .onChange(of: photography.photoSourceRevision, initial: true) {
+                depthEditorPhotoID = nil
+                receiverDraft = nil
+                groundShadowDraft = nil
+                referenceMetres = photography.alignedReferenceMetres
+            }
+    }
+
+    @ViewBuilder
+    private var previewContent: some View {
+        if isEditingDepth, let photo = photography.photo {
+            PhotoDepthEditorView(photo: photo, photoID: photography.photoSourceRevision,
+                                 photography: photography, renderOcclusion: renderDepthOcclusion) {
+                depthEditorPhotoID = nil
+            }
+            .id(photography.photoSourceRevision)
+        } else {
+            compositionPreview
+        }
+    }
+
+    private func renderDepthOcclusion() async throws -> CGImage {
+        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
+            vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces).image
+    }
+
+    @ViewBuilder
+    private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
@@ -138,6 +173,10 @@ private struct PhotoPreviewView: View {
                                 .controlSize(.small)
                         }
                         Spacer()
+                        if canEditDepth {
+                            Button("编辑深度", systemImage: "paintbrush.pointed", action: beginDepthEdit)
+                                .disabled(isSelectingOnPhoto)
+                        }
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存PNG")
@@ -187,11 +226,6 @@ private struct PhotoPreviewView: View {
                 .font(.callout)
                 .padding(12)
             }
-            .onChange(of: photography.photoSourceRevision, initial: true) {
-                receiverDraft = nil
-                groundShadowDraft = nil
-                referenceMetres = photography.alignedReferenceMetres
-            }
             .onChange(of: photography.isPhotorealistic) {
                 if !photography.isPhotorealistic { receiverDraft = nil }
             }
@@ -230,6 +264,13 @@ private struct PhotoPreviewView: View {
                 }
             }
         }
+    }
+
+    private func beginDepthEdit() {
+        guard canEditDepth, !isSelectingOnPhoto else { return }
+        showsLightingControls = false
+        showsVRMControls = false
+        depthEditorPhotoID = photography.photoSourceRevision
     }
 
     private func savePNG(_ snapshot: PhotoExportSnapshot) {

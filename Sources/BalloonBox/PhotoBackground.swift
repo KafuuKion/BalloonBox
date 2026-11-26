@@ -24,6 +24,8 @@ final class PhotoBackground {
         let mode: RenderMode
         let incompleteModels: [String]
         let transmission: PhotoTransmissionEvidence?
+        // The photographed surface used for this frame's occlusion, frozen with the color result.
+        let photoDepth: PhotoDepthSnapshot?
     }
 
     struct Reference {
@@ -40,7 +42,7 @@ final class PhotoBackground {
 
     enum DocumentRestore {
         case none
-        case available(SceneDocument.Photography, LoadedPhoto, Reference?, PhotoShadowReceiver?)
+        case available(SceneDocument.Photography, LoadedPhoto, Reference?, PhotoShadowReceiver?, ScreenDepth?)
         case unavailable(SceneDocument.Photography)
     }
 
@@ -50,6 +52,8 @@ final class PhotoBackground {
     private(set) var reference: Reference?
     private(set) var registeredScale: Float?
     private(set) var photoSourceRevision = UUID()
+    private(set) var depthEditRevision = UUID()
+    @ObservationIgnored private var depthEditing = PhotoDepthEditing()
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
     private var photoResource: SceneDocument.Resource?
     private var initialPhotoLighting: PhotoLighting?
@@ -71,6 +75,44 @@ final class PhotoBackground {
     var depthScale: Float? {
         if photo?.depth?.accuracy == .absolute { return 1 }
         return registeredScale
+    }
+
+    var compositingDepth: PhotoDepthSnapshot? {
+        _ = depthEditRevision
+        guard let map = depthEditing.edited ?? photo?.depth else { return nil }
+        return PhotoDepthSnapshot(map: map, scale: depthScale)
+    }
+
+    var canUndoDepthStroke: Bool {
+        _ = depthEditRevision
+        return depthEditing.canUndo
+    }
+
+    func sampleEditedDepth(at point: SIMD2<Float>) -> Float? {
+        compositingDepth?.map.value(at: point)
+    }
+
+    @discardableResult
+    func beginDepthStroke(_ brush: PhotoDepthBrush, at point: SIMD2<Float>) -> Bool {
+        guard let source = photo?.depth, depthEditing.begin(brush, at: point, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
+    func moveDepthStroke(to point: SIMD2<Float>) {
+        guard let source = photo?.depth, depthEditing.move(to: point, source: source) else { return }
+        updateDepthEdits()
+    }
+
+    func finishDepthStroke() { depthEditing.finish() }
+
+    func undoDepthStroke() {
+        if depthEditing.undo() { updateDepthEdits() }
+    }
+
+    private func updateDepthEdits() {
+        depthEditRevision = UUID()
+        refresh()
     }
 
     var alignedReferenceMetres: Double? {
@@ -129,24 +171,35 @@ final class PhotoBackground {
         let receiver = shadowReceiver.map {
             SceneDocument.Photography.Receiver(lower: $0.lower, upper: $0.upper, height: $0.height)
         }
+        let depthEdits = photo?.depth.flatMap { source in
+            depthEditing.edited.flatMap { PhotoDepthEdits(source: source, edited: $0) }
+        }
+        if photoResource.sha256 == nil && depthEdits != nil {
+            throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存深度修正。")
+        }
         if photoResource.sha256 == nil && (lighting != nil || receiver != nil) {
             throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存估光和接收面。")
         }
         return SceneDocument.Photography(resource: photoResource, camera: SceneDocument.Camera(camera),
                                          referencePoint: reference?.point, registeredScale: registeredScale,
                                          showsPreview: showsPreview, isPhotorealistic: isPhotorealistic,
-                                         lighting: lighting, receiver: receiver)
+                                         lighting: lighting, receiver: receiver, depthEdits: depthEdits)
     }
 
     static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
         guard let saved else { return .none }
         do {
-            if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil) {
+            if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil || saved.depthEdits != nil) {
                 return .unavailable(saved)
             }
             let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
             let reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
             if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
+            var editedDepth: ScreenDepth?
+            if let edits = saved.depthEdits {
+                guard let depth = loaded.photo.depth, let edited = edits.applying(to: depth) else { return .unavailable(saved) }
+                editedDepth = edited
+            }
             var receiver: PhotoShadowReceiver?
             if let region = saved.receiver {
                 guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
@@ -155,7 +208,7 @@ final class PhotoBackground {
                 }
                 receiver = registered
             }
-            return .available(saved, loaded, reference, receiver)
+            return .available(saved, loaded, reference, receiver, editedDepth)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -178,8 +231,9 @@ final class PhotoBackground {
             install(nil, camera: workspaceCamera)
             showsPreview = false
             isPhotorealistic = false
-        case .available(let saved, let loaded, let reference, let receiver):
+        case .available(let saved, let loaded, let reference, let receiver, let editedDepth):
             install(loaded, camera: saved.camera.value)
+            depthEditing = PhotoDepthEditing(edited: editedDepth)
             self.reference = reference
             registeredScale = saved.registeredScale
             if let lighting = saved.lighting {
@@ -215,6 +269,8 @@ final class PhotoBackground {
         unavailableDocumentPhotography = nil
         reference = nil
         registeredScale = nil
+        depthEditing = PhotoDepthEditing()
+        depthEditRevision = UUID()
         shadowReceiver = nil
         keyLightArea = PhotoKeyLightArea()
         initialPhotoLighting = loaded?.lighting
@@ -382,11 +438,14 @@ final class PhotoBackground {
                 workspaceCamera: WorkspaceCamera? = nil,
                 membraneSurfaces: [UUID: MembraneSnapshot] = [:],
                 importedMembranes: [UUID: ImportedMembraneSurface] = [:]) async throws -> Frame {
-        guard let photo = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
+        guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
+        let photoDepth = compositingDepth
+        let photo = FixedCameraPhoto(color: source.color, depth: photoDepth?.map, auxiliaryKind: source.auxiliaryKind,
+                                    orientation: source.orientation, auxiliaryUnavailable: source.auxiliaryUnavailable)
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
         let camera = self.photo == nil ? workspaceCamera ?? self.camera : self.camera
-        let depthScale = depthScale
+        let depthScale = photoDepth?.scale
         let lighting = usesPhotoLighting ? photoLighting : nil
         let keyLightArea = keyLightArea
         let membraneShadows = usesMembraneShadows
@@ -415,7 +474,7 @@ final class PhotoBackground {
             }
         }
         let (image, evidence) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return Frame(image: image, mode: mode, incompleteModels: incompleteModels, transmission: evidence)
+        return Frame(image: image, mode: mode, incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth)
     }
 
     private static let studioPhoto: FixedCameraPhoto? = {
