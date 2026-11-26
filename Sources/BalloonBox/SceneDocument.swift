@@ -5,6 +5,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let identifier = "balloonbox.scene"
     private static let layoutVersion = 1
     private static let projectVersion = 2
+    private static let importedMembraneVersion = 3
+    private static let sealedAirChamberVersion = 4
+    private static let photoDepthVersion = 5
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -65,14 +68,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let fillFraction: Double
             let keyLightArea: PhotoKeyLightArea?
             let groundDirection: SIMD2<Double>?
+            let keyExposure: Double?
 
             init(enabled: Bool, source: SIMD2<Double>, keyColor: SIMD3<Double>, fillColor: SIMD3<Double>,
-                 fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil) {
+                 fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil,
+                 keyExposure: Double? = nil) {
                 self.enabled = enabled
                 self.source = source
                 self.keyColor = keyColor
                 self.fillColor = fillColor
                 self.fillFraction = fillFraction
+                self.keyExposure = keyExposure
                 self.keyLightArea = keyLightArea
                 self.groundDirection = groundDirection
             }
@@ -80,7 +86,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
             fileprivate var isValid: Bool {
                 let range = 0.0...1.0
                 return source.indices.allSatisfy { range.contains(source[$0]) } &&
-                    keyColor.indices.allSatisfy { range.contains(keyColor[$0]) && range.contains(fillColor[$0]) } &&
+                    PhotoLighting.validTint(keyColor) && PhotoLighting.validTint(fillColor) &&
+                    PhotoLighting.validExposure(keyExposure ?? 1) &&
                     range.contains(fillFraction) && keyLightArea?.isValid != false &&
                     groundDirection.map { PhotoLighting.unitGroundDirection($0) != nil } != false
             }
@@ -106,9 +113,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let isPhotorealistic: Bool
         let lighting: Lighting?
         let receiver: Receiver?
+        let depthEdits: PhotoDepthEdits?
 
         init(resource: Resource, camera: Camera, referencePoint: SIMD2<Float>?, registeredScale: Float?,
-             showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil) {
+             showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil,
+             depthEdits: PhotoDepthEdits? = nil) {
             self.resource = resource
             self.camera = camera
             self.referencePoint = referencePoint
@@ -117,11 +126,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.isPhotorealistic = isPhotorealistic
             self.lighting = lighting
             self.receiver = receiver
+            self.depthEdits = depthEdits
         }
 
         fileprivate var isValid: Bool {
             guard resource.isValid, camera.isValid, lighting?.isValid != false, receiver?.isValid != false,
-                  (lighting == nil && receiver == nil) || resource.sha256 != nil else { return false }
+                  depthEdits?.isValid != false,
+                  (lighting == nil && receiver == nil && depthEdits == nil) || resource.sha256 != nil else { return false }
             if let referencePoint {
                 guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }
             }
@@ -182,10 +193,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let showsPreview: Bool
         let isPhotorealistic: Bool
         let materials: [Material]
+        var hdrEnabled: Bool? = nil
+        var membraneShadows: Bool? = nil
+        var studioLighting: Photography.Lighting? = nil
+        var lens: CameraLensSettings? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
-            return camera.isValid && Set(ids).count == ids.count &&
+            return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
     }
@@ -199,6 +214,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
         struct Membrane: Codable, Equatable, Sendable {
             let objectID: UUID
             let state: ExperimentalMembrane.Checkpoint
+        }
+
+        struct ImportedMembrane: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let state: ImportedLocalMembrane.Checkpoint
         }
 
         struct Platform: Codable, Equatable, Sendable {
@@ -218,10 +238,31 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let platforms: [Platform]
         let photoConfiguration: PhotoConfiguration?
         let panelLayout: WorkspacePanelActions.Layout?
+        let importedMembranes: [ImportedMembrane]?
+        let importedMembraneProps: [UUID]?
+
+        init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
+             photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
+             importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil) {
+            self.remainder = remainder
+            self.bodies = bodies
+            self.membranes = membranes
+            self.platforms = platforms
+            self.photoConfiguration = photoConfiguration
+            self.panelLayout = panelLayout
+            self.importedMembranes = importedMembranes
+            self.importedMembraneProps = importedMembraneProps
+        }
 
         fileprivate func isValid(for objects: [Object]) -> Bool {
             let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
+            let imported = importedMembranes ?? []
+            let requiredProps = importedMembraneProps ?? []
+            let eligibleImports = Set(objects.filter {
+                $0.kind == .usdBalloon && $0.fixed &&
+                    $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
+            }.map(\.id))
             let bodyIDs = bodies.map(\.objectID)
             let membraneIDs = membranes.map(\.objectID)
             let platformIDs = platforms.map(\.objectID)
@@ -232,6 +273,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     kinds[$0.objectID] == .balloon && $0.state.isValid
                 } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
                 platforms.allSatisfy { kinds[$0.objectID] == .usdProp && $0.isValid } &&
+                Set(imported.map(\.objectID)).count == imported.count &&
+                imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
+                (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
+                requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
         }
@@ -344,10 +389,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let avatar: Avatar?
     let checkpoint: Checkpoint?
 
+    private static func version(for checkpoint: Checkpoint?) -> Int {
+        guard let checkpoint else { return layoutVersion }
+        let membranes = checkpoint.importedMembranes ?? []
+        if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
+        return membranes.isEmpty ? projectVersion : importedMembraneVersion
+    }
+
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
         format = Self.identifier
-        version = checkpoint == nil ? Self.layoutVersion : Self.projectVersion
+        version = Self.requiredVersion(photography: photography, checkpoint: checkpoint)
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
@@ -363,7 +415,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard version == Self.layoutVersion || version == Self.projectVersion else {
+        guard (Self.layoutVersion...Self.photoDepthVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -393,6 +445,18 @@ struct SceneDocument: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: url, options: .atomic)
     }
 
+    private static func requiredVersion(photography: Photography?, checkpoint: Checkpoint?) -> Int {
+        if photography?.depthEdits != nil { return photoDepthVersion }
+        return version(for: checkpoint)
+    }
+
+    private var validVersion: Bool {
+        if version == Self.requiredVersion(photography: photography, checkpoint: checkpoint) { return true }
+        // The standalone depth editor already wrote version 4 without sealed gas state.
+        return version == Self.sealedAirChamberVersion && photography?.depthEdits != nil &&
+            Self.version(for: checkpoint) < Self.sealedAirChamberVersion
+    }
+
     func validate() throws {
         var ids: Set<UUID> = []
         guard camera.isValid, photography?.isValid ?? true,
@@ -403,7 +467,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
         }
         guard selectedID.map({ ids.contains($0) }) ?? true,
-              (version == Self.projectVersion) == (checkpoint != nil),
+              validVersion,
               checkpoint?.isValid(for: objects) ?? true else {
             throw DocumentError.invalidContents
         }

@@ -11,23 +11,35 @@ struct PhotoLighting: Equatable, Sendable {
     // A user-confirmed horizontal surface-to-light direction in workspace X/Z.
     var groundDirection: SIMD2<Double>? = nil
 
+    // Relative illuminance of the estimated key, with SDR diffuse white at one.
+    var keyExposure: Double = 1
+
     private static let luminance = SIMD3<Double>(0.2126, 0.7152, 0.0722)
 
     private struct Sample {
         let color: SIMD3<Double>
         let coverage: Double
-        var brightness: Double { simd_dot(color, PhotoLighting.luminance) }
+        var brightness: Double { max(0, simd_dot(color, PhotoLighting.luminance)) }
     }
 
     func clamped() -> Self? {
         guard source.indices.allSatisfy({ source[$0].isFinite }),
-              keyColor.indices.allSatisfy({ keyColor[$0].isFinite && fillColor[$0].isFinite }),
+              Self.validTint(keyColor), Self.validTint(fillColor),
+              Self.validExposure(keyExposure),
               fillFraction.isFinite,
               groundDirection.map({ Self.unitGroundDirection($0) != nil }) != false else { return nil }
         return Self(source: simd_clamp(source, .zero, .init(repeating: 1)),
-                    keyColor: simd_clamp(keyColor, .zero, .init(repeating: 1)),
-                    fillColor: simd_clamp(fillColor, .zero, .init(repeating: 1)),
-                    fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection)
+                    keyColor: keyColor, fillColor: fillColor,
+                    fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection, keyExposure: keyExposure)
+    }
+
+    // Wide-gamut picker colors can have negative or super-white extended sRGB coordinates.
+    static func validTint(_ tint: SIMD3<Double>) -> Bool {
+        tint.indices.allSatisfy { abs(linear(tint[$0])) <= Double(Float16.greatestFiniteMagnitude) }
+    }
+
+    static func validExposure(_ value: Double) -> Bool {
+        value.isFinite && (0...Double(Float16.greatestFiniteMagnitude)).contains(value)
     }
 
     static func unitGroundDirection(_ vector: SIMD2<Double>) -> SIMD2<Double>? {
@@ -41,12 +53,12 @@ struct PhotoLighting: Equatable, Sendable {
         let scale = min(1, 80 / Double(max(image.width, image.height)))
         let width = max(1, Int((Double(image.width) * scale).rounded()))
         let height = max(1, Int((Double(image.height) * scale).rounded()))
-        guard let thumbnail = try? RGBAImage(image, width: width, height: height) else { return nil }
+        guard let thumbnail = try? LinearPhotoImage(image, width: width, height: height) else { return nil }
         let samples: [Sample] = (0..<(width * height)).map { index in
             let pixel = thumbnail[index]
-            guard pixel.w > 0 else { return Sample(color: .zero, coverage: 0) }
-            let rgb = SIMD3(Double(pixel.x), Double(pixel.y), Double(pixel.z)) / Double(pixel.w)
-            return Sample(color: linearRGB(rgb), coverage: Double(pixel.w) / 255)
+            guard pixel.w > 0, pixel.indices.allSatisfy({ pixel[$0].isFinite }) else { return Sample(color: .zero, coverage: 0) }
+            let linearP3 = SIMD3(pixel.x, pixel.y, pixel.z) / pixel.w
+            return Sample(color: SIMD3<Double>(LinearPhotoImage.toLinearSRGB(linearP3)), coverage: Double(pixel.w))
         }
         let brightness = samples.filter { $0.coverage >= 0.5 }.map(\.brightness).sorted()
         guard let last = brightness.indices.last else { return nil }
@@ -95,22 +107,25 @@ struct PhotoLighting: Equatable, Sendable {
         }
         let contrast = (high - low) / high
         return Self(source: keyPosition, keyColor: swatch(keyRGB), fillColor: swatch(ambient),
-                    fillFraction: 0.38 + 0.50 * (1 - contrast))
+                    fillFraction: 0.38 + 0.50 * (1 - contrast),
+                    keyExposure: max(1, simd_dot(keyRGB, luminance)))
     }
 
     private static func swatch(_ color: SIMD3<Double>) -> SIMD3<Double> {
-        let maximum = simd_reduce_max(color)
+        let maximum = simd_reduce_max(simd_abs(color))
         guard maximum > 0 else { return .init(repeating: 1) }
         let relative = color / maximum
         return SIMD3(srgb(relative.x), srgb(relative.y), srgb(relative.z))
     }
 
     static func linear(_ value: Double) -> Double {
-        value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        if value < 0 { return -linear(-value) }
+        return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
     }
 
     static func srgb(_ value: Double) -> Double {
-        value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
+        if value < 0 { return -srgb(-value) }
+        return value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055
     }
 
     private static func linearRGB(_ srgb: SIMD3<Double>) -> SIMD3<Double> {
@@ -122,7 +137,6 @@ struct PhotoLighting: Equatable, Sendable {
         let worldDirection: SIMD3<Double>
         private let key: SIMD3<Double>
         private let fill: SIMD3<Double>
-        private static let byteToLinear = (0...255).map { PhotoLighting.linear(Double($0) / 255) }
 
         init(_ settings: PhotoLighting, camera: PhotoCameraGeometry) {
             let offset = (settings.source * camera.dimensions - camera.center) / camera.focal
@@ -138,7 +152,7 @@ struct PhotoLighting: Equatable, Sendable {
                 direction = estimated
                 worldDirection = world
             }
-            key = Self.tint(settings.keyColor, amount: 0.52) * (1 - settings.fillFraction)
+            key = Self.tint(settings.keyColor, amount: 0.52) * ((1 - settings.fillFraction) * settings.keyExposure)
             fill = Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction
         }
 
@@ -152,16 +166,9 @@ struct PhotoLighting: Equatable, Sendable {
 
         var hasKeyLight: Bool { simd_reduce_max(key) > 0 }
 
-        func color(_ surface: SIMD4<UInt8>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one) -> SIMD4<UInt8> {
-            let albedo = SIMD3(Self.byteToLinear[Int(surface.x)], Self.byteToLinear[Int(surface.y)],
-                               Self.byteToLinear[Int(surface.z)])
-            let rgb = linearColor(albedo, facing: normal, keyTransmission: keyTransmission)
-            return [Self.channel(rgb.x), Self.channel(rgb.y), Self.channel(rgb.z), .max]
-        }
-
         func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one) -> SIMD3<Double> {
             let light = fill + key * max(0, simd_dot(normal, direction)) * keyTransmission
-            return simd_clamp(albedo * light, .zero, .init(repeating: 1))
+            return albedo * light
         }
 
         func shadowMultiplier(facing normal: SIMD3<Double>) -> SIMD3<Double> {
@@ -177,10 +184,6 @@ struct PhotoLighting: Equatable, Sendable {
 
         static func softboxProfile(_ alignment: Double) -> Double {
             3.8 * pow(min(1, max(0, alignment)), 22)
-        }
-
-        private static func channel(_ linear: Double) -> UInt8 {
-            UInt8((255 * PhotoLighting.srgb(linear)).rounded())
         }
     }
 }

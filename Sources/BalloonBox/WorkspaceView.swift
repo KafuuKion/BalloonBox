@@ -99,6 +99,10 @@ struct BalloonWorkspaceView: View {
                             else { photography.showsPreview = false }
                         }
                     ))
+                    Toggle("HDR渲染", isOn: Binding(
+                        get: { photography.isHDREnabled },
+                        set: { photography.setHDREnabled($0) }
+                    ))
                     Toggle("写实静帧", isOn: Binding(
                         get: { photography.isPhotorealistic },
                         set: { photography.setPhotorealistic($0) }
@@ -354,6 +358,7 @@ private struct SceneObjectList: View {
 private struct ObjectInspector: View {
     let state: SceneState
     @State private var showsAvatarControls = false
+    @State private var airChamberFailure: UUID?
 
     var body: some View {
         if let object = state.selectedObject {
@@ -361,10 +366,39 @@ private struct ObjectInspector: View {
                 Section {
                     LabeledContent("对象", value: object.name)
                     if object.isBalloon {
-                        if case .imported = object.kind {
+                        if case .imported(let model) = object.kind {
                             LabeledContent("几何", value: "原始USDZ网格")
-                            LabeledContent("动力学", value: "中心球形代理")
-                            LabeledContent("膜形变", value: "此网格尚未接入")
+                            LabeledContent("动力学", value: "刚体平移")
+                            LabeledContent("USDZ道具接触", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
+                            if model.localMembraneMesh != nil {
+                                Toggle("局部试验膜", isOn: Binding(
+                                    get: { state.importedMembraneEnabled(for: object.id) },
+                                    set: { state.setImportedMembrane($0, for: object.id) }
+                                ))
+                                .disabled(!object.fixed)
+                                .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
+                                if state.importedMembraneEnabled(for: object.id) {
+                                    Picker("试验气室", selection: Binding(
+                                        get: { state.importedAirChamberIsSealed(for: object.id) },
+                                        set: {
+                                            airChamberFailure = state.setImportedAirChamberSealed($0, for: object.id) ? nil : object.id
+                                        }
+                                    )) {
+                                        Text("开放").tag(false)
+                                        Text("封闭").tag(true)
+                                    }
+                                    .help("封闭时以当前内壁围成的体积封存气体，数值封盖只用于计算。")
+                                    if let air = state.importedAirState(for: object.id) {
+                                        LabeledContent("气室容积", value: "\((air.volume * 1e6).formatted(.number.precision(.fractionLength(3)))) mL")
+                                        LabeledContent("相对气压", value: "\((air.gaugePressure / 1000).formatted(.number.precision(.fractionLength(3)))) kPa")
+                                    }
+                                    if airChamberFailure == object.id {
+                                        Text("无法从这个原网格建立试验气室。").foregroundStyle(.secondary)
+                                    }
+                                }
+                            } else {
+                                LabeledContent("膜形变", value: "此网格尚未接入")
+                            }
                         } else {
                             let membrane = state.membrane(for: object.id)
                             LabeledContent("几何", value: membrane.map { $0.usesHeartDisplay ? "Heart P3试验形变" : "试验三角膜" }
@@ -382,7 +416,7 @@ private struct ObjectInspector: View {
                             set: { state.setFixed($0, for: object.id) }
                         ))
                         .help("解除固定后，此气球受重力和场景碰撞影响")
-                    } else if case .imported = object.kind {
+                    } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
                         Toggle("用作摄影布景", isOn: Binding(
                             get: { state.objects.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
@@ -391,7 +425,8 @@ private struct ObjectInspector: View {
                         .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
                         let coverage = state.importedMembraneCoverage(for: object.id)
                         let surfaces = coverage.isComplete ? "导入凸面" : "部分导入凸面"
-                        LabeledContent("碰撞", value: coverage.hasSolids ? "试验膜使用\(surfaces)" : "组件包围盒代理")
+                        LabeledContent("刚性碰撞", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
+                        if coverage.hasSolids { LabeledContent("试验膜接触", value: surfaces) }
                     }
                 }
                 Section("位置（米）") {

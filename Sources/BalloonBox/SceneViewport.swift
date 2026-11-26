@@ -34,6 +34,8 @@ struct SceneViewport: View {
             objects: state.workspaceObjects,
             avatar: state.vrm.subject,
             membranes: state.membraneSurfaces,
+            importedMembranes: state.importedMembraneSurfaces,
+            enabledImportedMembranes: state.enabledImportedMembranes,
             selection: state.selection,
             tool: tool,
             framingRequest: framingRequest
@@ -52,7 +54,7 @@ struct SceneViewport: View {
                     .frame(width: 156)
                     .padding(5)
                     .glassEffect(.regular, in: .capsule)
-                    .help("切换选中物体的变换手柄")
+                    .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
 
                     Button {
                         framingRequest += 1
@@ -84,6 +86,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let objects: [SceneObject]
     let avatar: VRMPhotoSubject?
     let membranes: [UUID: MembraneSnapshot]
+    let importedMembranes: [UUID: ImportedMembraneSurface]
+    let enabledImportedMembranes: Set<UUID>
     let selection: UUID?
     let tool: TransformTool
     let framingRequest: Int
@@ -94,17 +98,26 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
-                    framingRequest: framingRequest, membranes: membranes)
+                    framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
+                    enabledImportedMembranes: enabledImportedMembranes)
     }
 }
 
 final class WorkspaceARView: ARView {
+    private struct ImportedMembraneVisual {
+        let bridge: ImportedMembraneViewportMesh
+        let originalNode: Entity
+        let originalModel: ModelComponent
+        var surface: ImportedMembraneSurface?
+    }
+
     private let anchor = AnchorEntity(world: .zero)
     private let camera = PerspectiveCamera()
     private let objectRoot = Entity()
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
+    private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private let avatarFrames = WorkspaceAvatarFrames()
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
@@ -139,7 +152,9 @@ final class WorkspaceARView: ARView {
         selection: UUID?,
         tool: TransformTool,
         framingRequest: Int,
-        membranes: [UUID: MembraneSnapshot] = [:]
+        membranes: [UUID: MembraneSnapshot] = [:],
+        importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+        enabledImportedMembranes: Set<UUID> = []
     ) {
         if self.state !== state {
             self.state = state
@@ -153,6 +168,7 @@ final class WorkspaceARView: ARView {
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
+            importedMembraneVisuals.removeValue(forKey: id)
         }
         avatarFrames.submit(avatar, to: objectRoot)
         if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
@@ -161,6 +177,10 @@ final class WorkspaceARView: ARView {
             entity.position = object.position
             entity.orientation = object.orientation
             if object.kind == .balloon { updateMembrane(membranes[object.id], on: entity, object: object) }
+            if object.importedAsBalloon {
+                updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
+                                       on: entity, object: object)
+            }
         }
 
         selectedObject = objects.first { $0.id == selection }
@@ -172,6 +192,41 @@ final class WorkspaceARView: ARView {
             pose.frame(selectedObject, aspectRatio: aspectRatio)
             updateCamera()
         }
+    }
+
+    private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
+                                        object: SceneObject) {
+        if !enabled {
+            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
+                visual.bridge.entity.removeFromParent()
+                visual.originalNode.components.set(visual.originalModel)
+            }
+            return
+        }
+        if var visual = importedMembraneVisuals[object.id] {
+            if visual.surface != surface {
+                visual.bridge.apply(surface)
+                visual.surface = surface
+                importedMembraneVisuals[object.id] = visual
+            }
+            return
+        }
+        guard let surface, case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
+              let original = Self.firstModel(in: root),
+              let bridge = try? ImportedMembraneViewportMesh(part: mesh, materials: original.component.materials) else { return }
+        root.addChild(bridge.entity)
+        original.node.components.remove(ModelComponent.self)
+        bridge.apply(surface)
+        importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, originalNode: original.node,
+            originalModel: original.component, surface: surface)
+    }
+
+    private static func firstModel(in node: Entity) -> (node: Entity, component: ModelComponent)? {
+        if let component = node.components[ModelComponent.self] { return (node, component) }
+        for child in node.children where child.isEnabled {
+            if let found = firstModel(in: child) { return found }
+        }
+        return nil
     }
 
     private func updateMembrane(_ snapshot: MembraneSnapshot?, on root: Entity, object: SceneObject) {
@@ -429,7 +484,8 @@ final class WorkspaceARView: ARView {
         let hit = event.modifierFlags.contains(.option) ? nil : objectHit(at: point)
         if event.modifierFlags.contains(.option) {
             pointerAction = .orbit(clearSelectionOnClick: false)
-        } else if let handle = handle(at: point, objectHit: hit) {
+        } else if var handle = handle(at: point, objectHit: hit) {
+            handle.combinesTranslation = handle.tool == .rotate && event.modifierFlags.contains(.shift)
             pointerAction = .handle(handle)
         } else if hit?.object.isPhotographySet == true {
             pointerAction = .orbit(clearSelectionOnClick: false)
@@ -454,8 +510,9 @@ final class WorkspaceARView: ARView {
         guard didDrag || simd_length(offset) >= 3 else { return }
         didDrag = true
         switch pointerAction {
-        case .handle(let handle):
-            apply(handle, at: point, offset: offset)
+        case .handle(var handle):
+            apply(&handle, at: point, previous: previous, offset: offset)
+            self.pointerAction = .handle(handle)
         case .body(let object, let grabPoint, let normal):
             if let destination = planePoint(at: point, center: object.position, normal: normal) {
                 state?.setPosition(object.position + destination - grabPoint, for: object.id)
@@ -638,12 +695,12 @@ final class WorkspaceARView: ARView {
                 closestDistance = separation
                 let units = tool == .move ? 0.76 * handleRadius : 360 / Float(segments)
                 closest = HandleDrag(object: object, axis: axis, tool: tool, direction: delta / length,
-                                     unitsPerPoint: units / length, radialStart: nil)
+                                     unitsPerPoint: units / length, lastRadialDirection: nil)
             }
         }
         if tool == .rotate, let axis = closest?.axis,
            let ray, abs(simd_dot(ray.direction, axis.direction)) >= 0.12 {
-            closest?.radialStart = radialDirection(at: point, around: object.position, axis: axis)
+            closest?.lastRadialDirection = radialDirection(at: point, around: object.position, axis: axis)
         }
         return closest
     }
@@ -663,33 +720,48 @@ final class WorkspaceARView: ARView {
         return simd_normalize(hit - center)
     }
 
-    private func apply(_ handle: HandleDrag, at point: CGPoint, offset: SIMD2<Float>) {
-        let displacement = simd_dot(offset, handle.direction) * handle.unitsPerPoint
+    private func apply(_ handle: inout HandleDrag, at point: CGPoint, previous: CGPoint, offset: SIMD2<Float>) {
         let axis = handle.axis.direction
         switch handle.tool {
         case .move:
+            let displacement = simd_dot(offset, handle.direction) * handle.unitsPerPoint
             state?.setPosition(handle.object.position + displacement * axis, for: handle.object.id)
         case .rotate:
-            let radians: Float
-            if let start = handle.radialStart {
+            let delta = SIMD2<Float>(Float(point.x - previous.x), Float(point.y - previous.y))
+            if handle.combinesTranslation {
+                applyCombinedRotation(handle, delta: delta, previous: previous)
+                return
+            }
+            let radians: Double
+            if let start = handle.lastRadialDirection {
                 guard let end = radialDirection(at: point, around: handle.object.position, axis: handle.axis) else { return }
-                radians = atan2(simd_dot(axis, simd_cross(start, end)), simd_dot(start, end))
+                // Consume pointer motion even when contact stops the object, so reversing immediately moves away.
+                handle.lastRadialDirection = end
+                radians = atan2(Double(simd_dot(axis, simd_cross(start, end))), Double(simd_dot(start, end)))
             } else {
                 // An edge-on ring becomes a line. Track pointer motion along its projected tangent.
-                radians = displacement * .pi / 180
+                let degrees = Double(simd_dot(delta, handle.direction) * handle.unitsPerPoint)
+                radians = degrees * .pi / 180
             }
-            let result = simd_quatf(angle: radians, axis: axis) * handle.object.orientation
-            state?.setRotation(Self.degrees(for: result), for: handle.object.id)
+            state?.rotateAroundFixedCenter(axis: SIMD3<Double>(axis), radians: radians, for: handle.object.id)
         }
     }
 
-    private static func degrees(for orientation: simd_quatf) -> SIMD3<Float> {
-        let matrix = simd_float3x3(orientation)
-        let y = asin(min(1, max(-1, -matrix[0].z)))
-        let singular = abs(cos(y)) < 0.001
-        let x = singular ? atan2(-matrix[2].y, matrix[1].y) : atan2(matrix[1].z, matrix[2].z)
-        let z: Float = singular ? 0 : atan2(matrix[0].y, matrix[0].x)
-        return SIMD3<Float>(x, y, z) * (180 / Float.pi)
+    private func applyCombinedRotation(_ handle: HandleDrag, delta: SIMD2<Float>, previous: CGPoint) {
+        guard let state, let object = state.workspaceObject(handle.object.id) else { return }
+
+        // Use the picked segment's screen tangent to rotate and its perpendicular to translate.
+        // A camera-facing drag plane keeps both inputs available even when the rotation axis faces the camera.
+        let along = simd_dot(delta, handle.direction)
+        let across = delta - along * handle.direction
+        let destination = CGPoint(x: previous.x + CGFloat(across.x), y: previous.y + CGFloat(across.y))
+        let normal = camera.orientation.act([0, 0, 1])
+        guard let start = planePoint(at: previous, center: object.position, normal: normal),
+              let end = planePoint(at: destination, center: object.position, normal: normal) else { return }
+
+        let radians = Double(along * handle.unitsPerPoint) * .pi / 180
+        state.transformRigidly(translation: SIMD3<Double>(end - start), axis: SIMD3<Double>(handle.axis.direction),
+                              radians: radians, for: handle.object.id)
     }
 
     private enum Axis: CaseIterable {
@@ -729,7 +801,8 @@ final class WorkspaceARView: ARView {
         let tool: TransformTool
         let direction: SIMD2<Float>
         let unitsPerPoint: Float
-        var radialStart: SIMD3<Float>?
+        var lastRadialDirection: SIMD3<Float>?
+        var combinesTranslation = false
     }
 
     private enum PointerAction {
@@ -812,7 +885,8 @@ private final class WorkspaceAvatarFrames {
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState) {
         update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
-               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces)
+               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces,
+               importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes)
     }
 
     var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }
@@ -880,9 +954,10 @@ struct OffscreenCheck: LocalizedError {
 }
 
 extension WorkspaceARView {
-    private func sendOffscreenMouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) throws {
+    private func sendOffscreenMouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow,
+                                    modifiers: NSEvent.ModifierFlags = []) throws {
         let event = try OffscreenCheck.value(NSEvent.mouseEvent(
-            with: type, location: convert(point, to: nil), modifierFlags: [],
+            with: type, location: convert(point, to: nil), modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 0
         ), "mouse event")
@@ -961,7 +1036,7 @@ extension WorkspaceARView {
                 guard let point = ringPoint(angle), let handle = handle(at: point, objectHit: objectHit(at: point)) else {
                     return false
                 }
-                return handle.axis == axis && handle.radialStart != nil
+                return handle.axis == axis && handle.lastRadialDirection != nil
             }, "find \(axis) rotation ring")
             let start = try OffscreenCheck.value(ringPoint(startAngle), "project \(axis) rotation ring")
             try mouse(.leftMouseDown, at: start)
@@ -978,6 +1053,38 @@ extension WorkspaceARView {
         }
         print("X, Y and Z rotation rings through 210°: passed")
 
+        state.setRotation(.zero, for: balloon.id)
+        updateViewport(tool: .rotate)
+        let combinedAxis = Axis.y
+        let (combinedStart, combinedHandle) = try OffscreenCheck.value(
+            (0..<24).compactMap { sample -> (CGPoint, HandleDrag)? in
+                let radial = combinedAxis.circlePoint(angle: Float(sample) * .pi / 12)
+                guard let point = project(balloon.position + radial * handleRadius),
+                      let handle = handle(at: point, objectHit: objectHit(at: point)),
+                      handle.axis == combinedAxis else { return nil }
+                return (point, handle)
+            }.first, "find a rotation ring for Shift drag"
+        )
+        let tangent = combinedHandle.direction
+        let across = SIMD2<Float>(-tangent.y, tangent.x) * 28
+        let delta = tangent * 32 + across
+        let combinedEnd = CGPoint(x: combinedStart.x + CGFloat(delta.x), y: combinedStart.y + CGFloat(delta.y))
+        try sendOffscreenMouse(.leftMouseDown, at: combinedStart, in: window, modifiers: .shift)
+        try sendOffscreenMouse(.leftMouseDragged, at: combinedEnd, in: window, modifiers: .shift)
+        try sendOffscreenMouse(.leftMouseUp, at: combinedEnd, in: window, modifiers: .shift)
+        let combined = try OffscreenCheck.value(state.selectedObject, "read Shift drag transform")
+        let beforeShift = try OffscreenCheck.value(project(balloon.position), "project the original centre")
+        let afterShift = try OffscreenCheck.value(project(combined.position), "project the translated centre")
+        let shift = SIMD2<Float>(Float(afterShift.x - beforeShift.x), Float(afterShift.y - beforeShift.y))
+        let expectedAngle = 32 * combinedHandle.unitsPerPoint * .pi / 180
+        let vector = combinedAxis.circlePoint(angle: 0)
+        try OffscreenCheck.require(combined.fixed && state.isPaused && simd_distance(shift, across) < 1 &&
+                                   simd_distance(combined.orientation.act(vector),
+                                                 combinedAxis.circlePoint(angle: expectedAngle)) < 0.01,
+                                   "Shift drag translates perpendicular to the ring tangent and rotates while paused")
+        print("Shift rotation ring with simultaneous translation: passed")
+
+        state.setPosition(balloon.position, for: balloon.id)
         state.setRotation(.zero, for: balloon.id)
         updateViewport()
         let upperHandle = balloon.position + Axis.y.direction * handleRadius * 0.9
@@ -1069,7 +1176,7 @@ extension WorkspaceARView {
             guard let position = ringPoint(angle), let handle = self.handle(at: position, objectHit: objectHit(at: position)) else {
                 return false
             }
-            return handle.axis == .y && handle.radialStart != nil
+            return handle.axis == .y && handle.lastRadialDirection != nil
         }, "pick USDZ Y ring")
         let ringStart = try OffscreenCheck.value(ringPoint(startAngle), "project USDZ Y ring")
         let ringEnd = try OffscreenCheck.value(ringPoint(startAngle + .pi / 2), "project USDZ quarter turn")

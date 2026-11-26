@@ -21,6 +21,18 @@ struct WorkspaceViewport: View {
 }
 
 private struct PhotoPreviewView: View {
+    private enum ExportFormat: String {
+        case heic, png
+
+        func label(hasDepth: Bool) -> String {
+            switch self {
+            case .heic: hasDepth ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）"
+            case .png: "SDR PNG"
+            }
+        }
+        var type: UTType { self == .heic ? .heic : .png }
+    }
+
     private struct Revision: Equatable {
         let background: UUID
         let avatar: UUID
@@ -66,8 +78,10 @@ private struct PhotoPreviewView: View {
     @State private var exporting = false
     @State private var showsVRMControls = false
     @State private var showsLightingControls = false
+    @State private var showsLensControls = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
+    @State private var depthEditorPhotoID: UUID?
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -78,6 +92,17 @@ private struct PhotoPreviewView: View {
         canCalibrateGroundShadow && groundShadowDraft?.photoID == photography.photoSourceRevision
     }
     private var isSelectingOnPhoto: Bool { isEditingReceiver || isEditingGroundShadow }
+    private var canEditDepth: Bool { photography.photo?.depth != nil }
+    private var isEditingDepth: Bool {
+        canEditDepth && depthEditorPhotoID == photography.photoSourceRevision
+    }
+
+    private var lensContext: PhotoLensControls.Context {
+        guard let photo = photography.photo else { return .studio }
+        guard photo.depth != nil else { return .flatPhoto }
+        guard photography.needsDepthScale else { return .registeredPhoto }
+        return photography.depthScale == nil ? .unalignedRelativePhoto : .alignedRelativePhoto
+    }
 
     private var renderRevision: Revision {
         Revision(background: photography.revision, avatar: vrm.revision,
@@ -85,11 +110,41 @@ private struct PhotoPreviewView: View {
     }
 
     var body: some View {
+        previewContent
+            .onChange(of: photography.photoSourceRevision, initial: true) {
+                depthEditorPhotoID = nil
+                receiverDraft = nil
+                groundShadowDraft = nil
+                referenceMetres = photography.alignedReferenceMetres
+            }
+    }
+
+    @ViewBuilder
+    private var previewContent: some View {
+        if isEditingDepth, let photo = photography.photo {
+            PhotoDepthEditorView(photo: photo, photoID: photography.photoSourceRevision,
+                                 photography: photography, renderOcclusion: renderDepthOcclusion) {
+                depthEditorPhotoID = nil
+            }
+            .id(photography.photoSourceRevision)
+        } else {
+            compositionPreview
+        }
+    }
+
+    private func renderDepthOcclusion() async throws -> CGImage {
+        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
+            vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces).displayImage
+    }
+
+    @ViewBuilder
+    private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
             let frame = rendered?.revision == revision ? rendered?.frame : nil
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : frame?.image ?? photo.color)
+                photoFrame(isSelectingOnPhoto ? photo.color : frame?.presentationImage(hdrEnabled: photography.isHDREnabled) ?? photo.color)
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -101,8 +156,8 @@ private struct PhotoPreviewView: View {
                             Text(photography.modeLabel)
                                 .foregroundStyle(.secondary)
                         }
-                        if photography.isPhotorealistic && photography.photo != nil {
-                            Button("照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
+                        if photography.unavailableDocumentPhotography == nil {
+                            Button(photography.isStudio ? "摄影棚灯光" : "照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
                                 .disabled(isEditingGroundShadow)
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
@@ -126,6 +181,13 @@ private struct PhotoPreviewView: View {
                                     VRMPhotoControls(stage: vrm, subject: subject).id(subject.id)
                                 }
                         }
+                        Button("镜头", systemImage: "camera.aperture") { showsLensControls.toggle() }
+                            .disabled(isSelectingOnPhoto)
+                            .popover(isPresented: $showsLensControls) {
+                                PhotoLensControls(settings: photography.lensSettings, context: lensContext,
+                                                  apply: photography.setLensSettings)
+                                    .id(photography.photoSourceRevision)
+                            }
                         Button(photography.isPhotorealistic ? "重新渲染" : "更新预览",
                                systemImage: "arrow.clockwise", action: photography.refresh)
                     }
@@ -138,16 +200,23 @@ private struct PhotoPreviewView: View {
                                 .controlSize(.small)
                         }
                         Spacer()
+                        if canEditDepth {
+                            Button("编辑深度", systemImage: "paintbrush.pointed", action: beginDepthEdit)
+                                .disabled(isSelectingOnPhoto)
+                        }
                         if exporting {
                             ProgressView().controlSize(.small)
-                                .accessibilityLabel("正在保存PNG")
+                                .accessibilityLabel("正在保存照片")
                         }
-                        Button("保存\((frame?.mode ?? photography.renderMode).label)PNG…",
-                               systemImage: "square.and.arrow.down") {
-                            guard !isEditingGroundShadow, let frame, revision == renderRevision else { return }
-                            savePNG(PhotoExportSnapshot(frame: frame))
+                        Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
+                            ForEach([ExportFormat.heic, .png], id: \.self) { format in
+                                Button("\(format.label(hasDepth: frame?.depth != nil))…") {
+                                    guard let frame, revision == renderRevision else { return }
+                                    save(PhotoExportSnapshot(frame: frame), format: format)
+                                }
+                            }
                         }
-                        .disabled(frame == nil || exporting || isEditingGroundShadow)
+                        .disabled(frame == nil || exporting || isSelectingOnPhoto)
                     }
                     if photography.isPhotorealistic {
                         let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
@@ -162,13 +231,20 @@ private struct PhotoPreviewView: View {
                         groundShadowControls
                     } else if photography.needsDepthScale {
                         HStack {
-                            Text("点选照片上的参考点")
+                            Text("点选前景或背景的表面内部")
+                                .help("避开轮廓。参考点被虚拟物体盖住时，可先移开该物体。")
                             TextField("相机深度（米）", value: $referenceMetres, format: .number)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 126)
+                                .help("输入沿相机朝向到参考点的深度。试排时可指定一个场景距离。")
                             Button("对齐深度") { photography.alignDepth(referenceMetres: referenceMetres) }
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
+                                .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
+                    }
+                    if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
+                        Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
+                            .foregroundStyle(.secondary)
                     }
                     if let models = frame?.incompleteModels, !models.isEmpty {
                         Text("\(models.joined(separator: "、"))的部分几何无法预览。")
@@ -178,16 +254,11 @@ private struct PhotoPreviewView: View {
                         Text(renderingError).foregroundStyle(.secondary)
                     }
                     if let exportError {
-                        Text("保存PNG失败。\(exportError)").foregroundStyle(.secondary)
+                        Text("保存照片失败。\(exportError)").foregroundStyle(.secondary)
                     }
                 }
                 .font(.callout)
                 .padding(12)
-            }
-            .onChange(of: photography.photoSourceRevision, initial: true) {
-                receiverDraft = nil
-                groundShadowDraft = nil
-                referenceMetres = photography.alignedReferenceMetres
             }
             .onChange(of: photography.isPhotorealistic) {
                 if !photography.isPhotorealistic { receiverDraft = nil }
@@ -209,10 +280,11 @@ private struct PhotoPreviewView: View {
                         let snapshot = vrm.subject
                         let frame = try await photography.render(objects: scene.objects,
                             longestEdge: still ? nil : 960, mode: mode,
-                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces)
+                            vrm: snapshot, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+                            importedMembranes: scene.importedMembraneSurfaces)
                         try Task.checkCancellation()
                         rendered = RenderedFrame(revision: revision, frame: frame)
-                        if still || (step == nil && scene.membraneSurfaces.isEmpty) { break }
+                        if still || (step == nil && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         while vrm.springStepCount == step && scene.membraneGeometryRevision == membraneRevision {
@@ -228,26 +300,42 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func savePNG(_ snapshot: PhotoExportSnapshot) {
+    private func beginDepthEdit() {
+        guard canEditDepth, !isSelectingOnPhoto else { return }
+        showsLensControls = false
+        showsLightingControls = false
+        showsVRMControls = false
+        depthEditorPhotoID = photography.photoSourceRevision
+    }
+
+    private func save(_ snapshot: PhotoExportSnapshot, format: ExportFormat) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
-        panel.title = "保存\(snapshot.mode.label)PNG"
-        panel.allowedContentTypes = [.png]
+        panel.title = "保存\(snapshot.mode.label) · \(format.label(hasDepth: snapshot.depth != nil))"
+        panel.allowedContentTypes = [format.type]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).png"
+        let metadataOption = PhotoExportMetadataOption(hasMetadata: snapshot.captureMetadata != nil)
+        panel.accessoryView = metadataOption
+        panel.nameFieldStringValue = "BalloonBox-\(snapshot.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
                 exporting = false
                 return
             }
+            let includeMetadata = metadataOption.state == .on
             Task { @MainActor in
                 defer { exporting = false }
                 do {
-                    try await Task.detached(priority: .userInitiated) { try snapshot.writePNG(to: url) }.value
+                    try await Task.detached(priority: .userInitiated) {
+                        switch format {
+                        case .heic: try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata)
+                        case .png: try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata)
+                        }
+                    }.value
                 } catch {
                     exportError = error.localizedDescription
                 }
@@ -267,6 +355,7 @@ private struct PhotoPreviewView: View {
             let height = CGFloat(image.height) * ratio
             let photo = ZStack(alignment: .topLeading) {
                 Image(decorative: image, scale: 1)
+                    .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                     .resizable()
                     .frame(width: width, height: height)
                 if isEditingReceiver {
@@ -529,18 +618,20 @@ private struct PhotoLightingControls: View {
     var body: some View {
         let area = areaDraft.area
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("使用照片估光", isOn: Binding(
+            Toggle(photography.isStudio ? "使用摄影棚灯光" : "使用照片估光", isOn: Binding(
                 get: { photography.usesPhotoLighting },
                 set: { photography.setPhotoLightingEnabled($0) }
             ))
-            Text("按主亮区初估相对方向与色调。")
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("按地面投影校正主光", action: startGroundShadowCalibration)
-                    .disabled(!canCalibrateGroundShadow)
-                    .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
-                if photography.photoLighting?.groundDirection != nil {
-                    Button("清除地面校正", action: photography.clearGroundShadowDirection)
+            if photography.photo != nil {
+                Text("按主亮区初估相对方向与色调。")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("按地面投影校正主光", action: startGroundShadowCalibration)
+                        .disabled(!canCalibrateGroundShadow)
+                        .help(canCalibrateGroundShadow ? "点选物体的接触点和同一物体的地面影点。" : "先设置局部接收面并启用照片估光。")
+                    if photography.photoLighting?.groundDirection != nil {
+                        Button("清除地面校正", action: photography.clearGroundShadowDirection)
+                    }
                 }
             }
             Toggle("透明膜投下阴影", isOn: Binding(
@@ -555,8 +646,13 @@ private struct PhotoLightingControls: View {
                         draft.source.x = $0
                         draft.groundDirection = nil
                     }
-                )) { Text("主亮区左右") }
-                Slider(value: $draft.source.y) { Text("主亮区上下") }
+                )) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
+                Slider(value: $draft.source.y) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }
+                LabeledContent("主光相对强度") {
+                    TextField("主光相对强度", value: $draft.keyExposure, format: .number)
+                        .labelsHidden()
+                        .frame(width: 80)
+                }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
                 Slider(value: $draft.fillFraction) { Text("补光比例") }
@@ -573,7 +669,7 @@ private struct PhotoLightingControls: View {
                 Text("距离从相机对准点量起。直径为0时使用硬光。")
                     .foregroundStyle(.secondary)
                 HStack {
-                    Button("还原初估") {
+                    Button(photography.isStudio ? "恢复默认灯光" : "还原初估") {
                         photography.resetPhotoLighting()
                         if let lighting = photography.photoLighting { draft = lighting }
                         areaDraft = AreaDraft(photography.keyLightArea)
@@ -585,7 +681,7 @@ private struct PhotoLightingControls: View {
                         photography.setKeyLightArea(area)
                         areaDraft = AreaDraft(photography.keyLightArea)
                     }
-                    .disabled(area == nil || (draft == photography.photoLighting && area == photography.keyLightArea))
+                    .disabled(area == nil || draft.clamped() == nil || (draft == photography.photoLighting && area == photography.keyLightArea))
                 }
             }
             .disabled(!photography.usesPhotoLighting)
@@ -612,7 +708,7 @@ private struct PhotoLightingControls: View {
             let color = draft[keyPath: key]
             return Color(.sRGB, red: color.x, green: color.y, blue: color.z)
         } set: { color in
-            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            guard let rgb = NSColor(color).usingColorSpace(.extendedSRGB) else { return }
             draft[keyPath: key] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
         }
     }

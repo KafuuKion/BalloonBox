@@ -82,6 +82,7 @@ final class SceneState {
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
+    private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
@@ -115,6 +116,9 @@ final class SceneState {
     @ObservationIgnored private var unavailableBodyVelocities: [UUID: SIMD3<Float>] = [:]
     @ObservationIgnored private var manipulatedID: UUID?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
+    @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
+    @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
+    @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
     @ObservationIgnored private var documentOrder: [UUID] = []
@@ -242,11 +246,205 @@ final class SceneState {
         if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 
+    /// Move along the rotation ring's signed world-axis arc, keeping the current centre.
+    @discardableResult
+    func rotateAroundFixedCenter(axis: SIMD3<Double>, radians: Double, for id: UUID) -> Double {
+        let axisScale = simd_reduce_max(simd_abs(axis))
+        guard axis.x.isFinite, axis.y.isFinite, axis.z.isFinite, axisScale > 0,
+              radians.isFinite, radians != 0, let object = workspaceObject(id) else { return 0 }
+
+        let unitAxis = simd_normalize(axis / axisScale)
+        let start = MembranePose(object)
+        var firstContact: Double?
+        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+                guard case .imported(let obstacleModel) = obstacle.kind,
+                      let stationary = obstacleModel.rigidContact else { continue }
+
+                let balloonID = object.isBalloon ? id : obstacle.id
+                guard importedMembranes[balloonID] == nil else { continue }
+                let frame = MembranePose(obstacle)
+                let pivot = frame.local(start.origin)
+                let inverse = frame.rotation.inverse
+                let orientation = inverse * start.rotation
+                if let fraction = Self.rigidRotationLimit(moving: moving, stationary: stationary,
+                                                          pivot: pivot, orientation: orientation,
+                                                          axis: inverse.act(unitAxis), radians: radians) {
+                    firstContact = min(firstContact ?? fraction, fraction)
+                    if firstContact == 0 { return 0 }
+                }
+            }
+        }
+
+        var accepted = radians
+        if let firstContact {
+            let hitAngle = abs(radians * firstContact)
+            // Leave room for the scene's Float Euler storage and its quaternion round trip.
+            accepted = copysign(max(0, hitAngle - Self.rotationStorageMargin(hitAngle)), radians)
+        }
+        guard accepted != 0 else { return 0 }
+        let rotation = simd_quatd(angle: accepted, axis: unitAxis) * start.rotation
+        setRotation(Self.rotationDegrees(for: rotation), for: id)
+        return accepted
+    }
+
+    /// Advance one straight centre path and one signed world-axis turn by
+    /// the same fraction, then publish the accepted pose together.
+    @discardableResult
+    func transformRigidly(translation: SIMD3<Double>, axis: SIMD3<Double>, radians: Double, for id: UUID) -> Double {
+        guard translation.indices.allSatisfy({ translation[$0].isFinite }), radians.isFinite,
+              let object = workspaceObject(id) else { return 0 }
+        if translation == .zero {
+            guard radians != 0 else { return 1 }
+            return rotateAroundFixedCenter(axis: axis, radians: radians, for: id) / radians
+        }
+
+        let start = MembranePose(object)
+        let destination = start.origin + translation
+        guard destination.indices.allSatisfy({ Float(destination[$0]).isFinite }) else { return 0 }
+        if radians == 0 {
+            setPosition(SIMD3<Float>(destination), for: id)
+            return 1
+        }
+        let axisScale = simd_reduce_max(simd_abs(axis))
+        guard axis.indices.allSatisfy({ axis[$0].isFinite }), axisScale > 0 else { return 0 }
+        let unitAxis = simd_normalize(axis / axisScale)
+
+        var firstContact: Double?
+        var indexedObstacles: [(mesh: ImportedRigidContact, frame: MembranePose)] = []
+        var movingMesh: ImportedRigidContact?
+        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            movingMesh = moving
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+                let balloonID = object.isBalloon ? id : obstacle.id
+                guard importedMembranes[balloonID] == nil, case .imported(let model) = obstacle.kind,
+                      let stationary = model.rigidContact else { continue }
+                let frame = MembranePose(obstacle)
+                let inverse = frame.rotation.inverse
+                let origin = frame.local(start.origin)
+                let orientation = inverse * start.rotation
+                guard stationary.contact(with: moving, obstacleOrigin: origin, obstacleRotation: orientation) == nil
+                else { return 0 }
+                indexedObstacles.append((stationary, frame))
+                let hit = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: origin,
+                                                        orientation: orientation, axis: inverse.act(unitAxis),
+                                                        radians: radians, translation: inverse.act(translation))
+                if let fraction = hit.blockingFraction {
+                    if fraction == 0 { return 0 }
+                    firstContact = min(firstContact ?? fraction, fraction)
+                }
+            }
+        }
+
+        func candidate(_ fraction: Double) -> SceneObject {
+            var moved = object
+            moved.position = SIMD3<Float>(start.origin + fraction * translation)
+            let rotation = simd_quatd(angle: fraction * radians, axis: unitAxis) * start.rotation
+            moved.rotationDegrees = Self.rotationDegrees(for: rotation)
+            moved.velocity = .zero
+            return moved
+        }
+
+        var accepted = 1.0
+        if let fraction = firstContact, let moving = movingMesh {
+            let radius = simd_length(SIMD3<Double>(object.size)) * 0.5
+            let extent = simd_length(translation) + radius * abs(radians)
+            let storageError = Self.rotationStorageMargin(0) *
+                (max(simd_length(start.origin), simd_length(destination)) + radius)
+            accepted = max(0, fraction - storageError / extent)
+
+            func storedPoseIsClear(_ fraction: Double) -> Bool {
+                let pose = MembranePose(candidate(fraction))
+                return indexedObstacles.allSatisfy { obstacle in
+                    obstacle.mesh.contact(with: moving, obstacleOrigin: obstacle.frame.local(pose.origin),
+                                          obstacleRotation: obstacle.frame.rotation.inverse * pose.rotation) == nil
+                }
+            }
+            if !storedPoseIsClear(accepted) {
+                var lower = 0.0
+                var upper = accepted
+                // Search only the already cleared prefix for a representable pose.
+                while upper - lower > Double(Float.ulpOfOne) {
+                    let middle = (lower + upper) * 0.5
+                    if storedPoseIsClear(middle) { lower = middle }
+                    else { upper = middle }
+                }
+                accepted = lower
+            }
+        }
+        guard accepted > 0 else { return 0 }
+        let moved = candidate(accepted)
+        if let index = objects.firstIndex(where: { $0.id == id }) {
+            objects[index] = moved
+            rememberEditedPlatform(moved)
+            if membranes[id] != nil { membraneGeometryRevision = UUID() }
+        } else {
+            setPosition(moved.position, for: id)
+            setRotation(moved.rotationDegrees, for: id)
+        }
+        return accepted
+    }
+
+    private static func rotationStorageMargin(_ angle: Double) -> Double {
+        8 * Double(Float.ulpOfOne) * max(1, angle)
+    }
+
+    private static func rigidRotationLimit(moving: ImportedRigidContact, stationary: ImportedRigidContact,
+                                           pivot: SIMD3<Double>, orientation: simd_quatd,
+                                           axis: SIMD3<Double>, radians: Double) -> Double? {
+        let arc = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
+                                               orientation: orientation, axis: axis, radians: radians)
+        if arc.beganAtContact { return arc.blockingFraction }
+        guard let touch = stationary.contact(with: moving, obstacleOrigin: pivot, obstacleRotation: orientation)
+        else { return arc.blockingFraction }
+
+        // A stored Float pose can land just inside the surface. Stay within
+        // the same representable-angle margin used to store a clear stop.
+        let margin = rotationStorageMargin(0)
+        let radius = simd_length(simd_cross(axis, touch.point - pivot))
+        guard touch.depth <= radius * margin else { return nil }
+
+        // Locate the actual exit by sweeping backwards from a verified clear
+        // pose. Only a direction that clears this very small overlap qualifies.
+        let probeTurn = copysign(min(abs(radians), margin), radians)
+        let clearPose = simd_quatd(angle: probeTurn, axis: axis) * orientation
+        guard stationary.contact(with: moving, obstacleOrigin: pivot, obstacleRotation: clearPose) == nil else {
+            return 0
+        }
+        let returnArc = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
+                                                     orientation: clearPose, axis: axis, radians: -probeTurn)
+        guard let entry = returnArc.blockingFraction else { return 0 }
+        let exitTurn = probeTurn * (1 - entry)
+        // A reverse query reaches the last boundary on this short prefix.
+        // Keep any genuine entry or graze on the way to it.
+        let recovery = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
+                                                     orientation: orientation, axis: axis, radians: exitTurn,
+                                                     checkingRecovery: true)
+        guard recovery.blockingFraction == nil else { return 0 }
+        let exitFraction = exitTurn / radians
+        let atSurface = simd_quatd(angle: exitTurn, axis: axis) * orientation
+        let remaining = ImportedRotationContact.sweep(moving: moving, stationary: stationary, pivot: pivot,
+                                                     orientation: atSurface, axis: axis, radians: radians - exitTurn)
+        guard remaining.beganAtContact else { return 0 }
+        return remaining.blockingFraction.map { exitFraction + (1 - exitFraction) * $0 }
+    }
+
+    private static func rotationDegrees(for rotation: simd_quatd) -> SIMD3<Float> {
+        let matrix = simd_double3x3(simd_normalize(rotation))
+        let cosineY = hypot(matrix[0].x, matrix[0].y)
+        let y = atan2(-matrix[0].z, cosineY)
+        let singular = cosineY < 16 * Double.ulpOfOne
+        let x = singular ? atan2(-matrix[2].y, matrix[1].y) : atan2(matrix[1].z, matrix[2].z)
+        let z = singular ? 0 : atan2(matrix[0].y, matrix[0].x)
+        return SIMD3<Float>(SIMD3<Double>(x, y, z) * (180 / Double.pi))
+    }
+
     func setFixed(_ fixed: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
               objects[index].isBalloon, objects[index].fixed != fixed else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
+        if !fixed { setImportedMembrane(false, for: id) }
     }
 
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
@@ -257,6 +455,66 @@ final class SceneState {
     }
 
     func membrane(for id: UUID) -> MembraneSnapshot? { membraneSurfaces[id] }
+
+    var hasActiveMembranes: Bool {
+        _ = membraneMembershipRevision
+        return !membranes.isEmpty || !importedMembranes.isEmpty
+    }
+
+    func importedMembraneEnabled(for id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        return importedMembranes[id] != nil
+    }
+
+    var enabledImportedMembranes: Set<UUID> {
+        _ = membraneMembershipRevision
+        return Set(importedMembranes.keys)
+    }
+
+    func setImportedMembrane(_ enabled: Bool, for id: UUID) {
+        guard enabled != (importedMembranes[id] != nil) else { return }
+        if enabled {
+            guard let object = objects.first(where: { $0.id == id }), object.importedAsBalloon, object.fixed,
+                  case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
+                  let index = model.rigidContact else { return }
+            importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
+        } else {
+            importedMembranes.removeValue(forKey: id)
+            importedMembraneSurfaces.removeValue(forKey: id)
+            membraneGeometryRevision = UUID()
+        }
+        membraneMembershipRevision = UUID()
+    }
+
+    func importedAirChamberIsSealed(for id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        return importedMembranes[id]?.checkpoint.chamber != nil
+    }
+
+    func importedAirState(for id: UUID) -> ImportedLocalMembrane.AirState? {
+        _ = importedMembraneSurfaces[id]
+        _ = membraneMembershipRevision
+        return importedMembranes[id]?.airState
+    }
+
+    @discardableResult
+    func setImportedAirChamberSealed(_ sealed: Bool, for id: UUID) -> Bool {
+        guard var membrane = importedMembranes[id] else { return false }
+        guard (membrane.checkpoint.chamber != nil) != sealed else { return true }
+        var chamber: DonutAirChamber?
+        if sealed {
+            guard case .imported(let model)? = workspaceObject(id)?.kind,
+                  let geometry = model.localAirChamber() else { return false }
+            chamber = geometry
+        }
+
+        guard membrane.setAirChamber(chamber) else { return false }
+        importedMembranes[id] = membrane
+        importedMembraneSurfaces[id] = membrane.surface
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
+        return true
+    }
 
     func importedMembraneCoverage(for id: UUID) -> (hasSolids: Bool, isComplete: Bool) {
         (membraneSolids[id] != nil, membraneSolids[id]?.isComplete ?? false)
@@ -330,7 +588,7 @@ final class SceneState {
         guard !isPaused, !documentOperationInProgress, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
-        guard !activeBodies.isEmpty || !membranes.isEmpty else {
+        guard !activeBodies.isEmpty || hasActiveMembranes else {
             simulationRemainder = 0
             return
         }
@@ -363,6 +621,9 @@ final class SceneState {
                                      solids: $0.solids)
                 }
             }
+            for object in updated where importedMembranes[object.id] != nil {
+                advanceImportedMembrane(on: object, obstacles: obstacles)
+            }
             simulationRemainder -= Self.step
         }
         for (id, membrane) in membranes {
@@ -371,8 +632,40 @@ final class SceneState {
             if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
             membraneSurfaces[id] = snapshot
         }
+        let importedSurfaces = importedMembranes.compactMapValues(\.surface)
+        if importedSurfaces != importedMembraneSurfaces {
+            importedMembraneSurfaces = importedSurfaces
+            membraneChanged = true
+        }
         if membraneChanged { membraneGeometryRevision = UUID() }
         if updated != objects { objects = updated }
+    }
+
+    private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
+        guard var membrane = importedMembranes[object.id] else { return }
+        var press: ImportedRigidContact.SurfaceContact?
+        var supportRadius: Double = 0
+        for obstacle in obstacles {
+            if let contact = importedMembraneContact(on: object, with: obstacle, loadedPatch: membrane.loadedPressPatch),
+               contact.contact.depth > (press?.contact.depth ?? -.infinity) {
+                press = contact
+                supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
+            }
+        }
+        membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step))
+        importedMembranes[object.id] = membrane
+    }
+
+    func importedMembraneContact(on object: SceneObject, with obstacle: SceneObject,
+                                 loadedPatch: ImportedRigidContact.LoadedPressPatch? = nil) -> ImportedRigidContact.SurfaceContact? {
+        guard let membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
+              let shape = model.rigidContact, !obstacle.isBalloon,
+              case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { return nil }
+        let pose = MembranePose(object)
+        let tool = MembranePose(obstacle)
+        return shape.exteriorContact(with: toolMesh, obstacleOrigin: pose.local(tool.origin),
+                                     obstacleRotation: pose.rotation.inverse * tool.rotation,
+                                     positions: membrane.collisionPositions, loadedPatch: loadedPatch)
     }
 }
 
@@ -439,8 +732,21 @@ extension SceneState {
             if isPaused && !preservesRestoredStep, let object = live[record.id] { pose = MembranePose(object) }
             return SceneDocument.Checkpoint.Platform(objectID: record.id, origin: pose.origin, rotation: pose.rotation.vector)
         }
+        let imported = records.compactMap { record in
+            (importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id]).map {
+                SceneDocument.Checkpoint.ImportedMembrane(objectID: record.id, state: $0)
+            }
+        }
+        let requiredProps = imported.isEmpty ? [] : records.filter { record in
+            guard record.kind == .usdProp else { return false }
+            if unavailableImportedMembraneProps.contains(record.id) { return true }
+            guard case .imported(let model)? = live[record.id]?.kind else { return false }
+            return model.rigidContact != nil
+        }.map(\.id)
         return SceneDocument.Checkpoint(remainder: simulationRemainder, bodies: bodies, membranes: savedMembranes,
-            platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout)
+            platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout,
+            importedMembranes: imported.isEmpty ? nil : imported,
+            importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps)
     }
 
     func open(_ document: SceneDocument) async throws {
@@ -450,9 +756,12 @@ extension SceneState {
         let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: paused)
         let velocities = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0.velocity) })
         let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
+        let importedStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedMembranes ?? []).map { ($0.objectID, $0.state) })
+        let importedProps = Set(checkpoint?.importedMembraneProps ?? [])
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
         var restoredMembranes: [UUID: ExperimentalMembrane] = [:]
+        var restoredImportedMembranes: [UUID: ImportedLocalMembrane] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -465,6 +774,10 @@ extension SceneState {
                 guard let asset = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
                     let model = try await ImportedModel.load(from: asset.resolve(), sceneResource: asset)
+                    if importedProps.contains(record.id), model.rigidContact == nil {
+                        missing.append(record)
+                        continue
+                    }
                     kind = .imported(model)
                     size = model.size
                 } catch is CancellationError {
@@ -473,6 +786,15 @@ extension SceneState {
                     missing.append(record)
                     continue
                 }
+            }
+            if let saved = importedStates[record.id] {
+                guard case .imported(let model) = kind,
+                      let membrane = Self.restoreImportedMembrane(saved, model: model) else {
+                    missing.append(record)
+                    continue
+                }
+                guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
+                restoredImportedMembranes[record.id] = membrane
             }
             restored.append(restoredObject(record, kind: kind, size: size, velocity: velocities[record.id] ?? .zero))
             if let saved = membraneStates[record.id] {
@@ -487,6 +809,8 @@ extension SceneState {
         unavailableResources = missing
         let missingIDs = Set(missing.map(\.id))
         unavailableBodyVelocities = velocities.filter { missingIDs.contains($0.key) }
+        unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
         requiredPhysicsResources = checkpoint.map { Self.missingPhysicsResources(missing, in: $0) } ?? []
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
@@ -498,6 +822,8 @@ extension SceneState {
         manipulatedID = nil
         preservesRestoredStep = false
         membranes = restoredMembranes
+        importedMembranes = restoredImportedMembranes
+        importedMembraneSurfaces = restoredImportedMembranes.compactMapValues(\.surface)
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
         membraneSurfaces = restoredMembranes.mapValues { $0.snapshot() }
@@ -520,12 +846,22 @@ extension SceneState {
         }
     }
 
+    private static func restoreImportedMembrane(_ saved: ImportedLocalMembrane.Checkpoint,
+                                                model: ImportedModel) -> ImportedLocalMembrane? {
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        let chamber = saved.chamber == nil ? nil : model.localAirChamber()
+        guard saved.chamber == nil || chamber != nil else { return nil }
+        return ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved, chamber: chamber)
+    }
+
     private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint) -> Set<UUID> {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
         let platformIDs = Set(checkpoint.platforms.map(\.objectID))
+        let importedIDs = Set((checkpoint.importedMembranes ?? []).map(\.objectID))
+        let importedProps = Set(checkpoint.importedMembraneProps ?? [])
         // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.
         return Set(missing.lazy.filter { object in
-            bodyIDs.contains(object.id) ||
+            bodyIDs.contains(object.id) || importedIDs.contains(object.id) || importedProps.contains(object.id) ||
                 (object.kind == .usdProp && (!bodyIDs.isEmpty || platformIDs.contains(object.id)))
         }.map(\.id))
     }
@@ -544,6 +880,20 @@ extension SceneState {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
         }
 
+        if unavailableImportedMembraneProps.contains(id), model.rigidContact == nil {
+            throw SceneDocument.DocumentError.invalidContents
+        }
+        if let saved = unavailableImportedMembranes[id] {
+            guard let membrane = Self.restoreImportedMembrane(saved, model: model), membrane.isBoundToMesh else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            importedMembranes[id] = membrane
+            importedMembraneSurfaces[id] = membrane.surface
+            unavailableImportedMembranes.removeValue(forKey: id)
+            membraneMembershipRevision = UUID()
+            membraneGeometryRevision = UUID()
+        }
+
         let velocity = unavailableBodyVelocities.removeValue(forKey: id) ?? .zero
         let previousPlatformPose = membranePlatformPoses[id]
         let object = restoredObject(record, kind: .imported(model), size: model.size, velocity: velocity)
@@ -557,6 +907,7 @@ extension SceneState {
             if preservesRestoredStep, let previousPlatformPose { membranePlatformPoses[id] = previousPlatformPose }
         }
         unavailableResources.remove(at: missingIndex)
+        unavailableImportedMembraneProps.remove(id)
         requiredPhysicsResources.remove(id)
     }
 
@@ -597,14 +948,30 @@ private enum PreviewPhysics {
             case .imported(let model):
                 if let solids = exactImports[obstacle.id] {
                     resolveImported(solids, on: obstacle, for: &balloon)
-                } else {
-                    for proxy in model.proxies {
-                        resolveBox(center: proxy.center, halfSize: proxy.halfSize, on: obstacle, for: &balloon)
-                    }
+                } else if let surface = model.rigidContact {
+                    resolveIndexed(surface, on: obstacle, for: &balloon)
                 }
             }
         }
         resolveFloor(for: &balloon)
+    }
+
+    private static func resolveIndexed(_ surface: ImportedRigidContact, on obstacle: SceneObject, for balloon: inout SceneObject) {
+        let obstaclePose = MembranePose(obstacle)
+        let contact: ImportedRigidContact.Contact?
+        let frame: MembranePose
+        if case .imported(let moving) = balloon.kind {
+            guard let shape = moving.rigidContact else { return }
+            frame = MembranePose(balloon)
+            contact = shape.contact(with: surface, obstacleOrigin: frame.local(obstaclePose.origin),
+                                    obstacleRotation: frame.rotation.inverse * obstaclePose.rotation)
+        } else {
+            frame = obstaclePose
+            contact = surface.sphereContact(at: frame.local(MembranePoint(balloon.position)),
+                                            radius: Double(balloon.collisionRadius))
+        }
+        guard let contact else { return }
+        resolve(normal: SIMD3<Float>(frame.rotation.act(contact.normal)), depth: Float(contact.depth), for: &balloon)
     }
 
     private static func resolveImported(_ solids: [MembraneSolid], on obstacle: SceneObject, for balloon: inout SceneObject) {

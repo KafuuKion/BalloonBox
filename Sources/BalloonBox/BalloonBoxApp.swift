@@ -12,6 +12,23 @@ struct BalloonBoxEntry {
                 print("BalloonBox scene check passed")
                 try HeartPreviewMesh.validateResource()
                 print("BalloonBox preview mesh check passed")
+            case "--offscreen-donut-combined-motion-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-combined-motion-check <Donut.usdz> <rod.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutCombinedMotionCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                       rod: URL(fileURLWithPath: arguments[3]),
+                                                       output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-donut-rigid-rotation-check":
+                guard arguments.count == 6 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-rigid-rotation-check <Donut.usdz> <rod.usdz> <RotationExactTracks.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutRigidRotationCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                     rod: URL(fileURLWithPath: arguments[3]),
+                                                     tracks: URL(fileURLWithPath: arguments[4]),
+                                                     output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-layout-check":
                 try WorkspacePanelController.checkWithoutWindow()
             case "--offscreen-membrane-check":
@@ -35,6 +52,12 @@ struct BalloonBoxEntry {
                 }
                 try await NotchedRampCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-photo-v5-check":
+                guard arguments.count == 6 else { throw PhotoCheckError("需要版本5项目、Twist原件、VRMA文件和输出目录。") }
+                try await VRMPhotoV5Check.run(project: URL(fileURLWithPath: arguments[2]),
+                                               model: URL(fileURLWithPath: arguments[3]),
+                                               motion: URL(fileURLWithPath: arguments[4]),
+                                               output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-vrm-photo-check":
                 guard (4...5).contains(arguments.count) else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]\n".utf8))
@@ -81,6 +104,81 @@ struct BalloonBoxEntry {
                 try await PhotoBackground.checkWithoutWindow(fixtures: URL(fileURLWithPath: arguments[2]),
                                                              output: URL(fileURLWithPath: arguments[3]),
                                                              models: arguments.dropFirst(4).map { URL(fileURLWithPath: $0) })
+            case "--offscreen-real-photo-depth-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-real-photo-depth-check <photo.heic> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoBackground.checkRealPhotoDepthWithoutWindow(photo: URL(fileURLWithPath: arguments[2]),
+                                                                            output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-camera-lens-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-camera-lens-check <depth.heic> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await CameraLensCheck.run(depthURL: URL(fileURLWithPath: arguments[2]),
+                                             outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-refinement":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度编辑输出目录。") }
+                try await PhotoDepthRefinementCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                        output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-gradient":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和深度渐变输出目录。") }
+                try await PhotoDepthGradientCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                       output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-depth-export-write", "--offscreen-depth-export-read":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone原片和导出目录。") }
+                let photo = URL(fileURLWithPath: arguments[2])
+                let output = URL(fileURLWithPath: arguments[3])
+                if arguments[1] == "--offscreen-depth-export-write" {
+                    try await PhotoDepthExportCheck.write(photoURL: photo, outputDirectory: output)
+                } else {
+                    try await PhotoDepthExportCheck.read(photoURL: photo, outputDirectory: output)
+                }
+            case "--offscreen-depth-only-write", "--offscreen-depth-only-read":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要深度对照片的输出目录。") }
+                let output = URL(fileURLWithPath: arguments[2], isDirectory: true)
+                if arguments[1] == "--offscreen-depth-only-write" {
+                    try await PhotoDepthOnlyControl.write(to: output)
+                } else {
+                    try PhotoDepthOnlyControl.read(from: output)
+                }
+            case "--offscreen-photo-exif-check":
+                guard arguments.count == 5 else { throw PhotoCheckError("需要检查阶段、照片原件和导出目录。") }
+                try await PhotoExifCheck.run(phase: arguments[2], photoURL: URL(fileURLWithPath: arguments[3]),
+                                             output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-photo-hdr-read":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要已导出的HDR HEIC文件路径。") }
+                try PhotoHDRCheck.readExport(url: URL(fileURLWithPath: arguments[2]))
+            case "--offscreen-photo-hdr-full":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要场景存档路径和HDR HEIC输出路径。") }
+                try await PhotoHDRCheck.fullResolution(projectURL: URL(fileURLWithPath: arguments[2]),
+                                                       outputURL: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-hdr-check":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-hdr-check <iPhone.heic> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoHDRCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                            outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-integration-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
+                try await CameraPhotoIntegrationCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                          outputDirectory: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-photo-depth-edit-save":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-depth-edit-save <photo.heic> <project.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoDepthEditCheck.save(photoURL: URL(fileURLWithPath: arguments[2]),
+                    sceneFile: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-photo-depth-edit-reopen":
+                guard arguments.count == 4 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-depth-edit-reopen <project.json> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await PhotoDepthEditCheck.reopen(sceneFile: URL(fileURLWithPath: arguments[2]),
+                                                    output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-export-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-export-check <depth.heic> <output-directory>\n".utf8))
@@ -152,6 +250,42 @@ struct BalloonBoxEntry {
                 try await DonutCameraCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                output: URL(fileURLWithPath: arguments[3]),
                                                depthPhoto: arguments.count == 5 ? URL(fileURLWithPath: arguments[4]) : nil)
+            case "--offscreen-donut-rigid-contact-check":
+                guard arguments.count == 7 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-rigid-contact-check <Donut.usdz> <rod.usdz> <ExactTracks.json> <ContactPads.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutRigidContactCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                    rod: URL(fileURLWithPath: arguments[3]),
+                                                    tracks: URL(fileURLWithPath: arguments[4]),
+                                                    platform: URL(fileURLWithPath: arguments[5]),
+                                                    output: URL(fileURLWithPath: arguments[6]))
+            case "--offscreen-donut-imported-membrane-check":
+                guard arguments.count == 6 || arguments.count == 7 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-imported-membrane-check <Donut.usdz> <rod.usdz> <ExactTracks.json> <output-directory> [TwoStage-r866.json]\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutImportedMembraneCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                         rod: URL(fileURLWithPath: arguments[3]),
+                                                         tracks: URL(fileURLWithPath: arguments[4]),
+                                                         output: URL(fileURLWithPath: arguments[5]),
+                                                         evidence: arguments.count == 7 ? URL(fileURLWithPath: arguments[6]) : nil)
+            case "--offscreen-donut-wide-hold-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-wide-hold-check <Donut.usdz> <press.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutAirChamberCheck.runWideHold(donut: URL(fileURLWithPath: arguments[2]),
+                                                          press: URL(fileURLWithPath: arguments[3]),
+                                                          output: URL(fileURLWithPath: arguments[4]))
+            case "--offscreen-donut-air-chamber-check":
+                guard arguments.count == 5 else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-donut-air-chamber-check <Donut.usdz> <press.usdz> <output-directory>\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+                try await DonutAirChamberCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                                                  press: URL(fileURLWithPath: arguments[3]),
+                                                  output: URL(fileURLWithPath: arguments[4]))
             case "--offscreen-surface-observation-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-surface-observation-check <Round.usdz> <output-directory>\n".utf8))

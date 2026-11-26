@@ -4,6 +4,8 @@ import RealityKit
 import simd
 
 struct ImportedModel: Equatable {
+    static let localMembraneSourceSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
+
     struct PhotoPart {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
@@ -12,6 +14,7 @@ struct ImportedModel: Equatable {
     @MainActor
     private final class PhotoPartsCache {
         var result: (parts: [PhotoPart], isIncomplete: Bool)?
+        var airChamber: DonutAirChamber?
     }
 
     struct BoxProxy {
@@ -35,10 +38,27 @@ struct ImportedModel: Equatable {
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
     let sceneResource: SceneDocument.Resource?
+    private(set) var rigidContact: ImportedRigidContact?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    @MainActor
+    var localMembraneMesh: PhotoMesh? {
+        guard sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256, rigidContact != nil else { return nil }
+        let geometry = photoParts()
+        guard !geometry.isIncomplete, geometry.parts.count == 1 else { return nil }
+        return geometry.parts.first?.mesh
+    }
+
+    @MainActor
+    func localAirChamber() -> DonutAirChamber? {
+        if let cached = photoPartsCache.airChamber { return cached }
+        guard let mesh = localMembraneMesh, let chamber = DonutAirChamber(mesh: mesh) else { return nil }
+        photoPartsCache.airChamber = chamber
+        return chamber
+    }
 
     @MainActor
     static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> Self {
@@ -106,8 +126,16 @@ struct ImportedModel: Equatable {
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
         let name = url.deletingPathExtension().lastPathComponent
-        return Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
-                    content: centered, photoPartsCache: PhotoPartsCache())
+        var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
+                            content: centered, photoPartsCache: PhotoPartsCache())
+        let meshes = imported.photoParts().parts.map(\.mesh)
+        if !meshes.isEmpty {
+            let worker = Task.detached(priority: .userInitiated) { ImportedRigidContact(meshes: meshes) }
+            let contact = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            if !contact.isEmpty { imported.rigidContact = contact }
+        }
+        return imported
     }
 
     @MainActor
