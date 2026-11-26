@@ -1,0 +1,37 @@
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_5177de029efbdb 96
+  s_a85f78a7818e6e::t_253417355f5229 86-94
+  s_a85f78a7818e6e::t_a51d41230bc35b 95
+Sources/BalloonBox/VRMAvatar.swift
+  s_a85f78a7818e6e::t_38dc0a4c7052b6 140,144-148,167-182,190-193,513,534-539,656-657,672,831-836
+  s_a85f78a7818e6e::t_253417355f5229 143,183-189
+Sources/BalloonBox/PhotoBackground.swift
+  s_a85f78a7818e6e::t_bc4df429b29020 503-506,517,536
+Sources/BalloonBox/SceneDocument.swift
+  s_a85f78a7818e6e::t_38dc0a4c7052b6 163,167,177
+Sources/BalloonBox/PhotoPreviewView.swift
+  s_a85f78a7818e6e::t_bc4df429b29020 40,111-112,185,288
+Sources/BalloonBox/BalloonBoxApp.swift
+  s_a85f78a7818e6e::t_bc4df429b29020 73-76
+Sources/BalloonBox/VRMPhotoCameraLookCheck.swift
+  s_a85f78a7818e6e::t_0c6768d5398ddb 58,62,78-81,100,152,158,166-175
+  s_a85f78a7818e6e::t_fc99850cfad5b4 1-57,59-61,63-77,82-99,101-151,153-157,159-165,176-189
+Sources/BalloonBox/VRMPhotoControls.swift
+  s_a85f78a7818e6e::t_d09b95e4d73497 10,20-21,26,110-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "6c1d457defe8db6a41fce98bb2ad6749cd7b699c",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
