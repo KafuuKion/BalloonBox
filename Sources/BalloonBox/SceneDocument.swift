@@ -11,6 +11,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let correctedReferenceVersion = 6
     private static let dynamicPropVersion = 7
     private static let sealedDoublePressVersion = 8
+    private static let jointOpenSupportVersion = 9
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -329,7 +330,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 importedIDs.count == imported.count + doublePresses.count &&
                 imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
                 doublePresses.allSatisfy { entry in
-                    eligibleImports.contains(entry.objectID) && entry.state.isValid && entry.state.chamber != nil &&
+                    eligibleImports.contains(entry.objectID) && entry.state.isValid &&
+                        (entry.state.chamber != nil || entry.state.jointOpen != nil) &&
                         entry.state.presses.allSatisfy { verifiedFixedProps.contains($0.toolID) }
                 } &&
                 (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
@@ -448,7 +450,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
-        if checkpoint.importedDoublePresses?.isEmpty == false { return sealedDoublePressVersion }
+        if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
+            return presses.contains { $0.state.jointOpen != nil } ? jointOpenSupportVersion : sealedDoublePressVersion
+        }
         let membranes = checkpoint.importedMembranes ?? []
         if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
         return membranes.isEmpty ? projectVersion : importedMembraneVersion
@@ -473,7 +477,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.sealedDoublePressVersion).contains(version) else {
+        guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -505,7 +509,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func requiredVersion(objects: [Object], photography: Photography?, checkpoint: Checkpoint?) -> Int {
         let checkpointVersion = version(for: checkpoint)
-        if checkpointVersion == sealedDoublePressVersion { return checkpointVersion }
+        if checkpointVersion >= sealedDoublePressVersion { return checkpointVersion }
         if objects.contains(where: { !$0.kind.isBalloon && !$0.fixed }) ||
             checkpoint?.bodies.contains(where: { $0.angularVelocity != nil }) == true { return dynamicPropVersion }
         if photography?.referenceDepth != nil { return correctedReferenceVersion }

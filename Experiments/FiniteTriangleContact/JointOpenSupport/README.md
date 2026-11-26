@@ -70,3 +70,14 @@ python3 "$fixture/reconstruct_hold_geometry.py" \
 ```
 
 隔离分支保留门禁拦截。后续需在保持同一全局门禁的条件下，使共同支撑停在真正有限面接触，再验证双侧持压中暂停和继续。
+
+## 持压保存与独立重开
+
+原Donut与两件夹角100°的固定宽压具沿本目录的`route.json`进入双侧持压。写入进程在一个物理步中途保存项目，再连续运行形成对照。另一个进程从磁盘打开项目，以暂停状态核对对象姿态、原件和双侧接触，显式继续余下半步，再单独撤开正侧，保持96步。
+
+用`e376894`的保存路径跑同一场景，得到版本3存档，只有单膜记录，独立重开在持压摆位检查处失败。版本9重开时930个形变顶点的位置、法线及原索引与连续运行逐位一致，其中546个顶点由两侧共同支撑，21个顶点记录有限面修正。只撤开正侧后，该侧位移归零，斜侧压具位置和朝向保持，斜侧局部位移为10.238微米，膜上仍有736个形变顶点。三个取样时刻的孔内检测射线均畅通，壳体对照射线命中。该结果来自两个独立离屏组件进程，复用实际导入、场景保存、打开和物理步进代码。完整签名应用的V9保存和重开、V8旧档对照待验收。
+
+```sh
+"$exe" --offscreen-joint-project-save "$donut" "$pad" Experiments/FiniteTriangleContact/JointOpenSupport/route.json "$output"
+"$exe" --offscreen-joint-project-reopen "$output/held.balloonbox.json" "$output/control.json" "$output/result.json"
+```
