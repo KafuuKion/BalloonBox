@@ -1,0 +1,23 @@
+Docs/Progress.md
+  s_a85f78a7818e6e::t_df544f56b4aacc 131
+Experiments/VRMProbe/SpringBone.md
+  s_a85f78a7818e6e::t_9d5766cb0d8bdc 35-42
+Experiments/VRMProbe/README.md
+  s_a85f78a7818e6e::t_f90ef13871e5f6 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "da9a22d1f1ae2deff1bd79dd216ec21e0a2a9d5c",
+  "prompts": {},
+  "sessions": {
+    "s_a85f78a7818e6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21332-ef86-7863-9551-f456eb7bc9e6",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
