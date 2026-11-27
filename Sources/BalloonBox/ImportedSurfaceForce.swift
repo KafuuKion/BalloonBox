@@ -226,6 +226,7 @@ struct ImportedSurfaceForce {
     private struct Patch {
         let origin: Point
         let reach: Double
+        let restBounds: ImportedRigidContact.Bounds
         let effectiveArea: Double
         let peakModeToMean: Double
         let vertices: [Int: Vertex]
@@ -431,7 +432,8 @@ struct ImportedSurfaceForce {
     }
 
     /// Fixed-step response only. Authoring controls does not resolve or advance while paused.
-    mutating func advance(by dt: Double, paused: Bool, appliesLoad: Bool = true) {
+    mutating func advance(by dt: Double, paused: Bool, appliesLoad: Bool = true,
+                          allowsContactFootprint: ((ImportedRigidContact.Bounds, Point) -> Bool)? = nil) {
         guard !paused, dt.isFinite, dt > 0, hasWork else { return }
         var loadTarget = Point.zero
         appliedLoad = nil
@@ -443,8 +445,11 @@ struct ImportedSurfaceForce {
                 patch = makePatch(key)
             }
             if let patch, let result = patch.load(control) {
-                appliedLoad = result
-                loadTarget = patch.targets(result)
+                let proposed = patch.targets(result)
+                if allowsContactFootprint?(patch.restBounds, simd_abs(proposed)) ?? true {
+                    appliedLoad = result
+                    loadTarget = proposed
+                }
             }
         }
         if loadTarget != .zero, let patch {
@@ -534,6 +539,20 @@ struct ImportedSurfaceForce {
         }
         visiblePositions = positions
         surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { motions[$0]?.vertex })
+    }
+
+    // Include both the original incident triangles and the displaced vertices.
+    // Checking only the selected point or painted vertices misses edge crossings.
+    var displayedBounds: ImportedRigidContact.Bounds? {
+        guard let surface else { return nil }
+        var bounds = ImportedRigidContact.Bounds()
+        for edit in surface.edits {
+            bounds.include(.init(lower: edit.position, upper: edit.position))
+            for face in motions[edit.index]?.vertex.incidentFaces ?? [] {
+                bounds.include(index.triangles[face].bounds)
+            }
+        }
+        return bounds
     }
 
     private func makeDisplay(_ positions: [Int: SIMD3<Float>], origin: Point, reach: Double,
@@ -671,15 +690,17 @@ struct ImportedSurfaceForce {
         let (stars, dual) = vertexStars(Set(active.keys))
         var effective = 0.0
         var modalArea = 0.0
+        var restBounds = ImportedRigidContact.Bounds()
         var vertices: [Int: Vertex] = [:]
         for id in active.keys.sorted() {
             guard let weight = active[id], let area = dual[id], area > 0, let star = stars[id] else { continue }
             effective += weight
             modalArea += weight * (weight / area)
+            for face in star { restBounds.include(index.triangles[face].bounds) }
             vertices[id] = Vertex(weightedArea: weight, dualArea: area, incidentFaces: star)
         }
         guard effective.isFinite, effective > 0, modalArea.isFinite else { return nil }
-        return Patch(origin: origin, reach: max(span.x, span.y), effectiveArea: effective,
+        return Patch(origin: origin, reach: max(span.x, span.y), restBounds: restBounds, effectiveArea: effective,
                      peakModeToMean: modalArea / effective, vertices: vertices)
     }
 

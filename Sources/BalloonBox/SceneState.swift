@@ -422,8 +422,15 @@ final class SceneState {
             for balloon in objects where balloon.importedAsBalloon {
                 guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
                 let frame = MembranePose(balloon)
-                let positions = importedDoublePresses[balloon.id]?.collisionPositions ??
+                var positions = importedDoublePresses[balloon.id]?.collisionPositions ??
                     importedMembranes[balloon.id]?.collisionPositions ?? [:]
+                if importedDoublePresses[balloon.id] == nil,
+                   let pressure = importedMembranes[balloon.id]?.surface,
+                   let displayed = importedMembraneSurfaces[balloon.id], displayed.edits.count > pressure.edits.count {
+                    // Paused tools still validate against both displayed layers, even
+                    // if a tool was just placed into the previously clear force area.
+                    for edit in displayed.edits { positions[edit.index] = edit.position }
+                }
                 for (id, prop, shape) in props {
                     if shell.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(prop.origin),
                                                      obstacleRotation: frame.rotation.inverse * prop.rotation,
@@ -1254,12 +1261,16 @@ final class SceneState {
                 let obstacles = hasFreeProp ? updated.filter { !$0.isBalloon } : fixedObstacles
                 for object in updated where importedMembranes[object.id] != nil {
                     advanceImportedMembrane(on: object, obstacles: obstacles)
-                    if importedSurfaceForces[object.id] != nil {
-                        // Do not mix this experimental response with the rigid-pad
-                        // collision shape. Existing contact has visual priority.
-                        let openUnpressed = importedMembranes[object.id]?.surface == nil
+                    if let pressure = importedMembranes[object.id]?.surface {
+                        // Real contact always solves first. A remote force may still
+                        // run independently; the rigid-pad solver never sees it.
                         importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false,
-                                                                 appliesLoad: openUnpressed)
+                            allowsContactFootprint: { bounds, padding in
+                                Self.openForceIsSeparate(bounds, padding: padding, from: pressure,
+                                                         on: object, obstacles: obstacles)
+                            })
+                    } else {
+                        importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false)
                     }
                 }
             }
@@ -1274,7 +1285,7 @@ final class SceneState {
         for id in Array(importedSurfaceForces.keys) where importedSurfaceForces[id]?.hasWork == true {
             importedSurfaceForces[id]?.publishSurface()
         }
-        let importedSurfaces = currentImportedMembraneSurfaces()
+        let importedSurfaces = currentImportedMembraneSurfaces(at: updated)
         if importedSurfaces != importedMembraneSurfaces {
             importedMembraneSurfaces = importedSurfaces
             membraneChanged = true
@@ -1283,18 +1294,46 @@ final class SceneState {
         if updated != objects { objects = updated }
     }
 
-    private func currentImportedMembraneSurfaces() -> [UUID: ImportedMembraneSurface] {
+    private static func openForceIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
+                                            from pressure: ImportedMembraneSurface, on object: SceneObject,
+                                            obstacles: [SceneObject]) -> Bool {
+        let radius = pressure.supportRadius + pressure.amplitude
+        guard footprint.distanceSquared(to: pressure.anchor, padding: padding) > radius * radius else { return false }
+        let frame = MembranePose(object)
+        for obstacle in obstacles where !obstacle.isBalloon {
+            guard case .imported(let model) = obstacle.kind, let root = model.rigidContact?.nodes.first else { continue }
+            let tool = MembranePose(obstacle)
+            let pose = ImportedRigidContact.Pose(position: frame.local(tool.origin),
+                                                 orientation: frame.rotation.inverse * tool.rotation)
+            if footprint.overlaps(root.bounds, transformedBy: pose, padding: padding) { return false }
+        }
+        return true
+    }
+
+    private func currentImportedMembraneSurfaces(at positions: [SceneObject]? = nil) -> [UUID: ImportedMembraneSurface] {
         var surfaces = importedMembranes.compactMapValues(\.surface)
         for (id, prototype) in importedDoublePresses { surfaces[id] = prototype.surface }
-        for (id, force) in importedSurfaceForces where surfaces[id] == nil { surfaces[id] = force.surface }
-        for id in importedSurfaceSculpts.keys { surfaces[id] = displayImportedSurface(on: id) }
+        for id in importedSurfaceForces.keys where importedSurfaceSculpts[id] == nil {
+            surfaces[id] = displayImportedSurface(on: id, at: positions)
+        }
+        for id in importedSurfaceSculpts.keys { surfaces[id] = displayImportedSurface(on: id, at: positions) }
         return surfaces
     }
 
-    private func displayImportedSurface(on id: UUID) -> ImportedMembraneSurface? {
+    private func displayImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
         if let double = importedDoublePresses[id] { return double.surface }
-        if let pressure = importedMembranes[id]?.surface { return pressure }
         let force = importedSurfaceForces[id]
+        if let pressure = importedMembranes[id]?.surface {
+            let placements = positions ?? objects
+            guard importedMembranes[id]?.checkpoint.chamber == nil,
+                  let object = placements.first(where: { $0.id == id }), let surface = force?.surface,
+                  let bounds = force?.displayedBounds,
+                  Self.openForceIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: placements)
+            else { return pressure }
+            // The affected face sets are separated. No point or normal is blended.
+            return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
+                                           supportRadius: pressure.supportRadius, edits: pressure.edits + surface.edits)
+        }
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.
         guard let sculpt = importedSurfaceSculpts[id], canDisplayImportedSculpt(on: id) else { return force?.surface }
