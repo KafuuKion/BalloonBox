@@ -1,10 +1,12 @@
 import Foundation
 
 enum CameraLensRender {
-    // Horizontal constant-weight segments allow a circular pupil to scatter
-    // one row in two writes. Softer pupils use several segments per row.
+    private static let previewBandLimit = 21
+
+    // Constant-weight horizontal spans cover one row at full quality and can
+    // cover a band of adjacent rows in the editing preview.
     private struct Span {
-        let y: Int
+        let rows: Range<Int>
         let first: Int
         let end: Int
         var weight: Double
@@ -16,7 +18,7 @@ enum CameraLensRender {
         let fieldY: Int
     }
 
-    private static func kernel(_ key: Key, _ lens: CameraLensSettings) -> [Span] {
+    private static func kernel(_ key: Key, _ lens: CameraLensSettings, preview: Bool) -> [Span] {
         let radius = abs(key.radius)
         let pupil = CameraBokehPupil(bladeCount: lens.bladeCount, softness: Float(lens.softness),
                                      rim: Float(lens.rim), catsEye: Float(lens.catsEye),
@@ -25,15 +27,22 @@ enum CameraLensRender {
                                      defocusSign: key.radius > 0 ? 1 : -1)
         var result: [Span] = []
         var sum = 0.0
-        for y in -radius...radius {
+        let size = radius * 2 + 1
+        // Keep the precise horizontal outline and reuse a sample across a few
+        // adjacent rows for wide preview pupils. Round to symmetric band edges.
+        let bands = preview ? min(size, previewBandLimit) : size
+        for band in 0..<bands {
+            let top = (band * size + bands / 2) / bands - radius
+            let bottom = ((band + 1) * size + bands / 2) / bands - radius
+            let y = Float(top + bottom - 1) / 2
             var previous = 0, start = -radius
             for x in -radius...(radius + 1) {
-                let p = SIMD2(Float(x), Float(y)) / (Float(radius) + 0.5)
+                let p = SIMD2(Float(x), y) / (Float(radius) + 0.5)
                 let current = x > radius ? 0 : Int((32 * pupil.weight(at: p)).rounded())
                 if current != previous {
                     if previous > 0 {
-                        result.append(Span(y: y, first: start, end: x, weight: Double(previous)))
-                        sum += Double(previous * (x - start))
+                        result.append(Span(rows: top..<bottom, first: start, end: x, weight: Double(previous)))
+                        sum += Double(previous * (x - start) * (bottom - top))
                     }
                     previous = current
                     start = x
@@ -47,6 +56,19 @@ enum CameraLensRender {
     private struct Accumulator {
         var color = SIMD4<Double>.zero
         var weight = 0.0
+
+        mutating func add(_ other: Self) {
+            color += other.color
+            weight += other.weight
+        }
+    }
+
+    private static func addSpan(_ color: SIMD4<Double>, weight: Double, start: Int, end: Int,
+                                to row: inout [Accumulator]) {
+        row[start].color += color
+        row[end].color -= color
+        row[start].weight += weight
+        row[end].weight -= weight
     }
 
     static func quantizedRadius(_ signed: Double) -> Int8 {
@@ -97,6 +119,18 @@ enum CameraLensRender {
 
     static func scatter(_ source: [SIMD4<Float>], radii: [Int8], halo: Int, width: Int, height: Int,
                         lens: CameraLensSettings, cancelled: () -> Bool) -> [SIMD4<Float>]? {
+        scatter(source, radii: radii, halo: halo, width: width, height: height, lens: lens,
+                preview: false, cancelled: cancelled)
+    }
+
+    static func scatterPreviewPupil(_ source: [SIMD4<Float>], radii: [Int8], halo: Int, width: Int, height: Int,
+                                    lens: CameraLensSettings, cancelled: () -> Bool) -> [SIMD4<Float>]? {
+        scatter(source, radii: radii, halo: halo, width: width, height: height, lens: lens,
+                preview: halo * 2 + 1 > previewBandLimit, cancelled: cancelled)
+    }
+
+    private static func scatter(_ source: [SIMD4<Float>], radii: [Int8], halo: Int, width: Int, height: Int,
+                                lens: CameraLensSettings, preview: Bool, cancelled: () -> Bool) -> [SIMD4<Float>]? {
         guard !cancelled() else { return nil }
         guard halo > 0 else { return source }
         let invalid = Int8.min
@@ -131,7 +165,7 @@ enum CameraLensRender {
                     let spans: [Span]
                     if let cached = kernels[key] { spans = cached }
                     else {
-                        spans = kernel(key, lens)
+                        spans = kernel(key, lens, preview: preview)
                         kernels[key] = spans
                     }
                     var pixel = source[i]
@@ -142,22 +176,27 @@ enum CameraLensRender {
                     }
                     let color = SIMD4<Double>(pixel)
                     for span in spans {
-                        let y = sy + span.y
-                        guard y >= top, y < bottom else { continue }
+                        let first = max(top, sy + span.rows.lowerBound)
+                        let last = min(bottom, sy + span.rows.upperBound)
+                        guard last > first else { continue }
                         let x0 = max(0, sx + span.first), x1 = min(width, sx + span.end)
                         guard x1 > x0 else { continue }
-                        let start = (y - top) * stride + x0, end = (y - top) * stride + x1
+                        let start = (first - top) * stride + x0, end = (first - top) * stride + x1
                         let weighted = color * span.weight
                         if r > 0 {
-                            near[start].color += weighted
-                            near[end].color -= weighted
-                            near[start].weight += span.weight
-                            near[end].weight -= span.weight
+                            addSpan(weighted, weight: span.weight, start: start, end: end, to: &near)
                         } else {
-                            far[start].color += weighted
-                            far[end].color -= weighted
-                            far[start].weight += span.weight
-                            far[end].weight -= span.weight
+                            addSpan(weighted, weight: span.weight, start: start, end: end, to: &far)
+                        }
+                        // Close the band in the vertical prefix sum. A band
+                        // clipped to the bottom of this stripe needs no closing row.
+                        if preview && last < bottom {
+                            let offset = (last - first) * stride
+                            if r > 0 {
+                                addSpan(-weighted, weight: -span.weight, start: start + offset, end: end + offset, to: &near)
+                            } else {
+                                addSpan(-weighted, weight: -span.weight, start: start + offset, end: end + offset, to: &far)
+                            }
                         }
                     }
                 }
@@ -166,10 +205,13 @@ enum CameraLensRender {
                 var n = Accumulator(), f = Accumulator()
                 for x in 0..<width {
                     let p = (y - top) * stride + x, i = y * width + x
-                    n.color += near[p].color
-                    n.weight += near[p].weight
-                    f.color += far[p].color
-                    f.weight += far[p].weight
+                    if preview && y > top {
+                        let previousNear = near[p - stride], previousFar = far[p - stride]
+                        near[p].add(previousNear)
+                        far[p].add(previousFar)
+                    }
+                    n.add(near[p])
+                    f.add(far[p])
                     let r = radii[i]
                     guard r != invalid else { continue }
                     var base = source[i]

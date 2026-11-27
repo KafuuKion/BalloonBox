@@ -55,6 +55,13 @@ extension CameraLensRender {
         guard !cancelled() else { return nil }
         guard halo > 0 else { return source }
 
+        // Blade orientation and the off-axis tilt both need the two-dimensional
+        // pupil; independent horizontal and vertical spreads lose their direction.
+        if lens.bladeCount >= 3 || lens.rotationRadians != 0 {
+            return scatterPreviewPupil(source, radii: radii, halo: halo, width: width, height: height,
+                                       lens: lens, cancelled: cancelled)
+        }
+
         // Match the per-axis variance of a circular pupil at larger radii.
         let boxRadii = (0...halo).map { max(1, ($0 * 7 + 4) / 8) }
         let boxHalo = boxRadii[halo]

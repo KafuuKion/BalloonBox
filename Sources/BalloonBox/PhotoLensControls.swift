@@ -212,6 +212,7 @@ struct PhotoLensControls: View {
             slider("口径蚀", value: $draft.catsEye)
                 .help("让画面边缘的焦外光斑呈猫眼形。")
             slider("焦外旋转", value: rotationDegrees, range: -180...180, step: 1, degrees: true)
+                .help("转动叶片形成的多边形光斑，也会改变画面边缘焦外光斑的倾斜方向。圆形光斑在画面中央保持对称。")
             slider("像场弯曲", value: $draft.fieldCurvature, range: -1...1)
                 .help("正值使画面边缘的焦点靠近相机，负值使其远离。")
         }
