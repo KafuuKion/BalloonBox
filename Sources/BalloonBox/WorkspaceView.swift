@@ -171,6 +171,11 @@ struct BalloonWorkspaceView: View {
                             }
                         }
                     }
+                    if let missing = vrm.unavailableDocumentAvatar, missing.resource.sha256 != nil {
+                        Button("重新关联VRM人物原件…", systemImage: "link") {
+                            Task { await relinkAvatar(missing) }
+                        }
+                    }
                     if vrm.subject != nil || vrm.unavailableDocumentAvatar != nil {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             state.edit("移除VRM人物") { state.removeVRM() }
@@ -350,6 +355,27 @@ struct BalloonWorkspaceView: View {
             return
         } catch {
             sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func relinkAvatar(_ record: SceneDocument.Avatar) async {
+        guard !editingBusy, !filePickerVisible, vrm.unavailableDocumentAvatar == record else { return }
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+        guard let url = await SceneDocumentPanels.chooseAvatarResource(for: record) else { return }
+        do {
+            try await state.asyncEdit("重新关联VRM人物") {
+                try await state.relinkAvatar(id: record.id, to: url)
+                if photography.showsPreview { photography.refresh() }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            sceneFileMessage = "无法重新关联「\(record.resource.filename)」。\n\(error.localizedDescription)"
         }
     }
 

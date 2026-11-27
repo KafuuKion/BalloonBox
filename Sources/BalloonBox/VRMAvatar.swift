@@ -687,41 +687,53 @@ final class VRMPhotoStage {
         guard let saved else { return DocumentAvatarRestore() }
         do {
             let avatar = try await readAvatar(from: saved.resource.resolve(), sceneResource: saved.resource)
-            try Task.checkCancellation()
-            guard Set(saved.angles.keys).isSubset(of: avatar.bones),
-                  Set(saved.expressions.keys).isSubset(of: avatar.expressions),
-                  saved.lookTarget == nil || avatar.supportsLookAt else { return DocumentAvatarRestore(unavailable: saved) }
-            var subject = VRMPhotoSubject(id: saved.id, avatar: avatar, position: saved.position)
-            subject.rotationDegrees = saved.rotationDegrees
-            subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
-            subject.lookTarget = saved.lookTarget
-            subject.followsPhotoCamera = saved.followsPhotoCamera == true && avatar.supportsLookAt
-            var motion: Motion?
-            var unavailableMotion: UnavailableMotion?
-            if let record = saved.motion {
-                do {
-                    let loaded = try await readMotion(from: record.resource.resolve(), avatar: avatar,
-                                                      sceneResource: record.resource, time: record.time)
-                    subject.motionRotations = loaded.localRotations()
-                    motion = loaded
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    unavailableMotion = UnavailableMotion(record: record, checkpoint: saved.springCheckpoint)
-                }
-            }
-            // The spring checkpoint was captured against the combined motion and manual pose.
-            let checkpoint = unavailableMotion == nil ? saved.springCheckpoint : nil
-            var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint)
-            restored.motion = motion
-            restored.unavailableMotion = unavailableMotion
-            restored.selectedPoseLimb = saved.selectedPoseLimb
-            return restored
+            return try await restoreDocumentAvatar(saved, avatar: avatar, paused: paused)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             return DocumentAvatarRestore(unavailable: saved)
         }
+    }
+
+    static func prepareRelinkedAvatar(_ saved: SceneDocument.Avatar, to url: URL, paused: Bool) async throws -> DocumentAvatarRestore {
+        guard let digest = saved.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
+        let reference = try SceneDocument.Resource.capture(url, sha256: digest)
+        let avatar = try await readAvatar(from: url, sceneResource: reference)
+        return try await restoreDocumentAvatar(saved, avatar: avatar, paused: paused)
+    }
+
+    private static func restoreDocumentAvatar(_ saved: SceneDocument.Avatar, avatar: VRMAvatar,
+                                              paused: Bool) async throws -> DocumentAvatarRestore {
+        try Task.checkCancellation()
+        guard Set(saved.angles.keys).isSubset(of: avatar.bones),
+              Set(saved.expressions.keys).isSubset(of: avatar.expressions),
+              saved.lookTarget == nil || avatar.supportsLookAt else { throw SceneDocument.DocumentError.invalidContents }
+        var subject = VRMPhotoSubject(id: saved.id, avatar: avatar, position: saved.position)
+        subject.rotationDegrees = saved.rotationDegrees
+        subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
+        subject.lookTarget = saved.lookTarget
+        subject.followsPhotoCamera = saved.followsPhotoCamera == true && avatar.supportsLookAt
+        var motion: Motion?
+        var unavailableMotion: UnavailableMotion?
+        if let record = saved.motion {
+            do {
+                let loaded = try await readMotion(from: record.resource.resolve(), avatar: avatar,
+                                                  sceneResource: record.resource, time: record.time)
+                subject.motionRotations = loaded.localRotations()
+                motion = loaded
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                unavailableMotion = UnavailableMotion(record: record, checkpoint: saved.springCheckpoint)
+            }
+        }
+        // The spring checkpoint was captured against the combined motion and manual pose.
+        let checkpoint = unavailableMotion == nil ? saved.springCheckpoint : nil
+        var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint)
+        restored.motion = motion
+        restored.unavailableMotion = unavailableMotion
+        restored.selectedPoseLimb = saved.selectedPoseLimb
+        return restored
     }
 
     func historyState() -> DocumentAvatarRestore {

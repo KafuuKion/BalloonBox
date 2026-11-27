@@ -19,6 +19,14 @@ enum SceneDocumentPanels {
         return await selectedURL(from: panel)
     }
 
+    static func chooseAvatarResource(for record: SceneDocument.Avatar) async -> URL? {
+        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", type: .data)
+        panel.allowedContentTypes = ["vrm", "glb"].compactMap { UTType(filenameExtension: $0) }
+        panel.prompt = "重新关联"
+        panel.message = "请选择与原件内容相同的VRM文件。已有位置、姿势和动作不会重置。"
+        return await selectedURL(from: panel)
+    }
+
     static func chooseSave() async -> URL? {
         let panel = NSSavePanel()
         panel.title = "保存项目"

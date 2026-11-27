@@ -1320,6 +1320,24 @@ extension SceneState {
         }.map(\.id))
     }
 
+    func relinkAvatar(id: UUID, to url: URL) async throws {
+        guard let saved = vrm.unavailableDocumentAvatar, saved.id == id else {
+            throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
+        }
+        let revision = openedDocumentRevision
+        let restored = try await VRMPhotoStage.prepareRelinkedAvatar(saved, to: url, paused: isPaused)
+        try Task.checkCancellation()
+        guard revision == openedDocumentRevision, vrm.unavailableDocumentAvatar == saved else {
+            throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
+        }
+
+        vrm.applyDocumentAvatar(restored, paused: isPaused)
+        if unavailableSelection == id {
+            if selection == nil { selection = id }
+            unavailableSelection = nil
+        }
+    }
+
     func relinkResource(id: UUID, to url: URL, allowUnverified: Bool = false) async throws {
         guard let record = unavailableResources.first(where: { $0.id == id }), let original = record.resource else {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
