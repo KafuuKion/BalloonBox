@@ -18,6 +18,12 @@ struct LinearPhotoImage: Equatable, Sendable {
         pixels = .init(repeating: .zero, count: width * height)
     }
 
+    private init(width: Int, height: Int, pixels: [SIMD4<Float16>]) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+    }
+
     init(_ image: CGImage, width: Int? = nil, height: Int? = nil) throws {
         let width = width ?? image.width
         let height = height ?? image.height
@@ -48,6 +54,11 @@ struct LinearPhotoImage: Equatable, Sendable {
         precondition(image.width == width && row >= 0 && row + image.height <= height)
         let offset = row * width
         pixels.replaceSubrange(offset..<(offset + image.pixels.count), with: image.pixels)
+    }
+
+    func copyingRows(_ rows: Range<Int>) -> Self {
+        let samples = pixels[(rows.lowerBound * width)..<(rows.upperBound * width)]
+        return Self(width: width, height: rows.count, pixels: Array(samples))
     }
 
     func cgImage() throws -> CGImage {

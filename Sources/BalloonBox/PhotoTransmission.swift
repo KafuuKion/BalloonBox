@@ -209,6 +209,39 @@ private struct PhotoRayScene: Sendable {
     private(set) var triangles: [RayTriangle] = []
     private(set) var surfaces: [Surface] = []
 
+    /// A primary ray can only affect the plate after hitting this projected
+    /// scene bound, unless the plate itself is receiving a shadow.
+    func primaryRayRegion(in camera: PhotoCameraGeometry) -> (columns: Range<Int>, rows: Range<Int>)? {
+        guard let bounds = nodes.first?.bounds else { return (0..<0, 0..<0) }
+        // Use the inverse of the basis that generates the rays so the bound
+        // follows the same projection even with non-square or shifted intrinsics.
+        let worldToRay = simd_inverse(simd_double3x3(columns: (camera.right, camera.up, camera.forward)))
+        var lower = SIMD2<Double>(repeating: .infinity)
+        var upper = SIMD2<Double>(repeating: -.infinity)
+        for x in [bounds.lower.x, bounds.upper.x] {
+            for y in [bounds.lower.y, bounds.upper.y] {
+                for z in [bounds.lower.z, bounds.upper.z] {
+                    let corner = worldToRay * (Point(x, y, z) - camera.eye)
+                    // Perspective bounds are unsafe when the box crosses the camera plane.
+                    guard corner.z > PhotoCameraGeometry.nearDepth else { return nil }
+                    let pixel = camera.project(corner)
+                    guard pixel.x.isFinite, pixel.y.isFinite else { return nil }
+                    lower = simd_min(lower, pixel)
+                    upper = simd_max(upper, pixel)
+                }
+            }
+        }
+        // Include every subpixel position and leave a pixel of rounding margin.
+        func pixels(from lower: Double, to upper: Double, limit: Double) -> Range<Int> {
+            let first = Int(min(limit, max(0, lower.rounded(.down) - 1)))
+            let end = Int(min(limit, max(0, upper.rounded(.up) + 1)))
+            return first..<end
+        }
+        let columns = pixels(from: lower.x, to: upper.x, limit: camera.dimensions.x)
+        let rows = pixels(from: lower.y, to: upper.y, limit: camera.dimensions.y)
+        return columns.isEmpty || rows.isEmpty ? (0..<0, 0..<0) : (columns, rows)
+    }
+
     init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws {
         triangles.reserveCapacity(objects.reduce(0) { $0 + $1.mesh.indices.count / 3 })
         for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
@@ -799,13 +832,19 @@ func renderPhotoTransmission(
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
-    let tracer = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: geometry,
+    let scene = try PhotoRayScene(objects, membranes: membranes)
+    let tracer = PhotoRayTracer(scene: scene, camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
     let background = try LinearPhotoImage(photo.color, width: width, height: height)
-    // Every sample follows the original shading, transmission and shadow path.
-    // Only editing drafts reduce the number of subpixel rays.
+    // Editing drafts can copy the untouched part of the plate without tracing
+    // it. Receiver shadows can extend beyond the projection of any mesh.
+    let region = editingQuality != .standard && !captureEvidence && receiver == nil
+        ? scene.primaryRayRegion(in: geometry) : nil
+    let columns = region?.columns ?? 0..<width
+    let sampleRows = region?.rows ?? 0..<height
+    let copiesPlate = columns.count < width || sampleRows.count < height
     let offsets: [SIMD2<Double>]
     switch editingQuality {
     case .standard: offsets = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
@@ -813,17 +852,19 @@ func renderPhotoTransmission(
     case .fast: offsets = [[0.5, 0.5]]
     }
     let workers = ProcessInfo.processInfo.activeProcessorCount
-    let rowsPerWorker = (height - 1) / workers + 1
+    let rowsPerWorker = max(1, (sampleRows.count + workers - 1) / workers)
     return try await withThrowingTaskGroup(of: PhotoRayRows.self) { group in
-        for first in stride(from: 0, to: height, by: rowsPerWorker) {
+        for first in stride(from: sampleRows.lowerBound, to: sampleRows.upperBound, by: rowsPerWorker) {
             group.addTask {
-                let end = min(first + rowsPerWorker, height)
-                var pixels = LinearPhotoImage(width: width, height: end - first)
+                let end = min(first + rowsPerWorker, sampleRows.upperBound)
+                // Preserve the plate on either side of the projection in these rows.
+                var pixels = columns.count < width ? background.copyingRows(first..<end)
+                    : LinearPhotoImage(width: width, height: end - first)
                 var virtualDepth = captureDepth ? [Float](repeating: .infinity, count: width * (end - first)) : []
                 var rays: [Int: PhotoRayEvidence] = [:]
                 for y in first..<end {
                     try Task.checkCancellation()
-                    for x in 0..<width {
+                    for x in columns {
                         let index = y * width + x
                         let point = SIMD2(Double(x), Double(y))
                         let plate = background[index]
@@ -859,7 +900,7 @@ func renderPhotoTransmission(
                 return PhotoRayRows(first: first, pixels: pixels, virtualDepth: virtualDepth, rays: rays)
             }
         }
-        var result = LinearPhotoImage(width: width, height: height)
+        var result = copiesPlate ? background : LinearPhotoImage(width: width, height: height)
         var virtualDepth = captureDepth ? [Float](repeating: .infinity, count: width * height) : []
         var rays: [Int: PhotoRayEvidence] = [:]
         for try await rows in group {
