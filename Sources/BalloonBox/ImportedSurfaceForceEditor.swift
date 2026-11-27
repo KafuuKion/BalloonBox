@@ -18,7 +18,8 @@ struct ImportedSurfaceForceEditor: View {
     private var candidate: ImportedSurfaceForce.Control? { draft.control(locale: locale) }
 
     var body: some View {
-        Section("局部持续施力（试验）") {
+        // Keep one stable Form row around the draft as a viewport pick adds inputs.
+        VStack(alignment: .leading, spacing: 8) {
             if let frame = draft.frame {
                 LabeledContent(pending == nil ? "作用点" : "新作用点（未应用）") {
                     Text(pointSummary(frame))

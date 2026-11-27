@@ -508,6 +508,13 @@ private struct ObjectInspector: View {
     @State private var showsAvatarControls = false
     @State private var airChamberFailure: UUID?
 
+    // A balloon can offer both tools. The Form's sibling sections must not
+    // share an identity, while drafts still reset on changing the object.
+    private enum SurfaceSectionID: Hashable {
+        case sculpt(UUID)
+        case force(UUID)
+    }
+
     var body: some View {
         if let object = state.selectedObject {
             Form {
@@ -591,10 +598,14 @@ private struct ObjectInspector: View {
                 }
                 if state.canEditImportedSurfaceSculpt(on: object.id),
                    object.kind != .balloon || SceneViewport.canAuthorBuiltinHeartSculpt {
-                    ImportedSurfaceSculptEditor(scene: state, objectID: object.id).id(object.id)
+                    ImportedSurfaceSculptEditor(scene: state, objectID: object.id)
+                        .id(SurfaceSectionID.sculpt(object.id))
                 }
                 if state.canEditImportedSurfaceForce(on: object.id) {
-                    ImportedSurfaceForceEditor(scene: state, objectID: object.id).id(object.id)
+                    Section("局部持续施力（试验）") {
+                        ImportedSurfaceForceEditor(scene: state, objectID: object.id)
+                    }
+                    .id(SurfaceSectionID.force(object.id))
                 }
                 Section("位置（米）") {
                     coordinates(for: object, rotation: false)
