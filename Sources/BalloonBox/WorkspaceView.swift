@@ -547,13 +547,13 @@ private struct ObjectInspector: View {
                                 LabeledContent("膜形变", value: "此网格尚未接入")
                             }
                         } else {
-                            let membrane = state.membrane(for: object.id)
+                            let membrane = state.membraneDisplaySurfaces[object.id]
                             LabeledContent("几何", value: membrane.map { $0.usesHeartDisplay ? "Heart P3试验形变" : "试验三角膜" }
                                            ?? SceneViewport.balloonGeometryName)
                             LabeledContent("材质", value: "预览材质")
                             LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
                             Toggle("试验膜碰撞", isOn: Binding(
-                                get: { state.membrane(for: object.id) != nil },
+                                get: { state.membraneDisplaySurfaces[object.id] != nil },
                                 set: { value in state.edit("切换试验膜碰撞") { state.setExperimentalMembrane(value, for: object.id) } }
                             ))
                             .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")

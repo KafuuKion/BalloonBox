@@ -95,7 +95,7 @@ struct SceneViewport: View {
             state: state,
             objects: state.workspaceObjects,
             avatar: state.vrm.subject,
-            membranes: state.membraneSurfaces,
+            membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
             enabledImportedMembranes: state.enabledImportedMembranes,
             placementPenetrationIDs: state.placementPenetrationIDs,
@@ -196,7 +196,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     let objects: [SceneObject]
     let avatar: VRMPhotoSubject?
-    let membranes: [UUID: MembraneSnapshot]
+    let membranes: [UUID: MembraneSnapshot.Display]
     let importedMembranes: [UUID: ImportedMembraneSurface]
     let enabledImportedMembranes: Set<UUID>
     let placementPenetrationIDs: Set<UUID>
@@ -234,7 +234,7 @@ final class WorkspaceARView: ARView {
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
     private var placementOutlines: [UUID: Entity] = [:]
-    private var membraneVisuals: [UUID: (surface: ModelEntity, positions: [SIMD3<Float>])] = [:]
+    private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private let avatarFrames = WorkspaceAvatarFrames()
     private var moveHandles = Entity()
@@ -297,7 +297,7 @@ final class WorkspaceARView: ARView {
         selection: UUID?,
         tool: TransformTool,
         framingRequest: Int,
-        membranes: [UUID: MembraneSnapshot] = [:],
+        membranes: [UUID: MembraneSnapshot.Display] = [:],
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
         enabledImportedMembranes: Set<UUID> = [],
         cameraRevision: UUID? = nil,
@@ -441,8 +441,8 @@ final class WorkspaceARView: ARView {
         return nil
     }
 
-    private func updateMembrane(_ snapshot: MembraneSnapshot?, on root: Entity, object: SceneObject) {
-        guard let snapshot else {
+    private func updateMembrane(_ display: MembraneSnapshot.Display?, on root: Entity, object: SceneObject) {
+        guard let display else {
             if let visual = membraneVisuals.removeValue(forKey: object.id) {
                 visual.surface.removeFromParent()
                 for child in root.children { child.isEnabled = true }
@@ -451,18 +451,17 @@ final class WorkspaceARView: ARView {
             return
         }
         let existing = membraneVisuals[object.id]
-        let positions = snapshot.displayMesh.positions
-        guard existing?.positions != positions, let mesh = try? snapshot.makeDisplayMesh() else { return }
+        guard existing?.mesh != display.mesh, let mesh = try? display.makeMesh() else { return }
         if let existing {
             existing.surface.model?.mesh = mesh
-            membraneVisuals[object.id] = (existing.surface, positions)
+            membraneVisuals[object.id] = (existing.surface, display.mesh)
         } else {
             for child in root.children { child.isEnabled = false }
             let surface = ModelEntity(mesh: mesh, materials: [balloonMaterial()])
             surface.generateCollisionShapes(recursive: false)
             root.scale = .one
             root.addChild(surface)
-            membraneVisuals[object.id] = (surface, positions)
+            membraneVisuals[object.id] = (surface, display.mesh)
         }
     }
 
@@ -1470,7 +1469,7 @@ private final class WorkspaceAvatarFrames {
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
-               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneSurfaces,
+               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
                placementPenetrationIDs: state.placementPenetrationIDs)

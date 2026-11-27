@@ -18,6 +18,16 @@ struct MembraneContact: Codable, Equatable, Sendable {
 }
 
 struct MembraneSnapshot {
+    struct Display: Equatable {
+        let mesh: PhotoMesh
+        let usesHeartDisplay: Bool
+
+        @MainActor
+        func makeMesh() throws -> MeshResource {
+            try MembraneSnapshot.makeMesh(mesh)
+        }
+    }
+
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
     let displayMesh: PhotoMesh
@@ -27,6 +37,8 @@ struct MembraneSnapshot {
     let stepCount: Int
     let contact: MembraneContact?
 
+    var display: Display { .init(mesh: displayMesh, usesHeartDisplay: usesHeartDisplay) }
+
     @MainActor
     func makeMesh() throws -> MeshResource {
         try Self.makeMesh(PhotoMesh(positions: positions, indices: indices))
@@ -34,7 +46,7 @@ struct MembraneSnapshot {
 
     @MainActor
     func makeDisplayMesh() throws -> MeshResource {
-        try Self.makeMesh(displayMesh)
+        try display.makeMesh()
     }
 
     @MainActor

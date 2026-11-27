@@ -102,6 +102,7 @@ final class SceneState {
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
+    private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] = [:]
     private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
@@ -315,7 +316,7 @@ final class SceneState {
             let removedMembrane = membranes.removeValue(forKey: id) != nil
             let removedImportedMembrane = importedMembranes.removeValue(forKey: id) != nil
             importedDoublePresses.removeValue(forKey: id)
-            membraneSurfaces.removeValue(forKey: id)
+            setMembraneSnapshot(nil, for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             if removedMembrane && membranes.isEmpty {
                 membraneSolids.removeAll()
@@ -755,6 +756,20 @@ final class SceneState {
 
     func membrane(for id: UUID) -> MembraneSnapshot? { membraneSurfaces[id] }
 
+    private func setMembraneSnapshot(_ snapshot: MembraneSnapshot?, for id: UUID) {
+        membraneSurfaces[id] = snapshot
+        let display = snapshot?.display
+        if membraneDisplaySurfaces[id] != display {
+            membraneDisplaySurfaces[id] = display
+        }
+    }
+
+    private func replaceMembraneSnapshots(_ snapshots: [UUID: MembraneSnapshot]) {
+        membraneSurfaces = snapshots
+        let displays = snapshots.mapValues(\.display)
+        if membraneDisplaySurfaces != displays { membraneDisplaySurfaces = displays }
+    }
+
     var hasActiveMembranes: Bool {
         _ = membraneMembershipRevision
         return !membranes.isEmpty || !importedMembranes.isEmpty
@@ -896,10 +911,10 @@ final class SceneState {
             }
             let membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(object.size)) / 2, size: object.size)
             membranes[id] = membrane
-            membraneSurfaces[id] = membrane.snapshot()
+            setMembraneSnapshot(membrane.snapshot(), for: id)
         } else {
             membranes.removeValue(forKey: id)
-            membraneSurfaces.removeValue(forKey: id)
+            setMembraneSnapshot(nil, for: id)
             if membranes.isEmpty {
                 membraneSolids.removeAll()
                 membranePlatformPoses.removeAll()
@@ -1001,7 +1016,7 @@ final class SceneState {
             let previous = membraneSurfaces[id]
             let snapshot = membrane.snapshot(reusing: previous)
             if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
-            membraneSurfaces[id] = snapshot
+            setMembraneSnapshot(snapshot, for: id)
         }
         let importedSurfaces = currentImportedMembraneSurfaces()
         if importedSurfaces != importedMembraneSurfaces {
@@ -1153,7 +1168,7 @@ extension SceneState {
         membranePlatformPoses = state.platforms
         // Rebuild the visible Heart mesh from its original binding and saved points.
         // Keeping this derived mesh for every advancing step would pin every frame.
-        membraneSurfaces = membranes.mapValues { $0.snapshot() }
+        replaceMembraneSnapshots(membranes.mapValues { $0.snapshot() })
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
@@ -1352,7 +1367,7 @@ extension SceneState {
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
-        membraneSurfaces = restoredMembranes.mapValues { $0.snapshot() }
+        replaceMembraneSnapshots(restoredMembranes.mapValues { $0.snapshot() })
         if !membranes.isEmpty {
             for object in restored {
                 if case .imported(let model) = object.kind { prepareMembranePlatform(object, model: model) }
