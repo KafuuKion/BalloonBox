@@ -1,0 +1,24 @@
+Docs/Progress.md
+  s_fc9ec212d04b64::t_3f2e18834d7373 83
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_aa276bc95b5dbd 91,95-96
+  s_fc9ec212d04b64::t_a45f83b23740e8 97
+Sources/BalloonBox/PhotoTransmission.swift
+  s_fc9ec212d04b64::t_53c88b6fbe0e66 139-164,238-241,260-266,865-868
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "6741fd7cd6a6e417922bb04c5dae8525ebd71f05",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
