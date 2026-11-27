@@ -1,0 +1,21 @@
+Sources/BalloonBox/ImportedFinitePadContact.swift
+  s_0ca81d1b8ac607::t_599c2cac76fced 143,145
+Sources/BalloonBox/ImportedDoublePressMembrane.swift
+  s_0ca81d1b8ac607::t_599c2cac76fced 7-18,28,30-31,35,67-68,70,83,87-88,101,193-194,434,604
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d836b126602e40633f36c4627e6c2c629f241771",
+  "prompts": {},
+  "sessions": {
+    "s_0ca81d1b8ac607": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2159a-7b86-7932-8ed8-712aac8fb947",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
