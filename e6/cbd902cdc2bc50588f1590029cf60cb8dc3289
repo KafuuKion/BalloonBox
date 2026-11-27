@@ -1,0 +1,27 @@
+Sources/BalloonBox/VRMAvatar.swift
+  s_fc9ec212d04b64::t_8b2cad0784ac6c 630,674-675,710,734
+Docs/Scene-Document.md
+  s_fc9ec212d04b64::t_a09c2c5853a318 26
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_cafd9b35c754fd 83-88
+Sources/BalloonBox/VRMLimbPose.swift
+  s_fc9ec212d04b64::t_8b2cad0784ac6c 5
+Sources/BalloonBox/SceneDocument.swift
+  s_fc9ec212d04b64::t_8b2cad0784ac6c 179,183-184,195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "e6cbd902cdc2bc50588f1590029cf60cb8dc3289",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
