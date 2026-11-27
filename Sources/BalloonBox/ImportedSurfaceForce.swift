@@ -129,7 +129,7 @@ struct ImportedSurfaceForce {
     }
 
     struct Footprint: Codable, Equatable, Sendable {
-        enum Shape: String, Codable, Sendable { case ellipse, rectangle }
+        enum Shape: String, Codable, Hashable, Sendable { case ellipse, rectangle }
         let shape: Shape
         let projectedSquareMetres: Double
         let aspectRatio: Double  // Local tangent half-axis X / Y; 1 is a circle or square.
