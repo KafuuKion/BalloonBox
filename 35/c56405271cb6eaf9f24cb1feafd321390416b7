@@ -1,0 +1,21 @@
+Docs/Action-History.md
+  s_fc9ec212d04b64::t_ea611f4e24aa8c 43-44
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_fc9ec212d04b64::t_896be84f627d5d 39,124-127,142,144-150,159-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "35c56405271cb6eaf9f24cb1feafd321390416b7",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
