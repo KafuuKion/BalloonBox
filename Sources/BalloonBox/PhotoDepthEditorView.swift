@@ -663,13 +663,14 @@ struct PhotoDepthEditorView: View {
     }
 
     private var softenControls: some View {
-        let widthLabel = (tools.softenWidth / 100).formatted(.percent.precision(.fractionLength(0...1)))
+        let minimumWidth = photo.depth.map { min(1, 100 / Double(min($0.width, $0.height))) } ?? 1
+        let widthLabel = (tools.softenWidth / 100).formatted(.percent.precision(.fractionLength(0...2)))
         return HStack(spacing: 8) {
-            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.softenWidth), range: 1...12,
-                                   title: "过渡宽度", action: "调整深度过渡宽度", step: 0.5)
+            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.softenWidth), range: minimumWidth...12,
+                                   title: "过渡宽度", action: "调整深度过渡宽度", step: min(0.5, minimumWidth))
             .frame(maxWidth: 200)
             .accessibilityValue(widthLabel)
-            .help("宽度占深度图短边的百分比。")
+            .help("宽度占深度图短边的百分比。处理细边时，可将有效宽度缩至一个深度样点。")
             Text(widthLabel)
                 .monospacedDigit()
                 .accessibilityHidden(true)
