@@ -162,6 +162,11 @@ struct BalloonWorkspaceView: View {
                         }
                         .help("用于有内外壁的网格，仅影响写实静帧。")
                     }
+                    if let missing = photography.unavailableDocumentPhotography, missing.resource.sha256 != nil {
+                        Button("重新关联照片原件…", systemImage: "link") {
+                            Task { await relinkPhoto(missing) }
+                        }
+                    }
                     if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             state.edit("移除照片背景") {
@@ -355,6 +360,28 @@ struct BalloonWorkspaceView: View {
             return
         } catch {
             sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func relinkPhoto(_ record: SceneDocument.Photography) async {
+        guard !editingBusy, !filePickerVisible, photography.unavailableDocumentPhotography == record else { return }
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+        guard let url = await SceneDocumentPanels.choosePhotoResource(for: record) else { return }
+        do {
+            let prepared = try await PhotoBackground.prepareRelinkedPhotography(record, to: url)
+            try Task.checkCancellation()
+            state.edit("重新关联照片背景") {
+                photography.applyRelinkedPhotography(prepared, replacing: record, workspaceCamera: state.editorCamera)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            sceneFileMessage = "无法重新关联「\(record.resource.filename)」。\n\(error.localizedDescription)"
         }
     }
 

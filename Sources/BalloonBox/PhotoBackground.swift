@@ -469,34 +469,53 @@ final class PhotoBackground {
                 return .unavailable(saved)
             }
             let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
-            let reference: Reference?
-            if let point = saved.referencePoint, let value = saved.referenceDepth {
-                guard loaded.photo.depth?.accuracy == .relative else { return .unavailable(saved) }
-                reference = Reference(point: point, depth: value)
-            } else {
-                reference = saved.referencePoint.flatMap { originalReference(in: loaded.photo, at: $0) }
-            }
-            if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
-            var editedDepth: ScreenDepth?
-            if let edits = saved.depthEdits {
-                guard let depth = loaded.photo.depth, let edited = edits.applying(to: depth) else { return .unavailable(saved) }
-                editedDepth = edited
-            }
-            var receiver: PhotoShadowReceiver?
-            if let region = saved.receiver {
-                guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
-                      receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value,
-                                        matchingRenderedProjection: saved.resource.sha256 != nil && saved.matchingRenderedProjection == true) else {
-                    return .unavailable(saved)
-                }
-                receiver = registered
-            }
-            return .available(saved, loaded, reference, receiver, editedDepth)
+            return try restoreDocumentPhotography(saved, loaded: loaded)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             return .unavailable(saved)
         }
+    }
+
+    static func prepareRelinkedPhotography(_ saved: SceneDocument.Photography, to url: URL) async throws -> DocumentRestore {
+        guard let digest = saved.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
+        let resource = try SceneDocument.Resource.capture(url, sha256: digest)
+        let loaded = try await readPhoto(from: url, savedResource: resource)
+        return try restoreDocumentPhotography(saved, loaded: loaded)
+    }
+
+    private static func restoreDocumentPhotography(_ saved: SceneDocument.Photography,
+                                                    loaded: LoadedPhoto) throws -> DocumentRestore {
+        let reference: Reference?
+        if let point = saved.referencePoint, let value = saved.referenceDepth {
+            guard loaded.photo.depth?.accuracy == .relative else { throw SceneDocument.DocumentError.invalidContents }
+            reference = Reference(point: point, depth: value)
+        } else {
+            reference = saved.referencePoint.flatMap { originalReference(in: loaded.photo, at: $0) }
+        }
+        if saved.referencePoint != nil && reference == nil { throw SceneDocument.DocumentError.invalidContents }
+        var editedDepth: ScreenDepth?
+        if let edits = saved.depthEdits {
+            guard let depth = loaded.photo.depth, let edited = edits.applying(to: depth) else { throw SceneDocument.DocumentError.invalidContents }
+            editedDepth = edited
+        }
+        var receiver: PhotoShadowReceiver?
+        if let region = saved.receiver {
+            guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
+                  receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value,
+                                    matchingRenderedProjection: saved.resource.sha256 != nil && saved.matchingRenderedProjection == true) else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            receiver = registered
+        }
+        return .available(saved, loaded, reference, receiver, editedDepth)
+    }
+
+    func applyRelinkedPhotography(_ restored: DocumentRestore, replacing saved: SceneDocument.Photography,
+                                  workspaceCamera: WorkspaceCamera) {
+        guard unavailableDocumentPhotography == saved, case .available = restored else { return }
+        let configuration = makeDocumentConfiguration()
+        applyDocumentPhotography(restored, workspaceCamera: workspaceCamera, configuration: configuration)
     }
 
     func makeDocumentConfiguration() -> SceneDocument.PhotoConfiguration {

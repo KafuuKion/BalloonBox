@@ -27,6 +27,13 @@ enum SceneDocumentPanels {
         return await selectedURL(from: panel)
     }
 
+    static func choosePhotoResource(for record: SceneDocument.Photography) async -> URL? {
+        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", type: .image)
+        panel.prompt = "重新关联"
+        panel.message = "请选择原照片或内容相同的副本。现有取景、深度修正和估光不会重置。"
+        return await selectedURL(from: panel)
+    }
+
     static func chooseSave() async -> URL? {
         let panel = NSSavePanel()
         panel.title = "保存项目"
