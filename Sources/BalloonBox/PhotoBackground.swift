@@ -120,7 +120,7 @@ final class PhotoBackground {
                         renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
-                        intrinsics: intrinsics, editingQuality: editingQuality
+                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene
                     )
                 }
                 try Task.checkCancellation()

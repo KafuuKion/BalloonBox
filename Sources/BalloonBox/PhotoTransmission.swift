@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import Synchronization
 
 enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case clear, roundPink
@@ -174,14 +175,16 @@ private struct RayTriangle: Sendable {
     let bounds: RayBounds
     let surface: Int
     let indices: SIMD3<UInt32>
+    let sourceFace: Int
 
-    init(_ a: Point, _ b: Point, _ c: Point, surface: Int, indices: SIMD3<UInt32>) {
+    init(_ a: Point, _ b: Point, _ c: Point, surface: Int, indices: SIMD3<UInt32>, sourceFace: Int) {
         origin = a
         edgeU = b - a
         edgeV = c - a
         bounds = RayBounds(lower: simd_min(a, simd_min(b, c)), upper: simd_max(a, simd_max(b, c)))
         self.surface = surface
         self.indices = indices
+        self.sourceFace = sourceFace
     }
 
     var centroid: Point { origin + (edgeU + edgeV) / 3 }
@@ -209,6 +212,7 @@ private struct PhotoRayScene: Sendable {
     }
 
     struct Surface: Sendable {
+        let objectIndex: Int
         let owner: UUID?
         let color: SIMD4<UInt8>
         let material: PhotoMaterial?
@@ -226,12 +230,21 @@ private struct PhotoRayScene: Sendable {
         let axis: Int?
     }
 
+    private struct Subtree: Sendable {
+        let objectIndex: Int
+        let firstSurface: Int
+        let inputFaces: [Int]
+        let triangles: Range<Int>
+        let nodes: Range<Int>
+    }
+
     struct Hit {
         let triangle: Int
         let intersection: RayTriangle.Intersection
     }
 
     private var nodes: [Node] = []
+    private var reusableSubtree: Subtree?
     private(set) var triangles: [RayTriangle] = []
     private(set) var surfaces: [Surface] = []
 
@@ -266,22 +279,24 @@ private struct PhotoRayScene: Sendable {
         return geometry.spanning(shadow)
     }
 
-    init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws {
+    init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial],
+         previous: Self? = nil, unchangedObjects: Set<Int> = [], retainSubtree: Bool = false) throws {
         triangles.reserveCapacity(objects.reduce(0) { $0 + $1.mesh.indices.count / 3 })
-        for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
+        for (objectIndex, object) in objects.enumerated()
+        where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
             try Task.checkCancellation()
             let surface = surfaces.count
             let membrane = object.objectID.flatMap { membranes[$0] }
             let normals = membrane != nil || object.material != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
-            surfaces.append(Surface(owner: object.objectID, color: object.color, material: object.material,
+            surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, membrane: membrane,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals))
             let opaqueRoll: Int?
             if let membrane, !object.opaqueFaceRanges.isEmpty {
                 opaqueRoll = surfaces.count
-                surfaces.append(Surface(owner: object.objectID,
+                surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID,
                                         color: membrane == .roundPink ? PhotoMembraneMaterial.pinkSwatch : object.color,
                                         material: nil, attributedMesh: nil, membrane: nil,
                                         reversesWinding: object.mesh.reversesWinding, normals: nil))
@@ -297,28 +312,49 @@ private struct PhotoRayScene: Sendable {
                 guard a < positions.count, b < positions.count, c < positions.count else { continue }
                 let faceSurface = opaqueRoll.flatMap { object.isOpaqueFace(i / 3) ? $0 : nil } ?? surface
                 let triangle = RayTriangle(positions[a], positions[b], positions[c], surface: faceSurface,
-                                           indices: [indices[i], indices[i + 1], indices[i + 2]])
+                                           indices: [indices[i], indices[i + 1], indices[i + 2]], sourceFace: i / 3)
                 let areaSquared = simd_length_squared(simd_cross(triangle.edgeU, triangle.edgeV))
                 if areaSquared > 0 && areaSquared.isFinite { triangles.append(triangle) }
             }
         }
-        if !triangles.isEmpty { _ = try build(from: 0, to: triangles.count) }
+        if !triangles.isEmpty {
+            _ = try build(from: 0, to: triangles.count, previous: previous,
+                          unchangedObjects: unchangedObjects, retainSubtree: retainSubtree)
+        }
     }
 
-    private mutating func build(from start: Int, to end: Int) throws -> Int {
+    private mutating func build(from start: Int, to end: Int, previous: Self?,
+                                unchangedObjects: Set<Int>, retainSubtree: Bool) throws -> Int {
         if nodes.count.isMultiple(of: 256) { try Task.checkCancellation() }
+        let range = start..<end
+        let firstSurface = triangles[start].surface
+        let objectIndex = surfaces[firstSurface].objectIndex
+        if let previous, let saved = previous.reusableSubtree, saved.objectIndex == objectIndex,
+           unchangedObjects.contains(objectIndex), saved.firstSurface == firstSurface,
+           saved.inputFaces.count == range.count,
+           zip(saved.inputFaces, triangles[range]).allSatisfy({ face, triangle in
+               face == triangle.sourceFace && surfaces[triangle.surface].objectIndex == objectIndex
+           }) {
+            // Same world geometry, surface slots, and incoming face order:
+            // the normal builder would produce this exact subtree again.
+            return appendSubtree(saved, from: previous, into: range)
+        }
+
         var bounds = RayBounds()
         var centers = RayBounds()
-        for i in start..<end {
+        var saveInput = retainSubtree && range.count > (reusableSubtree?.triangles.count ?? 8)
+        for i in range {
             let triangle = triangles[i]
             bounds.include(triangle.bounds)
             centers.lower = simd_min(centers.lower, triangle.centroid)
             centers.upper = simd_max(centers.upper, triangle.centroid)
+            if saveInput && surfaces[triangle.surface].objectIndex != objectIndex { saveInput = false }
         }
         let index = nodes.count
         nodes.append(Node(bounds: bounds, start: start, end: end, axis: nil))
         let size = centers.upper - centers.lower
         guard end - start > 8, simd_reduce_max(size) > 0 else { return index }
+        let inputFaces = saveInput ? triangles[range].map(\.sourceFace) : nil
         let axis = size.x >= max(size.y, size.z) ? 0 : (size.y >= size.z ? 1 : 2)
         let plane = centers.lower[axis] + size[axis] * 0.5
         var split = start
@@ -333,10 +369,33 @@ private struct PhotoRayScene: Sendable {
             })
             split = start + (end - start) / 2
         }
-        let left = try build(from: start, to: split)
-        let right = try build(from: split, to: end)
+        let retainChild = retainSubtree && inputFaces == nil
+        let left = try build(from: start, to: split, previous: previous,
+                             unchangedObjects: unchangedObjects, retainSubtree: retainChild)
+        let right = try build(from: split, to: end, previous: previous,
+                              unchangedObjects: unchangedObjects, retainSubtree: retainChild)
         nodes[index] = Node(bounds: bounds, start: left, end: right, axis: axis)
+        if let inputFaces {
+            reusableSubtree = Subtree(objectIndex: objectIndex, firstSurface: firstSurface, inputFaces: inputFaces,
+                                      triangles: range, nodes: index..<nodes.count)
+        }
         return index
+    }
+
+    private mutating func appendSubtree(_ subtree: Subtree, from previous: Self, into range: Range<Int>) -> Int {
+        let first = nodes.count
+        let nodeOffset = first - subtree.nodes.lowerBound
+        let faceOffset = range.lowerBound - subtree.triangles.lowerBound
+        triangles.replaceSubrange(range, with: previous.triangles[subtree.triangles])
+        for node in previous.nodes[subtree.nodes] {
+            let offset = node.axis == nil ? faceOffset : nodeOffset
+            nodes.append(Node(bounds: node.bounds, start: node.start + offset, end: node.end + offset, axis: node.axis))
+        }
+        if range.count > (reusableSubtree?.triangles.count ?? 0) {
+            reusableSubtree = Subtree(objectIndex: subtree.objectIndex, firstSurface: subtree.firstSurface,
+                                      inputFaces: subtree.inputFaces, triangles: range, nodes: first..<nodes.count)
+        }
+        return first
     }
 
     func nearest(_ ray: Ray, after minimum: Double, before maximum: Double,
@@ -388,6 +447,46 @@ private struct PhotoRayScene: Sendable {
         guard material.doubleSided || simd_dot(light, outward) > 0 else { return false }
         return material.coversOpaqueSample(.init(mesh: mesh, indices: triangle.indices,
                                                 weights: SIMD3<Float>(intersection.barycentric)))
+    }
+}
+
+/// One snapshot for the active editing preview. A frozen output builds its own scene.
+final class PhotoRaySceneCache: Sendable {
+    private struct Scene: Sendable {
+        let objects: [PhotoObject]
+        let membranes: [UUID: PhotoMembraneMaterial]
+        let prepared: PhotoRayScene
+    }
+
+    private struct State: Sendable {
+        var latestRequest = UUID()
+        var scene: Scene?
+    }
+
+    private let state = Mutex(State())
+
+    fileprivate func prepare(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws -> PhotoRayScene {
+        try Task.checkCancellation()
+        let request = UUID()
+        let previous = state.withLock { state -> Scene? in
+            state.latestRequest = request
+            return state.scene
+        }
+        let compatible = previous.flatMap { $0.membranes == membranes ? $0 : nil }
+        if let compatible, compatible.objects == objects { return compatible.prepared }
+
+        let unchangedObjects = Set(zip(compatible?.objects ?? [], objects).enumerated().compactMap { index, pair in
+            pair.0 == pair.1 ? index : nil
+        })
+        let prepared = try PhotoRayScene(objects, membranes: membranes, previous: compatible?.prepared,
+                                         unchangedObjects: unchangedObjects, retainSubtree: true)
+        try Task.checkCancellation()
+        state.withLock { state in
+            if state.latestRequest == request {
+                state.scene = Scene(objects: objects, membranes: membranes, prepared: prepared)
+            }
+        }
+        return prepared
     }
 }
 
@@ -852,11 +951,12 @@ func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
-    captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard
+    captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard,
+    sceneCache: PhotoRaySceneCache? = nil
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
-    let scene = try PhotoRayScene(objects, membranes: membranes)
+    let scene = try sceneCache?.prepare(objects, membranes: membranes) ?? PhotoRayScene(objects, membranes: membranes)
     let tracer = PhotoRayTracer(scene: scene, camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
                                 membraneShadows: membraneShadows && !membranes.isEmpty,

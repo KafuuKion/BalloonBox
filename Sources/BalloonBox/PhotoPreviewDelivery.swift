@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import Synchronization
 
-/// Retains the latest sized background and relative lens range for automatic previews.
+/// Retains prepared photographic inputs for automatic previews.
 final class PhotoPreviewCache: Sendable {
     struct Inputs: Sendable {
         let cache: PhotoPreviewCache
@@ -17,6 +17,7 @@ final class PhotoPreviewCache: Sendable {
 
     private let entry = Mutex<Entry?>(nil)
     private let lensRange = Mutex<(UUID, ClosedRange<Double>)?>(nil)
+    let rayScene = PhotoRaySceneCache()
 
     func raster(for source: CGImage, width: Int, height: Int) throws -> LinearPhotoImage {
         let cached = entry.withLock { entry -> LinearPhotoImage? in

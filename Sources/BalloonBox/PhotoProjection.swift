@@ -68,7 +68,7 @@ struct PhotoIntrinsics: Sendable {
     let center: SIMD2<Float>
 }
 
-struct PhotoMesh: Sendable {
+struct PhotoMesh: Equatable, Sendable {
     let positions: [SIMD3<Float>]
     let indices: [UInt32]
     var normals: [SIMD3<Float>]? = nil
@@ -119,7 +119,7 @@ struct PhotoMesh: Sendable {
     }()
 }
 
-struct PhotoObject: Sendable {
+struct PhotoObject: Equatable, Sendable {
     let mesh: PhotoMesh
     let position: SIMD3<Float>
     let size: SIMD3<Float>
@@ -128,6 +128,12 @@ struct PhotoObject: Sendable {
     var objectID: UUID? = nil
     var material: PhotoMaterial? = nil
     var opaqueFaceRanges: [Range<Int>] = []
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.objectID == rhs.objectID && lhs.position == rhs.position && lhs.size == rhs.size &&
+            lhs.orientation.vector == rhs.orientation.vector && lhs.color == rhs.color &&
+            lhs.material == rhs.material && lhs.opaqueFaceRanges == rhs.opaqueFaceRanges && lhs.mesh == rhs.mesh
+    }
 
     func isOpaqueFace(_ faceIndex: Int) -> Bool {
         opaqueFaceRanges.contains { $0.contains(faceIndex) }
