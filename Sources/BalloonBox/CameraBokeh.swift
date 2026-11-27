@@ -47,6 +47,20 @@ struct CameraBokehPupil {
 
     static func featherWidth(softness: Float) -> Float { 0.45 * min(1, max(0, softness)) }
 
+    static let rimCentre: Float = 0.82
+    static let rimHalfWidth: Float = 0.14
+
+    static func rimWeight(at radius: Float, amount: Float) -> Float {
+        let band = max(0, 1 - abs(radius - rimCentre) / rimHalfWidth)
+        return 1 - 0.72 * amount + 4 * amount * band * band
+    }
+
+    static func feathered(_ weight: Float, at radius: Float, width: Float) -> Float {
+        guard width > 0 else { return weight }
+        let edge = min(1, (1 - radius) / width)
+        return weight * edge * edge * (3 - 2 * edge)
+    }
+
     func weight(at unitOffset: SIMD2<Float>) -> Float {
         let along = unitOffset.x * axis.x + unitOffset.y * axis.y
         let p = unitOffset + axis * (along * (squeeze - 1))
@@ -66,11 +80,8 @@ struct CameraBokehPupil {
         let radius = sqrt(radiusSquared)
         // Redistribute energy toward the pupil perimeter. A defocused line
         // samples this annulus twice and develops a pair of parallel ridges.
-        let band = max(0, 1 - abs(radius - 0.82) / 0.14)
-        let ringWeight = 1 - 0.72 * rim + 4 * rim * band * band
-        guard softness > 0 else { return ringWeight }
-        let edge = min(1, (1 - radius) / Self.featherWidth(softness: softness))
-        return ringWeight * edge * edge * (3 - 2 * edge)
+        return Self.feathered(Self.rimWeight(at: radius, amount: rim), at: radius,
+                              width: Self.featherWidth(softness: softness))
     }
 
     /// Apply to straight, scene-linear RGB before the defocused contribution

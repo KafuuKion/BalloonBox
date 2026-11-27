@@ -193,9 +193,8 @@ enum CameraLensRender {
         return output
     }
 
-    private static func sharpBackdrop(_ x: Int, _ y: Int, _ radius: Int, _ width: Int,
-                                      _ height: Int, _ radii: [Int8],
-                                      _ source: [SIMD4<Float>]) -> SIMD4<Float>? {
+    static func sharpBackdrop(_ x: Int, _ y: Int, _ radius: Int, _ width: Int, _ height: Int,
+                              _ radii: [Int8], _ source: [SIMD4<Float>]) -> SIMD4<Float>? {
         let directions = [(-1,0), (1,0), (0,-1), (0,1), (-1,-1), (1,-1), (-1,1), (1,1)]
         for step in 1...radius {
             var sum = SIMD4<Float>.zero
