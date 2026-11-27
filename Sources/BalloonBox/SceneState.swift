@@ -764,8 +764,8 @@ final class SceneState {
         objects[index].fixed = fixed
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
-        if !fixed && objects[index].importedAsBalloon {
-            setImportedMembrane(false, for: id)
+        if !fixed {
+            if objects[index].importedAsBalloon { setImportedMembrane(false, for: id) }
             clearImportedSurfaceSculptPick(on: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
@@ -859,8 +859,12 @@ final class SceneState {
 
     func canEditImportedSurfaceSculpt(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
-        guard canDisplayImportedSculpt(on: id), case .imported(let model)? = workspaceObject(id)?.kind else { return false }
-        return model.localSculptMesh != nil
+        guard canDisplayImportedSculpt(on: id), let object = workspaceObject(id) else { return false }
+        switch object.kind {
+        case .balloon: return HeartPreviewMesh.hasSculptSource && (0..<3).allSatisfy { object.size[$0] > 0 }
+        case .imported(let model): return model.localSculptMesh != nil
+        default: return false
+        }
     }
 
     func canStageImportedSurfaceSculptPick(on id: UUID) -> Bool {
@@ -887,8 +891,7 @@ final class SceneState {
     private func resolvedSculptPick(from hit: WorkspaceSurfacePicker.Hit) -> SurfaceSculptPick? {
         let id = hit.objectID
         guard canEditImportedSurfaceSculpt(on: id), importedMembranes[id]?.surface == nil,
-              case .imported(let model)? = workspaceObject(id)?.kind,
-              let geometry = Self.sculptGeometry(model),
+              let object = workspaceObject(id), let geometry = Self.sculptGeometry(object),
               let anchor = geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
                                            barycentric: hit.triangle.barycentric),
               let frame = geometry.frame(for: anchor) else { return nil }
@@ -897,8 +900,8 @@ final class SceneState {
 
     func importedSurfaceSculptFrame(on id: UUID, for anchor: ImportedSurfaceForce.Anchor)
         -> ImportedSurfaceForce.AnchorFrame? {
-        guard case .imported(let model)? = workspaceObject(id)?.kind else { return nil }
-        return Self.sculptGeometry(model)?.frame(for: anchor)
+        guard let object = workspaceObject(id) else { return nil }
+        return Self.sculptGeometry(object)?.frame(for: anchor)
     }
 
     /// A direct modeling edit publishes immediately, even while global dynamics
@@ -909,7 +912,7 @@ final class SceneState {
         if importedSurfaceSculpts[id]?.placement == placement { return true }
         if let placement {
             guard canDisplayImportedSculpt(on: id), importedMembranes[id]?.surface == nil,
-                  case .imported(let model) = object.kind, let geometry = Self.sculptGeometry(model),
+                  let geometry = Self.sculptGeometry(object),
                   let sculpt = ImportedSurfaceSculpt(placement: placement, geometry: geometry) else { return false }
             importedSurfaceSculpts[id] = sculpt
         } else {
@@ -919,6 +922,14 @@ final class SceneState {
         return true
     }
 
+    private static func sculptGeometry(_ object: SceneObject) -> ImportedSurfaceForce? {
+        switch object.kind {
+        case .balloon: HeartPreviewMesh.sculptKernel(objectID: object.id, size: object.size)
+        case .imported(let model): sculptGeometry(model)
+        default: nil
+        }
+    }
+
     private static func sculptGeometry(_ model: ImportedModel) -> ImportedSurfaceForce? {
         guard let mesh = model.localSculptMesh, let index = model.rigidContact,
               let identity = model.localSurfaceSculptGeometry(for: mesh) else { return nil }
@@ -926,8 +937,10 @@ final class SceneState {
     }
 
     private func canDisplayImportedSculpt(on id: UUID) -> Bool {
-        guard let object = workspaceObject(id), object.fixed, object.importedAsBalloon else { return false }
-        return importedDoublePresses[id] == nil && importedMembranes[id]?.checkpoint.chamber == nil
+        guard let object = workspaceObject(id), object.fixed else { return false }
+        if object.kind == .balloon { return membranes[id] == nil }
+        return object.importedAsBalloon && importedDoublePresses[id] == nil &&
+            importedMembranes[id]?.checkpoint.chamber == nil
     }
 
     private func publishImportedSculptEdit(on id: UUID) {
@@ -1151,6 +1164,8 @@ final class SceneState {
                 membranePlatformPoses.removeAll()
             }
         }
+        if enabled { clearImportedSurfaceSculptPick(on: id) }
+        if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
         membraneMembershipRevision = UUID()
     }
 
@@ -1631,9 +1646,13 @@ extension SceneState {
                 }
                 restoredSurfaceForces[record.id] = force
             }
+            let object = restoredObject(record, kind: kind, size: size, body: bodies[record.id])
             if let saved = sculptStates[record.id] {
-                guard case .imported(let model) = kind, let geometry = Self.sculptGeometry(model),
+                guard let geometry = Self.sculptGeometry(object),
                       let sculpt = ImportedSurfaceSculpt(restoring: saved, geometry: geometry) else {
+                    // A bundled Heart has no external bookmark to relink. Don't
+                    // substitute another template for a V13 authored surface.
+                    if kind == .balloon { throw SceneDocument.DocumentError.invalidContents }
                     restoredImportedMembranes.removeValue(forKey: record.id)
                     restoredDoublePresses.removeValue(forKey: record.id)
                     restoredSurfaceForces.removeValue(forKey: record.id)
@@ -1642,7 +1661,7 @@ extension SceneState {
                 }
                 restoredSculpts[record.id] = sculpt
             }
-            restored.append(restoredObject(record, kind: kind, size: size, body: bodies[record.id]))
+            restored.append(object)
             if let saved = membraneStates[record.id] {
                 var membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(size)) / 2, size: size)
                 try membrane.restore(saved)

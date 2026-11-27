@@ -15,6 +15,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Version 10 is reserved by the independent sealed two-pad candidate.
     private static let importedSurfaceForceVersion = 11
     private static let importedSurfaceSculptVersion = 12
+    private static let builtinHeartSculptVersion = 13
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -373,7 +374,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let sculptIDs = Set(sculpts.map(\.objectID))
             // An authored shape is allowed to remain parked while its object is temporarily free.
             let sculptSources = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                if object.kind == .balloon { return (object.id, HeartPreviewMesh.sculptAssetSHA256) }
                 guard object.kind == .usdBalloon, let digest = object.resource?.sha256?.lowercased(),
+                      digest != HeartPreviewMesh.sculptAssetSHA256,
                       ImportedSurfaceForce.GeometryIdentity.supportsDirectSculpt(assetSHA256: digest) else { return nil }
                 return (object.id, digest)
             })
@@ -528,6 +531,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedSurfaceSculpts?.contains(where: { $0.state.geometry.isBuiltinHeartAsset }) == true {
+            return builtinHeartSculptVersion
+        }
         if checkpoint.importedSurfaceSculpts?.isEmpty == false { return importedSurfaceSculptVersion }
         if checkpoint.importedSurfaceForces?.isEmpty == false { return importedSurfaceForceVersion }
         if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
@@ -560,7 +566,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
         guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) ||
-                version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion else {
+                version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
+                version == Self.builtinHeartSculptVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

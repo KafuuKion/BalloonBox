@@ -36,6 +36,8 @@ struct SceneViewport: View {
 
     private static let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
 
+    static var canAuthorBuiltinHeartSculpt: Bool { hasMetalDevice && WorkspaceARView.heartPreview != nil }
+
     private var viewportAspect: Double {
         viewportSize.height > 0 ? Double(viewportSize.width / viewportSize.height) : 1
     }
@@ -345,7 +347,17 @@ final class WorkspaceARView: ARView {
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
-            if object.kind == .balloon { updateMembrane(membranes[object.id], on: entity, object: object) }
+            if object.kind == .balloon {
+                let experimental = membranes[object.id]
+                if let experimental {
+                    updateImportedMembrane(nil, enabled: false, on: entity, object: object)
+                    updateMembrane(experimental, on: entity, object: object)
+                } else {
+                    updateMembrane(nil, on: entity, object: object)
+                    updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
+                                           on: entity, object: object)
+                }
+            }
             if object.importedAsBalloon {
                 updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
                                        on: entity, object: object)
@@ -437,14 +449,30 @@ final class WorkspaceARView: ARView {
             }
             return
         }
-        guard let surface, case .imported(let model) = object.kind, let mesh = model.localSculptMesh,
+        guard let surface, let basis = Self.authoringMesh(for: object),
               let original = Self.firstModel(in: root),
-              let bridge = try? ImportedMembraneViewportMesh(part: mesh, materials: original.component.materials) else { return }
+              let bridge = try? ImportedMembraneViewportMesh(part: basis.mesh, materials: original.component.materials) else { return }
+        // Built-in roots already carry the object size (including legacy
+        // picking shape). The sparse bridge is already in object-local metres.
+        if object.kind == .balloon { bridge.entity.scale = SIMD3<Float>(repeating: 1) / object.size }
         root.addChild(bridge.entity)
         original.node.components.remove(ModelComponent.self)
         bridge.apply(surface)
         importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, originalNode: original.node,
             originalModel: original.component, surface: surface)
+    }
+
+    private static func authoringMesh(for object: SceneObject) -> (mesh: PhotoMesh, modelID: UUID)? {
+        switch object.kind {
+        case .balloon:
+            guard heartPreview != nil, let mesh = HeartPreviewMesh.sculptMesh(size: object.size) else { return nil }
+            return (mesh, object.id)
+        case .imported(let model):
+            guard let mesh = model.localSculptMesh else { return nil }
+            return (mesh, model.id)
+        default:
+            return nil
+        }
     }
 
     private static func firstModel(in node: Entity) -> (node: Entity, component: ModelComponent)? {
@@ -668,8 +696,8 @@ final class WorkspaceARView: ARView {
     /// Workspace-only, depth-tested glyphs; they have no collision, gesture, or photo object.
     private func updateSurfaceMarkers() {
         guard let anchors = authoringAnchors, let object = selectedObject, object.id == anchors.objectID,
-              entities[object.id]?.isEnabled == true, case .imported(let model) = object.kind,
-              let mesh = model.localSculptMesh, bounds.height > 0 else {
+              entities[object.id]?.isEnabled == true, let basis = Self.authoringMesh(for: object),
+              bounds.height > 0 else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
@@ -679,9 +707,9 @@ final class WorkspaceARView: ARView {
         for kind in SurfaceMarkerKind.allCases {
             let markerAnchor = kind == .force ? anchors.force : anchors.sculpt
             // One marker is sufficient when both controls name the same source point.
-            guard let markerAnchor, markerAnchor.modelID == model.id,
+            guard let markerAnchor, markerAnchor.modelID == basis.modelID,
                   !(kind == .sculpt && anchors.force == anchors.sculpt),
-                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: mesh, edits: edits, objectPose: objectPose),
+                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: basis.mesh, edits: edits, objectPose: objectPose),
                   let screen = project(point.position), bounds.contains(screen) else {
                 surfaceMarkers[kind]?.isEnabled = false
                 continue
@@ -1018,7 +1046,8 @@ final class WorkspaceARView: ARView {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
                                                 target: target, to: menu)
                 }
-                if state.canStageImportedSurfaceSculptPick(on: hit.objectID) {
+                if (selectedAtClick.kind != .balloon || Self.heartPreview != nil),
+                   state.canStageImportedSurfaceSculptPick(on: hit.objectID) {
                     self.addSurfaceEditMenuItem("在此选取局部塑形点", action: #selector(useSurfaceSculptPoint(_:)),
                                                 target: target, to: menu)
                 }
@@ -1051,7 +1080,8 @@ final class WorkspaceARView: ARView {
     @objc private func useSurfaceSculptPoint(_ item: NSMenuItem) {
         guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
               let target = item.representedObject as? SurfaceEditMenuTarget,
-              state.selectedObject == target.selected else { return }
+              state.selectedObject == target.selected,
+              target.selected.kind != .balloon || Self.heartPreview != nil else { return }
         state.stageImportedSurfaceSculptPick(target.hit)
     }
 

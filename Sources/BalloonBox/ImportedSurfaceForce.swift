@@ -23,10 +23,12 @@ struct ImportedSurfaceForce {
         let faceCount: Int
 
         static func supportsDirectSculpt(assetSHA256: String) -> Bool {
-            assetSHA256 == ImportedModel.localMembraneSourceSHA256 || assetSHA256 == RoundNormalH.carrierSHA256
+            assetSHA256 == ImportedModel.localMembraneSourceSHA256 || assetSHA256 == RoundNormalH.carrierSHA256 ||
+                assetSHA256 == HeartPreviewMesh.sculptAssetSHA256
         }
 
         var isSustainedForceAsset: Bool { assetSHA256 == ImportedModel.localMembraneSourceSHA256 }
+        var isBuiltinHeartAsset: Bool { assetSHA256 == HeartPreviewMesh.sculptAssetSHA256 }
 
         var isValid: Bool {
             Self.supportsDirectSculpt(assetSHA256: assetSHA256) &&
@@ -44,6 +46,7 @@ struct ImportedSurfaceForce {
                     positions: mesh.positions.count, normals: mesh.normals?.count,
                     reversesWinding: mesh.reversesWinding) else { return nil }
             }
+            if assetSHA256 == HeartPreviewMesh.sculptAssetSHA256 && !HeartPreviewMesh.verifiesSculptTopology(mesh) { return nil }
             var hash = SHA256()
             hash.update(data: Data("BalloonBox.BX33.native-mesh.v1".utf8))
             var header = [UInt64(mesh.positions.count), UInt64(mesh.indices.count),

@@ -936,6 +936,13 @@ final class PhotoBackground {
                 if let surface = membraneSurfaces[object.id] {
                     mesh = surface.displayMesh
                     size = .one
+                } else if let sculpt = importedMembranes[object.id],
+                          let rest = HeartPreviewMesh.sculptMesh(size: object.size) {
+                    var displayed = sculpt.deform(rest)
+                    // Keep the regular Heart photo's geometric normal convention.
+                    displayed.normals = nil
+                    mesh = displayed
+                    size = .one
                 } else {
                     mesh = try heart.get()
                 }
