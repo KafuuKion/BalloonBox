@@ -749,17 +749,20 @@ final class WorkspaceARView: ARView {
         -> (position: SIMD3<Float>, normal: SIMD3<Float>)? {
         let ids = anchor.corners
         guard (0..<3).allSatisfy({ mesh.positions.indices.contains(ids[$0]) }) else { return nil }
-        // The two authoring layers publish ascending sparse indices (the unrelated pad is gated out).
-        func at(_ id: Int) -> SIMD3<Double> {
-            var low = 0, high = edits.count
-            while low < high {
-                let mid = low + (high - low) / 2
-                if edits[mid].index < id { low = mid + 1 } else { high = mid }
-            }
-            if low < edits.count, edits[low].index == id { return SIMD3<Double>(edits[low].position) }
-            return SIMD3<Double>(mesh.positions[id])
+        // The renderer writes composed layers in publication order, not index order.
+        // Read the same last edit for just these three vertices without rebuilding a map.
+        var editedA: SIMD3<Float>?
+        var editedB: SIMD3<Float>?
+        var editedC: SIMD3<Float>?
+        for edit in edits.reversed() {
+            if edit.index == ids.x, editedA == nil { editedA = edit.position }
+            if edit.index == ids.y, editedB == nil { editedB = edit.position }
+            if edit.index == ids.z, editedC == nil { editedC = edit.position }
+            if editedA != nil, editedB != nil, editedC != nil { break }
         }
-        let a = at(ids.x), b = at(ids.y), c = at(ids.z)
+        let a = SIMD3<Double>(editedA ?? mesh.positions[ids.x])
+        let b = SIMD3<Double>(editedB ?? mesh.positions[ids.y])
+        let c = SIMD3<Double>(editedC ?? mesh.positions[ids.z])
         let bary = anchor.barycentric
         let local = bary.x * a + bary.y * b + bary.z * c
         let cross = simd_cross(b - a, c - a)
