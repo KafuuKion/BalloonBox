@@ -1,0 +1,21 @@
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_7c8eb64e5693b7 77-82
+Sources/BalloonBox/VRMAvatar.swift
+  s_fc9ec212d04b64::t_6f6b33a0f94b8c 33,63-64,870-884
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "fb2723e85d7408c3d4c4795feadba482f5a9488d",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
