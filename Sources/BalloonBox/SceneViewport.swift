@@ -332,8 +332,7 @@ final class WorkspaceARView: ARView {
         if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
-            entity.position = object.position
-            entity.orientation = object.orientation
+            updatePlacement(of: object, on: entity)
             if object.kind == .balloon { updateMembrane(membranes[object.id], on: entity, object: object) }
             if object.importedAsBalloon {
                 updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
@@ -356,6 +355,16 @@ final class WorkspaceARView: ARView {
         }
     }
 
+    private func updatePlacement(of object: SceneObject, on entity: Entity) {
+        var placement = entity.transform
+        let rotation = object.orientation
+        guard placement.translation != object.position || placement.rotation.vector != rotation.vector else { return }
+        // Preserve the scale chosen by the model or its current membrane visual.
+        placement.translation = object.position
+        placement.rotation = rotation
+        entity.transform = placement
+    }
+
     private func updatePlacementOutlines(_ objects: [SceneObject], ids: Set<UUID>) {
         for id in placementOutlines.keys.filter({ !ids.contains($0) }) {
             placementOutlines.removeValue(forKey: id)?.removeFromParent()
@@ -366,8 +375,7 @@ final class WorkspaceARView: ARView {
                 anchor.addChild(outline)
                 placementOutlines[object.id] = outline
             }
-            outline.position = object.position
-            outline.orientation = object.orientation
+            updatePlacement(of: object, on: outline)
         }
     }
 
@@ -648,12 +656,20 @@ final class WorkspaceARView: ARView {
     }
 
     private func updateGizmo() {
-        gizmo.isEnabled = selectedObject != nil
+        let enabled = selectedObject != nil
+        if gizmo.isEnabled != enabled { gizmo.isEnabled = enabled }
         guard let selectedObject else { return }
-        gizmo.position = selectedObject.position
-        gizmo.scale = SIMD3<Float>(repeating: handleRadius)
-        moveHandles.isEnabled = tool == .move
-        rotationHandles.isEnabled = tool == .rotate
+        var placement = gizmo.transform
+        let scale = SIMD3<Float>(repeating: handleRadius)
+        if placement.translation != selectedObject.position || placement.scale != scale {
+            placement.translation = selectedObject.position
+            placement.scale = scale
+            gizmo.transform = placement
+        }
+        let moves = tool == .move
+        let rotates = tool == .rotate
+        if moveHandles.isEnabled != moves { moveHandles.isEnabled = moves }
+        if rotationHandles.isEnabled != rotates { rotationHandles.isEnabled = rotates }
     }
 
     private func makeMoveHandles() -> Entity {
