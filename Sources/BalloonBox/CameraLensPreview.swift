@@ -1,6 +1,24 @@
 import Foundation
 
 extension CameraLensRender {
+    private struct PreviewPupilAxis {
+        let outer: Int
+        let inner: Int
+        let weight: Float
+
+        init(radius: Int, feather: Float) {
+            outer = radius
+            inner = Int((Float(radius) * (1 - feather)).rounded())
+            // Two nested spans make the wings lighter than the core while preserving unit energy.
+            weight = 1 / Float(2 * outer + 1 + (inner < outer ? 2 * inner + 1 : 0))
+        }
+
+        func forEachLayer(_ visit: (Int, Float) -> Void) {
+            visit(outer, weight)
+            if inner < outer { visit(inner, weight) }
+        }
+    }
+
     private struct PreviewCoverage {
         var color = SIMD4<Float>.zero
         var weight: Float = 0
@@ -50,7 +68,8 @@ extension CameraLensRender {
             }
         }
         let minimumCoverage: Float = 1e-5
-        let reciprocalWidths = (0...boxHalo).map { 1 / Float(2 * $0 + 1) }
+        let feather = CameraBokehPupil.featherWidth(softness: Float(lens.softness))
+        let axisProfiles = (0...boxHalo).map { PreviewPupilAxis(radius: $0, feather: feather) }
         let boost = Float(lens.highlightBoost)
         let tileWidth = 128
         let rowCapacity = 1 << (Int.bitWidth - (2 * boxHalo + 1).leadingZeroBitCount)
@@ -84,24 +103,19 @@ extension CameraLensRender {
                     let signedRadius = radii[index]
                     guard signedRadius != 0, signedRadius != .min else { continue }
                     let pupil = pupils[rowField + horizontalField[sourceX] + abs(Int(signedRadius))]
-                    let start = max(left, sx - pupil.x) - left
-                    let end = min(right, sx + pupil.x + 1) - left
-                    guard start < end else { continue }
+                    guard sx + pupil.x >= left, sx - pupil.x < right else { continue }
 
                     var pixel = source[index]
                     if boost > 0, pixel.w > 0 {
                         let rgb = SIMD3(pixel.x, pixel.y, pixel.z) / pixel.w
                         pixel = SIMD4(CameraBokehPupil.boosted(rgb, amount: boost) * pixel.w, pixel.w)
                     }
-                    let weight = reciprocalWidths[pupil.x]
-                    let spread = PreviewCoverage(color: pixel * weight, weight: weight,
-                                                 weightedRadius: weight * Float(pupil.y))
                     if signedRadius > 0 {
-                        nearRow[start].add(spread)
-                        nearRow[end].subtract(spread)
+                        addPreviewRow(pixel, at: sx, verticalRadius: pupil.y, left: left, right: right,
+                                      profile: axisProfiles[pupil.x], to: &nearRow)
                     } else {
-                        farRow[start].add(spread)
-                        farRow[end].subtract(spread)
+                        addPreviewRow(pixel, at: sx, verticalRadius: pupil.y, left: left, right: right,
+                                      profile: axisProfiles[pupil.x], to: &farRow)
                     }
                 }
 
@@ -113,12 +127,12 @@ extension CameraLensRender {
                     farCoverage.add(farRow[x])
                     if nearCoverage.weight > minimumCoverage {
                         addPreviewColumn(nearCoverage, at: x, row: sy, width: columns,
-                                         height: height, rowMask: rowMask, reciprocalWidths: reciprocalWidths,
+                                         height: height, rowMask: rowMask, profiles: axisProfiles,
                                          to: &near)
                     }
                     if farCoverage.weight > minimumCoverage {
                         addPreviewColumn(farCoverage, at: x, row: sy, width: columns,
-                                         height: height, rowMask: rowMask, reciprocalWidths: reciprocalWidths,
+                                         height: height, rowMask: rowMask, profiles: axisProfiles,
                                          to: &far)
                     }
                 }
@@ -154,6 +168,19 @@ extension CameraLensRender {
         return output
     }
 
+    private static func addPreviewRow(_ pixel: SIMD4<Float>, at x: Int, verticalRadius: Int, left: Int, right: Int,
+                                      profile: PreviewPupilAxis, to deltas: inout [PreviewCoverage]) {
+        profile.forEachLayer { radius, weight in
+            let start = max(left, x - radius) - left
+            let end = min(right, x + radius + 1) - left
+            guard start < end else { return }
+            let spread = PreviewCoverage(color: pixel * weight, weight: weight,
+                                         weightedRadius: weight * Float(verticalRadius))
+            deltas[start].add(spread)
+            deltas[end].subtract(spread)
+        }
+    }
+
     private static func previewPupilExtent(field: SIMD2<Float>, catsEye: Float) -> SIMD2<Float> {
         let distance = hypot(field.x, field.y)
         guard distance > 0 else { return .one }
@@ -169,16 +196,18 @@ extension CameraLensRender {
     }
 
     private static func addPreviewColumn(_ sample: PreviewCoverage, at x: Int, row: Int, width: Int,
-                                         height: Int, rowMask: Int, reciprocalWidths: [Float],
+                                         height: Int, rowMask: Int, profiles: [PreviewPupilAxis],
                                          to columnDeltas: inout [PreviewCoverage]) {
-        let radius = min(reciprocalWidths.count - 1, max(0, Int((sample.weightedRadius / sample.weight).rounded())))
-        let start = max(0, row - radius)
-        let end = row + radius + 1
-        guard start < end, start < height else { return }
-        let spread = sample.scaled(by: reciprocalWidths[radius])
-        columnDeltas[(start & rowMask) * width + x].add(spread)
-        if end < height {
-            columnDeltas[(end & rowMask) * width + x].subtract(spread)
+        let radius = min(profiles.count - 1, max(0, Int((sample.weightedRadius / sample.weight).rounded())))
+        profiles[radius].forEachLayer { radius, weight in
+            let start = max(0, row - radius)
+            let end = row + radius + 1
+            guard start < end, start < height else { return }
+            let spread = sample.scaled(by: weight)
+            columnDeltas[(start & rowMask) * width + x].add(spread)
+            if end < height {
+                columnDeltas[(end & rowMask) * width + x].subtract(spread)
+            }
         }
     }
 }

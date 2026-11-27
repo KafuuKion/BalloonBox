@@ -45,6 +45,8 @@ struct CameraBokehPupil {
         0.55 * min(1, max(0, amount)) * fieldStrength
     }
 
+    static func featherWidth(softness: Float) -> Float { 0.45 * min(1, max(0, softness)) }
+
     func weight(at unitOffset: SIMD2<Float>) -> Float {
         let along = unitOffset.x * axis.x + unitOffset.y * axis.y
         let p = unitOffset + axis * (along * (squeeze - 1))
@@ -67,7 +69,7 @@ struct CameraBokehPupil {
         let band = max(0, 1 - abs(radius - 0.82) / 0.14)
         let ringWeight = 1 - 0.72 * rim + 4 * rim * band * band
         guard softness > 0 else { return ringWeight }
-        let edge = min(1, (1 - radius) / (0.45 * softness))
+        let edge = min(1, (1 - radius) / Self.featherWidth(softness: softness))
         return ringWeight * edge * edge * (3 - 2 * edge)
     }
 
