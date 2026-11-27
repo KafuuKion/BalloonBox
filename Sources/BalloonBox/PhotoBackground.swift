@@ -112,8 +112,7 @@ final class PhotoBackground {
                                                           width: width, height: height, lighting: lighting)
                     try Task.checkCancellation()
                     let background = try previewBackground?.raster(for: photo.color, width: width, height: height)
-                    image = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background)
-                    depth = try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface)
+                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):

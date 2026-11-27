@@ -260,14 +260,30 @@ struct ProjectedSurface: Sendable {
     }
 }
 
-func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
-                     background: LinearPhotoImage? = nil) throws -> LinearPhotoImage {
+func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
+                      background: LinearPhotoImage?) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
+    if let depthScale, !depthScale.isFinite || depthScale <= 0 {
+        throw PhotoCheckError("无法使用当前的照片深度比例。")
+    }
+    let aligned = depthScale != nil && photo.depth != nil
+    let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
+                                     alignedDepthSurface: aligned ? surface : nil)
+    if aligned { return result }
+    return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
+}
+
+private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
+                             background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil
+) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")
     }
     let hasBlendedFragments = surfaces.contains { !$0.fragments.isEmpty }
+    let recordsDepth = alignedDepthSurface != nil
+    var visibleDepth = alignedDepthSurface?.cameraDepth ?? []
+    var hasDepth = false
 
     for y in 0..<height {
         try Task.checkCancellation()
@@ -276,6 +292,18 @@ func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], de
             var nearest = Float.infinity
             if let depthScale, let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
                 nearest = photoDepth * depthScale
+            }
+            let layers = hasBlendedFragments ? surfaces.flatMap { $0.fragments[pixel] ?? [] } : []
+            if recordsDepth {
+                // Preserve the first surface with positive coverage for the depth image.
+                var virtual = visibleDepth[pixel]
+                for fragment in layers where fragment.color.w > 0 && fragment.depth > 0 {
+                    virtual = min(virtual, fragment.depth)
+                }
+                var visible = virtual.isFinite && virtual > 0 ? virtual : .infinity
+                if nearest.isFinite, nearest > 0 { visible = min(visible, nearest) }
+                if visibleDepth[pixel] != visible { visibleDepth[pixel] = visible }
+                hasDepth = hasDepth || visible.isFinite
             }
             var destination = color[pixel]
             for surface in surfaces {
@@ -287,11 +315,11 @@ func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], de
                     nearest = objectDepth
                 }
             }
-            guard hasBlendedFragments else {
+            guard !layers.isEmpty else {
                 color[pixel] = destination
                 continue
             }
-            let fragments = surfaces.flatMap { $0.fragments[pixel] ?? [] }
+            let fragments = layers
                 .filter { $0.depth > 0 && $0.depth < nearest }
                 .sorted {
                     if $0.depth != $1.depth { return $0.depth > $1.depth }
@@ -307,10 +335,12 @@ func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], de
             color[pixel] = destination
         }
     }
-    return color
+    let depth = hasDepth ? PhotoFrameDepth(width: width, height: height, metres: visibleDepth,
+                                           isRelative: photo.depth?.accuracy == .relative) : nil
+    return (color, depth)
 }
 
 // Explicit SDR result for the standalone legacy occlusion fixture.
 func composite(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> RGBAImage {
-    try RGBAImage(compositeLinear(photo, surfaces: surfaces, depthScale: depthScale).cgImage())
+    try RGBAImage(compositeLinear(photo, surfaces: surfaces, depthScale: depthScale).color.cgImage())
 }
