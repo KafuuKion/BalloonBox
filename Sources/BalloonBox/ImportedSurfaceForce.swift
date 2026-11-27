@@ -63,6 +63,11 @@ struct ImportedSurfaceForce {
         }
     }
 
+    struct AnchorFrame: Equatable {
+        let localPointMetres: Point
+        let localInward: Point
+    }
+
     struct SourceAnchor: Codable, Equatable, Sendable {
         let sourceFace: Int // Ordinal in the fingerprinted source-order PhotoMesh, never a BVH slot.
         let corners: SIMD3<Int> // Oriented, matching barycentric lanes even for reversed meshes.
@@ -338,6 +343,22 @@ struct ImportedSurfaceForce {
             if index.triangles[face].corners == source.corners, match == nil { match = face }
         }
         return match.map { Anchor(modelID: modelID, face: $0, corners: source.corners, barycentric: source.barycentric) }
+    }
+
+    /// The existing viewport surface picker returns lanes in unflipped PhotoMesh order.
+    /// Bind that exact visible hit, without another ray or guessing a face near the point.
+    func anchor(onSourceFace face: Int, corners: SIMD3<Int>, barycentric: Point) -> Anchor? {
+        let order = mesh.reversesWinding ? SIMD3(corners.x, corners.z, corners.y) : corners
+        let weights = mesh.reversesWinding ? Point(barycentric.x, barycentric.z, barycentric.y) : barycentric
+        return runtimeAnchor(SourceAnchor(sourceFace: face, corners: order, barycentric: weights))
+    }
+
+    func frame(for anchor: Anchor) -> AnchorFrame? {
+        guard isBound(anchor) else { return nil }
+        let triangle = index[anchor.face]
+        let w = anchor.barycentric
+        return AnchorFrame(localPointMetres: w.x * triangle.a + w.y * triangle.b + w.z * triangle.c,
+                           localInward: -triangle.normal)
     }
 
     private func isBound(_ anchor: Anchor) -> Bool {

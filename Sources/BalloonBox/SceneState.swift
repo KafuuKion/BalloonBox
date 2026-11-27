@@ -105,10 +105,15 @@ final class SceneState {
     private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] = [:]
     private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var importedSurfaceForceRevision = UUID()
+    private(set) var pendingSurfaceForcePick: SurfaceForcePick?
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
-    var selection: UUID?
+    var selection: UUID? {
+        didSet {
+            if oldValue != selection { pendingSurfaceForcePick = nil }
+        }
+    }
     var isPaused: Bool {
         get { paused }
         set {
@@ -807,6 +812,43 @@ final class SceneState {
         schedulePlacementValidation()
     }
 
+    struct SurfaceForcePick: Equatable {
+        let objectID: UUID
+        let anchor: ImportedSurfaceForce.Anchor
+        let frame: ImportedSurfaceForce.AnchorFrame
+    }
+
+    func canEditImportedSurfaceForce(on id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        guard let object = workspaceObject(id) else { return false }
+        return surfaceForceModel(for: object) != nil
+    }
+
+    func canStageImportedSurfaceForcePick(on id: UUID) -> Bool {
+        selection == id && canEditImportedSurfaceForce(on: id) && importedMembranes[id]?.surface == nil
+    }
+
+    @discardableResult
+    func stageImportedSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
+        let id = hit.objectID
+        guard canStageImportedSurfaceForcePick(on: id), let object = workspaceObject(id),
+              let force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
+              let anchor = force.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
+                                       barycentric: hit.triangle.barycentric),
+              let frame = force.frame(for: anchor) else { return false }
+        pendingSurfaceForcePick = SurfaceForcePick(objectID: id, anchor: anchor, frame: frame)
+        return true
+    }
+
+    func clearImportedSurfaceForcePick(on id: UUID) {
+        if pendingSurfaceForcePick?.objectID == id { pendingSurfaceForcePick = nil }
+    }
+
+    func importedSurfaceForceAnchorFrame(on id: UUID, for anchor: ImportedSurfaceForce.Anchor)
+        -> ImportedSurfaceForce.AnchorFrame? {
+        importedSurfaceForces[id]?.frame(for: anchor)
+    }
+
     /// Opt-in BX-33 on the same verified, single-mesh open Donut used
     /// by the imported membrane. A miss (including through the hole) stays a miss.
     func pickImportedSurfaceForceAnchor(on id: UUID, from worldOrigin: SIMD3<Double>,
@@ -826,6 +868,7 @@ final class SceneState {
     private func discardImportedSurfaceForce(for id: UUID) {
         let removed = importedSurfaceForces.removeValue(forKey: id) != nil
         let removedUnavailable = unavailableImportedSurfaceForces.removeValue(forKey: id) != nil
+        clearImportedSurfaceForcePick(on: id)
         if removed || removedUnavailable { importedSurfaceForceRevision = UUID() }
     }
 
@@ -842,12 +885,17 @@ final class SceneState {
         return true
     }
 
-    private func surfaceForceBinding(for object: SceneObject) -> ImportedSurfaceForce? {
+    private func surfaceForceModel(for object: SceneObject) -> (ImportedModel, PhotoMesh, ImportedRigidContact)? {
         guard object.fixed, object.importedAsBalloon,
               let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
               importedDoublePresses[object.id] == nil,
               case .imported(let model) = object.kind,
-              let mesh = model.localMembraneMesh, let index = model.rigidContact,
+              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        return (model, mesh, index)
+    }
+
+    private func surfaceForceBinding(for object: SceneObject) -> ImportedSurfaceForce? {
+        guard let (model, mesh, index) = surfaceForceModel(for: object),
               let geometry = model.localSurfaceForceGeometry(for: mesh) else { return nil }
         return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: geometry)
     }
@@ -1233,6 +1281,7 @@ extension SceneState {
         membranes = state.membranes
         importedMembranes = state.importedMembranes
         importedDoublePresses = state.doublePresses
+        pendingSurfaceForcePick = nil
         importedSurfaceForces = state.surfaceForces
         unavailableImportedSurfaceForces = state.missingSurfaceForces
         importedSurfaceForceRevision = UUID()
@@ -1457,6 +1506,7 @@ extension SceneState {
         membranes = restoredMembranes
         importedMembranes = restoredImportedMembranes
         importedDoublePresses = restoredDoublePresses
+        pendingSurfaceForcePick = nil
         importedSurfaceForces = restoredSurfaceForces
         importedSurfaceForceRevision = UUID()
         importedMembraneSurfaces = currentImportedMembraneSurfaces()

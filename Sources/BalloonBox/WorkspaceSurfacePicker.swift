@@ -3,8 +3,15 @@ import simd
 
 enum WorkspaceSurfacePicker {
     struct Hit: Sendable {
+        struct Triangle: Sendable {
+            let sourceFace: Int
+            let corners: SIMD3<Int>
+            let barycentric: SIMD3<Double>
+        }
+
         let objectID: UUID
         let point: SIMD3<Float>
+        let triangle: Triangle
     }
 
     private struct Candidate: Sendable {
@@ -67,7 +74,7 @@ enum WorkspaceSurfacePicker {
     private static func nearest(in candidates: [Candidate], origin: SIMD3<Float>, direction: SIMD3<Float>,
                                 minimumDistance: Double, maximumDistance: Double) -> Hit? {
         var bestDistance = maximumDistance
-        var owner: UUID?
+        var result: Hit?
         for candidate in candidates {
             for part in candidate.parts {
                 let inverse = part.orientation.inverse
@@ -84,19 +91,22 @@ enum WorkspaceSurfacePicker {
                     let a = SIMD3<Double>(mesh.positions[aIndex]) * scale
                     let b = SIMD3<Double>(mesh.positions[bIndex]) * scale
                     let c = SIMD3<Double>(mesh.positions[cIndex]) * scale
-                    if let distance = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
-                       distance >= minimumDistance, distance < bestDistance {
-                        bestDistance = distance
-                        owner = candidate.objectID
+                    if let hit = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
+                       hit.distance >= minimumDistance, hit.distance < bestDistance {
+                        bestDistance = hit.distance
+                        result = Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
+                            triangle: .init(sourceFace: face / 3, corners: [aIndex, bIndex, cIndex],
+                                            barycentric: hit.barycentric))
                     }
                 }
             }
         }
-        return owner.map { Hit(objectID: $0, point: origin + Float(bestDistance) * direction) }
+        return result
     }
 
     private static func intersection(origin: SIMD3<Double>, direction: SIMD3<Double>,
-                                     a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>) -> Double? {
+                                     a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>)
+        -> (distance: Double, barycentric: SIMD3<Double>)? {
         let edge = b - a
         let other = c - a
         let perpendicular = simd_cross(direction, other)
@@ -108,6 +118,6 @@ enum WorkspaceSurfacePicker {
         let cross = simd_cross(offset, edge)
         let v = simd_dot(direction, cross) / determinant
         guard v >= 0, u + v <= 1 else { return nil }
-        return simd_dot(other, cross) / determinant
+        return (simd_dot(other, cross) / determinant, [1 - (u + v), u, v])
     }
 }

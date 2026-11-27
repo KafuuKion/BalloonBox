@@ -221,6 +221,11 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 }
 
 final class WorkspaceARView: ARView {
+    private struct ForceSurfaceMenuTarget {
+        let selected: SceneObject
+        let hit: WorkspaceSurfacePicker.Hit
+    }
+
     private struct ImportedMembraneVisual {
         let bridge: ImportedMembraneViewportMesh
         let originalNode: Entity
@@ -904,6 +909,7 @@ final class WorkspaceARView: ARView {
         guard let point = rightClickPoint, pointerAction == nil,
               let state, let ray = ray(through: point) else { return }
         let capturedPose = pose
+        let selectedAtClick = state.selectedObject
         let origin = capturedPose.eye
         let direction = simd_normalize(ray.direction)
         let forward = -simd_dot(direction, capturedPose.orbitDirection)
@@ -921,6 +927,14 @@ final class WorkspaceARView: ARView {
             item.representedObject = hit.point
             let menu = NSMenu()
             menu.addItem(item)
+            if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject,
+               state.canStageImportedSurfaceForcePick(on: hit.objectID) {
+                let force = NSMenuItem(title: "在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
+                                       keyEquivalent: "")
+                force.target = self
+                force.representedObject = ForceSurfaceMenuTarget(selected: selectedAtClick, hit: hit)
+                menu.addItem(force)
+            }
             menu.popUp(positioning: nil, at: point, in: self)
         }
     }
@@ -930,6 +944,13 @@ final class WorkspaceARView: ARView {
         var target = pose
         target.observationPivot = point
         setCamera(target, action: "设置观察中心")
+    }
+
+    @objc private func useSurfaceForcePoint(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? ForceSurfaceMenuTarget,
+              state.selectedObject == target.selected else { return }
+        state.stageImportedSurfaceForcePick(target.hit)
     }
 
     private func setCamera(_ target: WorkspaceCamera, action: String) {
