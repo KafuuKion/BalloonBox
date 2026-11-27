@@ -508,11 +508,23 @@ private struct ObjectInspector: View {
     @State private var showsAvatarControls = false
     @State private var airChamberFailure: UUID?
 
-    // A balloon can offer both tools. The Form's sibling sections must not
-    // share an identity, while drafts still reset on changing the object.
-    private enum SurfaceSectionID: Hashable {
+    // The same object can offer several inspector drafts. Their Form
+    // identities must remain distinct while each resets at a new object.
+    private enum InspectorDraftID: Hashable {
+        case doublePress(UUID)
         case sculpt(UUID)
         case force(UUID)
+    }
+
+    private func chamberFailureMessage(for id: UUID) -> String {
+        let tools = state.doublePressTrialToolIDs(for: id)
+        if tools.contains(where: { state.workspaceObject($0) == nil }) {
+            return "请先在场景列表中重新关联缺少的压具。"
+        }
+        if state.importedMembraneSurfaces[id] != nil {
+            return "请先撤开压具，待膜恢复原形后再切换气室。"
+        }
+        return "无法建立当前试验气室。请检查压具与原网格。"
     }
 
     var body: some View {
@@ -533,11 +545,13 @@ private struct ObjectInspector: View {
                                 .disabled(!object.fixed)
                                 .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
                                 if state.importedMembraneEnabled(for: object.id) {
+                                    DoublePressTrialSetup(state: state, balloonID: object.id)
+                                        .id(InspectorDraftID.doublePress(object.id))
                                     Picker("试验气室", selection: Binding(
                                         get: { state.importedAirChamberIsSealed(for: object.id) },
                                         set: { sealed in
                                             let applied = state.edit("设置试验气室") {
-                                                state.setImportedAirChamberSealed(sealed, for: object.id)
+                                                state.setImportedAirChamberSealed(sealed, for: object.id, requireJointTrial: true)
                                             }
                                             airChamberFailure = applied == true ? nil : object.id
                                         }
@@ -551,9 +565,7 @@ private struct ObjectInspector: View {
                                         LabeledContent("相对气压", value: "\((air.gaugePressure / 1000).formatted(.number.precision(.fractionLength(3)))) kPa")
                                     }
                                     if airChamberFailure == object.id {
-                                        Text(state.doublePressPrototype(for: object.id)?.surface == nil
-                                            ? "无法从这个原网格建立试验气室。"
-                                            : "当前持压状态无法切换气室。请先撤开压具，再切换模式。")
+                                        Text(chamberFailureMessage(for: object.id))
                                             .foregroundStyle(.secondary)
                                     }
                                 }
@@ -599,13 +611,13 @@ private struct ObjectInspector: View {
                 if state.canEditImportedSurfaceSculpt(on: object.id),
                    object.kind != .balloon || SceneViewport.canAuthorBuiltinHeartSculpt {
                     ImportedSurfaceSculptEditor(scene: state, objectID: object.id)
-                        .id(SurfaceSectionID.sculpt(object.id))
+                        .id(InspectorDraftID.sculpt(object.id))
                 }
                 if state.canEditImportedSurfaceForce(on: object.id) {
                     Section("局部持续施力（试验）") {
                         ImportedSurfaceForceEditor(scene: state, objectID: object.id)
                     }
-                    .id(SurfaceSectionID.force(object.id))
+                    .id(InspectorDraftID.force(object.id))
                 }
                 Section("位置（米）") {
                     coordinates(for: object, rotation: false)
@@ -666,5 +678,94 @@ private extension SceneObject.Kind {
         case .imported: "cube.transparent"
         case .vrm: "person.crop.square"
         }
+    }
+}
+
+private struct DoublePressTrialSetup: View {
+    let state: SceneState
+    let balloonID: UUID
+    @State private var first: UUID?
+    @State private var second: UUID?
+    @State private var failure: String?
+
+    var body: some View {
+        let assigned = state.doublePressTrialToolIDs(for: balloonID)
+        if assigned.count == 2 {
+            if let trial = state.doublePressPrototype(for: balloonID) {
+                let mode = trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
+                    : trial.usesOpenPadSupport ? "开放双压具（V9）" : "双压具（旧版）"
+                LabeledContent("双压具模式", value: mode)
+            }
+            ForEach(assigned.indices, id: \.self) { index in
+                boundTool(assigned[index], at: index)
+            }
+            Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
+                .foregroundStyle(.secondary)
+            Button("解除双压具绑定") {
+                let applied = state.edit("解除双压具绑定") { state.removeDoublePressTrial(for: balloonID) }
+                failure = applied == true ? nil : "试验仍在接触。请移开压具后再试。"
+                if applied == true {
+                    first = nil
+                    second = nil
+                }
+            }
+            .disabled(!state.canRemoveDoublePressTrial(for: balloonID))
+            Text("解除绑定前，请移开两件压具，等待膜恢复原形，打开试验气室并暂停。")
+                .foregroundStyle(.secondary)
+        } else {
+            let candidates = state.doublePressTrialCandidates()
+            DisclosureGroup("双压具试验") {
+                if candidates.count < 2 {
+                    Text("请先导入两个闭合长方体 USDZ 压具，并分别开启「固定」。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    toolPicker("第一件压具", selection: $first, candidates: candidates)
+                    toolPicker("第二件压具", selection: $second, candidates: candidates)
+                    Button("绑定这两件压具") {
+                        guard let first, let second else { return }
+                        let applied = state.edit("绑定双压具试验") {
+                            state.configureDoublePressTrial(for: balloonID, tools: [first, second])
+                        }
+                        failure = applied == true ? nil : "请撤开压具、等待膜恢复原形，保持气室开放并暂停后再绑定。"
+                    }
+                    .disabled(!state.isPaused || first == second ||
+                        !candidates.contains { $0.id == first } || !candidates.contains { $0.id == second })
+                    Text("暂停并绑定。进行封闭双压具试验时，请在压入之前将「试验气室」设为封闭。")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        if let failure { Text(failure).foregroundStyle(.secondary) }
+    }
+
+    private func boundTool(_ id: UUID, at index: Int) -> some View {
+        let title = index == 0 ? "第一件压具" : "第二件压具"
+        return LabeledContent(title) {
+            if state.workspaceObject(id) != nil {
+                Button(label(for: id)) {
+                    state.edit("选择压具") { state.selection = id }
+                }
+                .buttonStyle(.link)
+                .help("在场景中选中这件压具")
+            } else {
+                Text(label(for: id) + "（未关联）").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func toolPicker(_ title: String, selection: Binding<UUID?>, candidates: [SceneObject]) -> some View {
+        Picker(title, selection: selection) {
+            Text("请选择").tag(UUID?.none)
+            ForEach(candidates) { object in
+                Text(label(for: object.id)).tag(Optional(object.id))
+            }
+        }
+    }
+
+    private func label(for id: UUID) -> String {
+        if let object = state.workspaceObject(id), let index = state.workspaceRows.firstIndex(where: { $0.id == id }) {
+            return object.name + " · 场景第" + String(index + 1) + "项"
+        }
+        return state.unavailableResources.first(where: { $0.id == id })?.name ?? "未找到压具"
     }
 }

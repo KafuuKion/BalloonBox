@@ -1110,6 +1110,63 @@ final class SceneState {
         importedDoublePresses[balloonID]
     }
 
+    func doublePressTrialToolIDs(for balloonID: UUID) -> [UUID] {
+        _ = membraneMembershipRevision
+        return importedDoublePresses[balloonID]?.toolIDs ?? []
+    }
+
+    func doublePressTrialCandidates() -> [SceneObject] {
+        _ = membraneMembershipRevision
+        let occupied = Set(importedDoublePresses.values.flatMap(\.toolIDs) +
+            unavailableImportedDoublePresses.values.flatMap { $0.presses.map(\.toolID) })
+        return objects.filter { object in
+            !occupied.contains(object.id) && Self.isFiniteFixedPress(object)
+        }
+    }
+
+    func configureDoublePressTrial(for balloonID: UUID, tools: [UUID]) -> Bool {
+        guard isPaused, tools.count == 2, Set(tools).count == 2,
+              let balloon = workspaceObject(balloonID), balloon.fixed,
+              importedDoublePresses[balloonID] == nil, importedMembranes[balloonID]?.checkpoint == .rest,
+              Set(tools).isSubset(of: Set(doublePressTrialCandidates().map(\.id))) else { return false }
+        refreshPlacementPenetrations()
+        guard !placementPenetrationIDs.contains(balloonID),
+              enableDoublePressPrototype(for: balloonID, tools: tools, jointOpenSupport: true) else { return false }
+        membraneMembershipRevision = UUID()
+        return true
+    }
+
+    func canRemoveDoublePressTrial(for balloonID: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        guard isPaused, let trial = importedDoublePresses[balloonID],
+              importedMembraneSurfaces[balloonID] == nil,
+              trial.toolIDs.allSatisfy({ workspaceObject($0) != nil }),
+              trial.contacts.isEmpty, trial.finiteFaceContacts.isEmpty,
+              trial.presses.values.allSatisfy({ $0.checkpoint == .rest }) else { return false }
+        return !importedAirChamberIsSealed(for: balloonID)
+    }
+
+    func removeDoublePressTrial(for balloonID: UUID) -> Bool {
+        guard canRemoveDoublePressTrial(for: balloonID) else { return false }
+        refreshPlacementPenetrations()
+        guard !placementPenetrationIDs.contains(balloonID) else { return false }
+        // Leave the original resting membrane and both props in the scene.
+        // Re-publish any direct shape that was parked during the double-press trial.
+        importedDoublePresses.removeValue(forKey: balloonID)
+        importedMembraneSurfaces[balloonID] = displayImportedSurface(on: balloonID)
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
+        schedulePlacementValidation()
+        return true
+    }
+
+    private static func isFiniteFixedPress(_ object: SceneObject) -> Bool {
+        guard object.fixed, !object.isBalloon, case .imported(let model) = object.kind,
+              model.sceneResource?.sha256 != nil, let mesh = model.rigidContact else { return false }
+        return ImportedFinitePadContact(.init(mesh: mesh, origin: .zero,
+            orientation: simd_quatd(angle: 0, axis: [1, 0, 0]))) != nil
+    }
+
     func importedAirChamberIsSealed(for id: UUID) -> Bool {
         _ = membraneMembershipRevision
         if let prototype = importedDoublePresses[id] { return prototype.checkpoint.chamber != nil }
@@ -1124,9 +1181,21 @@ final class SceneState {
     }
 
     @discardableResult
-    func setImportedAirChamberSealed(_ sealed: Bool, for id: UUID) -> Bool {
+    func setImportedAirChamberSealed(_ sealed: Bool, for id: UUID, requireJointTrial: Bool = false) -> Bool {
         guard var membrane = importedMembranes[id] else { return false }
         guard importedAirChamberIsSealed(for: id) != sealed else { return true }
+        var jointTrialReady = false
+        if sealed, requireJointTrial, let trial = importedDoublePresses[id], trial.usesOpenPadSupport {
+            let liveTools = trial.toolIDs.compactMap { workspaceObject($0) }
+            guard liveTools.count == trial.toolIDs.count else { return false }
+            let finitePair = liveTools.count == 2 && liveTools.allSatisfy { Self.isFiniteFixedPress($0) }
+            // Keep open V9 as the default. Only the explicit inspector transition
+            // selects V10, and it must not silently change solver under load.
+            if finitePair {
+                guard trial.surface == nil, trial.contacts.isEmpty else { return false }
+                jointTrialReady = true
+            }
+        }
         var chamber: DonutAirChamber?
         if sealed {
             guard case .imported(let model)? = workspaceObject(id)?.kind,
@@ -1143,29 +1212,21 @@ final class SceneState {
             }) else { return false }
             let protectPlacement = (sealed && prototype.usesOpenPadSupport) || (!sealed && prototype.usesJointSealedSupport)
             let oldPositions = protectPlacement ? prototype.collisionPositions : nil
-            let useJointSupport = sealed && prototype.usesOpenPadSupport && prototype.surface == nil &&
-                prototype.toolIDs.allSatisfy { toolID in
-                    guard let object = workspaceObject(toolID), object.fixed,
-                          case .imported(let model) = object.kind, let mesh = model.rigidContact else { return false }
-                    return ImportedFinitePadContact(.init(mesh: mesh, origin: .zero,
-                        orientation: simd_quatd(angle: 0, axis: [1, 0, 0]))) != nil
-                }
-            guard prototype.setAirChamber(chamber, useJointSupport: useJointSupport) else { return false }
+            guard prototype.setAirChamber(chamber, useJointSupport: sealed && jointTrialReady) else { return false }
             if let oldPositions, oldPositions != prototype.collisionPositions,
                chamberSwitchIntroducesPenetration(balloonID: id, tools: prototype.toolIDs,
                    before: oldPositions, after: prototype.collisionPositions) { return false }
             importedDoublePresses[id] = prototype
-            importedMembraneSurfaces[id] = prototype.surface
         } else {
             guard membrane.setAirChamber(chamber) else { return false }
             importedMembranes[id] = membrane
-            importedMembraneSurfaces[id] = membrane.surface
         }
         if sealed {
             discardImportedSurfaceForce(for: id)
             clearImportedSurfaceSculptPick(on: id)
         }
-        if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
+        // Keep the viewport, markers and photography on the same post-switch surface.
+        importedMembraneSurfaces[id] = displayImportedSurface(on: id)
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
