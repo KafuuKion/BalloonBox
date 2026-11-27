@@ -273,8 +273,10 @@ func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], de
         try Task.checkCancellation()
         for x in 0..<width {
             let pixel = y * width + x
-            let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
-            var nearest = if let photoDepth, let depthScale { photoDepth * depthScale } else { Float.infinity }
+            var nearest = Float.infinity
+            if let depthScale, let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
+                nearest = photoDepth * depthScale
+            }
             var destination = color[pixel]
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
