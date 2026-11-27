@@ -1,0 +1,21 @@
+Sources/BalloonBox/DonutAirChamber.swift
+  s_0ca81d1b8ac607::t_d8f5374ae8e198 7,269-277
+Sources/BalloonBox/ImportedModel.swift
+  s_0ca81d1b8ac607::t_d8f5374ae8e198 29-32,72-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "e1c9283fa9ff2f4414a2af672d7c1ee27bc5198a",
+  "prompts": {},
+  "sessions": {
+    "s_0ca81d1b8ac607": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2159a-7b86-7932-8ed8-712aac8fb947",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
