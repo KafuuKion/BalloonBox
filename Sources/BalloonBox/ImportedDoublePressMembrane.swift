@@ -168,6 +168,10 @@ struct ImportedDoublePressMembrane {
     private var rotatingCorrectionIDs: Set<Int> = []
     var finiteCorrectedVertexIDs: Set<Int> { Set(finiteCorrectionPositions.keys) }
     private(set) var finiteFaceContacts: [UUID: ImportedRigidContact.SurfaceContact] = [:]
+    private var pairedWall: PairedWallExperiment?
+    private(set) var pairedWallIssue: PairedWallExperiment.Rejection?
+    var usesPairedWallExperiment: Bool { pairedWall != nil }
+    var pairedWallClearance: Double? { pairedWall?.clearance }
     private var sealedChamber: SealedChamber?
     private(set) var usesJointSealedSupport = false
     var usesOpenPadSupport: Bool { jointOpenSupport && sealedChamber == nil }
@@ -180,6 +184,13 @@ struct ImportedDoublePressMembrane {
     private(set) var sharedOpenSupportVertexCount = 0
 
     var checkpoint: Checkpoint {
+        if usesPairedWallExperiment {
+            // Pure inspection of rest-backed press slots. The paired runtime
+            // itself has no V9/V10/V16 wire representation and cannot be saved.
+            return Checkpoint(presses: toolIDs.compactMap { id in
+                presses[id].map { .init(toolID: id, checkpoint: $0.checkpoint) }
+            }, chamber: nil)
+        }
         let states = toolIDs.compactMap { id in
             presses[id].map { Checkpoint.Press(toolID: id, checkpoint: $0.checkpoint) }
         }
@@ -272,8 +283,17 @@ struct ImportedDoublePressMembrane {
         }
     }
 
+    mutating func preparePairedWallExperiment(chamber: DonutAirChamber, geometries: [UUID: ToolContact.Geometry]) throws {
+        guard usesOpenPadSupport, pairedWall == nil, presses.values.allSatisfy({ $0.checkpoint == .rest }),
+              let inner = geometries[toolIDs[0]], let outer = geometries[toolIDs[1]] else {
+            throw PairedWallExperiment.Rejection.notReady
+        }
+        pairedWall = try PairedWallExperiment(chamber: chamber, mesh: mesh, shell: index, geometry: [inner,outer])
+    }
+
     @discardableResult
     mutating func setAirChamber(_ chamber: DonutAirChamber?, useJointSupport: Bool = false) -> Bool {
+        if usesPairedWallExperiment { return chamber == nil }
         if chamber == nil, usesJointSealedSupport {
             guard let predictor = makeSurface(presses: presses, chamber: nil) else { return false }
             var positions = predictor.collisionPositions
@@ -310,6 +330,41 @@ struct ImportedDoublePressMembrane {
     mutating func advance(contacts: [UUID: ToolContact], geometries: [UUID: ToolContact.Geometry] = [:],
                           by seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
+        if var paired = pairedWall {
+            let tools = toolIDs.compactMap { geometries[$0] }
+            do {
+                let hits = try paired.advance(geometry: tools, shell: index, seconds: seconds)
+                let offsets = paired.wall.positions
+                let edits = offsets.keys.sorted().map {
+                    ImportedMembraneSurface.VertexEdit(index: $0, position: offsets[$0]!, normal: nil)
+                }
+                let amplitude = offsets.reduce(0.0) { max($0, abs(Double($1.value.z) - Double(mesh.positions[$1.key].z))) }
+                let size = paired.wall.footprint.hi - paired.wall.footprint.lo
+                let radius = simd_length(size)
+                var supported: [UUID: ToolContact] = [:]
+                var finite: [UUID: ImportedRigidContact.SurfaceContact] = [:]
+                for (i, hit) in hits.enumerated() {
+                    if let hit {
+                        let id = toolIDs[i]
+                        supported[id] = ToolContact(witness: hit, supportRadius: radius, geometry: tools[i])
+                        finite[id] = hit
+                    }
+                }
+                let anchor = hits.compactMap { $0?.restPoint }.first ?? .zero
+                let surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: anchor,
+                    amplitude: amplitude, supportRadius: radius, edits: edits)
+                pairedWall = paired
+                pairedWallIssue = nil
+                self.contacts = supported
+                finiteFaceContacts = finite
+                publish(.init(surface: surface, collisionPositions: offsets, sharedOpenSupportVertexCount: 0))
+            } catch let issue as PairedWallExperiment.Rejection {
+                pairedWallIssue = issue
+            } catch {
+                pairedWallIssue = .unresolvedGeometry
+            }
+            return // Never fall through to the incompatible shared field.
+        }
         let tools: [UUID: ToolContact.Geometry] = usesOpenPadSupport || usesJointSealedSupport
             ? geometries.merging(contacts.compactMapValues(\.geometry)) { supplied, _ in supplied } : [:]
         let pads = tools.compactMapValues { ImportedFinitePadContact($0) }

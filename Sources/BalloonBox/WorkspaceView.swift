@@ -692,15 +692,24 @@ private struct DoublePressTrialSetup: View {
         let assigned = state.doublePressTrialToolIDs(for: balloonID)
         if assigned.count == 2 {
             if let trial = state.doublePressPrototype(for: balloonID) {
-                let mode = trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
+                let mode = trial.usesPairedWallExperiment ? "同片内外双壁（仅本次试验）"
+                    : trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
                     : trial.usesOpenPadSupport ? "开放双压具（V9）" : "双压具（旧版）"
                 LabeledContent("双压具模式", value: mode)
+                if let issue = trial.pairedWallIssue {
+                    Text(issue.rawValue).foregroundStyle(.secondary)
+                }
             }
             ForEach(assigned.indices, id: \.self) { index in
                 boundTool(assigned[index], at: index)
             }
-            Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
-                .foregroundStyle(.secondary)
+            if state.doublePressPrototype(for: balloonID)?.usesPairedWallExperiment == true {
+                Text("本次试验只承接已配对的内外壁与轴向移动。撤开压具并解除试验后再保存。")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
+                    .foregroundStyle(.secondary)
+            }
             Button("解除双压具绑定") {
                 let applied = state.edit("解除双压具绑定") { state.removeDoublePressTrial(for: balloonID) }
                 failure = applied == true ? nil : "试验仍在接触。请移开压具后再试。"

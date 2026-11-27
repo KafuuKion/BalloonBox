@@ -1136,6 +1136,41 @@ final class SceneState {
         return true
     }
 
+    /// Explicit experiment entry. Old open/exterior and sealed trials do not call it.
+    func configurePairedWallExperiment(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID)
+        -> PairedWallExperiment.Rejection? {
+        let tools = [chamberTool, exteriorTool]
+        let inUse = Set(importedDoublePresses.values.flatMap(\.toolIDs) +
+            unavailableImportedDoublePresses.values.flatMap { $0.presses.map(\.toolID) })
+        guard isPaused, chamberTool != exteriorTool, inUse.isDisjoint(with: tools),
+              let balloon = workspaceObject(balloonID), balloon.fixed,
+              importedDoublePresses[balloonID] == nil, importedMembranes[balloonID]?.checkpoint == .rest,
+              importedSurfaceForces[balloonID] == nil, importedSurfaceSculpts[balloonID] == nil
+        else { return .notReady }
+        guard case let .imported(model) = balloon.kind, let membrane = model.localMembraneMesh,
+              let shell = model.rigidContact, let chamber = DonutAirChamber(mesh: membrane, collectPairedSource: true)
+        else { return .unpairedSource }
+        refreshPlacementPenetrations()
+        guard !placementPenetrationIDs.contains(balloonID) else { return .toolOutsideAssignedSide }
+        let frame = MembranePose(balloon)
+        var geometry: [UUID: ImportedDoublePressMembrane.ToolContact.Geometry] = [:]
+        for id in tools {
+            guard let object = workspaceObject(id), object.fixed, !object.isBalloon,
+                  case let .imported(prop) = object.kind, prop.sceneResource?.sha256 != nil, let mesh = prop.rigidContact
+            else { return .notReady }
+            let pose = MembranePose(object)
+            geometry[id] = .init(mesh: mesh, origin: frame.local(pose.origin), orientation: frame.rotation.inverse * pose.rotation)
+        }
+        var trial = ImportedDoublePressMembrane(toolIDs: tools, mesh: membrane, index: shell, jointOpenSupport: true)
+        do { try trial.preparePairedWallExperiment(chamber: chamber, geometries: geometry) }
+        catch let issue as PairedWallExperiment.Rejection { return issue }
+        catch { return .unpairedSource }
+        importedDoublePresses[balloonID] = trial
+        membraneMembershipRevision = UUID()
+        schedulePlacementValidation()
+        return nil
+    }
+
     func canRemoveDoublePressTrial(for balloonID: UUID) -> Bool {
         _ = membraneMembershipRevision
         guard isPaused, let trial = importedDoublePresses[balloonID],
@@ -1344,8 +1379,9 @@ final class SceneState {
         let completeSolids = membraneSolids.compactMapValues { $0.isComplete ? $0.solids : nil }
         var updated = objects
         var membraneChanged = false
+        var pairedExperimentNeedsPause = false
 
-        while simulationRemainder >= Self.step {
+        while simulationRemainder >= Self.step && !pairedExperimentNeedsPause {
             let previous = membranes.isEmpty ? [] : updated
             for index in activeBalloons {
                 let exactImports = membranes[updated[index].id] == nil ? [:] : completeSolids
@@ -1370,6 +1406,9 @@ final class SceneState {
                 let obstacles = hasFreeProp ? updated.filter { !$0.isBalloon } : fixedObstacles
                 for object in updated where importedMembranes[object.id] != nil {
                     advanceImportedMembrane(on: object, obstacles: obstacles)
+                    if importedDoublePresses[object.id]?.pairedWallIssue != nil {
+                        pairedExperimentNeedsPause = true
+                    }
                     if let pressure = importedMembranes[object.id]?.surface {
                         // Real contact always solves first. A remote force may still
                         // run independently; the rigid-pad solver never sees it.
@@ -1412,6 +1451,12 @@ final class SceneState {
         }
         if membraneChanged { membraneGeometryRevision = UUID() }
         if updated != objects { objects = updated }
+        if pairedExperimentNeedsPause {
+            // The experiment reports a distinct capability issue. Only the
+            // existing geometric validation may mark actual penetration.
+            isPaused = true
+            refreshPlacementPenetrations()
+        }
     }
 
     private static func openLayerIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
@@ -1694,6 +1739,9 @@ extension SceneState {
     func makeDocument(photography: SceneDocument.Photography? = nil, includingCheckpoint: Bool = false,
                       photoConfiguration: SceneDocument.PhotoConfiguration? = nil,
                       panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
+        guard !importedDoublePresses.values.contains(where: \.usesPairedWallExperiment) else {
+            throw PhotoCheckError("同片双壁试验暂不落盘。请先撤开两件压具，结束试验后保存。")
+        }
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?

@@ -22,6 +22,10 @@ struct ImportedFinitePadContact {
     private let unitAxes: [Point]
 
     init?(_ geometry: ImportedDoublePressMembrane.ToolContact.Geometry) {
+        self.init(geometry, pairedExperiment: false)
+    }
+
+    init?(_ geometry: ImportedDoublePressMembrane.ToolContact.Geometry, pairedExperiment: Bool) {
         let tool = geometry.mesh
         guard let bounds = tool.nodes.first?.bounds, tool.triangles.count == 12,
               tool.triangles.allSatisfy(\.isClosedPlacementFace) else { return nil }
@@ -39,10 +43,14 @@ struct ImportedFinitePadContact {
         }
         // The face-prism constraints require a rectangular solid. Confirm its
         // original faces have exactly three perpendicular pairs of normals.
-        guard planes.count == 6, planes.allSatisfy({ plane in
+        guard planes.count == 6, !pairedExperiment || Set(planes.map(\.normal)).count == 6,
+              planes.allSatisfy({ plane in
             planes.contains { $0.normal == -plane.normal } &&
                 planes.allSatisfy { other in
                     let dot = simd_dot(plane.normal, other.normal)
+                    if pairedExperiment {
+                        return dot == 0 || other.normal == plane.normal || other.normal == -plane.normal
+                    }
                     return dot == 0 || dot == 1 || dot == -1
                 }
         }) else { return nil }
@@ -55,6 +63,16 @@ struct ImportedFinitePadContact {
         let pose = ImportedRigidContact.Pose(position: geometry.origin, orientation: geometry.orientation)
         self.pose = pose
         self.unitAxes = planes.map { pose.rotation * $0.normal }
+    }
+
+    /// Actual source box proof plus axis-alignment. An AABB alone cannot
+    /// select a finite paired-wall plane or identify a real chamber tool.
+    var pairedExperimentAxialBounds: ImportedRigidContact.Bounds? {
+        let c = pose.rotation.columns
+        guard c.0 == SIMD3<Double>(1,0,0), c.1 == SIMD3<Double>(0,1,0), c.2 == SIMD3<Double>(0,0,1),
+              unitAxes.allSatisfy({ direction in direction.indices.filter{direction[$0] != 0}.count == 1 })
+        else { return nil }
+        return bounds
     }
 
     private func clip(_ polygon: [Vertex], at plane: Plane) -> [Vertex] {
