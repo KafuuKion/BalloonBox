@@ -891,17 +891,26 @@ final class VRMPhotoStage {
     }
 
     func setExpression(_ name: String, weight: Float) {
-        guard weight.isFinite, var snapshot = subject, snapshot.avatar.hasExpression(name) else { return }
-        let value: Float? = weight == 0 ? nil : min(1, max(0, weight))
-        guard snapshot.edit.expressions[name] != value else { return }
+        guard weight.isFinite, let snapshot = subject, snapshot.avatar.hasExpression(name) else { return }
+        var expressions = snapshot.edit.expressions
+        expressions[name] = weight == 0 ? nil : min(1, max(0, weight))
+        setManualExpressions(expressions, for: snapshot.id)
+    }
+
+    func clearManualExpressions(for id: UUID) {
+        setManualExpressions([:], for: id)
+    }
+
+    private func setManualExpressions(_ expressions: [String: Float], for id: UUID) {
+        guard var snapshot = subject, snapshot.id == id, snapshot.edit.expressions != expressions else { return }
         if (snapshot.lookTarget != nil && snapshot.avatar.usesExpressionLookAt) || springError != nil {
-            applyEdit { $0.edit.expressions[name] = value }
+            applyEdit { $0.edit.expressions = expressions }
             return
         }
 
         // Morph weights leave the bone transforms and the current spring simulation intact.
         let pose = snapshot.springPose?.pose
-        snapshot.edit.expressions[name] = value
+        snapshot.edit.expressions = expressions
         if let pose { snapshot.springPose = .init(pose: pose, expressions: snapshot.edit.expressions) }
         spring?.input.expressions = snapshot.edit.expressions
         subject = snapshot

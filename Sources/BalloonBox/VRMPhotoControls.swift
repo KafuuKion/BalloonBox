@@ -83,6 +83,11 @@ struct VRMPhotoControls: View {
                         Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
                     }
+                    Button("清除手调表情") {
+                        scene.edit("清除手调表情") { stage.clearManualExpressions(for: subject.id) }
+                    }
+                    .disabled(stage.subject?.id != subject.id || stage.subject?.edit.expressions.isEmpty != false)
+                    .help("将手动设置的表情恢复为原值，不改变骨骼姿势、视线目标和动作时点。")
                 }
             }
             if !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty {
