@@ -139,7 +139,8 @@ final class PhotoBackground {
                     }
                     let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                                           width: width, height: height, lighting: lighting)
-                    let relativeRange: ClosedRange<Double>? = if let previewInputs, let depth = photo.depth, depth.accuracy == .relative {
+                    let relativeRange: ClosedRange<Double>? = if let previewInputs, let depth = photo.depth, depth.accuracy == .relative,
+                                                                 lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil) {
                         previewInputs.cache.relativeLensRange(for: depth, revision: previewInputs.depthRevision)
                     } else {
                         nil

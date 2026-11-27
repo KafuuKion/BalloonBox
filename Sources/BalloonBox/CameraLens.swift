@@ -2,6 +2,8 @@ import Foundation
 
 struct CameraLensSettings: Codable, Equatable, Sendable {
     var isEnabled = false
+    // An absent setting keeps the established relative focus of aligned photographs.
+    var alignedFocusUsesSceneDistance: Bool? = nil
     var fNumber = 2.8
     var focalLengthMM = 50.0
     var sensorWidthMM = 36.0
@@ -22,6 +24,10 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
     var rim = 0.0
     var catsEye = 0.0
     var highlightBoost = 0.0
+
+    func usesRelativePhotoFocus(hasAlignment: Bool) -> Bool {
+        !hasAlignment || alignedFocusUsesSceneDistance != true
+    }
 
     var isValid: Bool {
         (0.1...128).contains(fNumber) && (0.1...2_000).contains(focalLengthMM) &&

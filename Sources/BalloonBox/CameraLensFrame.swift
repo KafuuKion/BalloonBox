@@ -29,7 +29,8 @@ enum CameraLensFrame {
         let count = width * height
         guard surface.cameraDepth.count == count else { throw PhotoCheckError("镜头深度与渲染画幅不一致。") }
         let relativeDepth = photoDepth?.accuracy == .relative
-        let inverseRange = relativeDepth ? (preparedRelativeRange ?? photoDepth.map(relativeInverseRange)) : nil
+        let useRelative = relativeDepth && lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil)
+        let inverseRange = useRelative ? (preparedRelativeRange ?? photoDepth.map(relativeInverseRange)) : nil
         let mixed = relativeDepth && depthScale == nil
         let fx = lens.focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         var radii = [Int8](repeating: .min, count: count)

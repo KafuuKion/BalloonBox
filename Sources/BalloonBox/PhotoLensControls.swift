@@ -8,7 +8,7 @@ struct PhotoLensControls: View {
         case alignedRelativePhoto
         case registeredPhoto
 
-        var usesRelativeFocus: Bool { self == .unalignedRelativePhoto || self == .alignedRelativePhoto }
+        var hasRelativeDepth: Bool { self == .unalignedRelativePhoto || self == .alignedRelativePhoto }
     }
 
     private enum NumberField: CaseIterable {
@@ -59,6 +59,9 @@ struct PhotoLensControls: View {
     let scene: SceneState
     let context: Context
     private var settings: CameraLensSettings { photography.lensSettings }
+    private var usesRelativeFocus: Bool {
+        context.hasRelativeDepth && draft.usesRelativePhotoFocus(hasAlignment: context == .alignedRelativePhoto)
+    }
     let sliderEditingChanged: (Bool) -> Void
     @State private var draft: CameraLensSettings
     @State private var numbers: [NumberField: String]
@@ -134,7 +137,16 @@ struct PhotoLensControls: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("对焦与焦内范围").font(.headline)
-                if context.usesRelativeFocus {
+                if context == .alignedRelativePhoto {
+                    Picker("对焦依据", selection: Binding(
+                        get: { draft.alignedFocusUsesSceneDistance == true },
+                        set: { draft.alignedFocusUsesSceneDistance = $0 ? true : nil }
+                    )) {
+                        Text("照片相对深度").tag(false)
+                        Text("对齐后的场景距离").tag(true)
+                    }
+                }
+                if usesRelativeFocus {
                     Text("照片相对深度从0%（远）到100%（近）。")
                         .foregroundStyle(.secondary)
                     slider("照片对焦位置", value: $draft.relativeFocus)
@@ -247,16 +259,17 @@ struct PhotoLensControls: View {
             return disabled
         }
         var result = draft
+        let editsMetricFocus = !usesRelativeFocus || context == .unalignedRelativePhoto
         let decimalSeparator = Locale.current.decimalSeparator ?? "."
         for field in NumberField.allCases {
-            if context == .alignedRelativePhoto, [.focus, .nearClear, .farClear].contains(field) { continue }
+            if !editsMetricFocus, [.focus, .nearClear, .farClear].contains(field) { continue }
             guard let string = numbers[field],
                   let value = Double(string.trimmingCharacters(in: .whitespacesAndNewlines)
                     .replacingOccurrences(of: decimalSeparator, with: ".")),
                   value.isFinite, value >= field.minimum else { return nil }
             result[keyPath: field.key] = value
         }
-        if context != .alignedRelativePhoto {
+        if editsMetricFocus {
             guard result.focusDistanceMeters >= result.focalLengthMM * 0.00101,
                   (result.focusDistanceMeters + result.farClearMeters).isFinite else { return nil }
         }
