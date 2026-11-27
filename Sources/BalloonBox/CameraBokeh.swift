@@ -27,7 +27,7 @@ struct CameraBokehPupil {
         // A mild off-axis astigmatic stretch gives round pupils a rotating
         // defocus footprint as well. Centre-field circular pupils stay symmetric.
         squeeze = 1 + 0.55 * fieldStrength * abs(sin(angle))
-        clipOffset = radial * (0.55 * min(1, max(0, catsEye)) * fieldStrength)
+        clipOffset = radial * Self.catEyeOffset(amount: catsEye, fieldStrength: fieldStrength)
         if bladeCount >= 3 {
             let count = min(32, bladeCount)
             inverseApothem = 1 / cos(.pi / Float(count))
@@ -39,6 +39,10 @@ struct CameraBokehPupil {
             normals = []
             inverseApothem = 1
         }
+    }
+
+    static func catEyeOffset(amount: Float, fieldStrength: Float) -> Float {
+        0.55 * min(1, max(0, amount)) * fieldStrength
     }
 
     func weight(at unitOffset: SIMD2<Float>) -> Float {

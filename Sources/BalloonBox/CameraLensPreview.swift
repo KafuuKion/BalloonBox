@@ -33,6 +33,22 @@ extension CameraLensRender {
         // Match the per-axis variance of a circular pupil at larger radii.
         let boxRadii = (0...halo).map { max(1, ($0 * 7 + 4) / 8) }
         let boxHalo = boxRadii[halo]
+        let fieldPositions = lens.catsEye > 0 ? Array(-4...4) : [0]
+        let diagonal = hypot(Double(width), Double(height))
+        func fieldIndex(_ coordinate: Int, dimension: Int) -> Int {
+            guard fieldPositions.count > 1 else { return 0 }
+            return Int((4 * Double(2 * coordinate + 1 - dimension) / diagonal).rounded()) + 4
+        }
+        let horizontalField = (0..<width).map { fieldIndex($0, dimension: width) * boxRadii.count }
+        let verticalField = (0..<height).map { fieldIndex($0, dimension: height) * fieldPositions.count * boxRadii.count }
+        let pupils = fieldPositions.flatMap { y in
+            fieldPositions.flatMap { x in
+                let extent = previewPupilExtent(field: SIMD2(Float(x), Float(y)) / 4, catsEye: Float(lens.catsEye))
+                return boxRadii.map { radius in
+                    SIMD2(Int((Float(radius) * extent.x).rounded()), Int((Float(radius) * extent.y).rounded()))
+                }
+            }
+        }
         let minimumCoverage: Float = 1e-5
         let reciprocalWidths = (0...boxHalo).map { 1 / Float(2 * $0 + 1) }
         let boost = Float(lens.highlightBoost)
@@ -59,14 +75,17 @@ extension CameraLensRender {
                     nearRow[x] = .init()
                     farRow[x] = .init()
                 }
-                let sourceRow = min(height - 1, max(0, sy)) * width
+                let sourceY = min(height - 1, max(0, sy))
+                let sourceRow = sourceY * width
+                let rowField = verticalField[sourceY]
                 for sx in (left - boxHalo)..<(right + boxHalo) {
-                    let index = sourceRow + min(width - 1, max(0, sx))
+                    let sourceX = min(width - 1, max(0, sx))
+                    let index = sourceRow + sourceX
                     let signedRadius = radii[index]
                     guard signedRadius != 0, signedRadius != .min else { continue }
-                    let radius = boxRadii[abs(Int(signedRadius))]
-                    let start = max(left, sx - radius) - left
-                    let end = min(right, sx + radius + 1) - left
+                    let pupil = pupils[rowField + horizontalField[sourceX] + abs(Int(signedRadius))]
+                    let start = max(left, sx - pupil.x) - left
+                    let end = min(right, sx + pupil.x + 1) - left
                     guard start < end else { continue }
 
                     var pixel = source[index]
@@ -74,9 +93,9 @@ extension CameraLensRender {
                         let rgb = SIMD3(pixel.x, pixel.y, pixel.z) / pixel.w
                         pixel = SIMD4(CameraBokehPupil.boosted(rgb, amount: boost) * pixel.w, pixel.w)
                     }
-                    let weight = reciprocalWidths[radius]
+                    let weight = reciprocalWidths[pupil.x]
                     let spread = PreviewCoverage(color: pixel * weight, weight: weight,
-                                                 weightedRadius: weight * Float(radius))
+                                                 weightedRadius: weight * Float(pupil.y))
                     if signedRadius > 0 {
                         nearRow[start].add(spread)
                         nearRow[end].subtract(spread)
@@ -135,10 +154,24 @@ extension CameraLensRender {
         return output
     }
 
+    private static func previewPupilExtent(field: SIMD2<Float>, catsEye: Float) -> SIMD2<Float> {
+        let distance = hypot(field.x, field.y)
+        guard distance > 0 else { return .one }
+        let offset = CameraBokehPupil.catEyeOffset(amount: catsEye, fieldStrength: min(1, distance))
+        let direction = SIMD2(abs(field.x), abs(field.y)) / distance
+        // Project the intersection of the two clipped circular pupils onto the raster axes.
+        let tangent = sqrt(1 - offset * offset)
+        func extent(radial: Float, perpendicular: Float) -> Float {
+            radial >= offset ? 1 - offset * radial : tangent * perpendicular
+        }
+        return SIMD2(extent(radial: direction.x, perpendicular: direction.y),
+                     extent(radial: direction.y, perpendicular: direction.x))
+    }
+
     private static func addPreviewColumn(_ sample: PreviewCoverage, at x: Int, row: Int, width: Int,
                                          height: Int, rowMask: Int, reciprocalWidths: [Float],
                                          to columnDeltas: inout [PreviewCoverage]) {
-        let radius = min(reciprocalWidths.count - 1, max(1, Int((sample.weightedRadius / sample.weight).rounded())))
+        let radius = min(reciprocalWidths.count - 1, max(0, Int((sample.weightedRadius / sample.weight).rounded())))
         let start = max(0, row - radius)
         let end = row + radius + 1
         guard start < end, start < height else { return }
