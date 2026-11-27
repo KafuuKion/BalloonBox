@@ -1004,6 +1004,11 @@ final class VRMPhotoStage {
         unavailableMotion = nil
     }
 
+    func clearManualBonePose(for id: UUID) {
+        guard let subject, subject.id == id, !subject.edit.angles.isEmpty else { return }
+        applyEdit { $0.edit.angles.removeAll() }
+    }
+
     func setAngle(_ degrees: Float, axis: Int, bone: String) {
         guard degrees.isFinite, (0..<3).contains(axis), subject?.avatar.bones.contains(bone) == true else { return }
         var angles = subject?.edit.angles[bone] ?? .zero

@@ -63,6 +63,11 @@ struct VRMPhotoControls: View {
                             set: { axis, value in scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) } }
                         )
                     }
+                    Button("清除手调骨骼姿势") {
+                        scene.edit("清除手调骨骼姿势") { stage.clearManualBonePose(for: subject.id) }
+                    }
+                    .disabled(stage.subject?.id != subject.id || stage.subject?.edit.angles.isEmpty != false)
+                    .help("清除关节、手势和拖动肢体的手动调整，保留表情、视线、人物位置和当前动作时点。")
                 }
             }
             if stage.supportsHandPose(.left, for: subject.id) || stage.supportsHandPose(.right, for: subject.id) {
