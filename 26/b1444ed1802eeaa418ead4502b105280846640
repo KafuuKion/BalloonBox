@@ -1,0 +1,27 @@
+Sources/BalloonBox/CameraLensPreview.swift
+  s_fc9ec212d04b64::t_34cb6f01a9b1a4 7,9-11,18,79-80,182-197
+  s_fc9ec212d04b64::t_af75c73dc725db 5-6,8,12-17,19-25,165,168-171,202-205,231-234
+Sources/BalloonBox/CameraLensRender.swift
+  s_fc9ec212d04b64::t_af75c73dc725db 196-197
+Sources/BalloonBox/CameraBokeh.swift
+  s_fc9ec212d04b64::t_af75c73dc725db 50-57,60,62-63
+  s_fc9ec212d04b64::t_c702cd492e9274 58-59,61,83-84
+Experiments/FixedCameraDepth/Lens.md
+  s_fc9ec212d04b64::t_c81990c109880f 75-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "26b1444ed1802eeaa418ead4502b105280846640",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
