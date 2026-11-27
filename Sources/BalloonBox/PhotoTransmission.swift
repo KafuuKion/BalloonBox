@@ -3,7 +3,7 @@ import simd
 import Synchronization
 
 enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
-    case clear, roundPink
+    case clear, roundPink, roundNormalH
 
     var id: Self { self }
 
@@ -11,6 +11,7 @@ enum PhotoMembraneMaterial: String, Codable, CaseIterable, Hashable, Identifiabl
         switch self {
         case .clear: "透明膜测试材质"
         case .roundPink: "Round P柔亮粉色"
+        case .roundNormalH: "Round Normal H直透研究"
         }
     }
 
@@ -220,6 +221,11 @@ private struct PhotoRayScene: Sendable {
         let membrane: PhotoMembraneMaterial?
         let reversesWinding: Bool
         let normals: [Point]?
+        var roundNormalHRoles: Data? = nil
+
+        func hRole(for face: Int) -> RoundNormalH.Role? {
+            roundNormalHRoles.flatMap { RoundNormalH.role(in: $0, at: face) }
+        }
     }
 
     private struct Node: Sendable {
@@ -286,13 +292,16 @@ private struct PhotoRayScene: Sendable {
         where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
             try Task.checkCancellation()
             let surface = surfaces.count
-            let membrane = object.objectID.flatMap { membranes[$0] }
+            let requested = object.objectID.flatMap { membranes[$0] }
+            // Old or mismatched carriers must keep their neutral material, even if a project requested H.
+            let hRoles = requested == .roundNormalH ? object.roundNormalHRoles : nil
+            let membrane = requested == .roundNormalH && hRoles == nil ? nil : requested
             let normals = membrane != nil || object.material != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
             surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, membrane: membrane,
-                                    reversesWinding: object.mesh.reversesWinding, normals: normals))
+                                    reversesWinding: object.mesh.reversesWinding, normals: normals, roundNormalHRoles: hRoles))
             let opaqueRoll: Int?
             if let membrane, !object.opaqueFaceRanges.isEmpty {
                 opaqueRoll = surfaces.count
@@ -636,6 +645,16 @@ private struct PhotoRayTracer: Sendable {
             previous = hit.triangle
             let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
             let entering = simd_dot(ray.direction, outward) < 0
+            if let role = surface.hRole(for: triangle.sourceFace) {
+                if role != .innerControl {
+                    let normal = hNormal(triangle, weights: hit.intersection.barycentric,
+                                         normals: surface.normals, opposing: entering ? outward : -outward)
+                    let h = RoundNormalH.lobes(cosine: simd_dot(ray.direction, normal), role: role)
+                    transmission *= h.transmittedRGB
+                    if firstMembrane == nil { firstMembrane = owner }
+                }
+                continue
+            }
             // Trace a straight visibility ray. At exit evaluate the reciprocal Fresnel interface from air;
             // the straight ray's angle is an exterior angle, not the angle of a refracted ray in the film.
             let airDirection = entering ? ray.direction : -ray.direction
@@ -676,6 +695,21 @@ private struct PhotoRayTracer: Sendable {
         if let lighting { return SIMD4(lighting.linearColor(albedo, facing: viewNormal, keyTransmission: keyTransmission), 1) }
         let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(viewNormal, Self.light)))
         return SIMD4(albedo * brightness, 1)
+    }
+
+    private func hNormal(_ triangle: RayTriangle, weights: Point, normals: [Point]?, opposing: Point) -> Point {
+        guard let normals else { return opposing }
+        let i = triangle.indices
+        let interpolated = normals[Int(i.x)] * weights.x + normals[Int(i.y)] * weights.y + normals[Int(i.z)] * weights.z
+        let length = simd_length(interpolated)
+        guard length > 0, length.isFinite else { return opposing }
+        return (simd_dot(interpolated, opposing) < 0 ? -interpolated : interpolated) / length
+    }
+
+    private func hDiffuse(_ color: Point, facing normal: Point) -> SIMD4<Double> {
+        let normal = camera.viewPoint(normal)
+        if let lighting { return SIMD4(lighting.linearColor(color, facing: normal), 1) }
+        return SIMD4(color * (0.58 + 0.42 * max(0, simd_dot(normal, Self.light))), 1)
     }
 
     private func pinkSurfaceLight(facing normal: Point) -> SIMD4<Double> {
@@ -810,7 +844,8 @@ private struct PhotoRayTracer: Sendable {
                     }
                     // An off-camera studio light is visible only if no actual object stopped this first specular ray.
                     if !path.maximum.isFinite, path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
-                       scene.surfaces[scene.triangles[previous].surface].membrane == .roundPink {
+                       let material = scene.surfaces[scene.triangles[previous].surface].membrane,
+                       material == .roundPink || material == .roundNormalH {
                         let reflected = camera.viewPoint(ray.direction)
                         let radiance = lighting?.studioReflection(towards: reflected) ??
                             Point(repeating: PhotoLighting.Shading.softboxProfile(simd_dot(reflected, Self.light)))
@@ -885,6 +920,53 @@ private struct PhotoRayTracer: Sendable {
                 }
 
                 recordVisibleSurface(at: point, interfaces: path.interfaces)
+                if let role = surface.hRole(for: triangle.sourceFace) {
+                    let roundoff = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
+                    if role != .innerControl {
+                        let normal = hNormal(triangle, weights: hit.intersection.barycentric,
+                                             normals: surface.normals, opposing: opposing)
+                        let cosine = simd_dot(ray.direction, normal)
+                        let h = RoundNormalH.lobes(cosine: cosine, role: role)
+                        // Straight-through H has authored lobe weights. Reuse the host diffuse
+                        // illumination and a single mirror direction, not Blender's rough GGX distribution.
+                        let geometricCosine = simd_dot(ray.direction, opposing)
+                        let smooth = ray.direction - 2 * cosine * normal
+                        let reflectedDirection = simd_dot(smooth, opposing) > 0
+                            ? simd_normalize(smooth) : simd_normalize(ray.direction - 2 * geometricCosine * opposing)
+                        if capture && primary {
+                            interfaces.append(PhotoRayInterface(point: point, incident: ray.direction, outgoing: ray.direction,
+                                fromIOR: 1, toIOR: 1, reflected: false, incidenceCosine: abs(cosine),
+                                fresnelReflectance: h.gloss, reflectedDirection: reflectedDirection))
+                        }
+                        if path.weight * h.gloss >= Self.minimumBranchWeight {
+                            var reflected = path
+                            reflected.ray = Ray(origin: point, direction: reflectedDirection)
+                            reflected.minimum = roundoff
+                            reflected.maximum = limitAtPhoto(reflected.ray)
+                            reflected.previous = hit.triangle
+                            reflected.firstReflection = path.firstReflection ?? path.interfaces
+                            reflected.interfaces += 1
+                            reflected.weight *= h.gloss
+                            reflected.filter *= h.glossRGB
+                            pending.append(reflected)
+                        }
+                        if h.diffuse > 0 {
+                            lightChange += SIMD4(h.diffuse * path.throughput, h.diffuse * path.weight) *
+                                (hDiffuse(h.diffuseRGB, facing: normal) - base)
+                        }
+                        path.weight *= h.through
+                        let uncoloured = path.throughput
+                        path.filter *= h.tint
+                        lightChange += SIMD4(path.throughput - uncoloured, 0) * base
+                    }
+                    // Inner control keeps the original geometry and depth but adds no optical layer.
+                    path.ray = Ray(origin: point, direction: ray.direction)
+                    path.minimum = roundoff
+                    path.maximum -= hit.intersection.distance
+                    path.previous = hit.triangle
+                    path.interfaces += 1
+                    continue
+                }
                 let from = entering ? 1 : Self.membraneIOR
                 let to = entering ? Self.membraneIOR : 1
                 let scatter = dielectricDirections(ray.direction, triangle: triangle, weights: hit.intersection.barycentric,

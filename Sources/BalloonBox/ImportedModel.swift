@@ -18,6 +18,7 @@ struct ImportedModel: Equatable {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
         var opaqueFaceRanges: [Range<Int>] = []
+        var roundNormalHRoles: Data? = nil
     }
 
     @MainActor
@@ -207,6 +208,11 @@ struct ImportedModel: Equatable {
             if fingerprint == Self.roundPOpenIndicesSHA256 {
                 parts[0].opaqueFaceRanges = Self.roundPOpaqueRollFaces
             }
+        }
+        if !isIncomplete, sourceSHA256 == RoundNormalH.carrierSHA256, parts.count == 1 {
+            let mesh = parts[0].mesh
+            parts[0].roundNormalHRoles = RoundNormalH.attach(sourceSHA256: sourceSHA256, indices: mesh.indices,
+                positions: mesh.positions.count, normals: mesh.normals?.count, reversesWinding: mesh.reversesWinding)
         }
         let result = (parts, isIncomplete || parts.isEmpty)
         photoPartsCache.result = result

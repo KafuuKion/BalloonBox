@@ -955,7 +955,7 @@ final class PhotoBackground {
                     PhotoObject(mesh: importedMembranes[object.id]?.deform(part.mesh) ?? part.mesh,
                                 position: object.position, size: [1, 1, 1],
                                 orientation: object.orientation, color: part.color, objectID: object.id,
-                                opaqueFaceRanges: part.opaqueFaceRanges)
+                                opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
                 })
                 continue
             }

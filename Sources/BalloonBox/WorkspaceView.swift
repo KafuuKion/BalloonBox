@@ -150,13 +150,20 @@ struct BalloonWorkspaceView: View {
                         get: { photography.isPhotorealistic },
                         set: { value in state.edit("写实静帧") { photography.setPhotorealistic(value) } }
                     ))
-                    if let selected = state.selectedObject, case .imported = selected.kind {
+                    if let selected = state.selectedObject, case .imported(let model) = selected.kind {
+                        let hasExactH = model.photoParts().parts.contains { $0.roundNormalHRoles != nil }
                         Picker("选中USDZ的摄影材质", selection: Binding(
-                            get: { photography.membraneMaterials[selected.id] },
-                            set: { value in state.edit("修改摄影材质") { photography.setMembraneMaterial(value, for: selected.id) } }
+                            get: {
+                                let selectedMaterial = photography.membraneMaterials[selected.id]
+                                return selectedMaterial == .roundNormalH && !hasExactH ? nil : selectedMaterial
+                            },
+                            set: { value in
+                                guard value != .roundNormalH || hasExactH else { return }
+                                state.edit("修改摄影材质") { photography.setMembraneMaterial(value, for: selected.id) }
+                            }
                         )) {
                             Text("原模型材质").tag(nil as PhotoMembraneMaterial?)
-                            ForEach(PhotoMembraneMaterial.allCases) { material in
+                            ForEach(PhotoMembraneMaterial.allCases.filter { $0 != .roundNormalH || hasExactH }) { material in
                                 Text(material.title).tag(Optional(material))
                             }
                         }
