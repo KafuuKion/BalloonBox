@@ -1316,10 +1316,12 @@ final class SceneState {
                 }
             }
             for id in roundForces {
-                guard let object = updated.first(where: { $0.id == id }), let bounds = Self.roundRestBounds(object)
+                guard let object = updated.first(where: { $0.id == id }), object.fixed,
+                      case .imported(let model) = object.kind, model.isExactRoundNormalCarrier
                 else { continue }
-                let clear = Self.roundForceAreaClear(bounds, padding: .zero, on: object, among: updated)
-                importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false, appliesLoad: clear,
+                // Only the affected triangles plus their requested motion can block
+                // this preview; rest-shell placement is validated separately.
+                importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false,
                     allowsContactFootprint: { footprint, padding in
                         Self.roundForceAreaClear(footprint, padding: padding, on: object, among: updated)
                     })
@@ -1358,11 +1360,6 @@ final class SceneState {
             if footprint.overlaps(root.bounds, transformedBy: pose, padding: padding) { return false }
         }
         return true
-    }
-
-    private static func roundRestBounds(_ object: SceneObject) -> ImportedRigidContact.Bounds? {
-        guard case .imported(let model) = object.kind, model.isExactRoundNormalCarrier else { return nil }
-        return model.rigidContact?.nodes.first?.bounds
     }
 
     // This Round-only preview stops at possible outside contact. Its two
@@ -1436,8 +1433,7 @@ final class SceneState {
         }
         if force?.geometryIdentity.isRoundNormalAsset == true, let visible = force?.displayedBounds {
             let placements = positions ?? objects
-            if let object = placements.first(where: { $0.id == id }), let rest = Self.roundRestBounds(object),
-               !Self.roundForceAreaClear(rest, padding: .zero, on: object, among: placements) ||
+            if let object = placements.first(where: { $0.id == id }),
                !Self.roundForceAreaClear(visible, padding: .zero, on: object, among: placements) { force = nil }
         }
         // Static authored shape is parked, not discarded, during incompatible
