@@ -1,0 +1,21 @@
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_a60e6ca85f19c6 55-58
+Sources/BalloonBox/FixedCameraPhoto.swift
+  s_fc9ec212d04b64::t_254ecc97f196a5 276-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "5c2d7ea016a6520eff315778957bf02324fe3be1",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
