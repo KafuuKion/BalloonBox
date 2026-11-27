@@ -136,6 +136,32 @@ private struct RayBounds: Sendable {
     }
 }
 
+private struct PhotoRayRegion {
+    let columns: Range<Int>
+    let rows: Range<Int>
+
+    static let empty = Self(columns: 0..<0, rows: 0..<0)
+
+    static func covering(lower: SIMD2<Double>, upper: SIMD2<Double>, dimensions: SIMD2<Double>) -> Self {
+        // Include all subpixel positions and leave a pixel of rounding margin.
+        func pixels(from lower: Double, to upper: Double, limit: Double) -> Range<Int> {
+            let first = Int(min(limit, max(0, lower.rounded(.down) - 1)))
+            let end = Int(min(limit, max(0, upper.rounded(.up) + 1)))
+            return first..<end
+        }
+        let columns = pixels(from: lower.x, to: upper.x, limit: dimensions.x)
+        let rows = pixels(from: lower.y, to: upper.y, limit: dimensions.y)
+        return columns.isEmpty || rows.isEmpty ? .empty : Self(columns: columns, rows: rows)
+    }
+
+    func spanning(_ other: Self) -> Self {
+        if columns.isEmpty { return other }
+        if other.columns.isEmpty { return self }
+        return Self(columns: min(columns.lowerBound, other.columns.lowerBound)..<max(columns.upperBound, other.columns.upperBound),
+                    rows: min(rows.lowerBound, other.rows.lowerBound)..<max(rows.upperBound, other.rows.upperBound))
+    }
+}
+
 private struct RayTriangle: Sendable {
     struct Intersection {
         let distance: Double
@@ -209,10 +235,10 @@ private struct PhotoRayScene: Sendable {
     private(set) var triangles: [RayTriangle] = []
     private(set) var surfaces: [Surface] = []
 
-    /// A primary ray can only affect the plate after hitting this projected
-    /// scene bound, unless the plate itself is receiving a shadow.
-    func primaryRayRegion(in camera: PhotoCameraGeometry) -> (columns: Range<Int>, rows: Range<Int>)? {
-        guard let bounds = nodes.first?.bounds else { return (0..<0, 0..<0) }
+    /// A camera sample can affect the plate if it hits geometry or falls inside
+    /// the registered receiver. A nil region asks the renderer to trace the frame.
+    func affectedRayRegion(in camera: PhotoCameraGeometry, receiver: PhotoShadowReceiver?) -> PhotoRayRegion? {
+        guard let bounds = nodes.first?.bounds else { return .empty }
         // Use the inverse of the basis that generates the rays so the bound
         // follows the same projection even with non-square or shifted intrinsics.
         let worldToRay = simd_inverse(simd_double3x3(columns: (camera.right, camera.up, camera.forward)))
@@ -231,15 +257,13 @@ private struct PhotoRayScene: Sendable {
                 }
             }
         }
-        // Include every subpixel position and leave a pixel of rounding margin.
-        func pixels(from lower: Double, to upper: Double, limit: Double) -> Range<Int> {
-            let first = Int(min(limit, max(0, lower.rounded(.down) - 1)))
-            let end = Int(min(limit, max(0, upper.rounded(.up) + 1)))
-            return first..<end
-        }
-        let columns = pixels(from: lower.x, to: upper.x, limit: camera.dimensions.x)
-        let rows = pixels(from: lower.y, to: upper.y, limit: camera.dimensions.y)
-        return columns.isEmpty || rows.isEmpty ? (0..<0, 0..<0) : (columns, rows)
+        let geometry = PhotoRayRegion.covering(lower: lower, upper: upper, dimensions: camera.dimensions)
+        guard let receiver else { return geometry }
+        // photoShadow checks this rectangle on the primary sample. Keep every
+        // sample inside it even when the shadow extends beyond the caster.
+        let shadow = PhotoRayRegion.covering(lower: receiver.lower * camera.dimensions,
+                                            upper: receiver.upper * camera.dimensions, dimensions: camera.dimensions)
+        return geometry.spanning(shadow)
     }
 
     init(_ objects: [PhotoObject], membranes: [UUID: PhotoMembraneMaterial]) throws {
@@ -838,10 +862,10 @@ func renderPhotoTransmission(
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
     let background = try LinearPhotoImage(photo.color, width: width, height: height)
-    // Editing drafts can copy the untouched part of the plate without tracing
-    // it. Receiver shadows can extend beyond the projection of any mesh.
-    let region = editingQuality != .standard && !captureEvidence && receiver == nil
-        ? scene.primaryRayRegion(in: geometry) : nil
+    // Restrict where preview rays start. Each traced sample can still follow
+    // reflections, transmissions, and finite light rays throughout the scene.
+    let region = editingQuality != .standard && !captureEvidence
+        ? scene.affectedRayRegion(in: geometry, receiver: receiver) : nil
     let columns = region?.columns ?? 0..<width
     let sampleRows = region?.rows ?? 0..<height
     let copiesPlate = columns.count < width || sampleRows.count < height
