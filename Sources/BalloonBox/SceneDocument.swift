@@ -12,7 +12,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let dynamicPropVersion = 7
     private static let sealedDoublePressVersion = 8
     private static let jointOpenSupportVersion = 9
-    // Version 10 is reserved by the independent sealed two-pad candidate.
+    private static let jointSealedSupportVersion = 10
     private static let importedSurfaceForceVersion = 11
     private static let importedSurfaceSculptVersion = 12
     private static let builtinHeartSculptVersion = 13
@@ -552,6 +552,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         if checkpoint.importedSurfaceSculpts?.isEmpty == false { return importedSurfaceSculptVersion }
         if checkpoint.importedSurfaceForces?.isEmpty == false { return importedSurfaceForceVersion }
         if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
+            if presses.contains(where: { $0.state.jointSealed != nil }) { return jointSealedSupportVersion }
             return presses.contains { $0.state.jointOpen != nil } ? jointOpenSupportVersion : sealedDoublePressVersion
         }
         let membranes = checkpoint.importedMembranes ?? []
@@ -580,7 +581,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
               identifier == Self.identifier else { throw DocumentError.wrongFormat }
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
-        guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) ||
+        guard (Self.layoutVersion...Self.jointSealedSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion else {

@@ -1141,11 +1141,19 @@ final class SceneState {
                 }
                 return unavailableResources.contains { $0.id == toolID && $0.resource?.sha256 != nil }
             }) else { return false }
-            let openPositions = sealed && prototype.usesOpenPadSupport ? prototype.collisionPositions : nil
-            guard prototype.setAirChamber(chamber) else { return false }
-            if let openPositions, openPositions != prototype.collisionPositions,
-               sealingIntroducesPenetration(balloonID: id, tools: prototype.toolIDs,
-                   before: openPositions, after: prototype.collisionPositions) { return false }
+            let protectPlacement = (sealed && prototype.usesOpenPadSupport) || (!sealed && prototype.usesJointSealedSupport)
+            let oldPositions = protectPlacement ? prototype.collisionPositions : nil
+            let useJointSupport = sealed && prototype.usesOpenPadSupport && prototype.surface == nil &&
+                prototype.toolIDs.allSatisfy { toolID in
+                    guard let object = workspaceObject(toolID), object.fixed,
+                          case .imported(let model) = object.kind, let mesh = model.rigidContact else { return false }
+                    return ImportedFinitePadContact(.init(mesh: mesh, origin: .zero,
+                        orientation: simd_quatd(angle: 0, axis: [1, 0, 0]))) != nil
+                }
+            guard prototype.setAirChamber(chamber, useJointSupport: useJointSupport) else { return false }
+            if let oldPositions, oldPositions != prototype.collisionPositions,
+               chamberSwitchIntroducesPenetration(balloonID: id, tools: prototype.toolIDs,
+                   before: oldPositions, after: prototype.collisionPositions) { return false }
             importedDoublePresses[id] = prototype
             importedMembraneSurfaces[id] = prototype.surface
         } else {
@@ -1164,7 +1172,7 @@ final class SceneState {
         return true
     }
 
-    private func sealingIntroducesPenetration(balloonID: UUID, tools: [UUID], before: [Int: SIMD3<Float>],
+    private func chamberSwitchIntroducesPenetration(balloonID: UUID, tools: [UUID], before: [Int: SIMD3<Float>],
                                               after: [Int: SIMD3<Float>]) -> Bool {
         guard let balloon = workspaceObject(balloonID), case .imported(let model) = balloon.kind,
               let shell = model.rigidContact else { return false }
@@ -1175,8 +1183,7 @@ final class SceneState {
             let pose = MembranePose(object)
             let origin = frame.local(pose.origin)
             let rotation = frame.rotation.inverse * pose.rotation
-            // Sealing removes the open mode's finite-pad corrections. Keep the
-            // live surface if that would turn an existing clean fit into a crossing.
+            // Keep the live surface if a mode switch would turn a clean fit into a crossing.
             if shell.hasPlacementPenetration(with: shape, obstacleOrigin: origin, obstacleRotation: rotation, positions: after),
                !shell.hasPlacementPenetration(with: shape, obstacleOrigin: origin, obstacleRotation: rotation, positions: before) {
                 return true

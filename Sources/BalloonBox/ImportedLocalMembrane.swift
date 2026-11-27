@@ -114,7 +114,7 @@ struct ImportedLocalMembrane {
         let gradient: SIMD3<Double>
     }
 
-    private static let responseRate = 30.0
+    static let responseRate = 30.0
     private static let chamberResponseRate = 20.0
     private static let ambientPressure = 101_325.0
     private static let chamberRestTolerance = 1e-9

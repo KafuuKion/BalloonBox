@@ -4,7 +4,7 @@ import simd
 
 // Numerical interior of the one verified Donut P r866 source. Only the
 // measuring surface is closed. The source's open mouth remains renderable.
-struct DonutAirChamber: Sendable {
+final class DonutAirChamber: Sendable {
     private typealias Point = SIMD3<Double>
     private typealias Triangle = SIMD3<Int>
 
@@ -80,6 +80,11 @@ struct DonutAirChamber: Sendable {
     let activeExpansionIndices: [Int]
     let referenceVolume: Double
     let referenceExpansionDerivative: Double
+    private let measurementTriangles: [Triangle]
+    private let measurementCuts: [CutVertex]
+    private let measurementExpansion: [Point]
+    private let restMeasurementClosure: [Point]
+    private let restMeasurementTerms: [SIMD2<Double>]
 
     init?(mesh: PhotoMesh) {
         guard mesh.positions.count == 455_618, mesh.indices.count == 911_240 * 3, !mesh.reversesWinding else {
@@ -244,6 +249,33 @@ struct DonutAirChamber: Sendable {
         activeExpansionIndices = active
         referenceVolume = volume
         referenceExpansionDerivative = expansionDerivative
+        measurementTriangles = triangles
+        measurementCuts = cutVertices
+        measurementExpansion = expansion
+
+        // The reference mesh above pins the cut to the mouth plane. Integration
+        // with local edits uses interpolated cuts, including their roundoff.
+        var measuredCap = Point.zero
+        for (index, cut) in cutVertices.enumerated() {
+            let point = points[cut.lower] + cut.fraction * (points[cut.upper] - points[cut.lower])
+            points[sourceCount + index] = point
+            measuredCap += point
+        }
+        points[capIndex] = measuredCap / Double(cutVertices.count)
+        restMeasurementClosure = Array(points[sourceCount...])
+        restMeasurementTerms = triangles.map { face in
+            Self.measurementTerms(points[face.x], points[face.y], points[face.z], face: face, expansion: expansion)
+        }
+    }
+
+    func matchesGeometry(_ mesh: PhotoMesh) -> Bool {
+        guard !mesh.reversesWinding, positions.count == mesh.positions.count,
+              sourceIndices == mesh.indices else { return false }
+        return zip(positions, mesh.positions).allSatisfy { original, candidate in
+            original.x.bitPattern == candidate.x.bitPattern &&
+                original.y.bitPattern == candidate.y.bitPattern &&
+                original.z.bitPattern == candidate.z.bitPattern
+        }
     }
 
     // Returns V(a) = result.x + a * result.y in SI units for expansion amplitude a.
@@ -277,6 +309,55 @@ struct DonutAirChamber: Sendable {
             }
         }
         return SIMD2(volume, derivative)
+    }
+
+    // With the committed local deformation held constant, expansion remains
+    // one parallel direction. The closed surface's volume is affine in it.
+    func volumeFunction(measuredPositions: [Int: SIMD3<Float>]) -> SIMD2<Double> {
+        if measuredPositions.isEmpty { return SIMD2(referenceVolume, referenceExpansionDerivative) }
+        let sourceCount = positions.count
+        var changed = [Bool](repeating: false, count: measurementExpansion.count)
+        for index in measuredPositions.keys { changed[index] = true }
+        var closure = restMeasurementClosure
+        func sourcePoint(_ index: Int) -> Point { Point(measuredPositions[index] ?? positions[index]) }
+        if measurementCuts.contains(where: { changed[$0.lower] || changed[$0.upper] }) {
+            var cap = Point.zero
+            for (index, cut) in measurementCuts.enumerated() {
+                let lower = sourcePoint(cut.lower)
+                let point = lower + cut.fraction * (sourcePoint(cut.upper) - lower)
+                closure[index] = point
+                cap += point
+                changed[sourceCount + index] = true
+            }
+            closure[measurementCuts.count] = cap / Double(measurementCuts.count)
+            changed[changed.count - 1] = true
+        }
+
+        func point(_ index: Int) -> Point {
+            index < sourceCount ? sourcePoint(index) : closure[index - sourceCount]
+        }
+        var volume = 0.0
+        var derivative = 0.0
+        // Reuse unmodified terms, but sum in the original face order to keep
+        // the integrated volume and pressure response identical.
+        for index in measurementTriangles.indices {
+            let face = measurementTriangles[index]
+            let terms = changed[face.x] || changed[face.y] || changed[face.z]
+                ? Self.measurementTerms(point(face.x), point(face.y), point(face.z),
+                                        face: face, expansion: measurementExpansion)
+                : restMeasurementTerms[index]
+            volume -= terms.x
+            derivative -= terms.y
+        }
+        return SIMD2(volume, derivative) / 6
+    }
+
+    private static func measurementTerms(_ a: Point, _ b: Point, _ c: Point,
+                                         face: Triangle, expansion: [Point]) -> SIMD2<Double> {
+        let bc = simd_cross(b, c)
+        return SIMD2(simd_dot(a, bc), simd_dot(expansion[face.x], bc)
+            + simd_dot(expansion[face.y], simd_cross(c, a))
+            + simd_dot(expansion[face.z], simd_cross(a, b)))
     }
 
     private func haveSeparateMeasurementFaces(_ first: LocalField, _ second: LocalField) -> Bool {

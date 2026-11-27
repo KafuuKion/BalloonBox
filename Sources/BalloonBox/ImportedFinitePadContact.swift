@@ -15,6 +15,7 @@ struct ImportedFinitePadContact {
         let weights: Point
     }
 
+    private let geometry: ImportedDoublePressMembrane.ToolContact.Geometry
     private let planes: [Plane]
     private let bounds: ImportedRigidContact.Bounds
     private let pose: ImportedRigidContact.Pose
@@ -48,6 +49,7 @@ struct ImportedFinitePadContact {
         guard corners.count == 8, corners.allSatisfy({ corner in
             planes.filter { $0.gap(corner) == 0 }.count == 3
         }) else { return nil }
+        self.geometry = geometry
         self.planes = planes
         self.bounds = bounds
         let pose = ImportedRigidContact.Pose(position: geometry.origin, orientation: geometry.orientation)
@@ -56,11 +58,15 @@ struct ImportedFinitePadContact {
     }
 
     private func clip(_ polygon: [Vertex], at plane: Plane) -> [Vertex] {
+        clip(polygon) { plane.gap($0.location) }
+    }
+
+    private func clip(_ polygon: [Vertex], gap: (Vertex) -> Double) -> [Vertex] {
         guard var before = polygon.last else { return [] }
         var result: [Vertex] = []
-        var beforeGap = plane.gap(before.location)
+        var beforeGap = gap(before)
         for after in polygon {
-            let afterGap = plane.gap(after.location)
+            let afterGap = gap(after)
             if (beforeGap <= 0) != (afterGap <= 0) {
                 let t = beforeGap / (beforeGap - afterGap)
                 result.append(Vertex(location: before.location + t * (after.location - before.location),
@@ -89,11 +95,14 @@ struct ImportedFinitePadContact {
     }
 
     private func potentialFaces(index: ImportedRigidContact, mesh: PhotoMesh,
-                                positions: [Int: SIMD3<Float>], expandingBy rounding: Bool = false) -> [Int] {
+                                positions: [Int: SIMD3<Float>], alsoIncluding start: [Int: SIMD3<Float>] = [:],
+                                expandingBy rounding: Bool = false) -> [Int] {
         guard !index.nodes.isEmpty else { return [] }
         var padding = Point.zero
-        for (id, position) in positions {
-            padding = simd_max(padding, simd_abs(Point(position) - Point(mesh.positions[id])))
+        for offsets in [positions, start] {
+            for (id, position) in offsets {
+                padding = simd_max(padding, simd_abs(Point(position) - Point(mesh.positions[id])))
+            }
         }
         if rounding {
             for direction in 0..<3 {
@@ -125,13 +134,72 @@ struct ImportedFinitePadContact {
         return 16 * Double.ulpOfOne * (extent + simd_length(point))
     }
 
+    func rotatedFrom(_ witness: ImportedRigidContact.SurfaceContact) -> Bool {
+        let before = simd_normalize(witness.contact.normal)
+        return unitAxes.allSatisfy { simd_dot($0, before) < 1 - 64 * Double.ulpOfOne }
+    }
+
+    func carryingCorrection(_ previous: SIMD3<Float>, toward target: SIMD3<Float>,
+                            from before: ImportedDoublePressMembrane.ToolContact.Pose?,
+                            retention: Double) -> SIMD3<Float>? {
+        let oldLocal = before.map { $0.rotation.inverse.act(Point(previous) - $0.origin) }
+            ?? (pose.rotation.transpose * (Point(previous) - pose.position))
+        let halfThickness = planes.map(\.offset).min()!
+        guard bounds.distanceSquared(to: oldLocal) <= halfThickness * halfThickness else { return nil }
+        let localTarget = pose.rotation.transpose * (Point(target) - pose.position)
+        var result = localTarget + retention * (oldLocal - localTarget)
+        if let face = planes.max(by: { $0.gap(oldLocal) < $1.gap(oldLocal) }),
+           face.gap(oldLocal) >= -planeRoundoff(oldLocal) {
+            // A retained point can slide off its old face, but interpolating
+            // toward the pressure predictor cannot send it through that face.
+            result -= min(0, face.gap(result)) * face.normal
+        }
+        return SIMD3<Float>(pose.apply(result))
+    }
+
+    func distanceSquared(to point: SIMD3<Float>) -> Double {
+        bounds.distanceSquared(to: pose.rotation.transpose * (Point(point) - pose.position))
+    }
+
+    func penetrates(_ shell: ImportedRigidContact, positions: [Int: SIMD3<Float>]) -> Bool {
+        shell.hasPlacementPenetration(with: geometry.mesh, obstacleOrigin: geometry.origin,
+                                      obstacleRotation: geometry.orientation, positions: positions)
+    }
+
+    func loadedWideFace(along axis: Point, supportedBy witness: ImportedRigidContact.SurfaceContact) -> Int? {
+        func closestFace(to normal: Point) -> Int {
+            planes.indices.max { simd_dot(unitAxes[$0], normal) < simd_dot(unitAxes[$1], normal) }!
+        }
+        let id = closestFace(to: axis)
+        guard closestFace(to: witness.contact.normal) == id else { return nil }
+        // Only keep a load that is actually normal to one of the two broad
+        // faces of the thin pad. A load acquired on a side keeps its own solve.
+        return planes.allSatisfy { $0.offset >= planes[id].offset } ? id : nil
+    }
+
+    func hasReleasedAlongEdge(_ previous: SIMD3<Float>, toward target: SIMD3<Float>, faceID: Int) -> Bool {
+        let face = planes[faceID]
+        let inverse = pose.rotation.transpose
+        let from = inverse * (Point(previous) - pose.position)
+        let to = inverse * (Point(target) - pose.position)
+        // Limit an exiting correction to the same slab as the loaded face.
+        let depth = face.gap(from)
+        guard abs(depth) <= 2 * face.offset else { return false }
+        return planes.contains { side in
+            simd_dot(face.normal, side.normal) == 0 &&
+                side.gap(from) > planeRoundoff(from) && side.gap(to) > planeRoundoff(to)
+        }
+    }
+
     /// One nonlinear sweep over real shell triangles and finite pad-face prisms.
     /// A vertex outside the prism is not itself constrained to the supporting plane.
     func correct(index: ImportedRigidContact, mesh: PhotoMesh, positions: inout [Int: SIMD3<Float>],
-                 corrected: inout Set<Int>) -> Bool? {
+                 corrected: inout Set<Int>, captureWitness: Bool = false, continuingFace: Int? = nil)
+        -> (changed: Bool, witness: ImportedRigidContact.SurfaceContact?)? {
         let candidates = potentialFaces(index: index, mesh: mesh, positions: positions)
         let inverse = pose.rotation.transpose
         var changed = false
+        var witness: ImportedRigidContact.SurfaceContact?
         for id in candidates {
             let corners = index.triangles[id].corners
             let ids = [corners.x, corners.y, corners.z]
@@ -143,7 +211,7 @@ struct ImportedFinitePadContact {
             guard planes.allSatisfy({ $0.gap(center) < -planeRoundoff(center) }) else { continue }
 
             var best: (index: Int, points: [Vertex], cost: Double)?
-            for (planeID, plane) in planes.enumerated() {
+            for (planeID, plane) in planes.enumerated() where continuingFace == nil || planeID == continuingFace {
                 let cropped = prism(sample, for: plane)
                 let cost = cropped.reduce(0.0) { sum, vertex in
                     let depth = min(0, plane.gap(vertex.location))
@@ -160,6 +228,13 @@ struct ImportedFinitePadContact {
                 let local = inverse * (point - pose.position)
                 let gap = face.gap(local)
                 guard gap < -planeRoundoff(local) else { continue }
+                if captureWitness, -gap > (witness?.contact.depth ?? 0) {
+                    let rest = w.x * Point(mesh.positions[ids[0]]) + w.y * Point(mesh.positions[ids[1]]) +
+                        w.z * Point(mesh.positions[ids[2]])
+                    witness = .init(contact: .init(normal: direction, depth: -gap, point: point),
+                        restPoint: rest, vertexIndices: corners, usesDeformedTriangle: ids.contains { positions[$0] != nil },
+                        supportPoint: rest, supportAxis: direction)
+                }
                 let multiplier = -gap / simd_length_squared(w)
                 for corner in 0..<3 where w[corner] > 0 {
                     let target = points[corner] + (multiplier * w[corner]) * direction
@@ -173,7 +248,7 @@ struct ImportedFinitePadContact {
                 }
             }
         }
-        return changed
+        return (changed, witness)
     }
 
     private static func roundOutward(_ point: Point, direction: Point) -> SIMD3<Float>? {
@@ -188,10 +263,49 @@ struct ImportedFinitePadContact {
         return stored
     }
 
+    // The expansion weights and distance to the entered face both vary linearly
+    // over a triangle. Clip its projection to the actual pad face first. The
+    // ratio of distance to closing speed attains its minimum at a clipped vertex.
+    func expansionLimit(index: ImportedRigidContact, mesh: PhotoMesh, chamber: DonutAirChamber,
+                        local: [Int: SIMD3<Float>], swept: [Int: SIMD3<Float>], upTo amplitude: Double) -> Double? {
+        let direction = pose.rotation.transpose * DonutAirChamber.expansionAxis
+        var first: Double?
+        for id in potentialFaces(index: index, mesh: mesh, positions: swept, alsoIncluding: local, expandingBy: true) {
+            let corners = index.triangles[id].corners
+            let indices = [corners.x, corners.y, corners.z]
+            let weights = Point(chamber.expansionWeightAndGradient(at: corners.x).weight,
+                                chamber.expansionWeightAndGradient(at: corners.y).weight,
+                                chamber.expansionWeightAndGradient(at: corners.z).weight)
+            guard simd_reduce_max(weights) > 0 else { continue }
+            let source = triangle(indices.map { Point(local[$0] ?? mesh.positions[$0]) })
+            for plane in planes {
+                let speed = -simd_dot(plane.normal, direction)
+                guard speed > 0 else { continue }
+                let gaps = Point(plane.gap(source[0].location), plane.gap(source[1].location), plane.gap(source[2].location))
+                guard simd_reduce_max(gaps) >= 0 else { continue }
+                let distances = gaps - amplitude * speed * weights
+                guard simd_reduce_min(distances) <= 0 else { continue }
+                let projected = (0..<3).map { corner in
+                    Vertex(location: source[corner].location + direction * (gaps[corner] / speed),
+                           weights: source[corner].weights)
+                }
+                let outside = clip(projected) { -simd_dot(gaps, $0.weights) }
+                for point in prism(outside, for: plane) {
+                    let closing = speed * simd_dot(weights, point.weights)
+                    guard closing > 0 else { continue }
+                    let limit = max(0, simd_dot(gaps, point.weights)) / closing
+                    if limit <= (first ?? amplitude) { first = limit }
+                }
+            }
+        }
+        return first
+    }
+
     /// A support witness must lie on the finite face, up to coordinate rounding.
     /// The face prism can produce a valid witness inside a source edge.
     func tangentSupport(index: ImportedRigidContact, mesh: PhotoMesh, positions: [Int: SIMD3<Float>],
-                        loaded: ImportedRigidContact.LoadedPressPatch) -> ImportedRigidContact.SurfaceContact? {
+                        loaded: ImportedRigidContact.LoadedPressPatch, onFace: Int? = nil)
+        -> ImportedRigidContact.SurfaceContact? {
         let candidates = potentialFaces(index: index, mesh: mesh, positions: positions, expandingBy: true)
         for id in candidates {
             let corners = index.triangles[id].corners
@@ -200,7 +314,8 @@ struct ImportedFinitePadContact {
             let points = ids.map { Point(positions[$0] ?? mesh.positions[$0]) }
             let original = ids.map { Point(mesh.positions[$0]) }
             let sample = triangle(points)
-            for (planeID, plane) in planes.enumerated() where simd_dot(unitAxes[planeID], loaded.axis) > 0 {
+            for (planeID, plane) in planes.enumerated()
+            where (onFace == nil || planeID == onFace) && simd_dot(unitAxes[planeID], loaded.axis) > 0 {
                 let normal = unitAxes[planeID]
                 for witness in prism(sample, for: plane) {
                     let w = witness.weights

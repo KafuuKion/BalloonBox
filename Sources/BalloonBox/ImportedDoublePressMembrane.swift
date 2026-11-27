@@ -4,6 +4,18 @@ import simd
 /// Two independent local presses and, when sealed, one shared numerical chamber.
 struct ImportedDoublePressMembrane {
     struct ToolContact {
+        struct Pose: Codable, Equatable, Sendable {
+            let origin: SIMD3<Double>
+            let orientation: SIMD4<Double>
+
+            var rotation: simd_quatd { simd_quatd(vector: orientation) }
+
+            var isValid: Bool {
+                origin.indices.allSatisfy { origin[$0].isFinite } &&
+                    abs(simd_length_squared(orientation) - 1) <= 64 * Double.ulpOfOne
+            }
+        }
+
         struct Geometry {
             let mesh: ImportedRigidContact
             let origin: SIMD3<Double>
@@ -13,11 +25,14 @@ struct ImportedDoublePressMembrane {
         let witness: ImportedRigidContact.SurfaceContact
         let supportRadius: Double
         let geometry: Geometry?
+        let lastSolvedPose: Pose?
 
-        init(witness: ImportedRigidContact.SurfaceContact, supportRadius: Double, geometry: Geometry? = nil) {
+        init(witness: ImportedRigidContact.SurfaceContact, supportRadius: Double, geometry: Geometry? = nil,
+             lastSolvedPose: Pose? = nil) {
             self.witness = witness
             self.supportRadius = supportRadius
             self.geometry = geometry
+            self.lastSolvedPose = geometry.map { Pose(origin: $0.origin, orientation: $0.orientation.vector) } ?? lastSolvedPose
         }
     }
 
@@ -49,8 +64,10 @@ struct ImportedDoublePressMembrane {
                 let supportAxis: SIMD3<Double>
                 let supportRadius: Double
                 let finite: Bool
+                // The visible tool can have been edited since the membrane last solved.
+                let lastSolvedPose: ToolContact.Pose?
 
-                fileprivate init(toolID: UUID, contact: ToolContact, finite: Bool) {
+                fileprivate init(toolID: UUID, contact: ToolContact, finite: Bool, savesSolvedPose: Bool) {
                     let witness = contact.witness
                     self.toolID = toolID
                     normal = witness.contact.normal
@@ -63,10 +80,12 @@ struct ImportedDoublePressMembrane {
                     supportAxis = witness.supportAxis
                     supportRadius = contact.supportRadius
                     self.finite = finite
+                    lastSolvedPose = savesSolvedPose ? contact.lastSolvedPose : nil
                 }
 
                 var isValid: Bool {
-                    depth.isFinite && depth >= 0 && (!finite || depth == 0) &&
+                    lastSolvedPose?.isValid != false &&
+                        depth.isFinite && depth >= 0 && (!finite || depth == 0) &&
                         Float(supportRadius).isFinite && supportRadius > 0 &&
                         vertexIndices.indices.allSatisfy { vertexIndices[$0] >= 0 } &&
                         [normal, point, restPoint, supportPoint, supportAxis].allSatisfy { value in
@@ -79,19 +98,23 @@ struct ImportedDoublePressMembrane {
                         contact: .init(normal: normal, depth: depth, point: point),
                         restPoint: restPoint, vertexIndices: vertexIndices, usesDeformedTriangle: usesDeformedTriangle,
                         supportPoint: supportPoint, supportAxis: supportAxis)
-                    return ToolContact(witness: witness, supportRadius: supportRadius)
+                    return ToolContact(witness: witness, supportRadius: supportRadius, lastSolvedPose: lastSolvedPose)
                 }
             }
 
             // Record only vertices touched by the last finite-face solve.
             // Their exact stored coordinates survive a later paused pad edit.
             let corrections: [Correction]
+            let rotatingCorrections: [Int]?
             let witnesses: [Witness]
             let usedFiniteSnapshot: Bool
             let stepRejected: Bool
 
             fileprivate func isValid(for declaredTools: Set<UUID>) -> Bool {
-                corrections.allSatisfy(\.isValid) &&
+                let ids = Set(corrections.map(\.vertex))
+                let carried = rotatingCorrections ?? []
+                return Set(carried).count == carried.count && carried.allSatisfy(ids.contains) &&
+                    corrections.allSatisfy(\.isValid) &&
                     Set(corrections.map(\.vertex)).count == corrections.count &&
                     witnesses.allSatisfy { $0.isValid && declaredTools.contains($0.toolID) } &&
                     Set(witnesses.map(\.toolID)).count == witnesses.count &&
@@ -102,11 +125,14 @@ struct ImportedDoublePressMembrane {
         let presses: [Press]
         let chamber: ImportedLocalMembrane.ChamberCheckpoint?
         let jointOpen: JointOpen?
+        let jointSealed: JointOpen?
 
-        init(presses: [Press], chamber: ImportedLocalMembrane.ChamberCheckpoint?, jointOpen: JointOpen? = nil) {
+        init(presses: [Press], chamber: ImportedLocalMembrane.ChamberCheckpoint?, jointOpen: JointOpen? = nil,
+             jointSealed: JointOpen? = nil) {
             self.presses = presses
             self.chamber = chamber
             self.jointOpen = jointOpen
+            self.jointSealed = jointSealed
         }
 
         var isValid: Bool {
@@ -114,7 +140,8 @@ struct ImportedDoublePressMembrane {
             return presses.count == 2 && tools.count == presses.count &&
                 presses.allSatisfy { $0.checkpoint.isValid && $0.checkpoint.chamber == nil } &&
                 chamber?.isValid != false &&
-                (jointOpen.map { chamber == nil && $0.isValid(for: tools) } ?? true)
+                (jointOpen.map { chamber == nil && $0.isValid(for: tools) } ?? true) &&
+                (jointSealed.map { chamber != nil && $0.isValid(for: tools) } ?? true)
         }
     }
 
@@ -136,9 +163,13 @@ struct ImportedDoublePressMembrane {
     private let index: ImportedRigidContact
     private var predictorPositions: [Int: SIMD3<Float>] = [:]
     private var usedFiniteSnapshot = false
-    private(set) var finiteCorrectedVertexIDs: Set<Int> = []
+    // Store the finite corrections before applying the shared chamber field.
+    private var finiteCorrectionPositions: [Int: SIMD3<Float>] = [:]
+    private var rotatingCorrectionIDs: Set<Int> = []
+    var finiteCorrectedVertexIDs: Set<Int> { Set(finiteCorrectionPositions.keys) }
     private(set) var finiteFaceContacts: [UUID: ImportedRigidContact.SurfaceContact] = [:]
     private var sealedChamber: SealedChamber?
+    private(set) var usesJointSealedSupport = false
     var usesOpenPadSupport: Bool { jointOpenSupport && sealedChamber == nil }
     private(set) var presses: [UUID: ImportedLocalMembrane]
     private(set) var contacts: [UUID: ToolContact] = [:]
@@ -152,22 +183,27 @@ struct ImportedDoublePressMembrane {
         let states = toolIDs.compactMap { id in
             presses[id].map { Checkpoint.Press(toolID: id, checkpoint: $0.checkpoint) }
         }
-        let open: Checkpoint.JointOpen?
-        if jointOpenSupport, sealedChamber == nil {
-            let corrections = finiteCorrectedVertexIDs.sorted().map { id in
-                Checkpoint.JointOpen.Correction(vertex: id, position: collisionPositions[id] ?? mesh.positions[id])
+        let support: Checkpoint.JointOpen?
+        if usesOpenPadSupport || usesJointSealedSupport {
+            let corrections = finiteCorrectionPositions.sorted { $0.key < $1.key }.map {
+                Checkpoint.JointOpen.Correction(vertex: $0.key, position: $0.value)
             }
             let witnesses = toolIDs.compactMap { id in
                 contacts[id].map {
-                    Checkpoint.JointOpen.Witness(toolID: id, contact: $0, finite: finiteFaceContacts[id] != nil)
+                    Checkpoint.JointOpen.Witness(toolID: id, contact: $0, finite: finiteFaceContacts[id] != nil,
+                                                 savesSolvedPose: usesJointSealedSupport)
                 }
             }
-            open = .init(corrections: corrections, witnesses: witnesses, usedFiniteSnapshot: usedFiniteSnapshot,
-                         stepRejected: hasOverlappingEdits)
+            support = .init(corrections: corrections,
+                            rotatingCorrections: rotatingCorrectionIDs.isEmpty ? nil : rotatingCorrectionIDs.sorted(),
+                            witnesses: witnesses, usedFiniteSnapshot: usedFiniteSnapshot,
+                            stepRejected: usesJointSealedSupport ? chamberStepRejected : hasOverlappingEdits)
         } else {
-            open = nil
+            support = nil
         }
-        return Checkpoint(presses: states, chamber: sealedChamber?.parameters, jointOpen: open)
+        return Checkpoint(presses: states, chamber: sealedChamber?.parameters,
+                          jointOpen: usesOpenPadSupport ? support : nil,
+                          jointSealed: usesJointSealedSupport ? support : nil)
     }
 
     var airState: ImportedLocalMembrane.AirState? {
@@ -189,18 +225,19 @@ struct ImportedDoublePressMembrane {
     init?(mesh: PhotoMesh, index: ImportedRigidContact, checkpoint: Checkpoint, chamber: DonutAirChamber? = nil) {
         guard checkpoint.isValid else { return nil }
         self.init(toolIDs: checkpoint.presses.map(\.toolID), mesh: mesh, index: index,
-                  jointOpenSupport: checkpoint.jointOpen != nil)
+                  jointOpenSupport: checkpoint.jointOpen != nil || checkpoint.jointSealed != nil)
+        usesJointSealedSupport = checkpoint.jointSealed != nil
         for press in checkpoint.presses {
             let restored = ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: press.checkpoint)
             guard restored.isBoundToMesh else { return nil }
             presses[press.toolID] = restored
         }
-        if let parameters = checkpoint.chamber {
+        if let parameters = checkpoint.chamber, !usesJointSealedSupport {
             guard let chamber, let restored = makeChamber(chamber, parameters: parameters) else { return nil }
             sealedChamber = restored
         }
         guard let predictor = makeSurface(presses: presses, chamber: sealedChamber) else { return nil }
-        if let saved = checkpoint.jointOpen {
+        if let saved = checkpoint.jointOpen ?? checkpoint.jointSealed {
             guard saved.corrections.allSatisfy({ mesh.positions.indices.contains($0.vertex) }),
                   saved.witnesses.allSatisfy({ witness in
                       witness.vertexIndices.indices.allSatisfy { mesh.positions.indices.contains(witness.vertexIndices[$0]) }
@@ -211,20 +248,44 @@ struct ImportedDoublePressMembrane {
                 ? finiteSnapshot(predictor: predictor, positions: positions) : predictor
             usedFiniteSnapshot = saved.usedFiniteSnapshot
             predictorPositions = usedFiniteSnapshot ? predictor.collisionPositions : [:]
-            finiteCorrectedVertexIDs = Set(saved.corrections.map { $0.vertex })
+            finiteCorrectionPositions = Dictionary(uniqueKeysWithValues: saved.corrections.map { ($0.vertex, $0.position) })
+            rotatingCorrectionIDs = Set(saved.rotatingCorrections ?? [])
             contacts = Dictionary(uniqueKeysWithValues: saved.witnesses.map { ($0.toolID, $0.contact) })
             finiteFaceContacts = Dictionary(uniqueKeysWithValues: saved.witnesses.filter { $0.finite }.map {
                 ($0.toolID, $0.contact.witness)
             })
-            hasOverlappingEdits = saved.stepRejected
-            publish(corrected)
+            if usesJointSealedSupport {
+                guard let chamber, let parameters = checkpoint.chamber,
+                      let function = jointSealedVolume(in: chamber, local: corrected),
+                      abs(parameters.amplitude) <= Self.expansionAmplitudeLimit(in: chamber, presses: presses),
+                      ImportedLocalMembrane.airState(in: chamber, function: function, parameters: parameters) != nil else { return nil }
+                let restored = SealedChamber(geometry: chamber, parameters: parameters, volumeFunction: function)
+                sealedChamber = restored
+                chamberStepRejected = saved.stepRejected
+                publish(applyingExpansion(to: corrected, in: restored))
+            } else {
+                hasOverlappingEdits = saved.stepRejected
+                publish(corrected)
+            }
         } else {
             publish(predictor)
         }
     }
 
     @discardableResult
-    mutating func setAirChamber(_ chamber: DonutAirChamber?) -> Bool {
+    mutating func setAirChamber(_ chamber: DonutAirChamber?, useJointSupport: Bool = false) -> Bool {
+        if chamber == nil, usesJointSealedSupport {
+            guard let predictor = makeSurface(presses: presses, chamber: nil) else { return false }
+            var positions = predictor.collisionPositions
+            positions.merge(finiteCorrectionPositions) { _, correction in correction }
+            let local = usedFiniteSnapshot ? finiteSnapshot(predictor: predictor, positions: positions) : predictor
+            sealedChamber = nil
+            usesJointSealedSupport = false
+            rotatingCorrectionIDs = []
+            chamberStepRejected = false
+            publish(local)
+            return true
+        }
         let next: SealedChamber?
         if let chamber {
             if sealedChamber != nil { return airState != nil }
@@ -234,10 +295,12 @@ struct ImportedDoublePressMembrane {
             next = nil
         }
         guard let snapshot = makeSurface(presses: presses, chamber: next) else { return false }
+        usesJointSealedSupport = next != nil && useJointSupport && usesOpenPadSupport && surface == nil
         sealedChamber = next
         chamberStepRejected = false
         usedFiniteSnapshot = false
-        finiteCorrectedVertexIDs = []
+        finiteCorrectionPositions = [:]
+        rotatingCorrectionIDs = []
         finiteFaceContacts = [:]
         predictorPositions = [:]
         publish(snapshot)
@@ -247,15 +310,31 @@ struct ImportedDoublePressMembrane {
     mutating func advance(contacts: [UUID: ToolContact], geometries: [UUID: ToolContact.Geometry] = [:],
                           by seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
-        let tools: [UUID: ToolContact.Geometry] = jointOpenSupport && sealedChamber == nil
+        let tools: [UUID: ToolContact.Geometry] = usesOpenPadSupport || usesJointSealedSupport
             ? geometries.merging(contacts.compactMapValues(\.geometry)) { supplied, _ in supplied } : [:]
         let pads = tools.compactMapValues { ImportedFinitePadContact($0) }
         var contacts = contacts
         for id in toolIDs where contacts[id] == nil {
-            guard let pad = pads[id], let patch = presses[id]?.loadedPressPatch,
-                  let witness = pad.tangentSupport(index: index, mesh: mesh, positions: collisionPositions,
-                                                   loaded: patch) else { continue }
-            contacts[id] = ToolContact(witness: witness, supportRadius: patch.radius, geometry: tools[id])
+            guard let pad = pads[id], let geometry = tools[id] else { continue }
+            if let patch = presses[id]?.loadedPressPatch {
+                if let witness = pad.tangentSupport(index: index, mesh: mesh, positions: collisionPositions, loaded: patch) {
+                    contacts[id] = ToolContact(witness: witness, supportRadius: patch.radius, geometry: geometry)
+                }
+            } else if usesJointSealedSupport, usedFiniteSnapshot, let bounds = geometry.mesh.nodes.first?.bounds {
+                // The finite solve can make an incoming pad tangent before the
+                // local press owns a patch. Recover the actual clipped-face
+                // constraint from the predictor and verify its current support.
+                var local = predictorPositions
+                var moved: Set<Int> = []
+                guard let predicted = pad.correct(index: index, mesh: mesh, positions: &local, corrected: &moved,
+                    captureWitness: true)?.witness else { continue }
+                let radius = 0.75 * Double(simd_reduce_min(bounds.upper - bounds.lower))
+                let probe = ImportedRigidContact.LoadedPressPatch(anchor: predicted.supportPoint,
+                    axis: predicted.supportAxis, radius: radius)
+                if pad.tangentSupport(index: index, mesh: mesh, positions: collisionPositions, loaded: probe) != nil {
+                    contacts[id] = ToolContact(witness: predicted, supportRadius: radius, geometry: geometry)
+                }
+            }
         }
         var updated = presses
         for id in toolIDs {
@@ -264,7 +343,7 @@ struct ImportedDoublePressMembrane {
             // Evolve the pressure mode from its unconstrained predictor while
             // the actual finite face supplies a real supporting reaction.
             let predicted: ImportedRigidContact.SurfaceContact?
-            if let contact, let geometry = tools[id], pads[id] != nil, !finiteCorrectedVertexIDs.isEmpty {
+            if let contact, let geometry = tools[id], pads[id] != nil, !finiteCorrectionPositions.isEmpty {
                 predicted = index.exteriorContact(with: geometry.mesh, obstacleOrigin: geometry.origin,
                     obstacleRotation: geometry.orientation, positions: predictorPositions,
                     loadedPatch: press.loadedPressPatch) ?? contact.witness
@@ -275,7 +354,7 @@ struct ImportedDoublePressMembrane {
             updated[id] = press
         }
 
-        if commit(presses: updated, contacts: contacts, pads: pads, by: seconds) {
+        if commit(presses: updated, contacts: contacts, pads: pads, tools: tools, by: seconds) {
             hasOverlappingEdits = false
             chamberStepRejected = false
             return
@@ -289,11 +368,16 @@ struct ImportedDoublePressMembrane {
         guard !unloaded.isEmpty else { return }
         var releasing = presses
         for id in unloaded { releasing[id] = updated[id] }
-        _ = commit(presses: releasing, contacts: contacts, pads: pads, by: seconds)
+        _ = commit(presses: releasing, contacts: contacts, pads: pads, tools: tools, by: seconds)
     }
 
     private mutating func commit(presses updated: [UUID: ImportedLocalMembrane], contacts: [UUID: ToolContact],
-                                 pads: [UUID: ImportedFinitePadContact], by seconds: Double) -> Bool {
+                                 pads: [UUID: ImportedFinitePadContact], tools: [UUID: ToolContact.Geometry],
+                                 by seconds: Double) -> Bool {
+        if usesJointSealedSupport, let sealedChamber {
+            return commitJointSealed(presses: updated, contacts: contacts, pads: pads, tools: tools,
+                                     chamber: sealedChamber, by: seconds)
+        }
         let changed = toolIDs.contains { id in
             guard let previous = presses[id], let next = updated[id] else { return false }
             return !next.checkpoint.hasSamePressGeometry(as: previous.checkpoint)
@@ -312,13 +396,13 @@ struct ImportedDoublePressMembrane {
 
         var actualContacts = contacts
         if changed || nextChamber?.parameters.amplitude != sealedChamber?.parameters.amplitude ||
-            (!pads.isEmpty && (!contacts.isEmpty || !finiteCorrectedVertexIDs.isEmpty)) {
+            (!pads.isEmpty && (!contacts.isEmpty || !finiteCorrectionPositions.isEmpty)) {
             guard let predictor = makeSurface(presses: updated, chamber: nextChamber) else { return false }
-            if !pads.isEmpty, !contacts.isEmpty || !finiteCorrectedVertexIDs.isEmpty {
+            if !pads.isEmpty, !contacts.isEmpty || !finiteCorrectionPositions.isEmpty {
                 guard let correction = correctFiniteFaces(predictor, pads: pads, presses: updated) else { return false }
                 usedFiniteSnapshot = true
                 predictorPositions = predictor.collisionPositions
-                finiteCorrectedVertexIDs = correction.ids
+                finiteCorrectionPositions = correction.positions
                 finiteFaceContacts = correction.witnesses
                 for id in pads.keys {
                     guard let witness = correction.witnesses[id], let patch = updated[id]?.loadedPressPatch else {
@@ -331,7 +415,7 @@ struct ImportedDoublePressMembrane {
                 publish(correction.snapshot)
             } else {
                 usedFiniteSnapshot = false
-                finiteCorrectedVertexIDs = []
+                finiteCorrectionPositions = [:]
                 finiteFaceContacts = [:]
                 predictorPositions = [:]
                 publish(predictor)
@@ -343,20 +427,198 @@ struct ImportedDoublePressMembrane {
         return true
     }
 
+    private mutating func commitJointSealed(presses updated: [UUID: ImportedLocalMembrane],
+                                           contacts: [UUID: ToolContact], pads: [UUID: ImportedFinitePadContact],
+                                           tools: [UUID: ToolContact.Geometry], chamber: SealedChamber, by seconds: Double) -> Bool {
+        let turning = Set(toolIDs.filter { id in
+            if let before = self.contacts[id]?.lastSolvedPose?.rotation, let after = tools[id]?.orientation {
+                return abs(simd_dot(simd_normalize(before.vector), simd_normalize(after.vector))) < 1 - 64 * Double.ulpOfOne
+            }
+            guard let pad = pads[id], let witness = finiteFaceContacts[id] else { return false }
+            return pad.rotatedFrom(witness)
+        })
+        guard pads.count == toolIDs.count, let predictor = makeSurface(presses: updated, chamber: nil),
+              let corrected = correctFiniteFaces(predictor, pads: pads, presses: updated,
+                                                 edgeReleaseTime: seconds, turning: turning)
+        else { return false }
+        let local = corrected.snapshot
+        let geometry = chamber.geometry
+        guard let function = jointSealedVolume(in: geometry, local: local),
+              let air = ImportedLocalMembrane.stepChamber(chamber.parameters, in: geometry, function: function,
+                  amplitudeLimit: Self.expansionAmplitudeLimit(in: geometry, presses: updated), by: seconds) else { return false }
+        var next = SealedChamber(geometry: geometry, parameters: air, volumeFunction: function)
+        var snapshot = applyingExpansion(to: local, in: next)
+        var witnesses = corrected.witnesses
+        let expansionPatch = ImportedRigidContact.LoadedPressPatch(anchor: geometry.expansionCenter,
+            axis: -DonutAirChamber.expansionAxis, radius: DonutAirChamber.expansionRadius)
+        var limited = false
+        if air.amplitude > 0 {
+            let limits = pads.compactMapValues { $0.expansionLimit(index: index, mesh: mesh, chamber: geometry,
+                local: local.collisionPositions, swept: snapshot.collisionPositions, upTo: air.amplitude) }
+            if let limit = limits.values.min() {
+                limited = true
+                let blocked = ImportedLocalMembrane.ChamberCheckpoint(chargeVolume: air.chargeVolume, amplitude: limit, velocity: 0)
+                next = SealedChamber(geometry: geometry, parameters: blocked, volumeFunction: function)
+                snapshot = applyingExpansion(to: local, in: next)
+                for (id, value) in limits where value == limit && witnesses[id] == nil {
+                    witnesses[id] = pads[id]?.tangentSupport(index: index, mesh: mesh,
+                        positions: snapshot.collisionPositions, loaded: expansionPatch)
+                }
+            }
+        }
+        // An analytic contact limit can still round a rotated triangle into
+        // the pad when the combined positions are written back to Float.
+        if (limited || !turning.isEmpty || !rotatingCorrectionIDs.isEmpty) && pads.values.contains(where: { $0.penetrates(index, positions: snapshot.collisionPositions) }) {
+            guard !pads.values.contains(where: { $0.penetrates(index, positions: local.collisionPositions) })
+            else { return false }
+            var accepted = 0.0
+            var blocked = 1.0
+            let intended = next.parameters.amplitude
+            snapshot = local
+            for _ in 0..<16 {
+                let fraction = (accepted + blocked) / 2
+                let candidate = ImportedLocalMembrane.ChamberCheckpoint(
+                    chargeVolume: air.chargeVolume, amplitude: fraction * intended, velocity: 0)
+                let proposal = applyingExpansion(to: local, in: .init(geometry: geometry, parameters: candidate,
+                                                                      volumeFunction: function))
+                if proposal.collisionPositions == snapshot.collisionPositions {
+                    accepted = fraction
+                    snapshot = proposal
+                    break
+                }
+                if pads.values.contains(where: { $0.penetrates(index, positions: proposal.collisionPositions) }) {
+                    blocked = fraction
+                } else {
+                    accepted = fraction
+                    snapshot = proposal
+                }
+            }
+            let safe = ImportedLocalMembrane.ChamberCheckpoint(
+                chargeVolume: air.chargeVolume, amplitude: accepted * intended, velocity: 0)
+            next = .init(geometry: geometry, parameters: safe, volumeFunction: function)
+            for (id, pad) in pads {
+                let patch = updated[id]?.loadedPressPatch ?? expansionPatch
+                witnesses[id] = pad.tangentSupport(index: index, mesh: mesh, positions: snapshot.collisionPositions, loaded: patch)
+            }
+        }
+        var actualContacts = contacts
+        for id in pads.keys {
+            if let witness = witnesses[id] {
+                let radius = updated[id]?.loadedPressPatch?.radius ?? expansionPatch.radius
+                actualContacts[id] = ToolContact(witness: witness, supportRadius: radius, geometry: tools[id])
+            } else {
+                actualContacts.removeValue(forKey: id)
+            }
+        }
+        presses = updated
+        self.contacts = actualContacts
+        usedFiniteSnapshot = true
+        predictorPositions = predictor.collisionPositions
+        finiteCorrectionPositions = corrected.positions
+        rotatingCorrectionIDs = corrected.rotating
+        finiteFaceContacts = witnesses
+        sealedChamber = next
+        publish(snapshot)
+        return true
+    }
+
+    private func jointSealedVolume(in geometry: DonutAirChamber, local: SurfaceSnapshot) -> SIMD2<Double>? {
+        // At a fixed local shape the chamber field has one parallel axis.
+        // Its volume is affine even where the press and the air field share vertices.
+        let function = geometry.volumeFunction(measuredPositions: local.collisionPositions)
+        return function.x.isFinite && function.x > 0 && function.y.isFinite && function.y > 0 ? function : nil
+    }
+
+    private func applyingExpansion(to local: SurfaceSnapshot, in chamber: SealedChamber) -> SurfaceSnapshot {
+        let geometry = chamber.geometry
+        var edits = local.surface?.edits ?? []
+        if chamber.parameters.amplitude != 0 {
+            let push = chamber.parameters.amplitude * DonutAirChamber.expansionAxis
+            var combined: [ImportedMembraneSurface.VertexEdit] = []
+            combined.reserveCapacity(edits.count + geometry.activeExpansionIndices.count)
+            var localEdits = edits[...]
+            for index in geometry.activeExpansionIndices {
+                while let edit = localEdits.first, edit.index < index {
+                    combined.append(edit)
+                    localEdits.removeFirst()
+                }
+                let field = geometry.expansionWeightAndGradient(at: index)
+                if let edit = localEdits.first, edit.index == index {
+                    localEdits.removeFirst()
+                    let position = SIMD3<Float>(SIMD3<Double>(edit.position) + field.weight * push)
+                    if position != mesh.positions[index] {
+                        let normal = edit.normal.map { stored -> SIMD3<Float> in
+                            let source = SIMD3<Double>(stored)
+                            let denominator = 1 + simd_dot(field.gradient, push)
+                            let transformed = source - (simd_dot(push, source) / denominator) * field.gradient
+                            let length = simd_length(transformed)
+                            return length.isFinite && length > 0 ? SIMD3<Float>(transformed / length) : stored
+                        }
+                        combined.append(.init(index: index, position: position, normal: normal))
+                    }
+                } else if let edit = ImportedLocalMembrane.sealedVertexEdit(mesh: mesh, index: index, press: nil,
+                    pressPush: .zero, chamberWeight: field.weight, chamberGradient: field.gradient, chamberPush: push) {
+                    combined.append(edit)
+                }
+            }
+            combined.append(contentsOf: localEdits)
+            edits = combined
+        }
+        let surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: local.surface?.anchor ?? .zero,
+            amplitude: local.surface?.amplitude ?? 0, supportRadius: local.surface?.supportRadius ?? 0, edits: edits)
+        return SurfaceSnapshot(surface: surface,
+            collisionPositions: Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) }),
+            sharedOpenSupportVertexCount: local.sharedOpenSupportVertexCount)
+    }
+
     private func correctFiniteFaces(_ predictor: SurfaceSnapshot, pads: [UUID: ImportedFinitePadContact],
-                                    presses: [UUID: ImportedLocalMembrane]) ->
-        (snapshot: SurfaceSnapshot, ids: Set<Int>, witnesses: [UUID: ImportedRigidContact.SurfaceContact])? {
-        let activePads = toolIDs.compactMap { pads[$0] }
+                                    presses: [UUID: ImportedLocalMembrane], edgeReleaseTime: Double? = nil,
+                                    turning: Set<UUID> = []) ->
+        (snapshot: SurfaceSnapshot, positions: [Int: SIMD3<Float>], rotating: Set<Int>,
+         witnesses: [UUID: ImportedRigidContact.SurfaceContact])? {
+        let activePads = toolIDs.compactMap { id -> (UUID, ImportedFinitePadContact, Int?)? in
+            guard let pad = pads[id] else { return nil }
+            guard edgeReleaseTime != nil, !turning.contains(id), let patch = presses[id]?.loadedPressPatch,
+                  let witness = finiteFaceContacts[id] else { return (id, pad, nil) }
+            return (id, pad, pad.loadedWideFace(along: patch.axis, supportedBy: witness))
+        }
         var positions = predictor.collisionPositions
         var corrected: Set<Int> = []
+        func closestPad(to point: SIMD3<Float>) -> (UUID, ImportedFinitePadContact, Int?)? {
+            activePads.min { $0.1.distanceSquared(to: point) < $1.1.distanceSquared(to: point) }
+        }
+        var carriedIDs: Set<Int> = []
+        if let edgeReleaseTime {
+            let remaining = exp(-ImportedLocalMembrane.responseRate * edgeReleaseTime)
+            for (index, previous) in finiteCorrectionPositions {
+                let target = positions[index] ?? mesh.positions[index]
+                let rotatingPad = !turning.isEmpty
+                    ? closestPad(to: previous).flatMap { turning.contains($0.0) ? ($0.0, $0.1) : nil } : nil
+                let rotating = rotatingPad != nil || rotatingCorrectionIDs.contains(index)
+                guard rotating || activePads.contains(where: { _, pad, face in
+                    guard let face else { return false }
+                    return pad.hasReleasedAlongEdge(previous, toward: target, faceID: face)
+                }) else { continue }
+
+                let carried = rotatingPad.flatMap { id, pad in
+                    pad.carryingCorrection(previous, toward: target, from: contacts[id]?.lastSolvedPose, retention: remaining)
+                }
+                let residual = SIMD3<Double>(previous) - SIMD3<Double>(target)
+                let relaxed = carried ?? SIMD3<Float>(SIMD3<Double>(target) + remaining * residual)
+                guard relaxed != target, carried != nil || relaxed != previous else { continue }
+                positions[index] = relaxed
+                corrected.insert(index)
+                if rotating { carriedIDs.insert(index) }
+            }
+        }
         var solved = false
         // Reclip after sparse movement, including pad corners and adjacent faces.
         for _ in 0..<12 {
             var changed = false
-            for pad in activePads {
+            for (_, pad, continuingFace) in activePads {
                 guard let adjustment = pad.correct(index: index, mesh: mesh, positions: &positions,
-                                                  corrected: &corrected) else { return nil }
-                changed = changed || adjustment
+                    corrected: &corrected, continuingFace: continuingFace) else { return nil }
+                changed = changed || adjustment.changed
             }
             if !changed {
                 solved = true
@@ -366,14 +628,21 @@ struct ImportedDoublePressMembrane {
         guard solved else { return nil }
         let snapshot = finiteSnapshot(predictor: predictor, positions: positions)
         var witnesses: [UUID: ImportedRigidContact.SurfaceContact] = [:]
-        for id in toolIDs {
-            guard let pad = pads[id], let patch = presses[id]?.loadedPressPatch,
-                  let witness = pad.tangentSupport(index: index, mesh: mesh,
-                                                   positions: snapshot.collisionPositions, loaded: patch)
-            else { continue }
-            witnesses[id] = witness
+        for (id, pad, face) in activePads {
+            guard let patch = presses[id]?.loadedPressPatch else { continue }
+            let preferred = face.flatMap { pad.tangentSupport(index: index, mesh: mesh,
+                positions: snapshot.collisionPositions, loaded: patch, onFace: $0) }
+            witnesses[id] = preferred ?? pad.tangentSupport(index: index, mesh: mesh,
+                positions: snapshot.collisionPositions, loaded: patch)
         }
-        return (snapshot, corrected, witnesses)
+        let corrections = Dictionary(uniqueKeysWithValues: corrected.map { ($0, positions[$0] ?? mesh.positions[$0]) })
+        let rotating = Set(corrections.compactMap { id, position -> Int? in
+            guard position != (predictor.collisionPositions[id] ?? mesh.positions[id]) else { return nil }
+            if carriedIDs.contains(id) { return id }
+            guard !turning.isEmpty, let pad = closestPad(to: position), turning.contains(pad.0) else { return nil }
+            return id
+        })
+        return (snapshot, corrections, rotating, witnesses)
     }
 
     private func finiteSnapshot(predictor: SurfaceSnapshot,

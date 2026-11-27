@@ -28,6 +28,10 @@ struct ImportedModel: Equatable {
         var bx33GeometryIdentity: ImportedSurfaceForce.GeometryIdentity?
     }
 
+    // Only the verified Donut is eligible. A model or solver owns the geometry
+    // while in use, including when a live history boundary retains it.
+    @MainActor private static weak var sharedAirChamber: DonutAirChamber?
+
     struct BoxProxy {
         let center: SIMD3<Float>
         let halfSize: SIMD3<Float>
@@ -109,7 +113,13 @@ struct ImportedModel: Equatable {
     @MainActor
     func localAirChamber() -> DonutAirChamber? {
         if let cached = photoPartsCache.airChamber { return cached }
-        guard let mesh = localMembraneMesh, let chamber = DonutAirChamber(mesh: mesh) else { return nil }
+        guard let mesh = localMembraneMesh else { return nil }
+        if let shared = Self.sharedAirChamber, shared.matchesGeometry(mesh) {
+            photoPartsCache.airChamber = shared
+            return shared
+        }
+        guard let chamber = DonutAirChamber(mesh: mesh) else { return nil }
+        Self.sharedAirChamber = chamber
         photoPartsCache.airChamber = chamber
         return chamber
     }
