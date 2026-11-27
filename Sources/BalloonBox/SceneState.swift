@@ -427,8 +427,8 @@ final class SceneState {
                 if importedDoublePresses[balloon.id] == nil,
                    let pressure = importedMembranes[balloon.id]?.surface,
                    let displayed = importedMembraneSurfaces[balloon.id], displayed.edits.count > pressure.edits.count {
-                    // Paused tools still validate against both displayed layers, even
-                    // if a tool was just placed into the previously clear force area.
+                    // Check the whole frozen display, even if a paused tool was just
+                    // moved into a previously clear force or sculpt area.
                     for edit in displayed.edits { positions[edit.index] = edit.position }
                 }
                 for (id, prop, shape) in props {
@@ -955,6 +955,7 @@ final class SceneState {
         importedSurfaceSculptRevision = UUID()
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
+        if importedMembranes[id]?.surface != nil { schedulePlacementValidation() }
     }
 
     struct SurfaceForcePick: Equatable {
@@ -1266,7 +1267,7 @@ final class SceneState {
                         // run independently; the rigid-pad solver never sees it.
                         importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false,
                             allowsContactFootprint: { bounds, padding in
-                                Self.openForceIsSeparate(bounds, padding: padding, from: pressure,
+                                Self.openLayerIsSeparate(bounds, padding: padding, from: pressure,
                                                          on: object, obstacles: obstacles)
                             })
                     } else {
@@ -1294,7 +1295,7 @@ final class SceneState {
         if updated != objects { objects = updated }
     }
 
-    private static func openForceIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
+    private static func openLayerIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
                                             from pressure: ImportedMembraneSurface, on object: SceneObject,
                                             obstacles: [SceneObject]) -> Bool {
         let radius = pressure.supportRadius + pressure.amplitude
@@ -1323,20 +1324,40 @@ final class SceneState {
     private func displayImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
         if let double = importedDoublePresses[id] { return double.surface }
         let force = importedSurfaceForces[id]
+        let sculpt = importedSurfaceSculpts[id]
         if let pressure = importedMembranes[id]?.surface {
             let placements = positions ?? objects
             guard importedMembranes[id]?.checkpoint.chamber == nil,
-                  let object = placements.first(where: { $0.id == id }), let surface = force?.surface,
-                  let bounds = force?.displayedBounds,
-                  Self.openForceIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: placements)
-            else { return pressure }
-            // The affected face sets are separated. No point or normal is blended.
+                  let object = placements.first(where: { $0.id == id }) else { return pressure }
+
+            var edits = pressure.edits
+            var shownForceBounds: ImportedRigidContact.Bounds?
+            if let surface = force?.surface, let bounds = force?.displayedBounds,
+               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: placements) {
+                edits += surface.edits
+                shownForceBounds = bounds
+            }
+            if let sculpt, canDisplayImportedSculpt(on: id),
+               Self.openLayerIsSeparate(sculpt.layer.bounds, padding: .zero,
+                                        from: pressure, on: object, obstacles: placements) {
+                let bounds = sculpt.layer.bounds
+                // Keep the pressure and existing force display unchanged. A
+                // conflicting sculpt stays authored, but is not shown on this frame.
+                let overlapsForce = shownForceBounds.map {
+                    simd_reduce_min($0.upper - bounds.lower) >= 0 &&
+                        simd_reduce_min(bounds.upper - $0.lower) >= 0
+                } ?? false
+                if !overlapsForce { edits += sculpt.layer.surface.edits }
+            }
+            // Append the independent edits without changing their normals or
+            // the actual pressure anchor, amplitude and support radius.
+            if edits.count == pressure.edits.count { return pressure }
             return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
-                                           supportRadius: pressure.supportRadius, edits: pressure.edits + surface.edits)
+                                           supportRadius: pressure.supportRadius, edits: edits)
         }
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.
-        guard let sculpt = importedSurfaceSculpts[id], canDisplayImportedSculpt(on: id) else { return force?.surface }
+        guard let sculpt, canDisplayImportedSculpt(on: id) else { return force?.surface }
         if let force { return force.display(over: sculpt.layer) }
         return sculpt.layer.surface
     }

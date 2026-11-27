@@ -219,6 +219,7 @@ struct ImportedSurfaceForce {
 
     struct DisplacementLayer {
         let surface: ImportedMembraneSurface
+        let bounds: ImportedRigidContact.Bounds
         fileprivate let offsets: [Int: Point]
         fileprivate let vertices: [Int: Vertex]
     }
@@ -504,7 +505,8 @@ struct ImportedSurfaceForce {
         }
         guard let surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
                                         vertexFor: { patch.vertices[$0] }) else { return nil }
-        return DisplacementLayer(surface: surface, offsets: offsets, vertices: patch.vertices)
+        return DisplacementLayer(surface: surface, bounds: displayedBounds(of: surface) { patch.vertices[$0] },
+                                 offsets: offsets, vertices: patch.vertices)
     }
 
     /// Add the existing force-only display displacement to the authored shape,
@@ -544,11 +546,15 @@ struct ImportedSurfaceForce {
     // Include both the original incident triangles and the displaced vertices.
     // Checking only the selected point or painted vertices misses edge crossings.
     var displayedBounds: ImportedRigidContact.Bounds? {
-        guard let surface else { return nil }
+        surface.map { displayedBounds(of: $0) { motions[$0]?.vertex } }
+    }
+
+    private func displayedBounds(of surface: ImportedMembraneSurface, vertexFor: (Int) -> Vertex?)
+        -> ImportedRigidContact.Bounds {
         var bounds = ImportedRigidContact.Bounds()
         for edit in surface.edits {
             bounds.include(.init(lower: edit.position, upper: edit.position))
-            for face in motions[edit.index]?.vertex.incidentFaces ?? [] {
+            for face in vertexFor(edit.index)?.incidentFaces ?? [] {
                 bounds.include(index.triangles[face].bounds)
             }
         }
