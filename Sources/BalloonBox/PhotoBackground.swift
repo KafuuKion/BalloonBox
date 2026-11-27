@@ -324,6 +324,18 @@ final class PhotoBackground {
         let loaded = try await Self.readPhoto(from: url)
         try Task.checkCancellation()
         guard pendingImport == request else { throw CancellationError() }
+        installImportedPhoto(loaded, camera: camera)
+        if applyCameraExif {
+            applyImportedCameraAdjustment(beforeApplying: beforeCameraAdjustment)
+        }
+    }
+
+    static func prepareImport(from url: URL) async throws -> LoadedPhoto {
+        try await readPhoto(from: url)
+    }
+
+    func installImportedPhoto(_ loaded: LoadedPhoto, camera: WorkspaceCamera) {
+        pendingImport = nil
         if isStudio {
             savedStudioLight = documentLighting()
             usesPhotoLighting = false
@@ -332,9 +344,6 @@ final class PhotoBackground {
         usesRecordedLensScale = registeredCameraIntrinsics != nil
         showsPreview = true
         refresh()
-        if applyCameraExif {
-            applyImportedCameraAdjustment(beforeApplying: beforeCameraAdjustment)
-        }
     }
 
     func remove() {

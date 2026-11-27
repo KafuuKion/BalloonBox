@@ -2,11 +2,14 @@ import Foundation
 
 extension SceneState {
     func importPhotoWithHistory(from url: URL, photography: PhotoBackground, applyCameraExif: Bool) async throws {
-        let installed = try await asyncEdit("导入照片背景") {
-            try await photography.load(from: url, camera: editorCamera, applyCameraExif: false)
-            return photography.photoSourceRevision
+        guard let sceneHistory else {
+            return try await photography.load(from: url, camera: editorCamera, applyCameraExif: applyCameraExif)
         }
-        guard applyCameraExif, let installed, installed == photography.photoSourceRevision, !Task.isCancelled else { return }
-        edit("按照片EXIF调整相机") { photography.applyImportedCameraAdjustment() }
+        try Task.checkCancellation()
+        var failure: Error?
+        guard let task = sceneHistory.startPhotoImport(from: url, applyCameraExif: applyCameraExif, onError: { failure = $0 }) else { return }
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        try Task.checkCancellation()
+        if let failure { throw failure }
     }
 }

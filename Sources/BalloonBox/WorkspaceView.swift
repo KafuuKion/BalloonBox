@@ -14,9 +14,9 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private enum ImportRequest: Equatable {
-        case photo(URL, applyCameraExif: Bool)
-        case vrm(URL, showPhotography: Bool)
+    private struct VRMImport: Equatable {
+        let url: URL
+        let showPhotography: Bool
     }
 
     @State private var state = SceneState()
@@ -26,17 +26,17 @@ struct BalloonWorkspaceView: View {
     @State private var filePickerVisible = false
     @State private var photoPickerVisible = false
     @State private var importKind: ImportKind = .model
-    @State private var importRequest: ImportRequest?
+    @State private var vrmImport: VRMImport?
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
 
     private var editingBusy: Bool {
-        workspaceCommandsBusy || state.sceneHistory?.isLoadingModel == true
+        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true
     }
 
     private var workspaceCommandsBusy: Bool {
-        sceneFileBusy || photoPickerVisible || importRequest != nil || state.sceneHistory?.isRestoring == true || state.sceneHistory?.isAwaitingAction == true
+        sceneFileBusy || photoPickerVisible || vrmImport != nil || state.sceneHistory?.isHistoryNavigationBlocked == true
     }
 
     var body: some View {
@@ -65,17 +65,17 @@ struct BalloonWorkspaceView: View {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
         }
-        .onDisappear { state.sceneHistory?.cancelModelImport() }
+        .onDisappear { state.sceneHistory?.cancelPendingImport() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let history = state.sceneHistory {
-                    ProjectHistoryButton(history: history, workspaceBusy: editingBusy || filePickerVisible)
+                    ProjectHistoryButton(history: history, workspaceBusy: workspaceCommandsBusy || filePickerVisible)
                 }
             }
             ToolbarItem(placement: .primaryAction) {
-                if let history = state.sceneHistory, history.isLoadingModel {
-                    Button("取消导入", systemImage: "xmark.circle") { history.cancelModelImport() }
-                        .help("正在载入USDZ。点按或使用⌘Z取消。")
+                if let history = state.sceneHistory, history.isLoadingImport {
+                    Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
+                        .help("正在载入文件。点按或使用⌘Z取消。")
                 }
             }
             ToolbarItem(placement: .navigation) {
@@ -212,7 +212,7 @@ struct BalloonWorkspaceView: View {
                         importError = error.localizedDescription
                     }
                 case .vrm, .vrmPhoto:
-                    importRequest = .vrm(url, showPhotography: importKind == .vrmPhoto)
+                    vrmImport = VRMImport(url: url, showPhotography: importKind == .vrmPhoto)
                 }
             case .failure(let error):
                 if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
@@ -220,19 +220,14 @@ struct BalloonWorkspaceView: View {
                 }
             }
         }
-        .task(id: importRequest) {
-            guard let request = importRequest else { return }
-            defer { if importRequest == request { importRequest = nil } }
+        .task(id: vrmImport) {
+            guard let request = vrmImport else { return }
+            defer { if vrmImport == request { vrmImport = nil } }
             do {
-                switch request {
-                case .photo(let url, let applyCameraExif):
-                    try await state.importPhotoWithHistory(from: url, photography: photography, applyCameraExif: applyCameraExif)
-                case .vrm(let url, let showPhotography):
-                    try await state.asyncEdit("导入VRM人物") {
-                        try await state.importVRM(from: url)
-                        if showPhotography { photography.presentVRM(camera: state.editorCamera) }
-                        else { photography.showsPreview = false }
-                    }
+                try await state.asyncEdit("导入VRM人物") {
+                    try await state.importVRM(from: request.url)
+                    if request.showPhotography { photography.presentVRM(camera: state.editorCamera) }
+                    else { photography.showsPreview = false }
                 }
             } catch is CancellationError {
                 return
@@ -295,7 +290,9 @@ struct BalloonWorkspaceView: View {
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             defer { photoPickerVisible = false }
             guard response == .OK, let url = panel.url else { return }
-            importRequest = .photo(url, applyCameraExif: adjustCamera.state == .on)
+            state.sceneHistory?.startPhotoImport(from: url, applyCameraExif: adjustCamera.state == .on) { error in
+                importError = error.localizedDescription
+            }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)

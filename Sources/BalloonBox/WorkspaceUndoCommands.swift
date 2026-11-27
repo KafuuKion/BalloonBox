@@ -22,9 +22,9 @@ enum WorkspaceUndoCommand: String {
         let window = keyWindow.attachedSheet ?? keyWindow
         guard let responder = window.firstResponder else { return false }
         let action = Selector(rawValue + ":")
-        let cancellingImport = self == .undo && history?.isLoadingModel == true
+        let navigatingDuringImport = history?.isLoadingImport == true
         if window is NSPanel || window.sheetParent != nil || window !== keyWindow ||
-            (!cancellingImport && (responder is NSText || responder is NSControl)) {
+            (!navigatingDuringImport && (responder is NSText || responder is NSControl)) {
             // A native editor keeps its shortcut even when its local history is empty.
             return responder.tryToPerform(action, with: nil)
         }

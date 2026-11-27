@@ -39,7 +39,7 @@ final class ProjectActionHistory {
         let photoPlacement: (revision: UUID, objects: [SceneObject])?
     }
 
-    private struct ModelImport {
+    private struct PendingImport {
         let id: UUID
         let task: Task<Void, Never>
     }
@@ -52,12 +52,13 @@ final class ProjectActionHistory {
     private(set) var lastErrorMessage: String?
     private var inSynchronousAction = false
     private var editing = false
-    private var modelImport: ModelImport?
-    var isLoadingModel: Bool { modelImport != nil }
-    var isBusy: Bool { isRestoring || isAwaitingAction || inSynchronousAction || isLoadingModel }
+    private var pendingImport: PendingImport?
+    var isLoadingImport: Bool { pendingImport != nil }
+    var isHistoryNavigationBlocked: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
+    var isBusy: Bool { isHistoryNavigationBlocked || isLoadingImport }
     var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
-    var canUndo: Bool { isLoadingModel || (!isBusy && (cursor > 0 || editing)) }
-    var canRedo: Bool { !isBusy && cursor < rows.count }
+    var canUndo: Bool { !isHistoryNavigationBlocked && (isLoadingImport || cursor > 0 || editing) }
+    var canRedo: Bool { !isHistoryNavigationBlocked && cursor < rows.count }
 
     @ObservationIgnored private unowned let scene: SceneState
     @ObservationIgnored private let photography: PhotoBackground
@@ -208,31 +209,56 @@ final class ProjectActionHistory {
     }
 
     func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {
-        guard !isBusy else { return }
+        startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
+            history.perform(title) { history.scene.placeImportedModel(model, asBalloon: asBalloon) }
+        }, onError: onError)
+    }
+
+    @discardableResult
+    func startPhotoImport(from url: URL, applyCameraExif: Bool, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+        startImport(load: { try await PhotoBackground.prepareImport(from: url) }, commit: { history, photo in
+            let installed = history.perform("导入照片背景") {
+                history.photography.installImportedPhoto(photo, camera: history.scene.editorCamera)
+                return history.photography.photoSourceRevision
+            }
+            if applyCameraExif, installed == history.photography.photoSourceRevision {
+                history.perform("按照片EXIF调整相机") { history.photography.applyImportedCameraAdjustment() }
+            }
+        }, onError: onError)
+    }
+
+    @discardableResult
+    private func startImport<Asset>(load: @escaping @MainActor () async throws -> Asset,
+                                    commit: @escaping (ProjectActionHistory, Asset) -> Void,
+                                    onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+        // Only the accepted result can enter a history transaction. Cancel releases the workspace immediately.
+        guard !isBusy else { return nil }
         finishGesture()
         let id = UUID()
         scene.beginDocumentOperation()
         let task = Task { @MainActor [weak self] in
             do {
-                let model = try await ImportedModel.load(from: url)
-                guard let self, self.finishModelImport(id) else { return }
-                self.perform(title) { self.scene.placeImportedModel(model, asBalloon: asBalloon) }
+                let asset = try await load()
+                try Task.checkCancellation()
+                guard let self, self.finishImport(id) else { return }
+                commit(self, asset)
             } catch {
-                guard let self, self.finishModelImport(id), !(error is CancellationError) else { return }
+                guard let self, self.finishImport(id), !Task.isCancelled, !(error is CancellationError) else { return }
                 onError(error)
             }
         }
-        modelImport = ModelImport(id: id, task: task)
+        pendingImport = PendingImport(id: id, task: task)
+        return task
     }
 
-    func cancelModelImport() {
-        guard let modelImport, finishModelImport(modelImport.id) else { return }
-        modelImport.task.cancel()
+    func cancelPendingImport() {
+        guard let pendingImport, finishImport(pendingImport.id) else { return }
+        pendingImport.task.cancel()
     }
 
-    private func finishModelImport(_ id: UUID) -> Bool {
-        guard modelImport?.id == id else { return false }
-        modelImport = nil
+    private func finishImport(_ id: UUID) -> Bool {
+        guard pendingImport?.id == id else { return false }
+        pendingImport = nil
         scene.endDocumentOperation()
         return true
     }
@@ -286,8 +312,8 @@ final class ProjectActionHistory {
     }
 
     func undoNow() throws {
-        if isLoadingModel {
-            cancelModelImport()
+        if isLoadingImport {
+            cancelPendingImport()
             return
         }
         guard !isBusy else { return }
@@ -298,7 +324,8 @@ final class ProjectActionHistory {
     }
 
     func redoNow() throws {
-        guard !isBusy else { return }
+        guard !isHistoryNavigationBlocked, !isLoadingImport || canRedo else { return }
+        cancelPendingImport()
         finishGesture()
         guard cursor < rows.count else { return }
         try restore(boundaries[cursor].after)
@@ -311,7 +338,10 @@ final class ProjectActionHistory {
     /// A selected project row denotes its recorded end when crossing project edits.
     func jump(to position: Int) async throws {
         try Task.checkCancellation()
-        guard !isBusy else { return }
+        guard !isHistoryNavigationBlocked else { return }
+        if isLoadingImport, !boundaries.isEmpty, (0...rows.count).contains(position) {
+            cancelPendingImport()
+        }
         finishGesture()
         guard !boundaries.isEmpty, (0...rows.count).contains(position) else { return }
         let target = position == 0 ? boundaries[0].before : boundaries[position - 1].after

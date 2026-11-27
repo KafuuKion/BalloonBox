@@ -11,7 +11,7 @@ struct ProjectHistoryButton: View {
             isPresented = true
         }
         .help("查看操作历史或调整保留步数")
-        .disabled(workspaceBusy || history.isBusy)
+        .disabled(workspaceBusy || history.isHistoryNavigationBlocked)
         .popover(isPresented: $isPresented) {
             ProjectHistoryPanel(history: history, workspaceBusy: workspaceBusy)
         }
@@ -31,7 +31,7 @@ private struct ProjectHistoryPanel: View {
         _limitText = State(initialValue: String(history.limit))
     }
 
-    private var busy: Bool { workspaceBusy || history.isBusy || navigating }
+    private var busy: Bool { workspaceBusy || history.isHistoryNavigationBlocked || navigating }
     private var proposedLimit: Int? {
         let text = limitText.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .widthInsensitive, locale: nil)
         guard let number = Int(text), number >= 0 else { return nil }
@@ -81,6 +81,7 @@ private struct ProjectHistoryPanel: View {
                 Button("应用", action: applyLimit)
                     .disabled(proposedLimit == nil || proposedLimit == history.limit)
             }
+            .disabled(history.isLoadingImport)
             if proposedLimit == nil {
                 Text("请输入有效的非负整数。").foregroundStyle(.secondary)
             } else if proposedLimit == 0 && history.limit != 0 {
@@ -131,14 +132,14 @@ private struct ProjectHistoryPanel: View {
         failure = nil
         Task { @MainActor in
             defer { navigating = false }
-            guard !workspaceBusy, !history.isBusy else { return }
+            guard !workspaceBusy, !history.isHistoryNavigationBlocked else { return }
             do { try await operation() }
             catch { failure = error.localizedDescription }
         }
     }
 
     private func applyLimit() {
-        guard !busy, let limit = proposedLimit else { return }
+        guard !busy, !history.isLoadingImport, let limit = proposedLimit else { return }
         history.setLimit(limit)
         limitText = String(history.limit)
     }
