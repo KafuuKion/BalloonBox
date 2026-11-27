@@ -30,7 +30,7 @@ struct VRMAvatar: Sendable {
         let worldMatrices: [simd_float4x4?]
         let modelFromWorld: simd_float4x4
         let meshNodes: [Int]
-        let expressions: [String: Float]
+        var expressions: [String: Float]
 
         func skinPose(_ world: [simd_float4x4?]) -> SkinPose {
             let local = world.map { $0.map { modelFromWorld * $0 } }
@@ -60,6 +60,8 @@ struct VRMAvatar: Sendable {
     var version: VRMDocument.Version { document.version }
     var bones: [String] { document.humanoid.keys.sorted() }
     var expressions: [String] { document.expressions.keys.filter { document.expressions[$0]?.bindings.isEmpty == false }.sorted() }
+    fileprivate var usesExpressionLookAt: Bool { document.lookAt?.kind == .expression }
+    fileprivate func hasExpression(_ name: String) -> Bool { document.expressions[name]?.bindings.isEmpty == false }
     fileprivate func limbJointIndices(_ limb: VRMLimbPose.Limb) -> (root: Int, bend: Int, endpoint: Int)? {
         let bones = limb.bones
         guard let root = document.humanoid[bones.root], let bend = document.humanoid[bones.bend],
@@ -865,8 +867,21 @@ final class VRMPhotoStage {
     }
 
     func setExpression(_ name: String, weight: Float) {
-        guard weight.isFinite, subject?.avatar.expressions.contains(name) == true else { return }
-        applyEdit { $0.edit.expressions[name] = weight == 0 ? nil : min(1, max(0, weight)) }
+        guard weight.isFinite, var snapshot = subject, snapshot.avatar.hasExpression(name) else { return }
+        let value: Float? = weight == 0 ? nil : min(1, max(0, weight))
+        guard snapshot.edit.expressions[name] != value else { return }
+        if (snapshot.lookTarget != nil && snapshot.avatar.usesExpressionLookAt) || springError != nil {
+            applyEdit { $0.edit.expressions[name] = value }
+            return
+        }
+
+        // Morph weights leave the bone transforms and the current spring simulation intact.
+        let pose = snapshot.springPose?.pose
+        snapshot.edit.expressions[name] = value
+        if let pose { snapshot.springPose = .init(pose: pose, expressions: snapshot.edit.expressions) }
+        spring?.input.expressions = snapshot.edit.expressions
+        subject = snapshot
+        revision = UUID()
     }
 
     func selectPoseLimb(_ limb: VRMLimbPose.Limb?) {
