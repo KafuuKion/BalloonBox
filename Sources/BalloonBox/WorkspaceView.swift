@@ -181,9 +181,9 @@ struct BalloonWorkspaceView: View {
                             Task { await relinkAvatar(missing) }
                         }
                     }
-                    if vrm.subject != nil || vrm.unavailableDocumentAvatar != nil {
+                    if let avatarID = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                            state.edit("移除VRM人物") { state.removeVRM() }
+                            state.sceneHistory?.removeSceneObject(avatarID)
                         }
                     }
                 } label: {
@@ -453,6 +453,7 @@ private struct SceneObjectList: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
                     .tag(object.id)
+                    .contextMenu { removeButton(object.id) }
                 case .unavailable(let record):
                     VStack(alignment: .leading, spacing: 4) {
                         Label(record.name, systemImage: "exclamationmark.triangle")
@@ -467,8 +468,14 @@ private struct SceneObjectList: View {
                         .font(.caption)
                     }
                     .selectionDisabled()
+                    .contextMenu { removeButton(record.id) }
                 }
             }
+        }
+        .onDeleteCommand {
+            guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true,
+                  let id = state.selection else { return }
+            state.sceneHistory?.removeSceneObject(id)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -480,6 +487,12 @@ private struct SceneObjectList: View {
         }
         .accessibilityLabel("场景对象")
         .frame(idealWidth: 180)
+    }
+
+    private func removeButton(_ id: UUID) -> some View {
+        Button("从场景移除", systemImage: "minus.circle", role: .destructive) {
+            state.sceneHistory?.removeSceneObject(id)
+        }
     }
 }
 
@@ -582,7 +595,9 @@ private struct ObjectInspector: View {
                                 VRMPhotoControls(scene: state, stage: state.vrm, subject: subject, camera: state.editorCamera,
                                                  includesPlacement: false).id(subject.id)
                             }
-                        Button("移除VRM人物", role: .destructive) { state.edit("移除VRM人物") { state.removeVRM() } }
+                        Button("移除VRM人物", role: .destructive) {
+                            state.sceneHistory?.removeSceneObject(object.id)
+                        }
                     }
                 }
             }

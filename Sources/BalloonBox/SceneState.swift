@@ -273,6 +273,99 @@ final class SceneState {
         if unavailableSelection == id { unavailableSelection = nil }
     }
 
+    func removableObjectName(_ id: UUID) -> String? {
+        workspaceObject(id)?.name ?? unavailableResources.first(where: { $0.id == id })?.name ??
+            vrm.unavailableDocumentAvatar.flatMap { $0.id == id ? $0.resource.filename : nil }
+    }
+
+    func removeObjectFromScene(_ id: UUID) {
+        let missing = unavailableResources.firstIndex(where: { $0.id == id })
+        let placed = objects.firstIndex(where: { $0.id == id })
+        let isAvatar = (vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id) == id
+        guard missing != nil || placed != nil || isAvatar else { return }
+
+        let advancesSelection = selection == id || (selection == nil && unavailableSelection == id)
+        var nextSelection: UUID?
+        if advancesSelection {
+            let rows = workspaceRows
+            func selectable(_ row: WorkspaceRow) -> Bool {
+                if case .object = row { return true }
+                return false
+            }
+            if let index = rows.firstIndex(where: { $0.id == id }) {
+                nextSelection = rows.dropFirst(index + 1).first(where: selectable)?.id ??
+                    rows.prefix(index).last(where: selectable)?.id
+            }
+        }
+
+        if isAvatar {
+            removeVRM()
+        } else {
+            if let placed { objects.remove(at: placed) }
+            if let missing { unavailableResources.remove(at: missing) }
+            documentOrder.removeAll { $0 == id }
+            unavailableBodies.removeValue(forKey: id)
+            unavailableImportedMembranes.removeValue(forKey: id)
+            unavailableImportedDoublePresses.removeValue(forKey: id)
+            unavailableImportedMembraneProps.remove(id)
+            requiredPhysicsResources.remove(id)
+            membraneSolids.removeValue(forKey: id)
+            membranePlatformPoses.removeValue(forKey: id)
+
+            let removedMembrane = membranes.removeValue(forKey: id) != nil
+            let removedImportedMembrane = importedMembranes.removeValue(forKey: id) != nil
+            importedDoublePresses.removeValue(forKey: id)
+            membraneSurfaces.removeValue(forKey: id)
+            importedMembraneSurfaces.removeValue(forKey: id)
+            if removedMembrane && membranes.isEmpty {
+                membraneSolids.removeAll()
+                membranePlatformPoses.removeAll()
+            }
+            let detachedPress = detachRemovedPressTool(id)
+            if removedMembrane || removedImportedMembrane || detachedPress {
+                membraneMembershipRevision = UUID()
+                membraneGeometryRevision = UUID()
+            }
+
+            if !requiredPhysicsResources.isEmpty,
+               let document = try? makeDocument(includingCheckpoint: true), let checkpoint = document.checkpoint {
+                requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
+                                                                       records: document.objects)
+            }
+            // Clear any pair highlighting immediately, without repeating the crossing
+            // search for unrelated removals or adding work to ordinary dragging.
+            if paused && (placementPenetrationIDs.contains(id) || detachedPress) {
+                refreshPlacementPenetrations()
+            }
+        }
+        if advancesSelection { selection = nextSelection }
+        if unavailableSelection == id { unavailableSelection = nil }
+        if manipulatedID == id { manipulatedID = nil }
+    }
+
+    private func detachRemovedPressTool(_ removed: UUID) -> Bool {
+        func remainingPress(_ double: ImportedDoublePressMembrane.Checkpoint) -> ImportedLocalMembrane.Checkpoint {
+            let remaining = double.presses.first(where: { $0.toolID != removed })?.checkpoint ?? .rest
+            return remaining.withChamber(double.chamber)
+        }
+
+        let live = importedDoublePresses.filter { $0.value.toolIDs.contains(removed) }
+        for (balloonID, press) in live {
+            importedDoublePresses.removeValue(forKey: balloonID)
+            if case .imported(let model)? = workspaceObject(balloonID)?.kind,
+               let membrane = Self.restoreImportedMembrane(remainingPress(press.checkpoint), model: model) {
+                importedMembranes[balloonID] = membrane
+            }
+            importedMembraneSurfaces[balloonID] = importedMembranes[balloonID]?.surface
+        }
+        let missing = unavailableImportedDoublePresses.filter { $0.value.presses.contains { $0.toolID == removed } }
+        for (balloonID, press) in missing {
+            unavailableImportedDoublePresses.removeValue(forKey: balloonID)
+            unavailableImportedMembranes[balloonID] = remainingPress(press)
+        }
+        return !live.isEmpty || !missing.isEmpty
+    }
+
     private func schedulePlacementValidation() {
         guard paused, !placementValidationScheduled else { return }
         placementValidationScheduled = true

@@ -1121,6 +1121,17 @@ final class WorkspaceARView: ARView {
             cancelOperation(nil)
             return
         }
+        if navigationEnabled, window?.firstResponder === self,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            switch event.specialKey {
+            case .backspace, .delete, .deleteForward:
+                if !event.isARepeat, let state, let id = state.selection {
+                    state.sceneHistory?.removeSceneObject(id)
+                }
+                return
+            default: break
+            }
+        }
         guard navigationEnabled, window?.firstResponder === self, let key = WorkspaceNavigationKey(event: event) else {
             super.keyDown(with: event)
             return

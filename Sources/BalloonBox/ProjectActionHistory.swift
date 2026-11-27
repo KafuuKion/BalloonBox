@@ -208,6 +208,14 @@ final class ProjectActionHistory {
         append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
     }
 
+    func removeSceneObject(_ id: UUID) {
+        guard let name = scene.removableObjectName(id) else { return }
+        perform("从场景移除「\(name)」") {
+            scene.removeObjectFromScene(id)
+            photography.setMembraneMaterial(nil, for: id)
+        }
+    }
+
     func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {
         startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
             history.perform(title) { history.scene.placeImportedModel(model, asBalloon: asBalloon) }
