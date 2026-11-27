@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import simd
 
@@ -13,8 +14,117 @@ struct ImportedSurfaceForce {
         let barycentric: Point
     }
 
-    struct Footprint: Equatable {
-        enum Shape: Equatable { case ellipse, rectangle }
+    /// The source's content SHA and an explicit byte representation of the
+    /// centered native mesh. An importer change must never silently remap a force.
+    struct GeometryIdentity: Codable, Equatable, Sendable {
+        let assetSHA256: String
+        let meshSHA256: String
+        let vertexCount: Int
+        let faceCount: Int
+
+        var isValid: Bool {
+            assetSHA256 == ImportedModel.localMembraneSourceSHA256 &&
+                meshSHA256.utf8.count == 64 && meshSHA256.utf8.allSatisfy {
+                    (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
+                } && vertexCount > 0 && faceCount > 0 && faceCount <= Int.max / 3
+        }
+
+        static func make(assetSHA256: String, mesh: PhotoMesh) -> Self? {
+            guard assetSHA256 == ImportedModel.localMembraneSourceSHA256,
+                  !mesh.positions.isEmpty, !mesh.indices.isEmpty, mesh.indices.count.isMultiple(of: 3),
+                  mesh.normals.map({ $0.count == mesh.positions.count }) ?? true else { return nil }
+            var hash = SHA256()
+            hash.update(data: Data("BalloonBox.BX33.native-mesh.v1".utf8))
+            var header = [UInt64(mesh.positions.count), UInt64(mesh.indices.count),
+                          mesh.reversesWinding ? 1 : 0, mesh.normals == nil ? 0 : 1].map(\.littleEndian)
+            header.withUnsafeMutableBytes { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+            // Hash each Float bit pattern, not SIMD3 padding.
+            var chunk: [UInt32] = []
+            chunk.reserveCapacity(16_384)
+            func append(_ bits: UInt32) {
+                chunk.append(bits.littleEndian)
+                if chunk.count == 16_384 {
+                    chunk.withUnsafeBytes { hash.update(bufferPointer: $0) }
+                    chunk.removeAll(keepingCapacity: true)
+                }
+            }
+            func append(_ vertices: [SIMD3<Float>]) {
+                for vertex in vertices {
+                    append(vertex.x.bitPattern); append(vertex.y.bitPattern); append(vertex.z.bitPattern)
+                }
+            }
+            append(mesh.positions)
+            for index in mesh.indices { append(index) }
+            if let normals = mesh.normals { append(normals) }
+            chunk.withUnsafeBytes { hash.update(bufferPointer: $0) }
+            let signature = hash.finalize().map { String(format: "%02x", $0) }.joined()
+            return Self(assetSHA256: assetSHA256, meshSHA256: signature,
+                        vertexCount: mesh.positions.count, faceCount: mesh.indices.count / 3)
+        }
+    }
+
+    struct SourceAnchor: Codable, Equatable, Sendable {
+        let sourceFace: Int // Ordinal in the fingerprinted source-order PhotoMesh, never a BVH slot.
+        let corners: SIMD3<Int> // Oriented, matching barycentric lanes even for reversed meshes.
+        let barycentric: Point
+
+        func isValid(in geometry: GeometryIdentity) -> Bool {
+            (0..<geometry.faceCount).contains(sourceFace) &&
+                (0..<3).allSatisfy { (0..<geometry.vertexCount).contains(corners[$0]) } &&
+                corners.x != corners.y && corners.y != corners.z && corners.x != corners.z &&
+                ImportedSurfaceForce.validBarycentrics(barycentric)
+        }
+    }
+
+    struct SourceFootprint: Codable, Equatable, Sendable {
+        let anchor: SourceAnchor
+        let footprint: Footprint
+
+        func isValid(in geometry: GeometryIdentity) -> Bool {
+            anchor.isValid(in: geometry) && footprint.halfSpan != nil
+        }
+    }
+
+    struct Definition: Codable, Equatable, Sendable {
+        let region: SourceFootprint
+        let localDirection: Point
+        let load: Load
+
+        func isValid(in geometry: GeometryIdentity) -> Bool {
+            region.isValid(in: geometry) && Control.validLoadAndDirection(load, localDirection)
+        }
+    }
+
+    struct Checkpoint: Codable, Equatable, Sendable {
+        struct VertexMotion: Codable, Equatable, Sendable {
+            let vertex: Int
+            let offsetMetres: Point
+            let velocityMetresPerSecond: Point
+        }
+
+        let geometry: GeometryIdentity
+        let definition: Definition?
+        // This can differ from definition while paused, or outlive it during release.
+        let lastFootprint: SourceFootprint?
+        let motions: [VertexMotion]
+
+        var isValid: Bool {
+            guard geometry.isValid, definition != nil || !motions.isEmpty,
+                  definition?.isValid(in: geometry) != false, lastFootprint?.isValid(in: geometry) != false,
+                  motions.isEmpty || lastFootprint != nil else { return false }
+            var previous = -1
+            for motion in motions {
+                guard motion.vertex > previous, motion.vertex < geometry.vertexCount,
+                      (0..<3).allSatisfy({ motion.offsetMetres[$0].isFinite && motion.velocityMetresPerSecond[$0].isFinite })
+                else { return false }
+                previous = motion.vertex
+            }
+            return true
+        }
+    }
+
+    struct Footprint: Codable, Equatable, Sendable {
+        enum Shape: String, Codable, Sendable { case ellipse, rectangle }
         let shape: Shape
         let projectedSquareMetres: Double
         let aspectRatio: Double  // Local tangent half-axis X / Y; 1 is a circle or square.
@@ -30,7 +140,7 @@ struct ImportedSurfaceForce {
         }
     }
 
-    enum Load: Equatable {
+    enum Load: Codable, Equatable, Sendable {
         case totalNewtons(Double)
         case peakPascals(Double) // Traction directed along the explicit force vector, not normal-only air pressure.
 
@@ -55,7 +165,11 @@ struct ImportedSurfaceForce {
         let load: Load
 
         var isValid: Bool {
-            load.value.isFinite && load.value >= 0 && Self.unit(localDirection) != nil && footprint.halfSpan != nil
+            Self.validLoadAndDirection(load, localDirection) && footprint.halfSpan != nil
+        }
+
+        static func validLoadAndDirection(_ load: Load, _ direction: Point) -> Bool {
+            load.value.isFinite && load.value >= 0 && Self.unit(direction) != nil
         }
 
         static func unit(_ direction: Point) -> Point? {
@@ -118,9 +232,12 @@ struct ImportedSurfaceForce {
     private static let prototypeResponsePerSecond = 30.0
 
     let modelID: UUID
+    let geometryIdentity: GeometryIdentity
     private let mesh: PhotoMesh
     private let index: ImportedRigidContact
     private var attemptedKey: PatchKey?
+    private var attemptedSourceFootprint: SourceFootprint?
+    private var definition: Definition?
     private var patch: Patch?
     private var motions: [Int: Motion] = [:]
     private(set) var control: Control?
@@ -128,10 +245,58 @@ struct ImportedSurfaceForce {
     private(set) var appliedLoad: AppliedLoad?
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
 
-    init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact) {
+    init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity) {
         self.modelID = modelID
+        self.geometryIdentity = geometry
         self.mesh = mesh
         self.index = index
+    }
+
+    init?(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact,
+          geometry: GeometryIdentity, restoring saved: Checkpoint) {
+        guard saved.isValid, saved.geometry == geometry else { return nil }
+        self.init(modelID: modelID, mesh: mesh, index: index, geometry: geometry)
+        if let definition = saved.definition {
+            guard let anchor = runtimeAnchor(definition.region.anchor) else { return nil }
+            control = Control(anchor: anchor, footprint: definition.region.footprint,
+                              localDirection: definition.localDirection, load: definition.load)
+            self.definition = definition
+        }
+        if let last = saved.lastFootprint {
+            guard let anchor = runtimeAnchor(last.anchor) else { return nil }
+            let key = PatchKey(anchor: anchor, footprint: last.footprint)
+            attemptedKey = key
+            attemptedSourceFootprint = last
+            patch = makePatch(key)
+        }
+        // The current chart can have moved. Rebind the previous vertex stars
+        // too, rather than discarding the still-settling earlier indentation.
+        let indices = saved.motions.map(\.vertex)
+        let rebound = vertexStars(Set(indices.filter { patch?.vertices[$0] == nil }))
+        for motion in saved.motions {
+            let vertex: Vertex
+            if let match = patch?.vertices[motion.vertex] {
+                vertex = match
+            } else if let star = rebound.faces[motion.vertex], let area = rebound.areas[motion.vertex], area > 0 {
+                vertex = Vertex(weightedArea: 0, dualArea: area, incidentFaces: star)
+            } else {
+                return nil
+            }
+            motions[motion.vertex] = Motion(offset: motion.offsetMetres, velocity: motion.velocityMetresPerSecond,
+                                           vertex: vertex)
+        }
+        // Rebuild display from the checkpoint without performing a physical step.
+        publishSurface()
+    }
+
+    var checkpoint: Checkpoint? {
+        guard definition != nil || !motions.isEmpty else { return nil }
+        let states = motions.keys.sorted().compactMap { id in
+            motions[id].map { Checkpoint.VertexMotion(vertex: id, offsetMetres: $0.offset,
+                                                       velocityMetresPerSecond: $0.velocity) }
+        }
+        return Checkpoint(geometry: geometryIdentity, definition: definition,
+                          lastFootprint: attemptedSourceFootprint, motions: states)
     }
 
     var hasWork: Bool { (control?.load.value ?? 0) > 0 || !motions.isEmpty || surface != nil }
@@ -139,16 +304,50 @@ struct ImportedSurfaceForce {
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
             guard candidate.isValid, isBound(candidate.anchor) else { return false }
+            let source = candidate.anchor == control?.anchor ? definition?.region.anchor : nil
+            guard let source = source ?? sourceAnchor(candidate.anchor) else { return false }
+            definition = Definition(region: SourceFootprint(anchor: source, footprint: candidate.footprint),
+                                    localDirection: candidate.localDirection, load: candidate.load)
+        } else {
+            definition = nil
         }
         control = candidate
         return true
     }
 
+    private func sourceCorners(_ face: Int) -> SIMD3<Int> {
+        let start = face * 3
+        let a = Int(mesh.indices[start]), b = Int(mesh.indices[start + 1]), c = Int(mesh.indices[start + 2])
+        return mesh.reversesWinding ? SIMD3(a, c, b) : SIMD3(a, b, c)
+    }
+
+    private func sourceAnchor(_ anchor: Anchor) -> SourceAnchor? {
+        // Only called when explicitly committing a new anchor, never on ray hover,
+        // while stepping, or while capturing a history snapshot.
+        for face in 0..<geometryIdentity.faceCount where sourceCorners(face) == anchor.corners {
+            return SourceAnchor(sourceFace: face, corners: anchor.corners, barycentric: anchor.barycentric)
+        }
+        return nil
+    }
+
+    private func runtimeAnchor(_ source: SourceAnchor) -> Anchor? {
+        guard source.isValid(in: geometryIdentity), sourceCorners(source.sourceFace) == source.corners else { return nil }
+        let p = Point(mesh.positions[source.corners.x])
+        var match: Int?
+        index.visitSurfaceFaces(where: { $0.overlapsBox(lower: p, upper: p) }) { face in
+            if index.triangles[face].corners == source.corners, match == nil { match = face }
+        }
+        return match.map { Anchor(modelID: modelID, face: $0, corners: source.corners, barycentric: source.barycentric) }
+    }
+
     private func isBound(_ anchor: Anchor) -> Bool {
         guard anchor.modelID == modelID, index.triangles.indices.contains(anchor.face),
               index.triangles[anchor.face].corners == anchor.corners else { return false }
-        let weights = anchor.barycentric
-        return (0..<3).allSatisfy { weights[$0].isFinite && weights[$0] >= 0 } &&
+        return Self.validBarycentrics(anchor.barycentric)
+    }
+
+    private static func validBarycentrics(_ weights: Point) -> Bool {
+        (0..<3).allSatisfy { weights[$0].isFinite && weights[$0] >= 0 } &&
             abs(simd_reduce_add(weights) - 1) <= 8 * Double.ulpOfOne
     }
 
@@ -192,6 +391,7 @@ struct ImportedSurfaceForce {
             let key = PatchKey(anchor: control.anchor, footprint: control.footprint)
             if key != attemptedKey {
                 attemptedKey = key
+                attemptedSourceFootprint = definition?.region
                 patch = makePatch(key)
             }
             if let patch, let result = patch.load(control) {
@@ -374,29 +574,7 @@ struct ImportedSurfaceForce {
             }
         }
         let active = weights.filter { $0.value > 0 }
-        guard let first = active.keys.first else { return nil }
-
-        // Collect complete vertex stars separately from the clipped chart. A
-        // triangle sharing a loaded vertex must intersect this box, even when
-        // most of its area lies outside the footprint. No global adjacency.
-        var vertexLow = Point(mesh.positions[first])
-        var vertexHigh = vertexLow
-        for id in active.keys {
-            vertexLow = simd_min(vertexLow, Point(mesh.positions[id]))
-            vertexHigh = simd_max(vertexHigh, Point(mesh.positions[id]))
-        }
-        var stars: [Int: [Int]] = [:]
-        var dual: [Int: Double] = [:]
-        index.visitSurfaceFaces(where: { $0.overlapsBox(lower: vertexLow, upper: vertexHigh) }) { face in
-            let ids = index.triangles[face].corners
-            guard (0..<3).contains(where: { active[ids[$0]] != nil }) else { return }
-            let t = index[face]
-            let share = simd_length(simd_cross(t.b - t.a, t.c - t.a)) / 6
-            for i in 0..<3 where active[ids[i]] != nil {
-                stars[ids[i], default: []].append(face)
-                dual[ids[i], default: 0] += share
-            }
-        }
+        let (stars, dual) = vertexStars(Set(active.keys))
         var effective = 0.0
         var modalArea = 0.0
         var vertices: [Int: Vertex] = [:]
@@ -409,6 +587,31 @@ struct ImportedSurfaceForce {
         guard effective.isFinite, effective > 0, modalArea.isFinite else { return nil }
         return Patch(origin: origin, reach: max(span.x, span.y), effectiveArea: effective,
                      peakModeToMean: modalArea / effective, vertices: vertices)
+    }
+
+    private func vertexStars(_ active: Set<Int>) -> (faces: [Int: [Int]], areas: [Int: Double]) {
+        // A triangle sharing a loaded vertex must intersect the active
+        // vertices' box, even if most of its area lies outside the footprint.
+        guard let first = active.first else { return ([:], [:]) }
+        var vertexLow = Point(mesh.positions[first])
+        var vertexHigh = vertexLow
+        for id in active {
+            vertexLow = simd_min(vertexLow, Point(mesh.positions[id]))
+            vertexHigh = simd_max(vertexHigh, Point(mesh.positions[id]))
+        }
+        var stars: [Int: [Int]] = [:]
+        var dual: [Int: Double] = [:]
+        index.visitSurfaceFaces(where: { $0.overlapsBox(lower: vertexLow, upper: vertexHigh) }) { face in
+            let ids = index.triangles[face].corners
+            guard (0..<3).contains(where: { active.contains(ids[$0]) }) else { return }
+            let t = index[face]
+            let share = simd_length(simd_cross(t.b - t.a, t.c - t.a)) / 6
+            for i in 0..<3 where active.contains(ids[i]) {
+                stars[ids[i], default: []].append(face)
+                dual[ids[i], default: 0] += share
+            }
+        }
+        return (stars, dual)
     }
 
     private static func clip(_ polygon: [Point], to plane: Point) -> [Point] {

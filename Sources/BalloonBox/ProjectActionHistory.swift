@@ -208,6 +208,14 @@ final class ProjectActionHistory {
         append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
     }
 
+    /// A single undoable authoring action, whether picking, changing parameters, or clearing.
+    @discardableResult
+    func editImportedSurfaceForce(_ control: ImportedSurfaceForce.Control?, on id: UUID) -> Bool {
+        if scene.importedSurfaceForceControl(for: id) == control { return scene.workspaceObject(id) != nil }
+        let title = control == nil ? "清除局部施力" : "编辑局部施力"
+        return perform(title) { scene.setImportedSurfaceForce(control, on: id) } ?? false
+    }
+
     func removeSceneObject(_ id: UUID) {
         guard let name = scene.removableObjectName(id) else { return }
         perform("从场景移除「\(name)」") {

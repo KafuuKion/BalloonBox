@@ -25,6 +25,7 @@ struct ImportedModel: Equatable {
     private final class PhotoPartsCache {
         var result: (parts: [PhotoPart], isIncomplete: Bool)?
         var airChamber: DonutAirChamber?
+        var bx33GeometryIdentity: ImportedSurfaceForce.GeometryIdentity?
     }
 
     struct BoxProxy {
@@ -61,6 +62,16 @@ struct ImportedModel: Equatable {
         let geometry = photoParts()
         guard !geometry.isIncomplete, geometry.parts.count == 1 else { return nil }
         return geometry.parts.first?.mesh
+    }
+
+    /// Cache identity only when the user explicitly asks for a force or restores one.
+    @MainActor
+    func localSurfaceForceGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
+        if let identity = photoPartsCache.bx33GeometryIdentity { return identity }
+        guard let hash = sceneResource?.sha256?.lowercased(),
+              let identity = ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh) else { return nil }
+        photoPartsCache.bx33GeometryIdentity = identity
+        return identity
     }
 
     @MainActor

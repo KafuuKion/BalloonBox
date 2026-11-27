@@ -104,6 +104,7 @@ final class SceneState {
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
     private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] = [:]
     private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
+    private(set) var importedSurfaceForceRevision = UUID()
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
@@ -163,6 +164,7 @@ final class SceneState {
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
     @ObservationIgnored private var importedSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
+    @ObservationIgnored private var unavailableImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
@@ -317,7 +319,7 @@ final class SceneState {
             let removedMembrane = membranes.removeValue(forKey: id) != nil
             let removedImportedMembrane = importedMembranes.removeValue(forKey: id) != nil
             importedDoublePresses.removeValue(forKey: id)
-            importedSurfaceForces.removeValue(forKey: id)
+            discardImportedSurfaceForce(for: id)
             setMembraneSnapshot(nil, for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             if removedMembrane && membranes.isEmpty {
@@ -797,7 +799,7 @@ final class SceneState {
         } else {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
-            importedSurfaceForces.removeValue(forKey: id)
+            discardImportedSurfaceForce(for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             membraneGeometryRevision = UUID()
         }
@@ -805,16 +807,26 @@ final class SceneState {
         schedulePlacementValidation()
     }
 
-    /// Unsaved BX-33 trial on the same verified, single-mesh open Donut used
+    /// Opt-in BX-33 on the same verified, single-mesh open Donut used
     /// by the imported membrane. A miss (including through the hole) stays a miss.
     func pickImportedSurfaceForceAnchor(on id: UUID, from worldOrigin: SIMD3<Double>,
                                         along worldDirection: SIMD3<Double>) -> ImportedSurfaceForce.Anchor? {
-        guard let object = workspaceObject(id), var force = surfaceForceBinding(for: object),
-              importedMembranes[id]?.surface == nil else { return nil }
+        guard let object = workspaceObject(id), importedMembranes[id]?.surface == nil,
+              let force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object) else { return nil }
         let pose = MembranePose(object)
-        if let current = importedSurfaceForces[id] { force = current }
         return force.pick(localOrigin: pose.local(worldOrigin),
                           localDirection: pose.rotation.inverse.act(worldDirection))
+    }
+
+    func importedSurfaceForceControl(for id: UUID) -> ImportedSurfaceForce.Control? {
+        _ = importedSurfaceForceRevision
+        return importedSurfaceForces[id]?.control
+    }
+
+    private func discardImportedSurfaceForce(for id: UUID) {
+        let removed = importedSurfaceForces.removeValue(forKey: id) != nil
+        let removedUnavailable = unavailableImportedSurfaceForces.removeValue(forKey: id) != nil
+        if removed || removedUnavailable { importedSurfaceForceRevision = UUID() }
     }
 
     /// Authored intent only. In pause this leaves the exact displayed surface frozen,
@@ -822,10 +834,11 @@ final class SceneState {
     @discardableResult
     func setImportedSurfaceForce(_ control: ImportedSurfaceForce.Control?, on id: UUID) -> Bool {
         guard let object = workspaceObject(id) else { return false }
-        if control == nil, importedSurfaceForces[id] == nil { return true }
+        if importedSurfaceForces[id]?.control == control { return true }
         guard var force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
               force.setControl(control) else { return false }
         importedSurfaceForces[id] = force
+        importedSurfaceForceRevision = UUID()
         return true
     }
 
@@ -834,8 +847,9 @@ final class SceneState {
               let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
               importedDoublePresses[object.id] == nil,
               case .imported(let model) = object.kind,
-              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
-        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index)
+              let mesh = model.localMembraneMesh, let index = model.rigidContact,
+              let geometry = model.localSurfaceForceGeometry(for: mesh) else { return nil }
+        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: geometry)
     }
 
     /// Opt-in two-pad prototype used by the isolated diagnostics.
@@ -852,7 +866,7 @@ final class SceneState {
         }
         importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
                                                                   jointOpenSupport: jointOpenSupport)
-        importedSurfaceForces.removeValue(forKey: balloonID)
+        discardImportedSurfaceForce(for: balloonID)
         importedMembraneSurfaces.removeValue(forKey: balloonID)
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -906,7 +920,7 @@ final class SceneState {
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface
         }
-        if sealed { importedSurfaceForces.removeValue(forKey: id) }
+        if sealed { discardImportedSurfaceForce(for: id) }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -1143,6 +1157,7 @@ extension SceneState {
         fileprivate let missingBodies: [UUID: SceneDocument.Checkpoint.Body]
         fileprivate let missingMembranes: [UUID: ImportedLocalMembrane.Checkpoint]
         fileprivate let missingDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint]
+        fileprivate let missingSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let missingProps: Set<UUID>
         fileprivate let requiredResources: Set<UUID>
         fileprivate let order: [UUID]
@@ -1153,6 +1168,7 @@ extension SceneState {
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
+        fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
         fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
         fileprivate let platforms: [UUID: MembranePose]
         fileprivate let avatar: VRMPhotoStage.DocumentAvatarRestore
@@ -1170,6 +1186,7 @@ extension SceneState {
                 missingAvatar == other.missingAvatar && missingMotion == other.missingMotion &&
                 springError == other.springError && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
+                missingSurfaceForces == other.missingSurfaceForces &&
                 doublePresses.mapValues(\.checkpoint) == other.doublePresses.mapValues(\.checkpoint)
         }
     }
@@ -1177,10 +1194,11 @@ extension SceneState {
     func historyState() -> HistoryState {
         HistoryState(objects: objects, missing: unavailableResources, missingBodies: unavailableBodies,
                      missingMembranes: unavailableImportedMembranes, missingDoublePresses: unavailableImportedDoublePresses,
-                     missingProps: unavailableImportedMembraneProps,
+                     missingSurfaceForces: unavailableImportedSurfaceForces, missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
                      selection: selection, missingSelection: unavailableSelection, tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
+                     surfaceForces: importedSurfaceForces,
                      solids: membraneSolids, platforms: membranePlatformPoses,
                      avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
                      missingMotion: vrm.unavailableDocumentMotion, springError: vrm.springError,
@@ -1215,8 +1233,9 @@ extension SceneState {
         membranes = state.membranes
         importedMembranes = state.importedMembranes
         importedDoublePresses = state.doublePresses
-        // The initial force trial is not a serialized history/document field.
-        importedSurfaceForces.removeAll()
+        importedSurfaceForces = state.surfaceForces
+        unavailableImportedSurfaceForces = state.missingSurfaceForces
+        importedSurfaceForceRevision = UUID()
         membraneSolids = state.solids
         membranePlatformPoses = state.platforms
         // Rebuild the visible Heart mesh from its original binding and saved points.
@@ -1313,6 +1332,11 @@ extension SceneState {
                 imported.append(.init(objectID: record.id, state: saved))
             }
         }
+        let surfaceForces = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceForceState? in
+            guard let saved = importedSurfaceForces[record.id]?.checkpoint ?? unavailableImportedSurfaceForces[record.id]
+            else { return nil }
+            return .init(objectID: record.id, state: saved)
+        }
         let requiredProps = imported.isEmpty ? [] : records.filter { record in
             guard record.kind == .usdProp else { return false }
             if unavailableImportedMembraneProps.contains(record.id) { return true }
@@ -1323,7 +1347,8 @@ extension SceneState {
             platforms: platforms, photoConfiguration: photoConfiguration, panelLayout: panelLayout,
             importedMembranes: imported.isEmpty ? nil : imported,
             importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps,
-            importedDoublePresses: doublePresses.isEmpty ? nil : doublePresses)
+            importedDoublePresses: doublePresses.isEmpty ? nil : doublePresses,
+            importedSurfaceForces: surfaceForces.isEmpty ? nil : surfaceForces)
     }
 
     func open(_ document: SceneDocument) async throws {
@@ -1337,12 +1362,16 @@ extension SceneState {
         let doublePressStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedDoublePresses ?? []).map {
             ($0.objectID, $0.state)
         })
+        let surfaceForceStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceForces ?? []).map {
+            ($0.objectID, $0.state)
+        })
         let importedProps = checkpoint?.requiredImportedPropIDs ?? []
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
         var restoredMembranes: [UUID: ExperimentalMembrane] = [:]
         var restoredImportedMembranes: [UUID: ImportedLocalMembrane] = [:]
         var restoredDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
+        var restoredSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -1386,6 +1415,16 @@ extension SceneState {
                 restoredImportedMembranes[record.id] = rest
                 restoredDoublePresses[record.id] = prototype
             }
+            if let saved = surfaceForceStates[record.id] {
+                guard case .imported(let model) = kind, let force = Self.restoreImportedSurfaceForce(saved, model: model) else {
+                    // Keep the original checkpoint visible as an unavailable resource,
+                    // never transfer it to different triangle/vertex numbering.
+                    restoredImportedMembranes.removeValue(forKey: record.id)
+                    missing.append(record)
+                    continue
+                }
+                restoredSurfaceForces[record.id] = force
+            }
             restored.append(restoredObject(record, kind: kind, size: size, body: bodies[record.id]))
             if let saved = membraneStates[record.id] {
                 var membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(size)) / 2, size: size)
@@ -1401,6 +1440,7 @@ extension SceneState {
         unavailableBodies = bodies.filter { missingIDs.contains($0.key) }
         unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
         unavailableImportedDoublePresses = doublePressStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedSurfaceForces = surfaceForceStates.filter { missingIDs.contains($0.key) }
         unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
         requiredPhysicsResources = checkpoint.map {
             Self.missingPhysicsResources(missing, in: $0, records: document.objects)
@@ -1417,7 +1457,8 @@ extension SceneState {
         membranes = restoredMembranes
         importedMembranes = restoredImportedMembranes
         importedDoublePresses = restoredDoublePresses
-        importedSurfaceForces.removeAll()
+        importedSurfaceForces = restoredSurfaceForces
+        importedSurfaceForceRevision = UUID()
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
@@ -1450,6 +1491,13 @@ extension SceneState {
         let chamber = saved.chamber == nil ? nil : model.localAirChamber()
         guard saved.chamber == nil || chamber != nil else { return nil }
         return ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved, chamber: chamber)
+    }
+
+    private static func restoreImportedSurfaceForce(_ saved: ImportedSurfaceForce.Checkpoint,
+                                                     model: ImportedModel) -> ImportedSurfaceForce? {
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
+              let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
+        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity, restoring: saved)
     }
 
     private static func restoreImportedDoublePress(_ saved: ImportedDoublePressMembrane.Checkpoint,
@@ -1517,6 +1565,16 @@ extension SceneState {
         if model.rigidContact == nil && (unavailableImportedMembraneProps.contains(id) || (record.kind == .usdProp && !record.fixed)) {
             throw SceneDocument.DocumentError.invalidContents
         }
+        // Bind the exact force before changing any of the missing resource's live state.
+        let relinkedForce: ImportedSurfaceForce?
+        if let saved = unavailableImportedSurfaceForces[id] {
+            guard let force = Self.restoreImportedSurfaceForce(saved, model: model) else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            relinkedForce = force
+        } else {
+            relinkedForce = nil
+        }
         if let saved = unavailableImportedMembranes[id] {
             guard let membrane = Self.restoreImportedMembrane(saved, model: model), membrane.isBoundToMesh else {
                 throw SceneDocument.DocumentError.invalidContents
@@ -1538,6 +1596,13 @@ extension SceneState {
             unavailableImportedDoublePresses.removeValue(forKey: id)
             membraneMembershipRevision = UUID()
             membraneGeometryRevision = UUID()
+        }
+
+        if let relinkedForce {
+            importedSurfaceForces[id] = relinkedForce
+            if importedMembraneSurfaces[id] == nil { importedMembraneSurfaces[id] = relinkedForce.surface }
+            unavailableImportedSurfaceForces.removeValue(forKey: id)
+            importedSurfaceForceRevision = UUID()
         }
 
         let body = unavailableBodies.removeValue(forKey: id)
