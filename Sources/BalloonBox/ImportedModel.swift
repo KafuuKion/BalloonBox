@@ -42,7 +42,7 @@ struct ImportedModel: Equatable {
         }
     }
 
-    private let id = UUID()
+    let id = UUID()
     let name: String
     let size: SIMD3<Float>
     let proxies: [BoxProxy]

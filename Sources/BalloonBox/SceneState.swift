@@ -114,6 +114,7 @@ final class SceneState {
             if !newValue {
                 refreshPlacementPenetrations()
                 guard placementPenetrationIDs.isEmpty else { return }
+                validatedRigidPlacement = nil
             }
             paused = newValue
             if newValue { schedulePlacementValidation() }
@@ -143,7 +144,15 @@ final class SceneState {
         ].compactMap { $0 }
     }
 
+    private struct RigidPlacement: Equatable {
+        let objectID: UUID
+        let modelID: UUID
+        let pose: MembranePose
+        let isBalloon: Bool
+    }
+
     @ObservationIgnored private var placementValidationScheduled = false
+    @ObservationIgnored private var validatedRigidPlacement: [RigidPlacement]?
     @ObservationIgnored private var documentOperationDepth = 0
     @ObservationIgnored private var preservesRestoredStep = false
     @ObservationIgnored private var simulationRemainder: Float = 0
@@ -274,6 +283,19 @@ final class SceneState {
     }
 
     private func refreshPlacementPenetrations() {
+        if importedMembranes.isEmpty && importedDoublePresses.isEmpty {
+            // Only collidable imports participate in the paused crossing check.
+            // A newly linked mesh has a new model identity even at the same pose.
+            let inputs = objects.compactMap { object -> RigidPlacement? in
+                guard case let .imported(model) = object.kind, model.rigidContact != nil else { return nil }
+                return RigidPlacement(objectID: object.id, modelID: model.id, pose: MembranePose(object),
+                                      isBalloon: object.importedAsBalloon)
+            }
+            guard inputs != validatedRigidPlacement else { return }
+            validatedRigidPlacement = inputs
+        } else {
+            validatedRigidPlacement = nil
+        }
         let props = objects.compactMap { object -> (UUID, MembranePose, ImportedRigidContact)? in
             guard !object.isBalloon, case .imported(let model) = object.kind, let shape = model.rigidContact else {
                 return nil
