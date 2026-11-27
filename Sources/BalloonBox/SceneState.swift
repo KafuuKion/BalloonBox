@@ -860,7 +860,7 @@ final class SceneState {
     func canEditImportedSurfaceSculpt(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
         guard canDisplayImportedSculpt(on: id), case .imported(let model)? = workspaceObject(id)?.kind else { return false }
-        return model.localMembraneMesh != nil
+        return model.localSculptMesh != nil
     }
 
     func canStageImportedSurfaceSculptPick(on id: UUID) -> Bool {
@@ -920,8 +920,8 @@ final class SceneState {
     }
 
     private static func sculptGeometry(_ model: ImportedModel) -> ImportedSurfaceForce? {
-        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
-              let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
+        guard let mesh = model.localSculptMesh, let index = model.rigidContact,
+              let identity = model.localSurfaceSculptGeometry(for: mesh) else { return nil }
         return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity)
     }
 

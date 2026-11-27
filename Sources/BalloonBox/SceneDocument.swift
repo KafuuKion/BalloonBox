@@ -372,9 +372,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let sculpts = importedSurfaceSculpts ?? []
             let sculptIDs = Set(sculpts.map(\.objectID))
             // An authored shape is allowed to remain parked while its object is temporarily free.
-            let sculptSources = Set(objects.filter {
-                $0.kind == .usdBalloon && $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
-            }.map(\.id))
+            let sculptSources = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                guard object.kind == .usdBalloon, let digest = object.resource?.sha256?.lowercased(),
+                      ImportedSurfaceForce.GeometryIdentity.supportsDirectSculpt(assetSHA256: digest) else { return nil }
+                return (object.id, digest)
+            })
             let eligibleImports = Set(objects.filter {
                 $0.kind == .usdBalloon && $0.fixed &&
                     $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
@@ -406,8 +408,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 } &&
                 forceIDs.count == surfaceForces.count && forceIDs.isSubset(of: openMembranes) &&
                 forceIDs.isSubset(of: eligibleImports) && surfaceForces.allSatisfy { $0.state.isValid } &&
-                sculptIDs.count == sculpts.count && sculptIDs.isSubset(of: sculptSources) &&
-                sculpts.allSatisfy { $0.state.isValid } &&
+                sculptIDs.count == sculpts.count && sculpts.allSatisfy {
+                    sculptSources[$0.objectID] == $0.state.geometry.assetSHA256 && $0.state.isValid
+                } &&
                 (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&

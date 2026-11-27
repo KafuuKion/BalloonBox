@@ -437,7 +437,7 @@ final class WorkspaceARView: ARView {
             }
             return
         }
-        guard let surface, case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
+        guard let surface, case .imported(let model) = object.kind, let mesh = model.localSculptMesh,
               let original = Self.firstModel(in: root),
               let bridge = try? ImportedMembraneViewportMesh(part: mesh, materials: original.component.materials) else { return }
         root.addChild(bridge.entity)
@@ -669,7 +669,7 @@ final class WorkspaceARView: ARView {
     private func updateSurfaceMarkers() {
         guard let anchors = authoringAnchors, let object = selectedObject, object.id == anchors.objectID,
               entities[object.id]?.isEnabled == true, case .imported(let model) = object.kind,
-              let mesh = model.localMembraneMesh, bounds.height > 0 else {
+              let mesh = model.localSculptMesh, bounds.height > 0 else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }

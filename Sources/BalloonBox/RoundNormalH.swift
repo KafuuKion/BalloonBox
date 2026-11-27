@@ -36,12 +36,18 @@ enum RoundNormalH {
         digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// In addition to the carrier identity, require the exact *post-import* ordered indices.
-    /// A split/reindex by RealityKit (or a different mesh) leaves the ordinary material alone.
+    /// Geometry identity shared with static sculpt. Material choice is not part
+    /// of this check: a split/reindexed mesh is not the authorized carrier.
+    static func matchesCarrierTopology(sourceSHA256: String?, indices: [UInt32], positions: Int,
+                                       normals: Int?, reversesWinding: Bool) -> Bool {
+        sourceSHA256 == carrierSHA256 && positions == vertexCount && normals == vertexCount &&
+            !reversesWinding && indices.count == 3 * faceCount &&
+            indices.withUnsafeBytes { hex(SHA256.hash(data: $0)) } == orderedIndicesSHA256
+    }
+
     static func attach(sourceSHA256: String?, indices: [UInt32], positions: Int, normals: Int?, reversesWinding: Bool) -> Data? {
-        guard sourceSHA256 == carrierSHA256, positions == vertexCount, normals == vertexCount,
-              !reversesWinding, indices.count == 3 * faceCount,
-              indices.withUnsafeBytes({ hex(SHA256.hash(data: $0)) }) == orderedIndicesSHA256 else { return nil }
+        guard matchesCarrierTopology(sourceSHA256: sourceSHA256, indices: indices, positions: positions,
+                                     normals: normals, reversesWinding: reversesWinding) else { return nil }
         var roles = Data(capacity: faceCount)
         var counts = [0, 0, 0]
         for i in stride(from: 0, to: indices.count, by: 3) {

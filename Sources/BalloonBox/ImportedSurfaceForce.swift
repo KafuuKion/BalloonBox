@@ -15,24 +15,35 @@ struct ImportedSurfaceForce {
     }
 
     /// The source's content SHA and an explicit byte representation of the
-    /// centered native mesh. An importer change must never silently remap a force.
+    /// centered native mesh. An importer change must never silently remap a surface edit.
     struct GeometryIdentity: Codable, Equatable, Sendable {
         let assetSHA256: String
         let meshSHA256: String
         let vertexCount: Int
         let faceCount: Int
 
+        static func supportsDirectSculpt(assetSHA256: String) -> Bool {
+            assetSHA256 == ImportedModel.localMembraneSourceSHA256 || assetSHA256 == RoundNormalH.carrierSHA256
+        }
+
+        var isSustainedForceAsset: Bool { assetSHA256 == ImportedModel.localMembraneSourceSHA256 }
+
         var isValid: Bool {
-            assetSHA256 == ImportedModel.localMembraneSourceSHA256 &&
+            Self.supportsDirectSculpt(assetSHA256: assetSHA256) &&
                 meshSHA256.utf8.count == 64 && meshSHA256.utf8.allSatisfy {
                     (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
                 } && vertexCount > 0 && faceCount > 0 && faceCount <= Int.max / 3
         }
 
         static func make(assetSHA256: String, mesh: PhotoMesh) -> Self? {
-            guard assetSHA256 == ImportedModel.localMembraneSourceSHA256,
+            guard Self.supportsDirectSculpt(assetSHA256: assetSHA256),
                   !mesh.positions.isEmpty, !mesh.indices.isEmpty, mesh.indices.count.isMultiple(of: 3),
                   mesh.normals.map({ $0.count == mesh.positions.count }) ?? true else { return nil }
+            if assetSHA256 == RoundNormalH.carrierSHA256 {
+                guard RoundNormalH.matchesCarrierTopology(sourceSHA256: assetSHA256, indices: mesh.indices,
+                    positions: mesh.positions.count, normals: mesh.normals?.count,
+                    reversesWinding: mesh.reversesWinding) else { return nil }
+            }
             var hash = SHA256()
             hash.update(data: Data("BalloonBox.BX33.native-mesh.v1".utf8))
             var header = [UInt64(mesh.positions.count), UInt64(mesh.indices.count),
@@ -114,7 +125,7 @@ struct ImportedSurfaceForce {
         let motions: [VertexMotion]
 
         var isValid: Bool {
-            guard geometry.isValid, definition != nil || !motions.isEmpty,
+            guard geometry.isValid, geometry.isSustainedForceAsset, definition != nil || !motions.isEmpty,
                   definition?.isValid(in: geometry) != false, lastFootprint?.isValid(in: geometry) != false,
                   motions.isEmpty || lastFootprint != nil else { return false }
             var previous = -1
@@ -314,7 +325,7 @@ struct ImportedSurfaceForce {
 
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
-            guard candidate.isValid, isBound(candidate.anchor) else { return false }
+            guard geometryIdentity.isSustainedForceAsset, candidate.isValid, isBound(candidate.anchor) else { return false }
             let source = candidate.anchor == control?.anchor ? definition?.region.anchor : nil
             guard let source = source ?? sourceAnchor(candidate.anchor) else { return false }
             definition = Definition(region: SourceFootprint(anchor: source, footprint: candidate.footprint),

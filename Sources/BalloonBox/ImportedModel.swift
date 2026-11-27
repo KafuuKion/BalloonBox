@@ -64,9 +64,34 @@ struct ImportedModel: Equatable {
         return geometry.parts.first?.mesh
     }
 
-    /// Cache identity only when the user explicitly asks for a force or restores one.
+    /// Static surface work does not enable the Donut's membrane force or air solver.
+    @MainActor
+    var localSculptMesh: PhotoMesh? {
+        if let mesh = localMembraneMesh { return mesh }
+        guard sceneResource?.sha256?.lowercased() == RoundNormalH.carrierSHA256,
+              sourceSHA256 == RoundNormalH.carrierSHA256, rigidContact != nil else { return nil }
+        let geometry = photoParts()
+        // The existing role attachment certifies the ordered geometry on import,
+        // regardless of the chosen (or unselected) photography material.
+        guard !geometry.isIncomplete, geometry.parts.count == 1,
+              let part = geometry.parts.first, part.roundNormalHRoles != nil else { return nil }
+        return part.mesh
+    }
+
     @MainActor
     func localSurfaceForceGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
+        guard sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256 else { return nil }
+        return surfaceIdentity(for: mesh)
+    }
+
+    @MainActor
+    func localSurfaceSculptGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
+        surfaceIdentity(for: mesh)
+    }
+
+    /// Cache the full centered positions/order/normals fingerprint on first edit or restore.
+    @MainActor
+    private func surfaceIdentity(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
         if let identity = photoPartsCache.bx33GeometryIdentity { return identity }
         guard let hash = sceneResource?.sha256?.lowercased(),
               let identity = ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh) else { return nil }
