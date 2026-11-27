@@ -493,7 +493,9 @@ private struct PhotoPreviewView: View {
                     photo.gesture(SpatialTapGesture().onEnded { event in
                         guard width > 0, height > 0, !isSelectingOnPhoto else { return }
                         let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
-                        if scene.edit("选择深度参考点", { photography.selectReference(at: point) }) == true { referenceMetres = nil }
+                        if scene.edit("选择深度参考点", {
+                            photography.selectReference(at: point, previewWidth: image.width, previewHeight: image.height)
+                        }) == true { referenceMetres = nil }
                     }, including: photography.needsDepthScale ? .all : .none)
                 }
             }

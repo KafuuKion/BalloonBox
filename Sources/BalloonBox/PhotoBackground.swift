@@ -375,7 +375,7 @@ final class PhotoBackground {
             savedDepthEdits = (depthEditRevision, depthEdits)
         }
         let referenceDepth: Float? = reference.flatMap { sample in
-            Self.depthReference(in: photo, at: sample.point)?.depth == sample.depth ? nil : sample.depth
+            Self.originalReference(in: photo, at: sample.point)?.depth == sample.depth ? nil : sample.depth
         }
         if photoResource.sha256 == nil && (depthEdits != nil || referenceDepth != nil) {
             throw PhotoCheckError("无法核对「\(filename)」的原文件内容。请重新导入原照片，再保存深度修正或对齐设置。")
@@ -473,7 +473,7 @@ final class PhotoBackground {
                 guard loaded.photo.depth?.accuracy == .relative else { return .unavailable(saved) }
                 reference = Reference(point: point, depth: value)
             } else {
-                reference = saved.referencePoint.flatMap { depthReference(in: loaded.photo, at: $0) }
+                reference = saved.referencePoint.flatMap { originalReference(in: loaded.photo, at: $0) }
             }
             if saved.referencePoint != nil && reference == nil { return .unavailable(saved) }
             var editedDepth: ScreenDepth?
@@ -707,14 +707,27 @@ final class PhotoBackground {
         return true
     }
 
-    private func currentDepthReference(at point: SIMD2<Float>) -> Reference? {
-        guard let photo else { return nil }
-        return Self.depthReference(in: photo, at: point, using: depthEditing.edited)
+    @discardableResult
+    func selectReference(at point: SIMD2<Float>, previewWidth: Int, previewHeight: Int) -> Bool {
+        guard let depth = photo?.depth, previewWidth > 0, previewHeight > 0,
+              (0..<1).contains(point.x), (0..<1).contains(point.y),
+              let cell = depth.sampleCoordinate(x: Int(Double(point.x) * Double(previewWidth)),
+                                                y: Int(Double(point.y) * Double(previewHeight)),
+                                                colorWidth: previewWidth, colorHeight: previewHeight) else { return false }
+        // Re-alignment and reopening keep this auxiliary cell even if the preview size changes.
+        let center = (SIMD2<Float>(cell) + 0.5) / SIMD2(Float(depth.width), Float(depth.height))
+        return selectReference(at: center)
     }
 
-    private static func depthReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>,
-                                       using editedDepth: ScreenDepth? = nil) -> Reference? {
-        guard let depth = editedDepth ?? photo.depth, depth.accuracy == .relative,
+    private func currentDepthReference(at point: SIMD2<Float>) -> Reference? {
+        guard let depth = depthEditing.edited ?? photo?.depth, depth.accuracy == .relative,
+              let sample = depth.value(at: point) else { return nil }
+        return Reference(point: point, depth: sample)
+    }
+
+    // Older projects without a recorded reference value sampled through the original color raster.
+    private static func originalReference(in photo: FixedCameraPhoto, at point: SIMD2<Float>) -> Reference? {
+        guard let depth = photo.depth, depth.accuracy == .relative,
               point.x >= 0, point.x < 1, point.y >= 0, point.y < 1 else { return nil }
         let x = Int(point.x * Float(photo.color.width))
         let y = Int(point.y * Float(photo.color.height))
