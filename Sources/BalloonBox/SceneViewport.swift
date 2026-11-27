@@ -100,6 +100,7 @@ struct SceneViewport: View {
             enabledImportedMembranes: state.enabledImportedMembranes,
             placementPenetrationIDs: state.placementPenetrationIDs,
             selection: state.selection,
+            surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
             tool: state.transformTool,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
@@ -201,6 +202,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let enabledImportedMembranes: Set<UUID>
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
+    let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
     let tool: TransformTool
     let framingRequest: Int
     let cameraRevision: UUID
@@ -212,7 +214,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, avatar: avatar, selection: selection, tool: tool,
+        view.update(state: state, objects: objects, avatar: avatar, selection: selection,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, tool: tool,
                     framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
@@ -246,6 +249,9 @@ final class WorkspaceARView: ARView {
     private var rotationHandles = Entity()
     private weak var state: SceneState?
     private var selectedObject: SceneObject?
+    private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
+    private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
     private var tool: TransformTool = .move
     private var framingRequest = 0
     private var pose = WorkspaceCamera()
@@ -300,6 +306,7 @@ final class WorkspaceARView: ARView {
         objects: [SceneObject],
         avatar: VRMPhotoSubject? = nil,
         selection: UUID?,
+        surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
         tool: TransformTool,
         framingRequest: Int,
         membranes: [UUID: MembraneSnapshot.Display] = [:],
@@ -347,7 +354,9 @@ final class WorkspaceARView: ARView {
 
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
+        authoringAnchors = surfaceAuthoringAnchors
         updateGizmo()
+        updateSurfaceMarkers()
 
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
@@ -640,6 +649,7 @@ final class WorkspaceARView: ARView {
     override func layout() {
         super.layout()
         updateFieldOfView()
+        updateSurfaceMarkers()
     }
 
     private func updateFieldOfView() {
@@ -652,6 +662,81 @@ final class WorkspaceARView: ARView {
         updateFieldOfView()
         camera.look(at: pose.focus, from: pose.eye, relativeTo: nil)
         state?.editorCamera = pose
+        updateSurfaceMarkers()
+    }
+
+    /// Workspace-only, depth-tested glyphs; they have no collision, gesture, or photo object.
+    private func updateSurfaceMarkers() {
+        guard let anchors = authoringAnchors, let object = selectedObject, object.id == anchors.objectID,
+              entities[object.id]?.isEnabled == true, case .imported(let model) = object.kind,
+              let mesh = model.localMembraneMesh, bounds.height > 0 else {
+            for marker in surfaceMarkers.values { marker.isEnabled = false }
+            return
+        }
+        // Follow the triangle that is actually displayed, including its sparse edits.
+        let edits = importedMembraneVisuals[object.id]?.surface?.edits ?? []
+        let objectPose = MembranePose(object)
+        for kind in SurfaceMarkerKind.allCases {
+            let markerAnchor = kind == .force ? anchors.force : anchors.sculpt
+            // One marker is sufficient when both controls name the same source point.
+            guard let markerAnchor, markerAnchor.modelID == model.id,
+                  !(kind == .sculpt && anchors.force == anchors.sculpt),
+                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: mesh, edits: edits, objectPose: objectPose),
+                  let screen = project(point.position), bounds.contains(screen) else {
+                surfaceMarkers[kind]?.isEnabled = false
+                continue
+            }
+            let depth = -simd_dot(point.position - pose.eye, pose.orbitDirection)
+            guard depth > Float(PhotoCameraGeometry.nearDepth),
+                  simd_dot(point.normal, pose.eye - point.position) > 0 else {
+                surfaceMarkers[kind]?.isEnabled = false
+                continue
+            }
+            let angle = camera.camera.fieldOfViewInDegrees * .pi / 360
+            let radius = min(7 * depth * tan(angle) / Float(bounds.height), 0.03 * simd_reduce_min(object.size))
+            guard radius.isFinite, radius > 0 else {
+                surfaceMarkers[kind]?.isEnabled = false
+                continue
+            }
+            let marker: ModelEntity
+            if let existing = surfaceMarkers[kind] {
+                marker = existing
+            } else {
+                let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
+                marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
+                // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
+                anchor.addChild(marker)
+                surfaceMarkers[kind] = marker
+            }
+            let position = point.position + 0.32 * radius * point.normal
+            let scale = SIMD3<Float>(repeating: radius)
+            if marker.position != position { marker.position = position }
+            if marker.scale != scale { marker.scale = scale }
+            if !marker.isEnabled { marker.isEnabled = true }
+        }
+    }
+
+    private static func surfaceMarkerPoint(_ anchor: ImportedSurfaceForce.Anchor, mesh: PhotoMesh,
+                                           edits: [ImportedMembraneSurface.VertexEdit], objectPose: MembranePose)
+        -> (position: SIMD3<Float>, normal: SIMD3<Float>)? {
+        let ids = anchor.corners
+        guard (0..<3).allSatisfy({ mesh.positions.indices.contains(ids[$0]) }) else { return nil }
+        // The two authoring layers publish ascending sparse indices (the unrelated pad is gated out).
+        func at(_ id: Int) -> SIMD3<Double> {
+            var low = 0, high = edits.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if edits[mid].index < id { low = mid + 1 } else { high = mid }
+            }
+            if low < edits.count, edits[low].index == id { return SIMD3<Double>(edits[low].position) }
+            return SIMD3<Double>(mesh.positions[id])
+        }
+        let a = at(ids.x), b = at(ids.y), c = at(ids.z)
+        let bary = anchor.barycentric
+        let local = bary.x * a + bary.y * b + bary.z * c
+        let cross = simd_cross(b - a, c - a)
+        guard let normal = ImportedSurfaceForce.Control.unit(cross) else { return nil }
+        return (SIMD3<Float>(objectPose.world(local)), SIMD3<Float>(objectPose.rotation.act(normal)))
     }
 
     private var handleRadius: Float {

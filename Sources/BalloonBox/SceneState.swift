@@ -827,6 +827,25 @@ final class SceneState {
         schedulePlacementValidation()
     }
 
+    struct SurfaceAuthoringAnchors {
+        let objectID: UUID
+        let force: ImportedSurfaceForce.Anchor?
+        let sculpt: ImportedSurfaceForce.Anchor?
+    }
+
+    /// Only the selected object's pending or committed point is shown in the workspace.
+    var selectedSurfaceAuthoringAnchors: SurfaceAuthoringAnchors? {
+        _ = membraneMembershipRevision
+        guard let id = selection, canDisplayImportedSculpt(on: id),
+              importedMembranes[id]?.surface == nil else { return nil }
+        let force = (pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil)
+            ?? importedSurfaceForceControl(for: id)?.anchor
+        let sculpt = (pendingSurfaceSculptPick?.objectID == id ? pendingSurfaceSculptPick?.anchor : nil)
+            ?? importedSurfaceSculptPlacement(for: id)?.anchor
+        guard force != nil || sculpt != nil else { return nil }
+        return SurfaceAuthoringAnchors(objectID: id, force: force, sculpt: sculpt)
+    }
+
     struct SurfaceSculptPick: Equatable {
         let objectID: UUID
         let anchor: ImportedSurfaceForce.Anchor
