@@ -709,13 +709,9 @@ final class PhotoBackground {
 
     @discardableResult
     func selectReference(at point: SIMD2<Float>, previewWidth: Int, previewHeight: Int) -> Bool {
-        guard let depth = photo?.depth, previewWidth > 0, previewHeight > 0,
-              (0..<1).contains(point.x), (0..<1).contains(point.y),
-              let cell = depth.sampleCoordinate(x: Int(Double(point.x) * Double(previewWidth)),
-                                                y: Int(Double(point.y) * Double(previewHeight)),
-                                                colorWidth: previewWidth, colorHeight: previewHeight) else { return false }
+        guard let center = photo?.depth?.sampleCenter(at: point, colorWidth: previewWidth,
+                                                      colorHeight: previewHeight) else { return false }
         // Re-alignment and reopening keep this auxiliary cell even if the preview size changes.
-        let center = (SIMD2<Float>(cell) + 0.5) / SIMD2(Float(depth.width), Float(depth.height))
         return selectReference(at: center)
     }
 

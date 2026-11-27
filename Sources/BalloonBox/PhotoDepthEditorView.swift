@@ -571,7 +571,7 @@ struct PhotoDepthEditorView: View {
 
     private func takeGradientSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
         guard tools.gradientEnd == nil, photography.photoSourceRevision == photoID,
-              let point = layout.normalized(viewportPoint: location) else { return }
+              let point = depthSamplePoint(at: location, using: layout) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             editMessage = "此处没有有效深度，请换一处取样。"
             return
@@ -618,7 +618,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location) else { return }
+        guard photography.photoSourceRevision == photoID, let point = depthSamplePoint(at: location, using: layout) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             rejectedSample = true
             return
@@ -628,6 +628,12 @@ struct PhotoDepthEditorView: View {
             tools.tool = .paint
         }
         rejectedSample = false
+    }
+
+    private func depthSamplePoint(at location: CGPoint, using layout: PhotoDepthCanvasLayout) -> SIMD2<Float>? {
+        guard let depth = photo.depth else { return nil }
+        let displayedRaster = tools.displayMode == .occlusion ? occlusionImage.map { SIMD2($0.width, $0.height) } : nil
+        return layout.depthSamplePoint(at: location, depth: depth, displayedRaster: displayedRaster)
     }
 
     private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {

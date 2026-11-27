@@ -28,6 +28,12 @@ struct PhotoDepthCanvasLayout {
                 y: imageFrame.minY + CGFloat(point.y) * imageFrame.height)
     }
 
+    func depthSamplePoint(at location: CGPoint, depth: ScreenDepth, displayedRaster: SIMD2<Int>?) -> SIMD2<Float>? {
+        guard imageFrame.contains(location), let point = normalized(viewportPoint: location) else { return nil }
+        guard let displayedRaster else { return point }
+        return depth.sampleCenter(at: point, colorWidth: displayedRaster.x, colorHeight: displayedRaster.y)
+    }
+
     private func clamp(_ coordinate: CGFloat) -> Float {
         min(Float(1).nextDown, max(0, Float(coordinate)))
     }

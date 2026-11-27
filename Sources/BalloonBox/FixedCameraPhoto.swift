@@ -108,6 +108,14 @@ struct ScreenDepth: Sendable {
         return SIMD2(column, row)
     }
 
+    func sampleCenter(at point: SIMD2<Float>, colorWidth: Int, colorHeight: Int) -> SIMD2<Float>? {
+        guard colorWidth > 0, colorHeight > 0, (0..<1).contains(point.x), (0..<1).contains(point.y),
+              let cell = sampleCoordinate(x: Int(Double(point.x) * Double(colorWidth)),
+                                          y: Int(Double(point.y) * Double(colorHeight)),
+                                          colorWidth: colorWidth, colorHeight: colorHeight) else { return nil }
+        return (SIMD2<Float>(cell) + 0.5) / SIMD2(Float(width), Float(height))
+    }
+
     mutating func replaceSample(at index: Int, with value: Float) { values[index] = value }
 }
 
