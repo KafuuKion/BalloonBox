@@ -171,6 +171,7 @@ final class SceneState {
     @ObservationIgnored private var unavailableSelection: UUID?
     @ObservationIgnored var editorCamera = WorkspaceCamera()
     private(set) var viewCameraRevision = UUID()
+    private(set) var cameraViews: [SceneDocument.CameraView] = []
     private static let step: Float = 1 / 120
 
     init() { add(.balloon) }
@@ -339,6 +340,58 @@ final class SceneState {
         guard editorCamera != camera else { return }
         editorCamera = camera
         viewCameraRevision = UUID()
+    }
+
+    func canSaveCameraView(named input: String) -> Bool {
+        guard let name = SceneDocument.CameraView.validName(input) else { return false }
+        return !cameraViews.contains { $0.name == name }
+    }
+
+    @discardableResult
+    func saveCameraView(named input: String) -> Bool {
+        guard let name = SceneDocument.CameraView.validName(input), canSaveCameraView(named: name) else { return false }
+        return edit("保存取景") {
+            let view = SceneDocument.CameraView(name: name, camera: editorCamera)
+            guard view.isValid else { return false }
+            cameraViews.append(view)
+            return true
+        } == true
+    }
+
+    @discardableResult
+    func applyCameraView(id: String) -> Bool {
+        guard let view = cameraViews.first(where: { $0.id == id }), view.value != editorCamera else { return false }
+        return edit("切换取景") { setViewCamera(view.value) } != nil
+    }
+
+    @discardableResult
+    func updateCameraView(id: String) -> Bool {
+        guard let index = cameraViews.firstIndex(where: { $0.id == id }) else { return false }
+        return edit("更新取景") {
+            let view = SceneDocument.CameraView(id: id, name: cameraViews[index].name, camera: editorCamera)
+            guard view.isValid, view != cameraViews[index] else { return false }
+            cameraViews[index] = view
+            return true
+        } == true
+    }
+
+    func canRenameCameraView(id: String, to input: String) -> Bool {
+        cameraViews.contains { $0.id == id } && canSaveCameraView(named: input)
+    }
+
+    @discardableResult
+    func renameCameraView(id: String, to input: String) -> Bool {
+        guard let name = SceneDocument.CameraView.validName(input), canSaveCameraView(named: name),
+              let index = cameraViews.firstIndex(where: { $0.id == id }) else { return false }
+        return edit("重命名取景") {
+            cameraViews[index] = SceneDocument.CameraView(id: id, name: name, camera: cameraViews[index].value)
+        } != nil
+    }
+
+    @discardableResult
+    func removeCameraView(id: String) -> Bool {
+        guard let index = cameraViews.firstIndex(where: { $0.id == id }) else { return false }
+        return edit("删除取景") { cameraViews.remove(at: index) } != nil
     }
 
     func applyViewFocalLength(_ focal: Double?) {
@@ -937,6 +990,7 @@ extension SceneState {
         fileprivate let selection: UUID?
         fileprivate let missingSelection: UUID?
         fileprivate let tool: TransformTool
+        fileprivate let cameraViews: [SceneDocument.CameraView]
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
@@ -966,7 +1020,7 @@ extension SceneState {
                      missingMembranes: unavailableImportedMembranes, missingDoublePresses: unavailableImportedDoublePresses,
                      missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
-                     selection: selection, missingSelection: unavailableSelection, tool: transformTool,
+                     selection: selection, missingSelection: unavailableSelection, tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      solids: membraneSolids, platforms: membranePlatformPoses,
                      avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
@@ -998,6 +1052,7 @@ extension SceneState {
         selection = state.selection
         unavailableSelection = state.missingSelection
         transformTool = state.tool
+        cameraViews = state.cameraViews
         membranes = state.membranes
         importedMembranes = state.importedMembranes
         importedDoublePresses = state.doublePresses
@@ -1067,7 +1122,7 @@ extension SceneState {
             photoConfiguration: photoConfiguration, panelLayout: panelLayout) : nil
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
                              camera: SceneDocument.Camera(editorCamera), photography: photography, avatar: avatar,
-                             checkpoint: checkpoint)
+                             checkpoint: checkpoint, cameraViews: cameraViews)
     }
 
     private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
@@ -1213,6 +1268,7 @@ extension SceneState {
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         viewportRevision = UUID()
+        cameraViews = document.cameraViews ?? []
         setViewCamera(document.camera.value)
         isPaused = paused
         simulationRemainder = checkpoint?.remainder ?? 0

@@ -66,6 +66,45 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
     }
 
+    struct CameraView: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let camera: Camera
+        let observationPivot: SIMD3<Float>?
+
+        init(id: String = UUID().uuidString, name: String, camera: WorkspaceCamera) {
+            self.id = id
+            self.name = name
+            self.camera = Camera(camera)
+            observationPivot = camera.observationPivot
+        }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            name = try values.decode(String.self, forKey: .name)
+            // Existing archives only have names. Keep their identifiers deterministic across reads.
+            id = try values.decodeIfPresent(String.self, forKey: .id) ?? "legacy:\(name)"
+            camera = try values.decode(Camera.self, forKey: .camera)
+            observationPivot = try values.decodeIfPresent(SIMD3<Float>.self, forKey: .observationPivot)
+        }
+
+        var value: WorkspaceCamera {
+            var camera = self.camera.value
+            camera.observationPivot = observationPivot
+            return camera
+        }
+
+        static func validName(_ input: String) -> String? {
+            let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name.rangeOfCharacter(from: .newlines) == nil else { return nil }
+            return name
+        }
+
+        var isValid: Bool {
+            !id.isEmpty && Self.validName(name) == name && camera.isValid && observationPivot?.allFinite != false
+        }
+    }
+
     struct Photography: Codable, Equatable, Sendable {
         struct Lighting: Codable, Equatable, Sendable {
             let enabled: Bool
@@ -450,6 +489,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let photography: Photography?
     let avatar: Avatar?
     let checkpoint: Checkpoint?
+    let cameraViews: [CameraView]?
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
@@ -462,7 +502,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
-         photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil) {
+         photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil,
+         cameraViews: [CameraView]? = nil) {
         format = Self.identifier
         version = Self.requiredVersion(objects: objects, photography: photography, checkpoint: checkpoint)
         self.objects = objects
@@ -472,6 +513,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         self.photography = photography
         self.avatar = avatar
         self.checkpoint = checkpoint
+        self.cameraViews = cameraViews.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     init(from decoder: Decoder) throws {
@@ -490,6 +532,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
         avatar = try values.decodeIfPresent(Avatar.self, forKey: .avatar)
         checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
+        cameraViews = try values.decodeIfPresent([CameraView].self, forKey: .cameraViews).flatMap { $0.isEmpty ? nil : $0 }
         try validate()
     }
 
@@ -530,7 +573,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     func validate() throws {
         var ids: Set<UUID> = []
+        var viewIDs: Set<String> = []
+        var viewNames: Set<String> = []
         guard camera.isValid, photography?.isValid ?? true,
+              cameraViews?.allSatisfy({ view in
+                  view.isValid && viewIDs.insert(view.id).inserted && viewNames.insert(view.name).inserted
+              }) ?? true,
               objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }) else {
             throw DocumentError.invalidContents
         }

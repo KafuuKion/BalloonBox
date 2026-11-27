@@ -126,6 +126,10 @@ struct BalloonWorkspaceView: View {
                 .disabled(editingBusy || filePickerVisible)
             }
             ToolbarItem(placement: .primaryAction) {
+                WorkspaceCameraViewsMenu(scene: state)
+                    .disabled(editingBusy || filePickerVisible || (photography.showsPreview && !photography.isStudio))
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("导入照片背景…", systemImage: "photo.badge.plus") { choosePhoto() }
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
