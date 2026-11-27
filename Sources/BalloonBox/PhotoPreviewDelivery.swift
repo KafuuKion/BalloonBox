@@ -3,14 +3,20 @@ import Foundation
 import Observation
 import Synchronization
 
-/// Retains only the last sized color raster for automatic geometry previews.
-final class PhotoPreviewBackgroundCache: Sendable {
+/// Retains the latest sized background and relative lens range for automatic previews.
+final class PhotoPreviewCache: Sendable {
+    struct Inputs: Sendable {
+        let cache: PhotoPreviewCache
+        let depthRevision: UUID
+    }
+
     private struct Entry {
         let source: CGImage
         let raster: LinearPhotoImage
     }
 
     private let entry = Mutex<Entry?>(nil)
+    private let lensRange = Mutex<(UUID, ClosedRange<Double>)?>(nil)
 
     func raster(for source: CGImage, width: Int, height: Int) throws -> LinearPhotoImage {
         let cached = entry.withLock { entry -> LinearPhotoImage? in
@@ -22,6 +28,14 @@ final class PhotoPreviewBackgroundCache: Sendable {
         let raster = try LinearPhotoImage(source, width: width, height: height)
         entry.withLock { $0 = Entry(source: source, raster: raster) }
         return raster
+    }
+
+    func relativeLensRange(for depth: ScreenDepth, revision: UUID) -> ClosedRange<Double> {
+        let cached = lensRange.withLock { $0?.0 == revision ? $0?.1 : nil }
+        if let cached { return cached }
+        let range = CameraLensFrame.relativeInverseRange(depth)
+        lensRange.withLock { $0 = (revision, range) }
+        return range
     }
 }
 
@@ -152,7 +166,7 @@ final class PhotoPreviewDelivery {
 
     private var lastCompleted: (revision: Revision, presentation: Presentation)?
 
-    @ObservationIgnored private var backgroundCache = PhotoPreviewBackgroundCache()
+    @ObservationIgnored private var previewCache = PhotoPreviewCache()
 
     func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
         if preferCompleted, let lastCompleted, lastCompleted.revision.source == revision.source {
@@ -190,7 +204,7 @@ final class PhotoPreviewDelivery {
         if displayed?.revision.source != revision.source {
             displayed = nil
             lastCompleted = nil
-            backgroundCache = PhotoPreviewBackgroundCache()
+            previewCache = PhotoPreviewCache()
         }
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
@@ -205,9 +219,10 @@ final class PhotoPreviewDelivery {
             vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
+        let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let frame = try await request.render(longestEdge: quality.editingEdge(for: request),
                                              editingQuality: quality,
-                                             previewBackground: useOutputSize ? nil : backgroundCache,
+                                             previewInputs: inputs,
                                              onPreviewLensInput: onLensInput)
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.

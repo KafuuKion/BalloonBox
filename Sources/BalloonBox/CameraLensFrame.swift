@@ -22,13 +22,14 @@ enum CameraLensFrame {
 
     static func apply(to image: CGImage, surface: ProjectedSurface, photoDepth: ScreenDepth?, depthScale: Float?,
                       lens: CameraLensSettings, extendedOutput: Bool = false,
-                      resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false) throws -> CGImage {
+                      resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false,
+                      preparedRelativeRange: ClosedRange<Double>? = nil) throws -> CGImage {
         guard lens.isEnabled else { return image }
         let width = image.width, height = image.height
         let count = width * height
         guard surface.cameraDepth.count == count else { throw PhotoCheckError("镜头深度与渲染画幅不一致。") }
         let relativeDepth = photoDepth?.accuracy == .relative
-        let inverseRange = relativeDepth ? photoDepth.map(relativeInverseRange) : nil
+        let inverseRange = relativeDepth ? (preparedRelativeRange ?? photoDepth.map(relativeInverseRange)) : nil
         let mixed = relativeDepth && depthScale == nil
         let fx = lens.focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         var radii = [Int8](repeating: .min, count: count)
@@ -116,7 +117,7 @@ enum CameraLensFrame {
         return image
     }
 
-    private static func relativeInverseRange(_ depth: ScreenDepth) -> ClosedRange<Double> {
+    static func relativeInverseRange(_ depth: ScreenDepth) -> ClosedRange<Double> {
         let values = depth.values.compactMap { value -> Double? in
             value.isFinite && value > 0 ? 1 / Double(value) : nil
         }.sorted()

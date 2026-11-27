@@ -85,7 +85,7 @@ final class PhotoBackground {
         }
 
         func render(longestEdge: Int?, editingQuality: PhotoPreviewQuality = .standard,
-                    previewBackground: PhotoPreviewBackgroundCache? = nil,
+                    previewInputs: PhotoPreviewCache.Inputs? = nil,
                     onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
             try Task.checkCancellation()
             let depthScale = photoDepth?.scale
@@ -111,7 +111,7 @@ final class PhotoBackground {
                     let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                           width: width, height: height, lighting: lighting)
                     try Task.checkCancellation()
-                    let background = try previewBackground?.raster(for: photo.color, width: width, height: height)
+                    let background = try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
                     if developsLens { lensSurface = surface }
                     evidence = nil
@@ -139,9 +139,15 @@ final class PhotoBackground {
                     }
                     let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                                           width: width, height: height, lighting: lighting)
+                    let relativeRange: ClosedRange<Double>? = if let previewInputs, let depth = photo.depth, depth.accuracy == .relative {
+                        previewInputs.cache.relativeLensRange(for: depth, revision: previewInputs.depthRevision)
+                    } else {
+                        nil
+                    }
                     linear = try CameraLensFrame.apply(to: linear, surface: surface, photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
-                                                       resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced)
+                                                       resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced,
+                                                       preparedRelativeRange: relativeRange)
                 }
                 let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
                 let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
