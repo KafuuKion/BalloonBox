@@ -36,6 +36,7 @@ final class ProjectActionHistory {
         let before: ProjectHistorySnapshot?
         let holdsPhotographyPreview: Bool
         let onInterrupt: (() -> Void)?
+        let photoPlacement: (revision: UUID, objects: [SceneObject])?
     }
 
     private(set) var rows: [Row] = []
@@ -120,7 +121,10 @@ final class ProjectActionHistory {
                 before = previous
             }
             let row = Row(id: UUID(), title: title)
-            edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt)
+            // Held viewport gestures already refresh once in their release handler.
+            let photoPlacement = !holdsPhotographyPreview && photography.showsPreview ? (photography.revision, scene.objects) : nil
+            edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview,
+                        onInterrupt: onInterrupt, photoPlacement: photoPlacement)
             editing = true
             lastErrorMessage = nil
             return row.id
@@ -135,17 +139,30 @@ final class ProjectActionHistory {
         guard !isBusy, let current = edit, current.row.id == token else { return false }
         edit = nil
         editing = false
-        guard changed, limit > 0, let before = current.before else { return true }
+        guard changed else { return true }
         do {
-            let after = try snapshot()
-            guard !before.hasSameState(as: after) else { return true }
-            append(current.row, before: .project(before), after: .project(after))
+            if limit > 0, let before = current.before {
+                let after = try snapshot()
+                if !before.hasSameState(as: after) {
+                    append(current.row, before: .project(before), after: .project(after))
+                }
+            }
+            refreshPhoto(after: current)
             return true
         } catch {
             lastErrorMessage = "无法记录此操作。\(error.localizedDescription)"
             rollback(current)
             return false
         }
+    }
+
+    private func refreshPhoto(after edit: Edit) {
+        guard let previous = edit.photoPlacement, photography.showsPreview, previous.revision == photography.revision else { return }
+        let samePlacement = previous.objects.elementsEqual(scene.objects) { before, after in
+            before.id == after.id && before.kind == after.kind && before.position == after.position &&
+                before.rotationDegrees == after.rotationDegrees && before.size == after.size
+        }
+        if !samePlacement { photography.refresh() }
     }
 
     private func rollback(_ current: Edit) {
