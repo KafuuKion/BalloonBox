@@ -1,0 +1,24 @@
+Sources/BalloonBox/ImportedModel.swift
+  s_fc9ec212d04b64::t_7cdcf866303974 45
+Experiments/FiniteTriangleContact/README.md
+  s_fc9ec212d04b64::t_503329cfeae2b7 147-148
+Sources/BalloonBox/SceneState.swift
+  s_fc9ec212d04b64::t_34f27000ba2fd0 117
+  s_fc9ec212d04b64::t_7cdcf866303974 147-153,155,286-298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "06dd86bb2f42c878a2fb2fe42d568ccc0a0adfb7",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
