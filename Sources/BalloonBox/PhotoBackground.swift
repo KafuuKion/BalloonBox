@@ -709,13 +709,15 @@ final class PhotoBackground {
 
     @discardableResult
     func alignDepth(referenceMetres: Double?) -> Bool {
-        guard let referenceMetres, let point = reference?.point,
-              let current = currentDepthReference(at: point) else { return false }
+        guard let referenceMetres, let previous = reference,
+              let current = currentDepthReference(at: previous.point) else { return false }
         let scale = Float(referenceMetres) / current.depth
         guard scale.isFinite, scale > 0 else { return false }
-        reference = current
-        registeredScale = scale
-        refresh()
+        if current.depth != previous.depth { reference = current }
+        if registeredScale != scale {
+            registeredScale = scale
+            refresh()
+        }
         return true
     }
 
