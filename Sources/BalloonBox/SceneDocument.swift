@@ -14,6 +14,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let jointOpenSupportVersion = 9
     // Version 10 is reserved by the independent sealed two-pad candidate.
     private static let importedSurfaceForceVersion = 11
+    private static let importedSurfaceSculptVersion = 12
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -304,6 +305,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let state: ImportedSurfaceForce.Checkpoint
         }
 
+        struct ImportedSurfaceSculptState: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let state: ImportedSurfaceSculpt.Checkpoint
+        }
+
         struct Platform: Codable, Equatable, Sendable {
             let objectID: UUID
             let origin: SIMD3<Double>
@@ -325,12 +331,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let importedMembraneProps: [UUID]?
         let importedDoublePresses: [ImportedDoublePress]?
         let importedSurfaceForces: [ImportedSurfaceForceState]?
+        let importedSurfaceSculpts: [ImportedSurfaceSculptState]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
              photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
              importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil,
              importedDoublePresses: [ImportedDoublePress]? = nil,
-             importedSurfaceForces: [ImportedSurfaceForceState]? = nil) {
+             importedSurfaceForces: [ImportedSurfaceForceState]? = nil,
+             importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -341,6 +349,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.importedMembraneProps = importedMembraneProps
             self.importedDoublePresses = importedDoublePresses
             self.importedSurfaceForces = importedSurfaceForces
+            self.importedSurfaceSculpts = importedSurfaceSculpts
         }
 
         var requiredImportedPropIDs: Set<UUID> {
@@ -360,6 +369,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
             let forceIDs = Set(surfaceForces.map(\.objectID))
+            let sculpts = importedSurfaceSculpts ?? []
+            let sculptIDs = Set(sculpts.map(\.objectID))
+            // An authored shape is allowed to remain parked while its object is temporarily free.
+            let sculptSources = Set(objects.filter {
+                $0.kind == .usdBalloon && $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
+            }.map(\.id))
             let eligibleImports = Set(objects.filter {
                 $0.kind == .usdBalloon && $0.fixed &&
                     $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
@@ -391,6 +406,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 } &&
                 forceIDs.count == surfaceForces.count && forceIDs.isSubset(of: openMembranes) &&
                 forceIDs.isSubset(of: eligibleImports) && surfaceForces.allSatisfy { $0.state.isValid } &&
+                sculptIDs.count == sculpts.count && sculptIDs.isSubset(of: sculptSources) &&
+                sculpts.allSatisfy { $0.state.isValid } &&
                 (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
@@ -508,6 +525,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedSurfaceSculpts?.isEmpty == false { return importedSurfaceSculptVersion }
         if checkpoint.importedSurfaceForces?.isEmpty == false { return importedSurfaceForceVersion }
         if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
             return presses.contains { $0.state.jointOpen != nil } ? jointOpenSupportVersion : sealedDoublePressVersion
@@ -539,7 +557,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         format = identifier
         version = try values.decode(Int.self, forKey: .version)
         guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) ||
-                version == Self.importedSurfaceForceVersion else {
+                version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

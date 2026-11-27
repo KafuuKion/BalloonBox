@@ -170,6 +170,8 @@ final class SceneState {
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
     @ObservationIgnored private var importedSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
+    @ObservationIgnored private var importedSurfaceSculpts: [UUID: ImportedSurfaceSculpt] = [:]
+    @ObservationIgnored private var unavailableImportedSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
@@ -325,6 +327,8 @@ final class SceneState {
             let removedImportedMembrane = importedMembranes.removeValue(forKey: id) != nil
             importedDoublePresses.removeValue(forKey: id)
             discardImportedSurfaceForce(for: id)
+            let removedSculpt = importedSurfaceSculpts.removeValue(forKey: id) != nil
+            unavailableImportedSurfaceSculpts.removeValue(forKey: id)
             setMembraneSnapshot(nil, for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             if removedMembrane && membranes.isEmpty {
@@ -332,7 +336,7 @@ final class SceneState {
                 membranePlatformPoses.removeAll()
             }
             let detachedPress = detachRemovedPressTool(id)
-            if removedMembrane || removedImportedMembrane || detachedPress {
+            if removedMembrane || removedImportedMembrane || removedSculpt || detachedPress {
                 membraneMembershipRevision = UUID()
                 membraneGeometryRevision = UUID()
             }
@@ -366,7 +370,7 @@ final class SceneState {
                let membrane = Self.restoreImportedMembrane(remainingPress(press.checkpoint), model: model) {
                 importedMembranes[balloonID] = membrane
             }
-            importedMembraneSurfaces[balloonID] = importedMembranes[balloonID]?.surface
+            importedMembraneSurfaces[balloonID] = displayImportedSurface(on: balloonID)
         }
         let missing = unavailableImportedDoublePresses.filter { $0.value.presses.contains { $0.toolID == removed } }
         for (balloonID, press) in missing {
@@ -754,6 +758,7 @@ final class SceneState {
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
         if !fixed && objects[index].importedAsBalloon { setImportedMembrane(false, for: id) }
+        if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
     }
 
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
@@ -791,7 +796,7 @@ final class SceneState {
 
     var enabledImportedMembranes: Set<UUID> {
         _ = membraneMembershipRevision
-        return Set(importedMembranes.keys)
+        return Set(importedMembranes.keys).union(importedSurfaceSculpts.keys.filter { canDisplayImportedSculpt(on: $0) })
     }
 
     func setImportedMembrane(_ enabled: Bool, for id: UUID) {
@@ -805,11 +810,60 @@ final class SceneState {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
             discardImportedSurfaceForce(for: id)
-            importedMembraneSurfaces.removeValue(forKey: id)
+            importedMembraneSurfaces[id] = displayImportedSurface(on: id)
             membraneGeometryRevision = UUID()
         }
         membraneMembershipRevision = UUID()
         schedulePlacementValidation()
+    }
+
+    func importedSurfaceSculptPlacement(for id: UUID) -> ImportedSurfaceSculpt.Placement? {
+        _ = membraneMembershipRevision
+        return importedSurfaceSculpts[id]?.placement
+    }
+
+    /// Same visible-triangle pick as the viewport, but no force settings or solver are enabled.
+    func importedSurfaceSculptAnchor(from hit: WorkspaceSurfacePicker.Hit) -> ImportedSurfaceForce.Anchor? {
+        guard let object = workspaceObject(hit.objectID), canDisplayImportedSculpt(on: hit.objectID),
+              importedMembranes[hit.objectID]?.surface == nil, case .imported(let model) = object.kind,
+              let geometry = Self.sculptGeometry(model) else { return nil }
+        return geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
+                               barycentric: hit.triangle.barycentric)
+    }
+
+    /// A direct modeling edit publishes immediately, even while global dynamics
+    /// are paused; it does not touch the fixed pose, velocities or integrator.
+    @discardableResult
+    func setImportedSurfaceSculpt(_ placement: ImportedSurfaceSculpt.Placement?, on id: UUID) -> Bool {
+        guard let object = workspaceObject(id) else { return false }
+        if importedSurfaceSculpts[id]?.placement == placement { return true }
+        if let placement {
+            guard canDisplayImportedSculpt(on: id), importedMembranes[id]?.surface == nil,
+                  case .imported(let model) = object.kind, let geometry = Self.sculptGeometry(model),
+                  let sculpt = ImportedSurfaceSculpt(placement: placement, geometry: geometry) else { return false }
+            importedSurfaceSculpts[id] = sculpt
+        } else {
+            importedSurfaceSculpts.removeValue(forKey: id)
+        }
+        publishImportedSculptEdit(on: id)
+        return true
+    }
+
+    private static func sculptGeometry(_ model: ImportedModel) -> ImportedSurfaceForce? {
+        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
+              let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
+        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity)
+    }
+
+    private func canDisplayImportedSculpt(on id: UUID) -> Bool {
+        guard let object = workspaceObject(id), object.fixed, object.importedAsBalloon else { return false }
+        return importedDoublePresses[id] == nil && importedMembranes[id]?.checkpoint.chamber == nil
+    }
+
+    private func publishImportedSculptEdit(on id: UUID) {
+        importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+        membraneMembershipRevision = UUID()
+        membraneGeometryRevision = UUID()
     }
 
     struct SurfaceForcePick: Equatable {
@@ -969,6 +1023,7 @@ final class SceneState {
             importedMembraneSurfaces[id] = membrane.surface
         }
         if sealed { discardImportedSurfaceForce(for: id) }
+        if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -1140,10 +1195,20 @@ final class SceneState {
     private func currentImportedMembraneSurfaces() -> [UUID: ImportedMembraneSurface] {
         var surfaces = importedMembranes.compactMapValues(\.surface)
         for (id, prototype) in importedDoublePresses { surfaces[id] = prototype.surface }
-        for (id, force) in importedSurfaceForces where surfaces[id] == nil {
-            surfaces[id] = force.surface
-        }
+        for (id, force) in importedSurfaceForces where surfaces[id] == nil { surfaces[id] = force.surface }
+        for id in importedSurfaceSculpts.keys { surfaces[id] = displayImportedSurface(on: id) }
         return surfaces
+    }
+
+    private func displayImportedSurface(on id: UUID) -> ImportedMembraneSurface? {
+        if let double = importedDoublePresses[id] { return double.surface }
+        if let pressure = importedMembranes[id]?.surface { return pressure }
+        let force = importedSurfaceForces[id]
+        // Static authored shape is parked, not discarded, during incompatible
+        // rigid pad or sealed membrane operation and while the object is free.
+        guard let sculpt = importedSurfaceSculpts[id], canDisplayImportedSculpt(on: id) else { return force?.surface }
+        if let force { return force.display(over: sculpt.layer) }
+        return sculpt.layer.surface
     }
 
     private func advanceImportedMembrane(on object: SceneObject, obstacles: [SceneObject]) {
@@ -1206,6 +1271,7 @@ extension SceneState {
         fileprivate let missingMembranes: [UUID: ImportedLocalMembrane.Checkpoint]
         fileprivate let missingDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint]
         fileprivate let missingSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
+        fileprivate let missingSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint]
         fileprivate let missingProps: Set<UUID>
         fileprivate let requiredResources: Set<UUID>
         fileprivate let order: [UUID]
@@ -1217,6 +1283,7 @@ extension SceneState {
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
         fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
+        fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
         fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
         fileprivate let platforms: [UUID: MembranePose]
         fileprivate let avatar: VRMPhotoStage.DocumentAvatarRestore
@@ -1235,6 +1302,7 @@ extension SceneState {
                 springError == other.springError && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
                 missingSurfaceForces == other.missingSurfaceForces &&
+                missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 doublePresses.mapValues(\.checkpoint) == other.doublePresses.mapValues(\.checkpoint)
         }
     }
@@ -1242,11 +1310,12 @@ extension SceneState {
     func historyState() -> HistoryState {
         HistoryState(objects: objects, missing: unavailableResources, missingBodies: unavailableBodies,
                      missingMembranes: unavailableImportedMembranes, missingDoublePresses: unavailableImportedDoublePresses,
-                     missingSurfaceForces: unavailableImportedSurfaceForces, missingProps: unavailableImportedMembraneProps,
+                     missingSurfaceForces: unavailableImportedSurfaceForces,
+                     missingSurfaceSculpts: unavailableImportedSurfaceSculpts, missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
                      selection: selection, missingSelection: unavailableSelection, tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
-                     surfaceForces: importedSurfaceForces,
+                     surfaceForces: importedSurfaceForces, surfaceSculpts: importedSurfaceSculpts,
                      solids: membraneSolids, platforms: membranePlatformPoses,
                      avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
                      missingMotion: vrm.unavailableDocumentMotion, springError: vrm.springError,
@@ -1284,6 +1353,8 @@ extension SceneState {
         pendingSurfaceForcePick = nil
         importedSurfaceForces = state.surfaceForces
         unavailableImportedSurfaceForces = state.missingSurfaceForces
+        importedSurfaceSculpts = state.surfaceSculpts
+        unavailableImportedSurfaceSculpts = state.missingSurfaceSculpts
         importedSurfaceForceRevision = UUID()
         membraneSolids = state.solids
         membranePlatformPoses = state.platforms
@@ -1386,6 +1457,11 @@ extension SceneState {
             else { return nil }
             return .init(objectID: record.id, state: saved)
         }
+        let sculpts = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceSculptState? in
+            guard let saved = importedSurfaceSculpts[record.id]?.checkpoint ?? unavailableImportedSurfaceSculpts[record.id]
+            else { return nil }
+            return .init(objectID: record.id, state: saved)
+        }
         let requiredProps = imported.isEmpty ? [] : records.filter { record in
             guard record.kind == .usdProp else { return false }
             if unavailableImportedMembraneProps.contains(record.id) { return true }
@@ -1397,7 +1473,8 @@ extension SceneState {
             importedMembranes: imported.isEmpty ? nil : imported,
             importedMembraneProps: requiredProps.isEmpty ? nil : requiredProps,
             importedDoublePresses: doublePresses.isEmpty ? nil : doublePresses,
-            importedSurfaceForces: surfaceForces.isEmpty ? nil : surfaceForces)
+            importedSurfaceForces: surfaceForces.isEmpty ? nil : surfaceForces,
+            importedSurfaceSculpts: sculpts.isEmpty ? nil : sculpts)
     }
 
     func open(_ document: SceneDocument) async throws {
@@ -1414,6 +1491,7 @@ extension SceneState {
         let surfaceForceStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceForces ?? []).map {
             ($0.objectID, $0.state)
         })
+        let sculptStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceSculpts ?? []).map { ($0.objectID, $0.state) })
         let importedProps = checkpoint?.requiredImportedPropIDs ?? []
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
@@ -1421,6 +1499,7 @@ extension SceneState {
         var restoredImportedMembranes: [UUID: ImportedLocalMembrane] = [:]
         var restoredDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
         var restoredSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
+        var restoredSculpts: [UUID: ImportedSurfaceSculpt] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -1474,6 +1553,17 @@ extension SceneState {
                 }
                 restoredSurfaceForces[record.id] = force
             }
+            if let saved = sculptStates[record.id] {
+                guard case .imported(let model) = kind, let geometry = Self.sculptGeometry(model),
+                      let sculpt = ImportedSurfaceSculpt(restoring: saved, geometry: geometry) else {
+                    restoredImportedMembranes.removeValue(forKey: record.id)
+                    restoredDoublePresses.removeValue(forKey: record.id)
+                    restoredSurfaceForces.removeValue(forKey: record.id)
+                    missing.append(record)
+                    continue
+                }
+                restoredSculpts[record.id] = sculpt
+            }
             restored.append(restoredObject(record, kind: kind, size: size, body: bodies[record.id]))
             if let saved = membraneStates[record.id] {
                 var membrane = ExperimentalMembrane(radius: Double(simd_reduce_min(size)) / 2, size: size)
@@ -1490,6 +1580,7 @@ extension SceneState {
         unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
         unavailableImportedDoublePresses = doublePressStates.filter { missingIDs.contains($0.key) }
         unavailableImportedSurfaceForces = surfaceForceStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedSurfaceSculpts = sculptStates.filter { missingIDs.contains($0.key) }
         unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
         requiredPhysicsResources = checkpoint.map {
             Self.missingPhysicsResources(missing, in: $0, records: document.objects)
@@ -1508,6 +1599,7 @@ extension SceneState {
         importedDoublePresses = restoredDoublePresses
         pendingSurfaceForcePick = nil
         importedSurfaceForces = restoredSurfaceForces
+        importedSurfaceSculpts = restoredSculpts
         importedSurfaceForceRevision = UUID()
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()
@@ -1625,6 +1717,16 @@ extension SceneState {
         } else {
             relinkedForce = nil
         }
+        let relinkedSculpt: ImportedSurfaceSculpt?
+        if let saved = unavailableImportedSurfaceSculpts[id] {
+            guard let geometry = Self.sculptGeometry(model),
+                  let sculpt = ImportedSurfaceSculpt(restoring: saved, geometry: geometry) else {
+                throw SceneDocument.DocumentError.invalidContents
+            }
+            relinkedSculpt = sculpt
+        } else {
+            relinkedSculpt = nil
+        }
         if let saved = unavailableImportedMembranes[id] {
             guard let membrane = Self.restoreImportedMembrane(saved, model: model), membrane.isBoundToMesh else {
                 throw SceneDocument.DocumentError.invalidContents
@@ -1659,6 +1761,11 @@ extension SceneState {
         let previousPlatformPose = membranePlatformPoses[id]
         let object = restoredObject(record, kind: .imported(model), size: model.size, body: body)
         objects = inDocumentOrder(objects + [object], id: \.id)
+        if let relinkedSculpt {
+            importedSurfaceSculpts[id] = relinkedSculpt
+            unavailableImportedSurfaceSculpts.removeValue(forKey: id)
+            publishImportedSculptEdit(on: id)
+        }
         if unavailableSelection == id {
             if selection == nil { selection = id }
             unavailableSelection = nil

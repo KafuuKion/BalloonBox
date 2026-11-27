@@ -197,10 +197,16 @@ struct ImportedSurfaceForce {
         let footprint: Footprint
     }
 
-    private struct Vertex {
+    fileprivate struct Vertex {
         let weightedArea: Double
         let dualArea: Double
         let incidentFaces: [Int]
+    }
+
+    struct DisplacementLayer {
+        let surface: ImportedMembraneSurface
+        fileprivate let offsets: [Int: Point]
+        fileprivate let vertices: [Int: Vertex]
     }
 
     private struct Patch {
@@ -335,6 +341,13 @@ struct ImportedSurfaceForce {
         return nil
     }
 
+    func sourceRegion(on anchor: Anchor, footprint: Footprint) -> SourceFootprint? {
+        guard isBound(anchor), footprint.halfSpan != nil, let source = sourceAnchor(anchor) else { return nil }
+        return SourceFootprint(anchor: source, footprint: footprint)
+    }
+
+    func boundAnchor(for source: SourceAnchor) -> Anchor? { runtimeAnchor(source) }
+
     private func runtimeAnchor(_ source: SourceAnchor) -> Anchor? {
         guard source.isValid(in: geometryIdentity), sourceCorners(source.sourceFace) == source.corners else { return nil }
         let p = Point(mesh.positions[source.corners.x])
@@ -451,6 +464,45 @@ struct ImportedSurfaceForce {
         }
     }
 
+    /// Direct authoring reuses the clipped connected face chart and vertex
+    /// taper, but scales it by a requested displacement, never by a force.
+    func displacementLayer(on anchor: Anchor, footprint: Footprint, peakMetres: Point) -> DisplacementLayer? {
+        guard (0..<3).allSatisfy({ peakMetres[$0].isFinite }),
+              let patch = makePatch(PatchKey(anchor: anchor, footprint: footprint)),
+              let peakMode = patch.vertices.values.map({ $0.weightedArea / $0.dualArea }).max(),
+              peakMode > 0 else { return nil }
+        var positions: [Int: SIMD3<Float>] = [:]
+        var offsets: [Int: Point] = [:]
+        for (id, vertex) in patch.vertices {
+            let offset = (vertex.weightedArea / vertex.dualArea / peakMode) * peakMetres
+            let rest = mesh.positions[id]
+            let moved = SIMD3<Float>(Point(rest) + offset)
+            guard (0..<3).allSatisfy({ moved[$0].isFinite }) else { return nil }
+            if moved != rest {
+                positions[id] = moved
+                offsets[id] = offset
+            }
+        }
+        guard let surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
+                                        vertexFor: { patch.vertices[$0] }) else { return nil }
+        return DisplacementLayer(surface: surface, offsets: offsets, vertices: patch.vertices)
+    }
+
+    /// Add the existing force-only display displacement to the authored shape,
+    /// then rebuild shared normals. Neither layer becomes collision geometry.
+    func display(over sculpt: DisplacementLayer) -> ImportedMembraneSurface? {
+        guard !visiblePositions.isEmpty else { return sculpt.surface }
+        var composed = visiblePositions
+        for (id, offset) in sculpt.offsets {
+            let rest = mesh.positions[id]
+            let point = SIMD3<Float>(Point(visiblePositions[id] ?? rest) + offset)
+            guard (0..<3).allSatisfy({ point[$0].isFinite }) else { return sculpt.surface }
+            composed[id] = point == rest ? nil : point
+        }
+        return makeDisplay(composed, origin: sculpt.surface.anchor, reach: sculpt.surface.supportRadius,
+                           vertexFor: { motions[$0]?.vertex ?? sculpt.vertices[$0] })
+    }
+
     /// Materialize only once after the frame's fixed steps. The originals and the
     /// rigid pose are never edited; these are the existing photo/viewport sparse edits.
     mutating func publishSurface() {
@@ -460,22 +512,30 @@ struct ImportedSurfaceForce {
             return
         }
         var positions: [Int: SIMD3<Float>] = [:]
-        var extent = 0.0
         for (id, motion) in motions {
             let original = mesh.positions[id]
             let moved = SIMD3<Float>(Point(original) + motion.offset)
             guard moved != original, (0..<3).allSatisfy({ moved[$0].isFinite }) else { continue }
             positions[id] = moved
-            extent = max(extent, simd_length(Point(moved) - Point(original)))
+        }
+        visiblePositions = positions
+        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { motions[$0]?.vertex })
+    }
+
+    private func makeDisplay(_ positions: [Int: SIMD3<Float>], origin: Point, reach: Double,
+                             vertexFor: (Int) -> Vertex?) -> ImportedMembraneSurface? {
+        var extent = 0.0
+        for (id, position) in positions {
+            extent = max(extent, simd_length(Point(position) - Point(mesh.positions[id])))
         }
         var changedFaces: [Int: Point] = [:]
         let normals = mesh.normals
         let edits = positions.keys.sorted().compactMap { id -> ImportedMembraneSurface.VertexEdit? in
-            guard let position = positions[id], let motion = motions[id] else { return nil }
+            guard let position = positions[id], let vertex = vertexFor(id) else { return nil }
             var normal: SIMD3<Float>?
             if let normals, normals.indices.contains(id) {
                 var change = Point.zero
-                for face in motion.vertex.incidentFaces {
+                for face in vertex.incidentFaces {
                     if let cached = changedFaces[face] { change += cached; continue }
                     let rest = index[face]
                     let moved = triangleAt(face, positions: positions)
@@ -485,13 +545,12 @@ struct ImportedSurfaceForce {
                     change += delta
                 }
                 let restNormal = Point(normals[id])
-                let adjusted = restNormal + change / (6 * motion.vertex.dualArea)
+                let adjusted = restNormal + change / (6 * vertex.dualArea)
                 normal = Control.unit(adjusted).map { SIMD3<Float>($0) }
             }
             return .init(index: id, position: position, normal: normal)
         }
-        visiblePositions = positions
-        surface = edits.isEmpty ? nil : .init(anchor: patch.origin, amplitude: extent, supportRadius: patch.reach, edits: edits)
+        return edits.isEmpty ? nil : .init(anchor: origin, amplitude: extent, supportRadius: reach, edits: edits)
     }
 
     private func triangleAt(_ face: Int, positions: [Int: SIMD3<Float>]) -> ImportedRigidContact.Triangle {
