@@ -16,7 +16,7 @@ struct ImportedSurfaceForceEditor: View {
         return pick
     }
     private var candidate: ImportedSurfaceForce.Control? { draft.control(locale: locale) }
-    private var relative: Bool { scene.usesRelativeImportedSurfaceForce(on: objectID) }
+    private var roundResponse: Bool { scene.usesRelativeImportedSurfaceForce(on: objectID) }
 
     var body: some View {
         // Keep one stable Form row around the draft as a viewport pick adds inputs.
@@ -28,7 +28,7 @@ struct ImportedSurfaceForceEditor: View {
                         .accessibilityLabel("本地 XYZ 坐标，毫米：\(pointSummary(frame))")
                 }
             }
-            Text(relative ? "右键点按外膜体部，选择「在此选取局部施力点」。口卷边与内膜不选点；此开放外膜试验不求解外物接触。"
+            Text(roundResponse ? "右键点按外膜体部，选择「在此选取局部施力点」。口卷边与内膜不选点；此开放外膜试验不求解外物接触。"
                           : "右键点按这个气球的可见表面，选择「在此选取局部施力点」。需要先撤开正在压住该表面的压具。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -45,7 +45,7 @@ struct ImportedSurfaceForceEditor: View {
                 Text(scene.isPaused ? "暂停时保留当前形变；继续物理后才推进。" : "改动在「应用施力」后生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(relative ? "相对力度不代表牛顿或压强，尚未按真实材质校准。附近物体可能接触时暂不显示力响应。"
+                Text(roundResponse ? "位移参考描述持续作用稳定后的最大局部变化，不代表牛顿或压强。附近物体可能接触时暂不显示力响应。"
                               : "形变响应是原型，未按真实材质校准。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -61,7 +61,7 @@ struct ImportedSurfaceForceEditor: View {
         .onChange(of: pending) { _, pick in
             guard let pick else { return }
             if draft.anchor == nil {
-                draft = Draft(pick: pick, relative: relative, locale: locale)
+                draft = Draft(pick: pick, roundResponse: roundResponse, locale: locale)
             } else {
                 draft.anchor = pick.anchor
                 draft.frame = pick.frame
@@ -72,8 +72,14 @@ struct ImportedSurfaceForceEditor: View {
 
     private var parameterFields: some View {
         Group {
-            if relative {
-                numberField("相对力度（试验）", text: $draft.magnitude.text)
+            if roundResponse {
+                if draft.units == .legacyRelative {
+                    numberField("相对力度（旧版）", text: $draft.magnitude.text)
+                    Button("改用稳态位移参考") { draft.useRoundPeak(locale: locale) }
+                        .help("不换算旧力度；以可编辑的 2 mm 示例开始，应用后才改变作用。")
+                } else {
+                    numberField("稳态位移参考（mm）", text: $draft.magnitude.text)
+                }
             } else {
                 Picker("大小单位", selection: Binding(get: { draft.units }, set: { unit in
                     guard draft.units != unit else { return }
@@ -155,7 +161,7 @@ struct ImportedSurfaceForceEditor: View {
                 draft.frame = pending.frame
             }
         } else if let pending {
-            draft = Draft(pick: pending, relative: relative, locale: locale)
+            draft = Draft(pick: pending, roundResponse: roundResponse, locale: locale)
         } else {
             draft = Draft()
         }
@@ -180,7 +186,7 @@ struct ImportedSurfaceForceEditor: View {
         reset()
     }
 
-    private enum Units: Hashable { case newtons, pascals, relative }
+    private enum Units: Hashable { case newtons, pascals, legacyRelative, roundPeak }
 
     /// Display rounding of a stored value must never silently edit it when
     /// applying a change to another field. Convert only edited text.
@@ -223,13 +229,15 @@ struct ImportedSurfaceForceEditor: View {
 
         init() {}
 
-        init(pick: SceneState.SurfaceForcePick, relative: Bool, locale: Locale) {
+        private static let exampleRoundPeakMetres = 0.002
+
+        init(pick: SceneState.SurfaceForcePick, roundResponse: Bool, locale: Locale) {
             anchor = pick.anchor
             frame = pick.frame
-            let radius = relative ? 0.010 : 0.003 // Editable examples, not size limits.
+            let radius = roundResponse ? 0.010 : 0.003 // Editable examples, not size limits.
             configure(footprint: .init(shape: .ellipse, projectedSquareMetres: .pi * radius * radius,
                                        aspectRatio: 1, azimuthRadians: 0),
-                      load: relative ? .relativeDrive(1) : .totalNewtons(0.12),
+                      load: roundResponse ? .roundPeakMetres(Self.exampleRoundPeakMetres) : .totalNewtons(0.12),
                       direction: pick.frame.localInward, locale: locale)
         }
 
@@ -244,14 +252,21 @@ struct ImportedSurfaceForceEditor: View {
             switch load {
             case .totalNewtons: units = .newtons
             case .peakPascals: units = .pascals
-            case .relativeDrive: units = .relative
+            case .relativeDrive: units = .legacyRelative
+            case .roundPeakMetres: units = .roundPeak
             }
             shape = footprint.shape
-            magnitude = Number(load.value, locale: locale)
+            magnitude = Number(load.value, scale: units == .roundPeak ? 1_000 : 1, locale: locale)
             area = Number(footprint.projectedSquareMetres, scale: 1_000_000, locale: locale)
             aspect = Number(footprint.aspectRatio, locale: locale)
             azimuth = Number(footprint.azimuthRadians, scale: 180 / .pi, locale: locale)
             setDirection(direction, locale: locale)
+        }
+
+        mutating func useRoundPeak(locale: Locale) {
+            guard units == .legacyRelative else { return }
+            units = .roundPeak
+            magnitude = Number(Self.exampleRoundPeakMetres, scale: 1_000, locale: locale)
         }
 
         mutating func setDirection(_ direction: SIMD3<Double>, locale: Locale) {
@@ -271,7 +286,8 @@ struct ImportedSurfaceForceEditor: View {
             let load: ImportedSurfaceForce.Load = switch units {
             case .newtons: .totalNewtons(strength)
             case .pascals: .peakPascals(strength)
-            case .relative: .relativeDrive(strength)
+            case .legacyRelative: .relativeDrive(strength)
+            case .roundPeak: .roundPeakMetres(strength)
             }
             let control = ImportedSurfaceForce.Control(anchor: anchor, footprint: footprint, localDirection: [dx, dy, dz], load: load)
             return control.isValid ? control : nil

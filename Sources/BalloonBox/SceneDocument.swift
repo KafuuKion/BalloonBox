@@ -17,6 +17,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let importedSurfaceSculptVersion = 12
     private static let builtinHeartSculptVersion = 13
     private static let roundPairedForceVersion = 14
+    private static let roundPeakForceVersion = 15
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -539,6 +540,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedSurfaceForces?.contains(where: { $0.state.definition?.load.usesRoundPeakMetres == true }) == true {
+            return roundPeakForceVersion
+        }
         if checkpoint.importedSurfaceForces?.contains(where: { $0.state.geometry.isRoundNormalAsset }) == true {
             return roundPairedForceVersion
         }
@@ -578,7 +582,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
         version = try values.decode(Int.self, forKey: .version)
         guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
-                version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion else {
+                version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
+                version == Self.roundPeakForceVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

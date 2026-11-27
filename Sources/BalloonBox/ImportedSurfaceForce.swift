@@ -112,7 +112,7 @@ struct ImportedSurfaceForce {
 
         func isValid(in geometry: GeometryIdentity) -> Bool {
             region.isValid(in: geometry) && Control.validLoadAndDirection(load, localDirection) &&
-                load.isRelative == geometry.isRoundNormalAsset &&
+                load.isRoundResponse == geometry.isRoundNormalAsset &&
                 (!geometry.isRoundNormalAsset || RoundNormalBodyPairing.allowsOuterFace(region.anchor.corners))
         }
     }
@@ -169,16 +169,24 @@ struct ImportedSurfaceForce {
     enum Load: Codable, Equatable, Sendable {
         case totalNewtons(Double)
         case peakPascals(Double) // Traction directed along the explicit force vector, not normal-only air pressure.
-        case relativeDrive(Double) // Round-only engineering response, not a force in N or a measured pressure.
+        case relativeDrive(Double) // Legacy V14 Round response, still restored without rescaling.
+        case roundPeakMetres(Double) // Steady-state preview displacement, not a calibrated load.
 
-        var isRelative: Bool {
-            if case .relativeDrive = self { return true }
+        var isRoundResponse: Bool {
+            switch self {
+            case .relativeDrive, .roundPeakMetres: true
+            case .totalNewtons, .peakPascals: false
+            }
+        }
+
+        var usesRoundPeakMetres: Bool {
+            if case .roundPeakMetres = self { return true }
             return false
         }
 
         var value: Double {
             switch self {
-            case .totalNewtons(let n), .peakPascals(let n), .relativeDrive(let n): n
+            case .totalNewtons(let n), .peakPascals(let n), .relativeDrive(let n), .roundPeakMetres(let n): n
             }
         }
 
@@ -186,7 +194,7 @@ struct ImportedSurfaceForce {
             switch self {
             case .totalNewtons(let n): n
             case .peakPascals(let p): p * effectiveSquareMetres
-            case .relativeDrive: nil
+            case .relativeDrive, .roundPeakMetres: nil
             }
         }
     }
@@ -253,6 +261,7 @@ struct ImportedSurfaceForce {
         let restBounds: ImportedRigidContact.Bounds
         let effectiveArea: Double
         let peakModeToMean: Double
+        let maximumVertexMode: Double
         let vertices: [Int: Vertex]
 
         // The applied nodal force is direction * totalNewtons * weightedArea / effectiveArea.
@@ -280,8 +289,8 @@ struct ImportedSurfaceForce {
     // Deliberately provisional compliance, not a change to Donut material, pad contact or air.
     private static let prototypeStiffnessNewtonsPerMetre = 220.0
     private static let prototypeResponsePerSecond = 30.0
-    // Round uses a separate display settling rate and the actual local wall
-    // spacing as its response scale. Neither is a latex/material calibration.
+    // Both Round authoring modes share a provisional settling rate, not a
+    // measured material value. Authored wall spacing belongs to legacy V14.
     private static let roundEngineeringResponsePerSecond = 12.0
 
     let modelID: UUID
@@ -353,7 +362,7 @@ struct ImportedSurfaceForce {
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
             guard geometryIdentity.isSustainedForceAsset, candidate.isValid,
-                  candidate.load.isRelative == geometryIdentity.isRoundNormalAsset,
+                  candidate.load.isRoundResponse == geometryIdentity.isRoundNormalAsset,
                   supportsForceAnchor(candidate.anchor) else { return false }
             let source = candidate.anchor == control?.anchor ? definition?.region.anchor : nil
             guard let source = source ?? sourceAnchor(candidate.anchor) else { return false }
@@ -476,16 +485,29 @@ struct ImportedSurfaceForce {
             if let patch {
                 let result = patch.load(control)
                 let proposed: Point
-                if case .relativeDrive(let value) = control.load,
-                   let width = RoundNormalBodyPairing.authoredSeparation(in: mesh, vertices: control.anchor.corners,
-                                                                       weights: control.anchor.barycentric),
-                   let direction = Control.unit(control.localDirection) {
-                    proposed = direction * (value * width * patch.peakModeToMean)
-                } else {
+                let padding: Point
+                switch control.load {
+                case .roundPeakMetres(let metres):
+                    let peak = (Control.unit(control.localDirection) ?? .zero) * metres
+                    // The paired walls already share the same vector. Use the modal
+                    // peak as the editing reference, not the tiny gap between them.
+                    proposed = peak / patch.maximumVertexMode
+                    padding = simd_abs(peak)
+                case .relativeDrive(let value):
+                    if let width = RoundNormalBodyPairing.authoredSeparation(in: mesh, vertices: control.anchor.corners,
+                                                                           weights: control.anchor.barycentric),
+                       let direction = Control.unit(control.localDirection) {
+                        proposed = direction * (value * width * patch.peakModeToMean)
+                    } else {
+                        proposed = .zero
+                    }
+                    padding = simd_abs(proposed)
+                case .totalNewtons, .peakPascals:
                     proposed = result.map { patch.targets($0) } ?? .zero
+                    padding = simd_abs(proposed)
                 }
                 if (0..<3).allSatisfy({ proposed[$0].isFinite }),
-                   allowsContactFootprint?(patch.restBounds, simd_abs(proposed)) ?? true {
+                   allowsContactFootprint?(patch.restBounds, padding) ?? true {
                     appliedLoad = result
                     loadTarget = proposed
                 }
@@ -752,20 +774,23 @@ struct ImportedSurfaceForce {
         let stars = vertexStars(withInnerMates(Set(active.keys), paired: paired))
         var effective = 0.0
         var modalArea = 0.0
+        var maximumMode = 0.0
         var restBounds = ImportedRigidContact.Bounds()
         var vertices: [Int: Vertex] = [:]
         for id in active.keys.sorted() {
             guard let weight = active[id], let supported = vertex(id, weight: weight, stars: stars, paired: paired)
             else { continue }
             effective += weight
-            modalArea += weight * (weight / supported.dualArea)
+            let mode = weight / supported.dualArea
+            modalArea += weight * mode
+            maximumMode = max(maximumMode, mode)
             for face in supported.incidentFaces { restBounds.include(index.triangles[face].bounds) }
             for face in supported.inner?.faces ?? [] { restBounds.include(index.triangles[face].bounds) }
             vertices[id] = supported
         }
-        guard effective.isFinite, effective > 0, modalArea.isFinite else { return nil }
+        guard effective.isFinite, effective > 0, modalArea.isFinite, maximumMode.isFinite, maximumMode > 0 else { return nil }
         return Patch(origin: origin, reach: max(span.x, span.y), restBounds: restBounds, effectiveArea: effective,
-                     peakModeToMean: modalArea / effective, vertices: vertices)
+                     peakModeToMean: modalArea / effective, maximumVertexMode: maximumMode, vertices: vertices)
     }
 
     private func withInnerMates(_ active: Set<Int>, paired: Bool) -> Set<Int> {
