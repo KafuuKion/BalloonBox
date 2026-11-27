@@ -260,8 +260,9 @@ struct ProjectedSurface: Sendable {
     }
 }
 
-func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?) throws -> LinearPhotoImage {
-    var color = try LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
+func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
+                     background: LinearPhotoImage? = nil) throws -> LinearPhotoImage {
+    var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")

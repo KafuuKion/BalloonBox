@@ -1,6 +1,29 @@
 import CoreGraphics
 import Foundation
 import Observation
+import Synchronization
+
+/// Retains only the last sized color raster for automatic geometry previews.
+final class PhotoPreviewBackgroundCache: Sendable {
+    private struct Entry {
+        let source: CGImage
+        let raster: LinearPhotoImage
+    }
+
+    private let entry = Mutex<Entry?>(nil)
+
+    func raster(for source: CGImage, width: Int, height: Int) throws -> LinearPhotoImage {
+        let cached = entry.withLock { entry -> LinearPhotoImage? in
+            guard let entry, entry.source === source,
+                  entry.raster.width == width, entry.raster.height == height else { return nil }
+            return entry.raster
+        }
+        if let cached { return cached }
+        let raster = try LinearPhotoImage(source, width: width, height: height)
+        entry.withLock { $0 = Entry(source: source, raster: raster) }
+        return raster
+    }
+}
 
 enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
     case standard, balanced, fast
@@ -129,6 +152,8 @@ final class PhotoPreviewDelivery {
 
     private var lastCompleted: (revision: Revision, presentation: Presentation)?
 
+    @ObservationIgnored private var backgroundCache = PhotoPreviewBackgroundCache()
+
     func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
         if preferCompleted, let lastCompleted, lastCompleted.revision.source == revision.source {
             return lastCompleted.presentation
@@ -165,6 +190,7 @@ final class PhotoPreviewDelivery {
         if displayed?.revision.source != revision.source {
             displayed = nil
             lastCompleted = nil
+            backgroundCache = PhotoPreviewBackgroundCache()
         }
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
@@ -180,7 +206,9 @@ final class PhotoPreviewDelivery {
             importedMembranes: scene.importedMembraneSurfaces)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let frame = try await request.render(longestEdge: quality.editingEdge(for: request),
-                                             editingQuality: quality, onPreviewLensInput: onLensInput)
+                                             editingQuality: quality,
+                                             previewBackground: useOutputSize ? nil : backgroundCache,
+                                             onPreviewLensInput: onLensInput)
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.
         let output: PhotoPreviewOutput = quality == .standard ? .ready(PhotoExportSnapshot(frame: frame)) : .render(request)
