@@ -18,6 +18,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let builtinHeartSculptVersion = 13
     private static let roundPairedForceVersion = 14
     private static let roundPeakForceVersion = 15
+    // Readers of V11–V15 can ignore the later optional jointSealed field.
+    // Do not let them silently reopen and re-save a combined scene as V8 contact.
+    private static let jointSealedWithSurfaceAuthoringVersion = 16
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -540,6 +543,21 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        let authoring = surfaceAuthoringVersion(for: checkpoint)
+        if let presses = checkpoint.importedDoublePresses,
+           presses.contains(where: { $0.state.jointSealed != nil }) {
+            return authoring == nil ? jointSealedSupportVersion : jointSealedWithSurfaceAuthoringVersion
+        }
+        if let authoring { return authoring }
+        if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
+            return presses.contains { $0.state.jointOpen != nil } ? jointOpenSupportVersion : sealedDoublePressVersion
+        }
+        let membranes = checkpoint.importedMembranes ?? []
+        if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
+        return membranes.isEmpty ? projectVersion : importedMembraneVersion
+    }
+
+    private static func surfaceAuthoringVersion(for checkpoint: Checkpoint) -> Int? {
         if checkpoint.importedSurfaceForces?.contains(where: { $0.state.definition?.load.usesRoundPeakMetres == true }) == true {
             return roundPeakForceVersion
         }
@@ -551,13 +569,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
         if checkpoint.importedSurfaceSculpts?.isEmpty == false { return importedSurfaceSculptVersion }
         if checkpoint.importedSurfaceForces?.isEmpty == false { return importedSurfaceForceVersion }
-        if let presses = checkpoint.importedDoublePresses, !presses.isEmpty {
-            if presses.contains(where: { $0.state.jointSealed != nil }) { return jointSealedSupportVersion }
-            return presses.contains { $0.state.jointOpen != nil } ? jointOpenSupportVersion : sealedDoublePressVersion
-        }
-        let membranes = checkpoint.importedMembranes ?? []
-        if membranes.contains(where: { $0.state.chamber != nil }) { return sealedAirChamberVersion }
-        return membranes.isEmpty ? projectVersion : importedMembraneVersion
+        return nil
     }
 
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
@@ -584,7 +596,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         guard (Self.layoutVersion...Self.jointSealedSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
-                version == Self.roundPeakForceVersion else {
+                version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
