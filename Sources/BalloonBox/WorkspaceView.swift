@@ -537,27 +537,26 @@ private struct ObjectInspector: View {
 
     private func coordinates(for object: SceneObject, rotation: Bool) -> some View {
         ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
-            TextField(name, value: Binding(
-                get: {
-                    let current = state.workspaceObject(object.id) ?? object
-                    return (rotation ? current.rotationDegrees : current.position)[axis]
-                },
-                set: { value in
-                    guard value.isFinite, let current = state.workspaceObject(object.id) else { return }
-                    if rotation {
-                        var angles = current.rotationDegrees
-                        angles[axis] = value
-                        state.edit("旋转" + current.name) { state.setRotation(angles, for: object.id) }
-                    } else {
-                        var position = current.position
-                        position[axis] = value
-                        state.edit("移动" + current.name) { state.setPosition(position, for: object.id) }
-                    }
+            ObjectCoordinateField(
+                name: name,
+                value: (rotation ? object.rotationDegrees : object.position)[axis]
+            ) { value in
+                guard let current = state.workspaceObject(object.id) else { return }
+                if rotation {
+                    var angles = current.rotationDegrees
+                    guard angles[axis] != value else { return }
+                    angles[axis] = value
+                    state.edit("旋转" + current.name) { state.setRotation(angles, for: object.id) }
+                } else {
+                    var position = current.position
+                    guard position[axis] != value else { return }
+                    position[axis] = value
+                    state.edit("移动" + current.name) { state.setPosition(position, for: object.id) }
                 }
-            ), format: .number.precision(.fractionLength(0...3)))
-            .monospacedDigit()
+            }
             .accessibilityLabel("\(rotation ? "旋转" : "位置") \(name)")
         }
+        .id(object.id)
     }
 }
 
