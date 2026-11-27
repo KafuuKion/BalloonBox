@@ -215,6 +215,17 @@ final class ProjectActionHistory {
     }
 
     @discardableResult
+    func startVRMImport(from url: URL, showPhotography: Bool, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+        startImport(load: { try await VRMPhotoStage.prepareImport(from: url) }, commit: { history, avatar in
+            try history.perform("导入VRM人物") {
+                try history.scene.placeImportedVRM(avatar)
+                if showPhotography { history.photography.presentVRM(camera: history.scene.editorCamera) }
+                else { history.photography.showsPreview = false }
+            }
+        }, onError: onError)
+    }
+
+    @discardableResult
     func startPhotoImport(from url: URL, applyCameraExif: Bool, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await PhotoBackground.prepareImport(from: url) }, commit: { history, photo in
             let installed = history.perform("导入照片背景") {
@@ -229,7 +240,7 @@ final class ProjectActionHistory {
 
     @discardableResult
     private func startImport<Asset>(load: @escaping @MainActor () async throws -> Asset,
-                                    commit: @escaping (ProjectActionHistory, Asset) -> Void,
+                                    commit: @escaping (ProjectActionHistory, Asset) throws -> Void,
                                     onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         // Only the accepted result can enter a history transaction. Cancel releases the workspace immediately.
         guard !isBusy else { return nil }
@@ -237,13 +248,18 @@ final class ProjectActionHistory {
         let id = UUID()
         scene.beginDocumentOperation()
         let task = Task { @MainActor [weak self] in
+            let prepared: Result<Asset, Error>
             do {
-                let asset = try await load()
-                try Task.checkCancellation()
-                guard let self, self.finishImport(id) else { return }
-                commit(self, asset)
+                prepared = .success(try await load())
             } catch {
-                guard let self, self.finishImport(id), !Task.isCancelled, !(error is CancellationError) else { return }
+                prepared = .failure(error)
+            }
+            guard let self, self.finishImport(id), !Task.isCancelled else { return }
+            do {
+                try commit(self, prepared.get())
+            } catch is CancellationError {
+                return
+            } catch {
                 onError(error)
             }
         }

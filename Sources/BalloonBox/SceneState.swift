@@ -234,8 +234,14 @@ final class SceneState {
     }
 
     func importVRM(from url: URL) async throws {
+        let avatar = try await VRMPhotoStage.prepareImport(from: url)
+        try Task.checkCancellation()
+        try placeImportedVRM(avatar)
+    }
+
+    func placeImportedVRM(_ avatar: VRMAvatar) throws {
         let previous = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id
-        try await vrm.load(from: url, rightEdge: propRightEdge)
+        try vrm.installImportedAvatar(avatar, rightEdge: propRightEdge)
         if manipulatedID == previous { manipulatedID = nil }
         if unavailableSelection == previous { unavailableSelection = nil }
         selection = vrm.subject?.id

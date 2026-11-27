@@ -644,8 +644,16 @@ final class VRMPhotoStage {
     var springStepCount: Int? { spring?.simulation.stepCount }
 
     func load(from url: URL, rightEdge: Float) async throws {
-        let avatar = try await Self.readAvatar(from: url)
+        let avatar = try await Self.prepareImport(from: url)
         try Task.checkCancellation()
+        try installImportedAvatar(avatar, rightEdge: rightEdge)
+    }
+
+    static func prepareImport(from url: URL) async throws -> VRMAvatar {
+        try await readAvatar(from: url)
+    }
+
+    func installImportedAvatar(_ avatar: VRMAvatar, rightEdge: Float) throws {
         let subject = VRMPhotoSubject(avatar: avatar, position: [rightEdge + 0.20 + avatar.size.x / 2, avatar.size.y / 2, 0])
         let restored = try Self.prepareSubject(subject, paused: isPaused)
         applyDocumentAvatar(restored, paused: isPaused)

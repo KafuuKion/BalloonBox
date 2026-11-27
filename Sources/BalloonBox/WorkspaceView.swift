@@ -14,11 +14,6 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private struct VRMImport: Equatable {
-        let url: URL
-        let showPhotography: Bool
-    }
-
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions(presets: .shared)
     @State private var photography = PhotoBackground()
@@ -26,7 +21,6 @@ struct BalloonWorkspaceView: View {
     @State private var filePickerVisible = false
     @State private var photoPickerVisible = false
     @State private var importKind: ImportKind = .model
-    @State private var vrmImport: VRMImport?
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
@@ -36,7 +30,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private var workspaceCommandsBusy: Bool {
-        sceneFileBusy || photoPickerVisible || vrmImport != nil || state.sceneHistory?.isHistoryNavigationBlocked == true
+        sceneFileBusy || photoPickerVisible || state.sceneHistory?.isHistoryNavigationBlocked == true
     }
 
     var body: some View {
@@ -212,27 +206,14 @@ struct BalloonWorkspaceView: View {
                         importError = error.localizedDescription
                     }
                 case .vrm, .vrmPhoto:
-                    vrmImport = VRMImport(url: url, showPhotography: importKind == .vrmPhoto)
+                    state.sceneHistory?.startVRMImport(from: url, showPhotography: importKind == .vrmPhoto) { error in
+                        importError = error.localizedDescription
+                    }
                 }
             case .failure(let error):
                 if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
                     importError = error.localizedDescription
                 }
-            }
-        }
-        .task(id: vrmImport) {
-            guard let request = vrmImport else { return }
-            defer { if vrmImport == request { vrmImport = nil } }
-            do {
-                try await state.asyncEdit("导入VRM人物") {
-                    try await state.importVRM(from: request.url)
-                    if request.showPhotography { photography.presentVRM(camera: state.editorCamera) }
-                    else { photography.showsPreview = false }
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                if !Task.isCancelled { importError = error.localizedDescription }
             }
         }
         .alert("无法导入文件", isPresented: Binding(
