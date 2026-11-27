@@ -589,6 +589,9 @@ private struct ObjectInspector: View {
                               : "固定后仍可手动移动和旋转。解除固定后，道具受重力和场景碰撞影响。")
                     }
                 }
+                if state.canEditImportedSurfaceSculpt(on: object.id) {
+                    ImportedSurfaceSculptEditor(scene: state, objectID: object.id).id(object.id)
+                }
                 if state.canEditImportedSurfaceForce(on: object.id) {
                     ImportedSurfaceForceEditor(scene: state, objectID: object.id).id(object.id)
                 }

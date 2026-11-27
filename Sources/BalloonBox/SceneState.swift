@@ -106,12 +106,17 @@ final class SceneState {
     private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var importedSurfaceForceRevision = UUID()
     private(set) var pendingSurfaceForcePick: SurfaceForcePick?
+    private(set) var pendingSurfaceSculptPick: SurfaceSculptPick?
+    private(set) var importedSurfaceSculptRevision = UUID()
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
     var selection: UUID? {
         didSet {
-            if oldValue != selection { pendingSurfaceForcePick = nil }
+            if oldValue != selection {
+                pendingSurfaceForcePick = nil
+                pendingSurfaceSculptPick = nil
+            }
         }
     }
     var isPaused: Bool {
@@ -329,6 +334,8 @@ final class SceneState {
             discardImportedSurfaceForce(for: id)
             let removedSculpt = importedSurfaceSculpts.removeValue(forKey: id) != nil
             unavailableImportedSurfaceSculpts.removeValue(forKey: id)
+            clearImportedSurfaceSculptPick(on: id)
+            if removedSculpt { importedSurfaceSculptRevision = UUID() }
             setMembraneSnapshot(nil, for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             if removedMembrane && membranes.isEmpty {
@@ -757,7 +764,10 @@ final class SceneState {
         objects[index].fixed = fixed
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
-        if !fixed && objects[index].importedAsBalloon { setImportedMembrane(false, for: id) }
+        if !fixed && objects[index].importedAsBalloon {
+            setImportedMembrane(false, for: id)
+            clearImportedSurfaceSculptPick(on: id)
+        }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
     }
 
@@ -817,18 +827,59 @@ final class SceneState {
         schedulePlacementValidation()
     }
 
+    struct SurfaceSculptPick: Equatable {
+        let objectID: UUID
+        let anchor: ImportedSurfaceForce.Anchor
+        let frame: ImportedSurfaceForce.AnchorFrame
+    }
+
     func importedSurfaceSculptPlacement(for id: UUID) -> ImportedSurfaceSculpt.Placement? {
-        _ = membraneMembershipRevision
+        _ = importedSurfaceSculptRevision
         return importedSurfaceSculpts[id]?.placement
+    }
+
+    func canEditImportedSurfaceSculpt(on id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        guard canDisplayImportedSculpt(on: id), case .imported(let model)? = workspaceObject(id)?.kind else { return false }
+        return model.localMembraneMesh != nil
+    }
+
+    func canStageImportedSurfaceSculptPick(on id: UUID) -> Bool {
+        selection == id && canEditImportedSurfaceSculpt(on: id) && importedMembranes[id]?.surface == nil
     }
 
     /// Same visible-triangle pick as the viewport, but no force settings or solver are enabled.
     func importedSurfaceSculptAnchor(from hit: WorkspaceSurfacePicker.Hit) -> ImportedSurfaceForce.Anchor? {
-        guard let object = workspaceObject(hit.objectID), canDisplayImportedSculpt(on: hit.objectID),
-              importedMembranes[hit.objectID]?.surface == nil, case .imported(let model) = object.kind,
-              let geometry = Self.sculptGeometry(model) else { return nil }
-        return geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
-                               barycentric: hit.triangle.barycentric)
+        resolvedSculptPick(from: hit)?.anchor
+    }
+
+    @discardableResult
+    func stageImportedSurfaceSculptPick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
+        guard canStageImportedSurfaceSculptPick(on: hit.objectID),
+              let pick = resolvedSculptPick(from: hit) else { return false }
+        pendingSurfaceSculptPick = pick
+        return true
+    }
+
+    func clearImportedSurfaceSculptPick(on id: UUID) {
+        if pendingSurfaceSculptPick?.objectID == id { pendingSurfaceSculptPick = nil }
+    }
+
+    private func resolvedSculptPick(from hit: WorkspaceSurfacePicker.Hit) -> SurfaceSculptPick? {
+        let id = hit.objectID
+        guard canEditImportedSurfaceSculpt(on: id), importedMembranes[id]?.surface == nil,
+              case .imported(let model)? = workspaceObject(id)?.kind,
+              let geometry = Self.sculptGeometry(model),
+              let anchor = geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
+                                           barycentric: hit.triangle.barycentric),
+              let frame = geometry.frame(for: anchor) else { return nil }
+        return SurfaceSculptPick(objectID: id, anchor: anchor, frame: frame)
+    }
+
+    func importedSurfaceSculptFrame(on id: UUID, for anchor: ImportedSurfaceForce.Anchor)
+        -> ImportedSurfaceForce.AnchorFrame? {
+        guard case .imported(let model)? = workspaceObject(id)?.kind else { return nil }
+        return Self.sculptGeometry(model)?.frame(for: anchor)
     }
 
     /// A direct modeling edit publishes immediately, even while global dynamics
@@ -862,6 +913,7 @@ final class SceneState {
 
     private func publishImportedSculptEdit(on id: UUID) {
         importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+        importedSurfaceSculptRevision = UUID()
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
     }
@@ -969,6 +1021,8 @@ final class SceneState {
         importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
                                                                   jointOpenSupport: jointOpenSupport)
         discardImportedSurfaceForce(for: balloonID)
+        clearImportedSurfaceSculptPick(on: balloonID)
+        membraneMembershipRevision = UUID()
         importedMembraneSurfaces.removeValue(forKey: balloonID)
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -1022,7 +1076,10 @@ final class SceneState {
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface
         }
-        if sealed { discardImportedSurfaceForce(for: id) }
+        if sealed {
+            discardImportedSurfaceForce(for: id)
+            clearImportedSurfaceSculptPick(on: id)
+        }
         if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
@@ -1355,6 +1412,8 @@ extension SceneState {
         unavailableImportedSurfaceForces = state.missingSurfaceForces
         importedSurfaceSculpts = state.surfaceSculpts
         unavailableImportedSurfaceSculpts = state.missingSurfaceSculpts
+        pendingSurfaceSculptPick = nil
+        importedSurfaceSculptRevision = UUID()
         importedSurfaceForceRevision = UUID()
         membraneSolids = state.solids
         membranePlatformPoses = state.platforms
@@ -1600,6 +1659,8 @@ extension SceneState {
         pendingSurfaceForcePick = nil
         importedSurfaceForces = restoredSurfaceForces
         importedSurfaceSculpts = restoredSculpts
+        pendingSurfaceSculptPick = nil
+        importedSurfaceSculptRevision = UUID()
         importedSurfaceForceRevision = UUID()
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()

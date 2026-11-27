@@ -221,7 +221,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 }
 
 final class WorkspaceARView: ARView {
-    private struct ForceSurfaceMenuTarget {
+    private struct SurfaceEditMenuTarget {
         let selected: SceneObject
         let hit: WorkspaceSurfacePicker.Hit
     }
@@ -927,13 +927,16 @@ final class WorkspaceARView: ARView {
             item.representedObject = hit.point
             let menu = NSMenu()
             menu.addItem(item)
-            if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject,
-               state.canStageImportedSurfaceForcePick(on: hit.objectID) {
-                let force = NSMenuItem(title: "在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
-                                       keyEquivalent: "")
-                force.target = self
-                force.representedObject = ForceSurfaceMenuTarget(selected: selectedAtClick, hit: hit)
-                menu.addItem(force)
+            if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject {
+                let target = SurfaceEditMenuTarget(selected: selectedAtClick, hit: hit)
+                if state.canStageImportedSurfaceForcePick(on: hit.objectID) {
+                    self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
+                                                target: target, to: menu)
+                }
+                if state.canStageImportedSurfaceSculptPick(on: hit.objectID) {
+                    self.addSurfaceEditMenuItem("在此选取局部塑形点", action: #selector(useSurfaceSculptPoint(_:)),
+                                                target: target, to: menu)
+                }
             }
             menu.popUp(positioning: nil, at: point, in: self)
         }
@@ -946,11 +949,25 @@ final class WorkspaceARView: ARView {
         setCamera(target, action: "设置观察中心")
     }
 
+    private func addSurfaceEditMenuItem(_ title: String, action: Selector, target: SurfaceEditMenuTarget, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = target
+        menu.addItem(item)
+    }
+
     @objc private func useSurfaceForcePoint(_ item: NSMenuItem) {
         guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
-              let target = item.representedObject as? ForceSurfaceMenuTarget,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
               state.selectedObject == target.selected else { return }
         state.stageImportedSurfaceForcePick(target.hit)
+    }
+
+    @objc private func useSurfaceSculptPoint(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              state.selectedObject == target.selected else { return }
+        state.stageImportedSurfaceSculptPick(target.hit)
     }
 
     private func setCamera(_ target: WorkspaceCamera, action: String) {
