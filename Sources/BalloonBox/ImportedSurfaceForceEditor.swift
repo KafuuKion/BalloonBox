@@ -16,6 +16,7 @@ struct ImportedSurfaceForceEditor: View {
         return pick
     }
     private var candidate: ImportedSurfaceForce.Control? { draft.control(locale: locale) }
+    private var relative: Bool { scene.usesRelativeImportedSurfaceForce(on: objectID) }
 
     var body: some View {
         // Keep one stable Form row around the draft as a viewport pick adds inputs.
@@ -27,7 +28,8 @@ struct ImportedSurfaceForceEditor: View {
                         .accessibilityLabel("本地 XYZ 坐标，毫米：\(pointSummary(frame))")
                 }
             }
-            Text("右键点按这个气球的可见表面，选择「在此选取局部施力点」。需要先撤开正在压住该表面的压具。")
+            Text(relative ? "右键点按外膜体部，选择「在此选取局部施力点」。口卷边与内膜不选点；此开放外膜试验不求解外物接触。"
+                          : "右键点按这个气球的可见表面，选择「在此选取局部施力点」。需要先撤开正在压住该表面的压具。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -43,7 +45,8 @@ struct ImportedSurfaceForceEditor: View {
                 Text(scene.isPaused ? "暂停时保留当前形变；继续物理后才推进。" : "改动在「应用施力」后生效。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("形变响应是原型，未按真实材质校准。")
+                Text(relative ? "相对力度不代表牛顿或压强，尚未按真实材质校准。附近物体可能接触时暂不显示力响应。"
+                              : "形变响应是原型，未按真实材质校准。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -58,7 +61,7 @@ struct ImportedSurfaceForceEditor: View {
         .onChange(of: pending) { _, pick in
             guard let pick else { return }
             if draft.anchor == nil {
-                draft = Draft(pick: pick, locale: locale)
+                draft = Draft(pick: pick, relative: relative, locale: locale)
             } else {
                 draft.anchor = pick.anchor
                 draft.frame = pick.frame
@@ -69,17 +72,21 @@ struct ImportedSurfaceForceEditor: View {
 
     private var parameterFields: some View {
         Group {
-            Picker("大小单位", selection: Binding(get: { draft.units }, set: { unit in
-                guard draft.units != unit else { return }
-                // Never reinterpret the same number as an edited amount in a different unit.
-                draft.magnitude = Number()
-                draft.units = unit
-            })) {
-                Text("总力（N）").tag(Units.newtons)
-                Text("峰值牵引（Pa）").tag(Units.pascals)
+            if relative {
+                numberField("相对力度（试验）", text: $draft.magnitude.text)
+            } else {
+                Picker("大小单位", selection: Binding(get: { draft.units }, set: { unit in
+                    guard draft.units != unit else { return }
+                    // Never reinterpret the same number as an edited amount in a different unit.
+                    draft.magnitude = Number()
+                    draft.units = unit
+                })) {
+                    Text("总力（N）").tag(Units.newtons)
+                    Text("峰值牵引（Pa）").tag(Units.pascals)
+                }
+                .help("切换单位后请重新填写大小。")
+                numberField(draft.units == .newtons ? "总力（N）" : "峰值牵引（Pa）", text: $draft.magnitude.text)
             }
-            .help("切换单位后请重新填写大小。")
-            numberField(draft.units == .newtons ? "总力（N）" : "峰值牵引（Pa）", text: $draft.magnitude.text)
             Picker("足迹形状", selection: $draft.shape) {
                 Text("椭圆").tag(ImportedSurfaceForce.Footprint.Shape.ellipse)
                 Text("矩形").tag(ImportedSurfaceForce.Footprint.Shape.rectangle)
@@ -148,7 +155,7 @@ struct ImportedSurfaceForceEditor: View {
                 draft.frame = pending.frame
             }
         } else if let pending {
-            draft = Draft(pick: pending, locale: locale)
+            draft = Draft(pick: pending, relative: relative, locale: locale)
         } else {
             draft = Draft()
         }
@@ -173,7 +180,7 @@ struct ImportedSurfaceForceEditor: View {
         reset()
     }
 
-    private enum Units: Hashable { case newtons, pascals }
+    private enum Units: Hashable { case newtons, pascals, relative }
 
     /// Display rounding of a stored value must never silently edit it when
     /// applying a change to another field. Convert only edited text.
@@ -216,13 +223,14 @@ struct ImportedSurfaceForceEditor: View {
 
         init() {}
 
-        init(pick: SceneState.SurfaceForcePick, locale: Locale) {
+        init(pick: SceneState.SurfaceForcePick, relative: Bool, locale: Locale) {
             anchor = pick.anchor
             frame = pick.frame
-            // Editable example only, matching the small open-shell prototype trial.
-            configure(footprint: .init(shape: .ellipse, projectedSquareMetres: .pi * 0.003 * 0.003,
+            let radius = relative ? 0.010 : 0.003 // Editable examples, not size limits.
+            configure(footprint: .init(shape: .ellipse, projectedSquareMetres: .pi * radius * radius,
                                        aspectRatio: 1, azimuthRadians: 0),
-                      load: .totalNewtons(0.12), direction: pick.frame.localInward, locale: locale)
+                      load: relative ? .relativeDrive(1) : .totalNewtons(0.12),
+                      direction: pick.frame.localInward, locale: locale)
         }
 
         init(control: ImportedSurfaceForce.Control, frame: ImportedSurfaceForce.AnchorFrame?, locale: Locale) {
@@ -236,8 +244,9 @@ struct ImportedSurfaceForceEditor: View {
             switch load {
             case .totalNewtons: units = .newtons
             case .peakPascals: units = .pascals
+            case .relativeDrive: units = .relative
             }
-                shape = footprint.shape
+            shape = footprint.shape
             magnitude = Number(load.value, locale: locale)
             area = Number(footprint.projectedSquareMetres, scale: 1_000_000, locale: locale)
             aspect = Number(footprint.aspectRatio, locale: locale)
@@ -259,7 +268,11 @@ struct ImportedSurfaceForceEditor: View {
             else { return nil }
             let footprint = ImportedSurfaceForce.Footprint(shape: shape, projectedSquareMetres: squareMetres,
                                                            aspectRatio: ratio, azimuthRadians: radians)
-            let load: ImportedSurfaceForce.Load = units == .newtons ? .totalNewtons(strength) : .peakPascals(strength)
+            let load: ImportedSurfaceForce.Load = switch units {
+            case .newtons: .totalNewtons(strength)
+            case .pascals: .peakPascals(strength)
+            case .relative: .relativeDrive(strength)
+            }
             let control = ImportedSurfaceForce.Control(anchor: anchor, footprint: footprint, localDirection: [dx, dy, dz], load: load)
             return control.isValid ? control : nil
         }

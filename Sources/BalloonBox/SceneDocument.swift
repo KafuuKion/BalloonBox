@@ -16,6 +16,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let importedSurfaceForceVersion = 11
     private static let importedSurfaceSculptVersion = 12
     private static let builtinHeartSculptVersion = 13
+    private static let roundPairedForceVersion = 14
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -384,6 +385,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 $0.kind == .usdBalloon && $0.fixed &&
                     $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
             }.map(\.id))
+            let eligibleRoundForces = Set(objects.filter {
+                $0.kind == .usdBalloon && $0.fixed &&
+                    $0.resource?.sha256?.lowercased() == RoundNormalH.carrierSHA256
+            }.map(\.id))
             let verifiedFixedProps = Set(objects.filter {
                 $0.kind == .usdProp && $0.fixed && $0.resource?.sha256 != nil
             }.map(\.id))
@@ -409,8 +414,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
                         (entry.state.chamber != nil || entry.state.jointOpen != nil) &&
                         entry.state.presses.allSatisfy { verifiedFixedProps.contains($0.toolID) }
                 } &&
-                forceIDs.count == surfaceForces.count && forceIDs.isSubset(of: openMembranes) &&
-                forceIDs.isSubset(of: eligibleImports) && surfaceForces.allSatisfy { $0.state.isValid } &&
+                forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
+                    entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?
+                        eligibleRoundForces.contains(entry.objectID) :
+                        eligibleImports.contains(entry.objectID) && openMembranes.contains(entry.objectID))
+                } &&
                 sculptIDs.count == sculpts.count && sculpts.allSatisfy {
                     sculptSources[$0.objectID] == $0.state.geometry.assetSHA256 && $0.state.isValid
                 } &&
@@ -531,6 +539,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedSurfaceForces?.contains(where: { $0.state.geometry.isRoundNormalAsset }) == true {
+            return roundPairedForceVersion
+        }
         if checkpoint.importedSurfaceSculpts?.contains(where: { $0.state.geometry.isBuiltinHeartAsset }) == true {
             return builtinHeartSculptVersion
         }
@@ -567,7 +578,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         version = try values.decode(Int.self, forKey: .version)
         guard (Self.layoutVersion...Self.jointOpenSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
-                version == Self.builtinHeartSculptVersion else {
+                version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

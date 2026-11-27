@@ -1045,7 +1045,7 @@ final class WorkspaceARView: ARView {
             menu.addItem(item)
             if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject {
                 let target = SurfaceEditMenuTarget(selected: selectedAtClick, hit: hit)
-                if state.canStageImportedSurfaceForcePick(on: hit.objectID) {
+                if state.canStageImportedSurfaceForcePick(hit) {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
                                                 target: target, to: menu)
                 }

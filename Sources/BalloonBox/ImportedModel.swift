@@ -78,9 +78,16 @@ struct ImportedModel: Equatable {
         return part.mesh
     }
 
+    var isExactRoundNormalCarrier: Bool {
+        sourceSHA256 == RoundNormalH.carrierSHA256 && sceneResource?.sha256?.lowercased() == RoundNormalH.carrierSHA256
+    }
+
+    @MainActor
+    var localSurfaceForceMesh: PhotoMesh? { isExactRoundNormalCarrier ? localSculptMesh : localMembraneMesh }
+
     @MainActor
     func localSurfaceForceGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
-        guard sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256 else { return nil }
+        guard isExactRoundNormalCarrier || sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256 else { return nil }
         return surfaceIdentity(for: mesh)
     }
 

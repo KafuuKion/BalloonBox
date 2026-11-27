@@ -398,7 +398,10 @@ final class SceneState {
     }
 
     private func refreshPlacementPenetrations() {
-        if importedMembranes.isEmpty && importedDoublePresses.isEmpty {
+        let showsRoundForce = importedSurfaceForces.contains { id, force in
+            force.geometryIdentity.isRoundNormalAsset && importedMembraneSurfaces[id] != nil
+        }
+        if importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsRoundForce {
             // Only collidable imports participate in the paused crossing check.
             // A newly linked mesh has a new model identity even at the same pose.
             let inputs = objects.compactMap { object -> RigidPlacement? in
@@ -424,12 +427,15 @@ final class SceneState {
                 let frame = MembranePose(balloon)
                 var positions = importedDoublePresses[balloon.id]?.collisionPositions ??
                     importedMembranes[balloon.id]?.collisionPositions ?? [:]
-                if importedDoublePresses[balloon.id] == nil,
-                   let pressure = importedMembranes[balloon.id]?.surface,
-                   let displayed = importedMembraneSurfaces[balloon.id], displayed.edits.count > pressure.edits.count {
+                if let displayed = importedMembraneSurfaces[balloon.id] {
+                    let isRoundForce = importedSurfaceForces[balloon.id]?.geometryIdentity.isRoundNormalAsset == true
+                    let combinesOpenPressure = importedDoublePresses[balloon.id] == nil &&
+                        importedMembranes[balloon.id]?.surface.map { displayed.edits.count > $0.edits.count } == true
                     // Check the whole frozen display, even if a paused tool was just
                     // moved into a previously clear force or sculpt area.
-                    for edit in displayed.edits { positions[edit.index] = edit.position }
+                    if isRoundForce || combinesOpenPressure {
+                        for edit in displayed.edits { positions[edit.index] = edit.position }
+                    }
                 }
                 for (id, prop, shape) in props {
                     if shell.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(prop.origin),
@@ -772,7 +778,14 @@ final class SceneState {
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
         if !fixed {
-            if objects[index].importedAsBalloon { setImportedMembrane(false, for: id) }
+            if objects[index].importedAsBalloon {
+                if case .imported(let model) = objects[index].kind, model.isExactRoundNormalCarrier {
+                    discardImportedSurfaceForce(for: id)
+                    importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+                    membraneGeometryRevision = UUID()
+                }
+                setImportedMembrane(false, for: id)
+            }
             clearImportedSurfaceSculptPick(on: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
@@ -813,7 +826,9 @@ final class SceneState {
 
     var enabledImportedMembranes: Set<UUID> {
         _ = membraneMembershipRevision
-        return Set(importedMembranes.keys).union(importedSurfaceSculpts.keys.filter { canDisplayImportedSculpt(on: $0) })
+        _ = importedSurfaceForceRevision
+        let round = importedSurfaceForces.compactMap { id, force in force.geometryIdentity.isRoundNormalAsset ? id : nil }
+        return Set(importedMembranes.keys).union(round).union(importedSurfaceSculpts.keys.filter { canDisplayImportedSculpt(on: $0) })
     }
 
     func setImportedMembrane(_ enabled: Bool, for id: UUID) {
@@ -983,14 +998,24 @@ final class SceneState {
         selection == id && canEditImportedSurfaceForce(on: id) && importedMembranes[id]?.surface == nil
     }
 
+    func usesRelativeImportedSurfaceForce(on id: UUID) -> Bool {
+        guard case .imported(let model)? = workspaceObject(id)?.kind else { return false }
+        return model.isExactRoundNormalCarrier
+    }
+
+    func canStageImportedSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
+        canStageImportedSurfaceForcePick(on: hit.objectID) &&
+            (!usesRelativeImportedSurfaceForce(on: hit.objectID) || RoundNormalBodyPairing.allowsOuterFace(hit.triangle.corners))
+    }
+
     @discardableResult
     func stageImportedSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
         let id = hit.objectID
-        guard canStageImportedSurfaceForcePick(on: id), let object = workspaceObject(id),
+        guard canStageImportedSurfaceForcePick(hit), let object = workspaceObject(id),
               let force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
               let anchor = force.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
                                        barycentric: hit.triangle.barycentric),
-              let frame = force.frame(for: anchor) else { return false }
+              force.supportsForceAnchor(anchor), let frame = force.frame(for: anchor) else { return false }
         pendingSurfaceForcePick = SurfaceForcePick(objectID: id, anchor: anchor, frame: frame)
         return true
     }
@@ -1011,8 +1036,10 @@ final class SceneState {
         guard let object = workspaceObject(id), importedMembranes[id]?.surface == nil,
               let force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object) else { return nil }
         let pose = MembranePose(object)
-        return force.pick(localOrigin: pose.local(worldOrigin),
-                          localDirection: pose.rotation.inverse.act(worldDirection))
+        guard let anchor = force.pick(localOrigin: pose.local(worldOrigin),
+                                      localDirection: pose.rotation.inverse.act(worldDirection)),
+              force.supportsForceAnchor(anchor) else { return nil }
+        return anchor
     }
 
     func importedSurfaceForceControl(for id: UUID) -> ImportedSurfaceForce.Control? {
@@ -1041,11 +1068,12 @@ final class SceneState {
     }
 
     private func surfaceForceModel(for object: SceneObject) -> (ImportedModel, PhotoMesh, ImportedRigidContact)? {
-        guard object.fixed, object.importedAsBalloon,
-              let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
-              importedDoublePresses[object.id] == nil,
-              case .imported(let model) = object.kind,
-              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        guard object.fixed, object.importedAsBalloon, case .imported(let model) = object.kind else { return nil }
+        if !model.isExactRoundNormalCarrier {
+            guard let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
+                  importedDoublePresses[object.id] == nil else { return nil }
+        }
+        guard let mesh = model.localSurfaceForceMesh, let index = model.rigidContact else { return nil }
         return (model, mesh, index)
     }
 
@@ -1231,7 +1259,10 @@ final class SceneState {
         guard !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
-        guard !activeBodies.isEmpty || hasActiveMembranes else {
+        let roundForces = importedSurfaceForces.compactMap { id, force in
+            force.geometryIdentity.isRoundNormalAsset && force.hasWork ? id : nil
+        }
+        guard !activeBodies.isEmpty || hasActiveMembranes || !roundForces.isEmpty else {
             simulationRemainder = 0
             return
         }
@@ -1284,6 +1315,15 @@ final class SceneState {
                     }
                 }
             }
+            for id in roundForces {
+                guard let object = updated.first(where: { $0.id == id }), let bounds = Self.roundRestBounds(object)
+                else { continue }
+                let clear = Self.roundForceAreaClear(bounds, padding: .zero, on: object, among: updated)
+                importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false, appliesLoad: clear,
+                    allowsContactFootprint: { footprint, padding in
+                        Self.roundForceAreaClear(footprint, padding: padding, on: object, among: updated)
+                    })
+            }
             simulationRemainder -= Self.step
         }
         for (id, membrane) in membranes {
@@ -1320,6 +1360,30 @@ final class SceneState {
         return true
     }
 
+    private static func roundRestBounds(_ object: SceneObject) -> ImportedRigidContact.Bounds? {
+        guard case .imported(let model) = object.kind, model.isExactRoundNormalCarrier else { return nil }
+        return model.rigidContact?.nodes.first?.bounds
+    }
+
+    // This Round-only preview stops at possible outside contact. Its two
+    // independently drawn walls are not an external collision solver.
+    private static func roundForceAreaClear(_ area: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
+                                            on object: SceneObject, among placements: [SceneObject]) -> Bool {
+        let frame = MembranePose(object)
+        let low = SIMD3<Double>(area.lower), high = SIMD3<Double>(area.upper)
+        let floorRadius = simd_dot(simd_abs(frame.rotation.inverse.act([0, 1, 0])), (high - low) / 2 + padding)
+        guard frame.world((low + high) / 2).y > floorRadius else { return false }
+        for other in placements where other.id != object.id {
+            let half = other.size / 2
+            var bounds = ImportedRigidContact.Bounds(lower: -half, upper: half)
+            if case .imported(let model) = other.kind, let actual = model.rigidContact?.nodes.first?.bounds { bounds = actual }
+            let pose = MembranePose(other)
+            if area.overlaps(bounds, transformedBy: .init(position: frame.local(pose.origin),
+                    orientation: frame.rotation.inverse * pose.rotation), padding: padding) { return false }
+        }
+        return true
+    }
+
     private func currentImportedMembraneSurfaces(at positions: [SceneObject]? = nil) -> [UUID: ImportedMembraneSurface] {
         var surfaces = importedMembranes.compactMapValues(\.surface)
         for (id, prototype) in importedDoublePresses { surfaces[id] = prototype.surface }
@@ -1332,7 +1396,7 @@ final class SceneState {
 
     private func displayImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
         if let double = importedDoublePresses[id] { return double.surface }
-        let force = importedSurfaceForces[id]
+        var force = importedSurfaceForces[id]
         let sculpt = importedSurfaceSculpts[id]
         if let pressure = importedMembranes[id]?.surface {
             let placements = positions ?? objects
@@ -1369,6 +1433,12 @@ final class SceneState {
             return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
                                            supportRadius: pressure.supportRadius, edits: edits,
                                            authoringLayers: authoringLayers)
+        }
+        if force?.geometryIdentity.isRoundNormalAsset == true, let visible = force?.displayedBounds {
+            let placements = positions ?? objects
+            if let object = placements.first(where: { $0.id == id }), let rest = Self.roundRestBounds(object),
+               !Self.roundForceAreaClear(rest, padding: .zero, on: object, among: placements) ||
+               !Self.roundForceAreaClear(visible, padding: .zero, on: object, among: placements) { force = nil }
         }
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.
@@ -1811,7 +1881,7 @@ extension SceneState {
 
     private static func restoreImportedSurfaceForce(_ saved: ImportedSurfaceForce.Checkpoint,
                                                      model: ImportedModel) -> ImportedSurfaceForce? {
-        guard let mesh = model.localMembraneMesh, let index = model.rigidContact,
+        guard let mesh = model.localSurfaceForceMesh, let index = model.rigidContact,
               let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
         return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity, restoring: saved)
     }
@@ -1835,7 +1905,8 @@ extension SceneState {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
         let platformIDs = Set(checkpoint.platforms.map(\.objectID))
         let importedIDs = Set((checkpoint.importedMembranes ?? []).map(\.objectID) +
-                              (checkpoint.importedDoublePresses ?? []).map(\.objectID))
+                              (checkpoint.importedDoublePresses ?? []).map(\.objectID) +
+                              (checkpoint.importedSurfaceForces ?? []).map(\.objectID))
         let importedProps = checkpoint.requiredImportedPropIDs
         let hasFreeProp = records.contains { !$0.fixed && !$0.kind.isBalloon }
         // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.

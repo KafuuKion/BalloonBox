@@ -27,7 +27,8 @@ struct ImportedSurfaceForce {
                 assetSHA256 == HeartPreviewMesh.sculptAssetSHA256
         }
 
-        var isSustainedForceAsset: Bool { assetSHA256 == ImportedModel.localMembraneSourceSHA256 }
+        var isRoundNormalAsset: Bool { assetSHA256 == RoundNormalH.carrierSHA256 }
+        var isSustainedForceAsset: Bool { assetSHA256 == ImportedModel.localMembraneSourceSHA256 || isRoundNormalAsset }
         var isBuiltinHeartAsset: Bool { assetSHA256 == HeartPreviewMesh.sculptAssetSHA256 }
 
         var isValid: Bool {
@@ -110,7 +111,9 @@ struct ImportedSurfaceForce {
         let load: Load
 
         func isValid(in geometry: GeometryIdentity) -> Bool {
-            region.isValid(in: geometry) && Control.validLoadAndDirection(load, localDirection)
+            region.isValid(in: geometry) && Control.validLoadAndDirection(load, localDirection) &&
+                load.isRelative == geometry.isRoundNormalAsset &&
+                (!geometry.isRoundNormalAsset || RoundNormalBodyPairing.allowsOuterFace(region.anchor.corners))
         }
     }
 
@@ -130,10 +133,14 @@ struct ImportedSurfaceForce {
         var isValid: Bool {
             guard geometry.isValid, geometry.isSustainedForceAsset, definition != nil || !motions.isEmpty,
                   definition?.isValid(in: geometry) != false, lastFootprint?.isValid(in: geometry) != false,
-                  motions.isEmpty || lastFootprint != nil else { return false }
+                  motions.isEmpty || lastFootprint != nil,
+                  !geometry.isRoundNormalAsset || lastFootprint.map({
+                      RoundNormalBodyPairing.allowsOuterFace($0.anchor.corners)
+                  }) != false else { return false }
             var previous = -1
             for motion in motions {
                 guard motion.vertex > previous, motion.vertex < geometry.vertexCount,
+                      !geometry.isRoundNormalAsset || RoundNormalBodyPairing.innerVertex(forOuter: motion.vertex) != nil,
                       (0..<3).allSatisfy({ motion.offsetMetres[$0].isFinite && motion.velocityMetresPerSecond[$0].isFinite })
                 else { return false }
                 previous = motion.vertex
@@ -162,17 +169,24 @@ struct ImportedSurfaceForce {
     enum Load: Codable, Equatable, Sendable {
         case totalNewtons(Double)
         case peakPascals(Double) // Traction directed along the explicit force vector, not normal-only air pressure.
+        case relativeDrive(Double) // Round-only engineering response, not a force in N or a measured pressure.
+
+        var isRelative: Bool {
+            if case .relativeDrive = self { return true }
+            return false
+        }
 
         var value: Double {
             switch self {
-            case .totalNewtons(let n), .peakPascals(let n): n
+            case .totalNewtons(let n), .peakPascals(let n), .relativeDrive(let n): n
             }
         }
 
-        func totalNewtons(effectiveSquareMetres: Double) -> Double {
+        func totalNewtons(effectiveSquareMetres: Double) -> Double? {
             switch self {
             case .totalNewtons(let n): n
             case .peakPascals(let p): p * effectiveSquareMetres
+            case .relativeDrive: nil
             }
         }
     }
@@ -215,6 +229,15 @@ struct ImportedSurfaceForce {
         let weightedArea: Double
         let dualArea: Double
         let incidentFaces: [Int]
+        var inner: Inner? = nil
+
+        struct Inner {
+            let index: Int
+            let dualArea: Double
+            let faces: [Int]
+
+            var normals: Vertex { Vertex(weightedArea: 0, dualArea: dualArea, incidentFaces: faces) }
+        }
     }
 
     struct DisplacementLayer {
@@ -236,7 +259,7 @@ struct ImportedSurfaceForce {
         // Work conjugacy projects that nodal force onto this provisional deformation mode.
         func load(_ control: Control) -> AppliedLoad? {
             guard let axis = Control.unit(control.localDirection) else { return nil }
-            let newtons = control.load.totalNewtons(effectiveSquareMetres: effectiveArea)
+            guard let newtons = control.load.totalNewtons(effectiveSquareMetres: effectiveArea) else { return nil }
             let pascals = newtons / effectiveArea
             guard newtons.isFinite, pascals.isFinite else { return nil }
             return AppliedLoad(localTotalNewtons: newtons * axis, peakPascals: pascals,
@@ -257,6 +280,9 @@ struct ImportedSurfaceForce {
     // Deliberately provisional compliance, not a change to Donut material, pad contact or air.
     private static let prototypeStiffnessNewtonsPerMetre = 220.0
     private static let prototypeResponsePerSecond = 30.0
+    // Round uses a separate display settling rate and the actual local wall
+    // spacing as its response scale. Neither is a latex/material calibration.
+    private static let roundEngineeringResponsePerSecond = 12.0
 
     let modelID: UUID
     let geometryIdentity: GeometryIdentity
@@ -271,6 +297,7 @@ struct ImportedSurfaceForce {
     private(set) var surface: ImportedMembraneSurface?
     private(set) var appliedLoad: AppliedLoad?
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
+    private var visibleInnerNormals: [Int: Vertex] = [:]
 
     init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity) {
         self.modelID = modelID
@@ -294,21 +321,16 @@ struct ImportedSurfaceForce {
             let key = PatchKey(anchor: anchor, footprint: last.footprint)
             attemptedKey = key
             attemptedSourceFootprint = last
-            patch = makePatch(key)
+            patch = makePatch(key, paired: geometry.isRoundNormalAsset)
         }
         // The current chart can have moved. Rebind the previous vertex stars
         // too, rather than discarding the still-settling earlier indentation.
         let indices = saved.motions.map(\.vertex)
-        let rebound = vertexStars(Set(indices.filter { patch?.vertices[$0] == nil }))
+        let rebound = vertexStars(withInnerMates(Set(indices.filter { patch?.vertices[$0] == nil }),
+                                                 paired: geometry.isRoundNormalAsset))
         for motion in saved.motions {
-            let vertex: Vertex
-            if let match = patch?.vertices[motion.vertex] {
-                vertex = match
-            } else if let star = rebound.faces[motion.vertex], let area = rebound.areas[motion.vertex], area > 0 {
-                vertex = Vertex(weightedArea: 0, dualArea: area, incidentFaces: star)
-            } else {
-                return nil
-            }
+            guard let vertex = patch?.vertices[motion.vertex] ??
+                self.vertex(motion.vertex, weight: 0, stars: rebound, paired: geometry.isRoundNormalAsset) else { return nil }
             motions[motion.vertex] = Motion(offset: motion.offsetMetres, velocity: motion.velocityMetresPerSecond,
                                            vertex: vertex)
         }
@@ -330,7 +352,9 @@ struct ImportedSurfaceForce {
 
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
-            guard geometryIdentity.isSustainedForceAsset, candidate.isValid, isBound(candidate.anchor) else { return false }
+            guard geometryIdentity.isSustainedForceAsset, candidate.isValid,
+                  candidate.load.isRelative == geometryIdentity.isRoundNormalAsset,
+                  supportsForceAnchor(candidate.anchor) else { return false }
             let source = candidate.anchor == control?.anchor ? definition?.region.anchor : nil
             guard let source = source ?? sourceAnchor(candidate.anchor) else { return false }
             definition = Definition(region: SourceFootprint(anchor: source, footprint: candidate.footprint),
@@ -380,6 +404,10 @@ struct ImportedSurfaceForce {
         let order = mesh.reversesWinding ? SIMD3(corners.x, corners.z, corners.y) : corners
         let weights = mesh.reversesWinding ? Point(barycentric.x, barycentric.z, barycentric.y) : barycentric
         return runtimeAnchor(SourceAnchor(sourceFace: face, corners: order, barycentric: weights))
+    }
+
+    func supportsForceAnchor(_ anchor: Anchor) -> Bool {
+        isBound(anchor) && (!geometryIdentity.isRoundNormalAsset || RoundNormalBodyPairing.allowsOuterFace(anchor.corners))
     }
 
     func frame(for anchor: Anchor) -> AnchorFrame? {
@@ -443,11 +471,21 @@ struct ImportedSurfaceForce {
             if key != attemptedKey {
                 attemptedKey = key
                 attemptedSourceFootprint = definition?.region
-                patch = makePatch(key)
+                patch = makePatch(key, paired: geometryIdentity.isRoundNormalAsset)
             }
-            if let patch, let result = patch.load(control) {
-                let proposed = patch.targets(result)
-                if allowsContactFootprint?(patch.restBounds, simd_abs(proposed)) ?? true {
+            if let patch {
+                let result = patch.load(control)
+                let proposed: Point
+                if case .relativeDrive(let value) = control.load,
+                   let width = RoundNormalBodyPairing.authoredSeparation(in: mesh, vertices: control.anchor.corners,
+                                                                       weights: control.anchor.barycentric),
+                   let direction = Control.unit(control.localDirection) {
+                    proposed = direction * (value * width * patch.peakModeToMean)
+                } else {
+                    proposed = result.map { patch.targets($0) } ?? .zero
+                }
+                if (0..<3).allSatisfy({ proposed[$0].isFinite }),
+                   allowsContactFootprint?(patch.restBounds, simd_abs(proposed)) ?? true {
                     appliedLoad = result
                     loadTarget = proposed
                 }
@@ -458,7 +496,7 @@ struct ImportedSurfaceForce {
                 motions[id] = Motion(vertex: vertex)
             }
         }
-        let rate = Self.prototypeResponsePerSecond
+        let rate = geometryIdentity.isRoundNormalAsset ? Self.roundEngineeringResponsePerSecond : Self.prototypeResponsePerSecond
         let decay = exp(-rate * dt)
         for id in Array(motions.keys) {
             guard var motion = motions[id] else { continue }
@@ -474,8 +512,13 @@ struct ImportedSurfaceForce {
             motion.offset = target + (residual + dt * slope) * decay
             motion.velocity = (motion.velocity - rate * dt * slope) * decay
             let rest = mesh.positions[id]
+            let innerStillMoves = motion.vertex.inner.map { mate in
+                let rest = mesh.positions[mate.index]
+                return SIMD3<Float>(Point(rest) + motion.offset) != rest ||
+                    SIMD3<Float>(Point(rest) + motion.velocity / rate) != rest
+            } ?? false
             if target == .zero, SIMD3<Float>(Point(rest) + motion.offset) == rest,
-               SIMD3<Float>(Point(rest) + motion.velocity / rate) == rest {
+               SIMD3<Float>(Point(rest) + motion.velocity / rate) == rest, !innerStillMoves {
                 // The whole remaining motion is below mesh precision; return the exact source.
                 motions.removeValue(forKey: id)
             } else {
@@ -521,7 +564,7 @@ struct ImportedSurfaceForce {
             composed[id] = point == rest ? nil : point
         }
         return makeDisplay(composed, origin: sculpt.surface.anchor, reach: sculpt.surface.supportRadius,
-                           vertexFor: { motions[$0]?.vertex ?? sculpt.vertices[$0] })
+                           vertexFor: { motions[$0]?.vertex ?? visibleInnerNormals[$0] ?? sculpt.vertices[$0] })
     }
 
     /// Materialize only once after the frame's fixed steps. The originals and the
@@ -530,23 +573,35 @@ struct ImportedSurfaceForce {
         guard let patch, !motions.isEmpty else {
             surface = nil
             visiblePositions.removeAll(keepingCapacity: true)
+            visibleInnerNormals.removeAll(keepingCapacity: true)
             return
         }
         var positions: [Int: SIMD3<Float>] = [:]
+        var innerNormals: [Int: Vertex] = [:]
         for (id, motion) in motions {
             let original = mesh.positions[id]
             let moved = SIMD3<Float>(Point(original) + motion.offset)
-            guard moved != original, (0..<3).allSatisfy({ moved[$0].isFinite }) else { continue }
-            positions[id] = moved
+            if let mate = motion.vertex.inner {
+                let originalInner = mesh.positions[mate.index]
+                let movedInner = SIMD3<Float>(Point(originalInner) + motion.offset)
+                guard (0..<3).allSatisfy({ moved[$0].isFinite && movedInner[$0].isFinite }) else { continue }
+                if movedInner != originalInner {
+                    positions[mate.index] = movedInner
+                    innerNormals[mate.index] = mate.normals
+                }
+            }
+            if moved != original && (0..<3).allSatisfy({ moved[$0].isFinite }) { positions[id] = moved }
         }
         visiblePositions = positions
-        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { motions[$0]?.vertex })
+        visibleInnerNormals = innerNormals
+        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
+                              vertexFor: { motions[$0]?.vertex ?? innerNormals[$0] })
     }
 
     // Include both the original incident triangles and the displaced vertices.
     // Checking only the selected point or painted vertices misses edge crossings.
     var displayedBounds: ImportedRigidContact.Bounds? {
-        surface.map { displayedBounds(of: $0) { motions[$0]?.vertex } }
+        surface.map { displayedBounds(of: $0) { motions[$0]?.vertex ?? visibleInnerNormals[$0] } }
     }
 
     private func displayedBounds(of surface: ImportedMembraneSurface, vertexFor: (Int) -> Vertex?)
@@ -627,7 +682,7 @@ struct ImportedSurfaceForce {
         ([0.101286507323456, 0.101286507323456, 0.797426985353087], 0.125939180544827)
     ]
 
-    private func makePatch(_ key: PatchKey) -> Patch? {
+    private func makePatch(_ key: PatchKey, paired: Bool = false) -> Patch? {
         guard isBound(key.anchor), let span = key.footprint.halfSpan else { return nil }
         let seed = index[key.anchor.face]
         let weight = key.anchor.barycentric
@@ -656,6 +711,7 @@ struct ImportedSurfaceForce {
             let t = index[face]
             let cross = simd_cross(t.b - t.a, t.c - t.a)
             let ids = index.triangles[face].corners
+            guard !paired || RoundNormalBodyPairing.allowsOuterFace(ids) else { return }
             for i in 0..<3 { edges[Edge(ids[i], ids[(i + 1) % 3]), default: []].append(face) }
             guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
             let xyz = [t.a - origin, t.b - origin, t.c - origin]
@@ -693,21 +749,39 @@ struct ImportedSurfaceForce {
             }
         }
         let active = weights.filter { $0.value > 0 }
-        let (stars, dual) = vertexStars(Set(active.keys))
+        let stars = vertexStars(withInnerMates(Set(active.keys), paired: paired))
         var effective = 0.0
         var modalArea = 0.0
         var restBounds = ImportedRigidContact.Bounds()
         var vertices: [Int: Vertex] = [:]
         for id in active.keys.sorted() {
-            guard let weight = active[id], let area = dual[id], area > 0, let star = stars[id] else { continue }
+            guard let weight = active[id], let supported = vertex(id, weight: weight, stars: stars, paired: paired)
+            else { continue }
             effective += weight
-            modalArea += weight * (weight / area)
-            for face in star { restBounds.include(index.triangles[face].bounds) }
-            vertices[id] = Vertex(weightedArea: weight, dualArea: area, incidentFaces: star)
+            modalArea += weight * (weight / supported.dualArea)
+            for face in supported.incidentFaces { restBounds.include(index.triangles[face].bounds) }
+            for face in supported.inner?.faces ?? [] { restBounds.include(index.triangles[face].bounds) }
+            vertices[id] = supported
         }
         guard effective.isFinite, effective > 0, modalArea.isFinite else { return nil }
         return Patch(origin: origin, reach: max(span.x, span.y), restBounds: restBounds, effectiveArea: effective,
                      peakModeToMean: modalArea / effective, vertices: vertices)
+    }
+
+    private func withInnerMates(_ active: Set<Int>, paired: Bool) -> Set<Int> {
+        paired ? active.union(active.compactMap(RoundNormalBodyPairing.innerVertex(forOuter:))) : active
+    }
+
+    private func vertex(_ id: Int, weight: Double, stars: (faces: [Int: [Int]], areas: [Int: Double]),
+                        paired: Bool) -> Vertex? {
+        guard let outerFaces = stars.faces[id], let outerArea = stars.areas[id], outerArea > 0 else { return nil }
+        var result = Vertex(weightedArea: weight, dualArea: outerArea, incidentFaces: outerFaces)
+        if paired {
+            guard let inner = RoundNormalBodyPairing.innerVertex(forOuter: id),
+                  let faces = stars.faces[inner], let area = stars.areas[inner], area > 0 else { return nil }
+            result.inner = Vertex.Inner(index: inner, dualArea: area, faces: faces)
+        }
+        return result
     }
 
     private func vertexStars(_ active: Set<Int>) -> (faces: [Int: [Int]], areas: [Int: Double]) {
