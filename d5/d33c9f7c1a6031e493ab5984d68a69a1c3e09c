@@ -1,0 +1,28 @@
+Sources/BalloonBox/WorkspaceUndoCommands.swift
+  s_fc9ec212d04b64::t_76ac2e5e514e77 25-27
+  s_fc9ec212d04b64::t_f30ad314069bfb 31
+Sources/BalloonBox/ProjectActionHistory.swift
+  s_fc9ec212d04b64::t_f30ad314069bfb 42-46,55-57,59,210-239,289-292
+Sources/BalloonBox/SceneState.swift
+  s_fc9ec212d04b64::t_f30ad314069bfb 223-227
+Sources/BalloonBox/WorkspaceView.swift
+  s_fc9ec212d04b64::t_e627c543cad2db 17-19,35-38,53,68,75-80,207-216,227-233,298
+Docs/Action-History.md
+  s_fc9ec212d04b64::t_76ac2e5e514e77 34,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "d5d33c9f7c1a6031e493ab5984d68a69a1c3e09c",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
