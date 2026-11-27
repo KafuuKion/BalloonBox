@@ -97,6 +97,7 @@ final class PhotoPreviewDelivery {
         let avatar: UUID
         let membraneMembership: UUID
         let camera: WorkspaceCamera
+        let unavailableResourceNames: [String]
 
         @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage) {
             source = photography.photoSourceRevision
@@ -106,6 +107,7 @@ final class PhotoPreviewDelivery {
             avatar = vrm.revision
             membraneMembership = scene.membraneMembershipRevision
             camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
+            unavailableResourceNames = scene.unavailableResourceNames(photography: photography, avatarStage: vrm)
         }
     }
 
@@ -187,7 +189,8 @@ final class PhotoPreviewDelivery {
     }
 
     func output(for revision: Revision) -> PhotoPreviewOutput? {
-        guard displayed?.revision == revision, case .complete(_, let output) = displayed?.presentation else { return nil }
+        guard revision.unavailableResourceNames.isEmpty, displayed?.revision == revision,
+              case .complete(_, let output) = displayed?.presentation else { return nil }
         return output
     }
 

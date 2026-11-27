@@ -46,6 +46,17 @@ struct BalloonWorkspaceView: View {
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
+        .overlay(alignment: .top) {
+            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
+            if !missing.isEmpty {
+                Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
+                    .font(.callout)
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottom) {
             if let message = state.sceneHistory?.lastErrorMessage {
                 Text(message)
@@ -331,21 +342,6 @@ struct BalloonWorkspaceView: View {
                 if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
                 state.isPaused = true
             }
-            var notices: [String] = []
-            if let message = physicsResumeMessage { notices.append(message) }
-            let blockedIDs = Set(state.physicsResumeBlockers.map(\.id))
-            let otherUSDZ = state.unavailableResources.filter { !blockedIDs.contains($0.id) }
-            if !otherUSDZ.isEmpty {
-                let names = otherUSDZ.map(\.name).joined(separator: "、")
-                notices.append("暂时无法恢复以下USDZ。\n\(names)\n可在场景层级中重新关联原件。")
-            }
-            if let saved = photography.unavailableDocumentPhotography {
-                notices.append("暂时无法恢复照片背景「\(saved.resource.filename)」。场景对象已打开，原照片引用会随场景保留。")
-            }
-            if let saved = vrm.unavailableDocumentAvatar {
-                notices.append("暂时无法恢复VRM人物「\(saved.resource.filename)」。其他对象已打开，人物引用和姿势会随场景保留。")
-            }
-            if !notices.isEmpty { sceneFileMessage = notices.joined(separator: "\n\n") }
         } catch is CancellationError {
             return
         } catch {

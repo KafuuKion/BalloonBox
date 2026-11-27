@@ -135,6 +135,14 @@ final class SceneState {
         unavailableResources.filter { requiredPhysicsResources.contains($0.id) }
     }
 
+    func unavailableResourceNames(photography: PhotoBackground, avatarStage: VRMPhotoStage) -> [String] {
+        unavailableResources.map { $0.resource?.filename ?? $0.name } + [
+            photography.unavailableDocumentPhotography?.resource.filename,
+            avatarStage.unavailableDocumentAvatar?.resource.filename,
+            avatarStage.unavailableDocumentMotion?.resource.filename
+        ].compactMap { $0 }
+    }
+
     @ObservationIgnored private var placementValidationScheduled = false
     @ObservationIgnored private var documentOperationDepth = 0
     @ObservationIgnored private var preservesRestoredStep = false

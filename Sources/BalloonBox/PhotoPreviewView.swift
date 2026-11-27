@@ -260,7 +260,7 @@ private struct PhotoPreviewView: View {
                                 }
                             }
                         }
-                        .disabled(editing || frame == nil || exporting || isSelectingOnPhoto)
+                        .disabled(editing || delivery.output(for: revision) == nil || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
