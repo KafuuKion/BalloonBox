@@ -220,6 +220,11 @@ final class SceneState {
     func importModel(from url: URL, asBalloon: Bool = false) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
         try Task.checkCancellation()
+        return placeImportedModel(model, asBalloon: asBalloon)
+    }
+
+    @discardableResult
+    func placeImportedModel(_ model: ImportedModel, asBalloon: Bool) -> UUID {
         let rightEdge = max(propRightEdge, avatarObject.map { $0.position.x + $0.size.x / 2 } ?? 0)
         let height = asBalloon ? max(1.15, simd_reduce_max(model.size) / 2) : model.size.y / 2
         let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, height, 0)

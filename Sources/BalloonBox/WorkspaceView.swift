@@ -5,29 +5,18 @@ import UniformTypeIdentifiers
 struct BalloonWorkspaceView: View {
     private enum ImportKind: Equatable {
         case model, balloon, vrm, vrmPhoto
-        case photo(applyCameraExif: Bool)
-
-        var actionTitle: String {
-            switch self {
-            case .model: "导入3D物体"
-            case .balloon: "导入USDZ气球"
-            case .photo: "导入照片背景"
-            case .vrm, .vrmPhoto: "导入VRM人物"
-            }
-        }
 
         var contentTypes: [UTType] {
             switch self {
             case .model, .balloon: [.usdz]
-            case .photo: [.image]
             case .vrm, .vrmPhoto: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }
         }
     }
 
-    private struct ImportRequest: Equatable {
-        let kind: ImportKind
-        let url: URL
+    private enum ImportRequest: Equatable {
+        case photo(URL, applyCameraExif: Bool)
+        case vrm(URL, showPhotography: Bool)
     }
 
     @State private var state = SceneState()
@@ -43,6 +32,10 @@ struct BalloonWorkspaceView: View {
     @State private var sceneFileMessage: String?
 
     private var editingBusy: Bool {
+        workspaceCommandsBusy || state.sceneHistory?.isLoadingModel == true
+    }
+
+    private var workspaceCommandsBusy: Bool {
         sceneFileBusy || photoPickerVisible || importRequest != nil || state.sceneHistory?.isRestoring == true || state.sceneHistory?.isAwaitingAction == true
     }
 
@@ -57,7 +50,7 @@ struct BalloonWorkspaceView: View {
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
-        .focusedSceneValue(\.workspaceEditScene, editingBusy || filePickerVisible ? nil : state)
+        .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
         .overlay(alignment: .bottom) {
             if let message = state.sceneHistory?.lastErrorMessage {
@@ -72,10 +65,17 @@ struct BalloonWorkspaceView: View {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
         }
+        .onDisappear { state.sceneHistory?.cancelModelImport() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let history = state.sceneHistory {
                     ProjectHistoryButton(history: history, workspaceBusy: editingBusy || filePickerVisible)
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if let history = state.sceneHistory, history.isLoadingModel {
+                    Button("取消导入", systemImage: "xmark.circle") { history.cancelModelImport() }
+                        .help("正在载入USDZ。点按或使用⌘Z取消。")
                 }
             }
             ToolbarItem(placement: .navigation) {
@@ -204,7 +204,16 @@ struct BalloonWorkspaceView: View {
         }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
             switch result {
-            case .success(let url): importRequest = ImportRequest(kind: importKind, url: url)
+            case .success(let url):
+                switch importKind {
+                case .model, .balloon:
+                    let asBalloon = importKind == .balloon
+                    state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
+                        importError = error.localizedDescription
+                    }
+                case .vrm, .vrmPhoto:
+                    importRequest = .vrm(url, showPhotography: importKind == .vrmPhoto)
+                }
             case .failure(let error):
                 if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
                     importError = error.localizedDescription
@@ -215,18 +224,13 @@ struct BalloonWorkspaceView: View {
             guard let request = importRequest else { return }
             defer { if importRequest == request { importRequest = nil } }
             do {
-                switch request.kind {
-                case .photo(let applyCameraExif):
-                    try await state.importPhotoWithHistory(from: request.url, photography: photography, applyCameraExif: applyCameraExif)
-                case .model, .balloon:
-                    try await state.asyncEdit(request.kind.actionTitle) {
-                        try await state.importModel(from: request.url, asBalloon: request.kind == .balloon)
-                        if request.kind == .balloon, photography.showsPreview { photography.refresh() }
-                    }
-                case .vrm, .vrmPhoto:
-                    try await state.asyncEdit(request.kind.actionTitle) {
-                        try await state.importVRM(from: request.url)
-                        if request.kind == .vrmPhoto { photography.presentVRM(camera: state.editorCamera) }
+                switch request {
+                case .photo(let url, let applyCameraExif):
+                    try await state.importPhotoWithHistory(from: url, photography: photography, applyCameraExif: applyCameraExif)
+                case .vrm(let url, let showPhotography):
+                    try await state.asyncEdit("导入VRM人物") {
+                        try await state.importVRM(from: url)
+                        if showPhotography { photography.presentVRM(camera: state.editorCamera) }
                         else { photography.showsPreview = false }
                     }
                 }
@@ -291,7 +295,7 @@ struct BalloonWorkspaceView: View {
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             defer { photoPickerVisible = false }
             guard response == .OK, let url = panel.url else { return }
-            importRequest = ImportRequest(kind: .photo(applyCameraExif: adjustCamera.state == .on), url: url)
+            importRequest = .photo(url, applyCameraExif: adjustCamera.state == .on)
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)

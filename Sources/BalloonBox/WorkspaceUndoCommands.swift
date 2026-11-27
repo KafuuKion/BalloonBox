@@ -22,11 +22,13 @@ enum WorkspaceUndoCommand: String {
         let window = keyWindow.attachedSheet ?? keyWindow
         guard let responder = window.firstResponder else { return false }
         let action = Selector(rawValue + ":")
-        if responder is NSText || responder is NSControl || window is NSPanel || window.sheetParent != nil || window !== keyWindow {
+        let cancellingImport = self == .undo && history?.isLoadingModel == true
+        if window is NSPanel || window.sheetParent != nil || window !== keyWindow ||
+            (!cancellingImport && (responder is NSText || responder is NSControl)) {
             // A native editor keeps its shortcut even when its local history is empty.
             return responder.tryToPerform(action, with: nil)
         }
-        guard let history, !history.isBusy else { return false }
+        guard let history else { return false }
         do {
             switch self {
             case .undo:

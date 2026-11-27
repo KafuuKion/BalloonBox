@@ -39,6 +39,11 @@ final class ProjectActionHistory {
         let photoPlacement: (revision: UUID, objects: [SceneObject])?
     }
 
+    private struct ModelImport {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
     private(set) var rows: [Row] = []
     private(set) var cursor = 0
     private(set) var limit: Int
@@ -47,9 +52,11 @@ final class ProjectActionHistory {
     private(set) var lastErrorMessage: String?
     private var inSynchronousAction = false
     private var editing = false
-    var isBusy: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
+    private var modelImport: ModelImport?
+    var isLoadingModel: Bool { modelImport != nil }
+    var isBusy: Bool { isRestoring || isAwaitingAction || inSynchronousAction || isLoadingModel }
     var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
-    var canUndo: Bool { !isBusy && (cursor > 0 || editing) }
+    var canUndo: Bool { isLoadingModel || (!isBusy && (cursor > 0 || editing)) }
     var canRedo: Bool { !isBusy && cursor < rows.count }
 
     @ObservationIgnored private unowned let scene: SceneState
@@ -200,6 +207,36 @@ final class ProjectActionHistory {
         append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
     }
 
+    func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {
+        guard !isBusy else { return }
+        finishGesture()
+        let id = UUID()
+        scene.beginDocumentOperation()
+        let task = Task { @MainActor [weak self] in
+            do {
+                let model = try await ImportedModel.load(from: url)
+                guard let self, self.finishModelImport(id) else { return }
+                self.perform(title) { self.scene.placeImportedModel(model, asBalloon: asBalloon) }
+            } catch {
+                guard let self, self.finishModelImport(id), !(error is CancellationError) else { return }
+                onError(error)
+            }
+        }
+        modelImport = ModelImport(id: id, task: task)
+    }
+
+    func cancelModelImport() {
+        guard let modelImport, finishModelImport(modelImport.id) else { return }
+        modelImport.task.cancel()
+    }
+
+    private func finishModelImport(_ id: UUID) -> Bool {
+        guard modelImport?.id == id else { return false }
+        modelImport = nil
+        scene.endDocumentOperation()
+        return true
+    }
+
     @discardableResult
     func performAsync<T>(_ title: String, _ action: @MainActor () async throws -> T) async rethrows -> T? {
         guard let token = beginEdit(title, needsRollback: true), let current = edit else { return nil }
@@ -249,6 +286,10 @@ final class ProjectActionHistory {
     }
 
     func undoNow() throws {
+        if isLoadingModel {
+            cancelModelImport()
+            return
+        }
         guard !isBusy else { return }
         finishGesture()
         guard cursor > 0 else { return }
