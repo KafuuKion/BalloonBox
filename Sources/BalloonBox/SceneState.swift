@@ -162,6 +162,7 @@ final class SceneState {
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
+    @ObservationIgnored private var importedSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
     @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
@@ -316,6 +317,7 @@ final class SceneState {
             let removedMembrane = membranes.removeValue(forKey: id) != nil
             let removedImportedMembrane = importedMembranes.removeValue(forKey: id) != nil
             importedDoublePresses.removeValue(forKey: id)
+            importedSurfaceForces.removeValue(forKey: id)
             setMembraneSnapshot(nil, for: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             if removedMembrane && membranes.isEmpty {
@@ -795,11 +797,45 @@ final class SceneState {
         } else {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
+            importedSurfaceForces.removeValue(forKey: id)
             importedMembraneSurfaces.removeValue(forKey: id)
             membraneGeometryRevision = UUID()
         }
         membraneMembershipRevision = UUID()
         schedulePlacementValidation()
+    }
+
+    /// Unsaved BX-33 trial on the same verified, single-mesh open Donut used
+    /// by the imported membrane. A miss (including through the hole) stays a miss.
+    func pickImportedSurfaceForceAnchor(on id: UUID, from worldOrigin: SIMD3<Double>,
+                                        along worldDirection: SIMD3<Double>) -> ImportedSurfaceForce.Anchor? {
+        guard let object = workspaceObject(id), var force = surfaceForceBinding(for: object),
+              importedMembranes[id]?.surface == nil else { return nil }
+        let pose = MembranePose(object)
+        if let current = importedSurfaceForces[id] { force = current }
+        return force.pick(localOrigin: pose.local(worldOrigin),
+                          localDirection: pose.rotation.inverse.act(worldDirection))
+    }
+
+    /// Authored intent only. In pause this leaves the exact displayed surface frozen,
+    /// even when releasing or authoring a new anchor, direction, shape or force.
+    @discardableResult
+    func setImportedSurfaceForce(_ control: ImportedSurfaceForce.Control?, on id: UUID) -> Bool {
+        guard let object = workspaceObject(id) else { return false }
+        if control == nil, importedSurfaceForces[id] == nil { return true }
+        guard var force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
+              force.setControl(control) else { return false }
+        importedSurfaceForces[id] = force
+        return true
+    }
+
+    private func surfaceForceBinding(for object: SceneObject) -> ImportedSurfaceForce? {
+        guard object.fixed, object.importedAsBalloon,
+              let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
+              importedDoublePresses[object.id] == nil,
+              case .imported(let model) = object.kind,
+              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index)
     }
 
     /// Opt-in two-pad prototype used by the isolated diagnostics.
@@ -816,6 +852,7 @@ final class SceneState {
         }
         importedDoublePresses[balloonID] = ImportedDoublePressMembrane(toolIDs: tools, mesh: mesh, index: index,
                                                                   jointOpenSupport: jointOpenSupport)
+        importedSurfaceForces.removeValue(forKey: balloonID)
         importedMembraneSurfaces.removeValue(forKey: balloonID)
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -869,6 +906,7 @@ final class SceneState {
             importedMembranes[id] = membrane
             importedMembraneSurfaces[id] = membrane.surface
         }
+        if sealed { importedSurfaceForces.removeValue(forKey: id) }
         membraneMembershipRevision = UUID()
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
@@ -1008,6 +1046,13 @@ final class SceneState {
                 let obstacles = hasFreeProp ? updated.filter { !$0.isBalloon } : fixedObstacles
                 for object in updated where importedMembranes[object.id] != nil {
                     advanceImportedMembrane(on: object, obstacles: obstacles)
+                    if importedSurfaceForces[object.id] != nil {
+                        // Do not mix this experimental response with the rigid-pad
+                        // collision shape. Existing contact has visual priority.
+                        let openUnpressed = importedMembranes[object.id]?.surface == nil
+                        importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false,
+                                                                 appliesLoad: openUnpressed)
+                    }
                 }
             }
             simulationRemainder -= Self.step
@@ -1017,6 +1062,9 @@ final class SceneState {
             let snapshot = membrane.snapshot(reusing: previous)
             if previous?.displayMesh.positions != snapshot.displayMesh.positions { membraneChanged = true }
             setMembraneSnapshot(snapshot, for: id)
+        }
+        for id in Array(importedSurfaceForces.keys) where importedSurfaceForces[id]?.hasWork == true {
+            importedSurfaceForces[id]?.publishSurface()
         }
         let importedSurfaces = currentImportedMembraneSurfaces()
         if importedSurfaces != importedMembraneSurfaces {
@@ -1030,6 +1078,9 @@ final class SceneState {
     private func currentImportedMembraneSurfaces() -> [UUID: ImportedMembraneSurface] {
         var surfaces = importedMembranes.compactMapValues(\.surface)
         for (id, prototype) in importedDoublePresses { surfaces[id] = prototype.surface }
+        for (id, force) in importedSurfaceForces where surfaces[id] == nil {
+            surfaces[id] = force.surface
+        }
         return surfaces
     }
 
@@ -1164,6 +1215,8 @@ extension SceneState {
         membranes = state.membranes
         importedMembranes = state.importedMembranes
         importedDoublePresses = state.doublePresses
+        // The initial force trial is not a serialized history/document field.
+        importedSurfaceForces.removeAll()
         membraneSolids = state.solids
         membranePlatformPoses = state.platforms
         // Rebuild the visible Heart mesh from its original binding and saved points.
@@ -1364,6 +1417,7 @@ extension SceneState {
         membranes = restoredMembranes
         importedMembranes = restoredImportedMembranes
         importedDoublePresses = restoredDoublePresses
+        importedSurfaceForces.removeAll()
         importedMembraneSurfaces = currentImportedMembraneSurfaces()
         membraneSolids.removeAll()
         membranePlatformPoses.removeAll()
