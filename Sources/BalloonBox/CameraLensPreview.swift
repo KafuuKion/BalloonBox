@@ -116,10 +116,11 @@ extension CameraLensRender {
 
                     let index = y * width + left + x
                     let radius = radii[index]
-                    guard radius != 0, radius != .min else { continue }
                     let nearSample = foreground[x]
+                    // A sharp surface can still be covered by a blurred foreground.
+                    guard radius != .min, radius != 0 || nearSample.weight > minimumCoverage else { continue }
                     let farSample = background[x]
-                    let hasBackground = farSample.weight > minimumCoverage
+                    let hasBackground = radius != 0 && farSample.weight > minimumCoverage
                     let baseColor = hasBackground ? farSample.color / farSample.weight : source[index]
                     if nearSample.weight > minimumCoverage {
                         let nearColor = nearSample.color / nearSample.weight
