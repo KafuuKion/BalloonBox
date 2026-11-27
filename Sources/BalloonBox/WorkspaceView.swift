@@ -467,7 +467,10 @@ private struct ObjectInspector: View {
                                         LabeledContent("相对气压", value: "\((air.gaugePressure / 1000).formatted(.number.precision(.fractionLength(3)))) kPa")
                                     }
                                     if airChamberFailure == object.id {
-                                        Text("无法从这个原网格建立试验气室。").foregroundStyle(.secondary)
+                                        Text(state.doublePressPrototype(for: object.id)?.surface == nil
+                                            ? "无法从这个原网格建立试验气室。"
+                                            : "当前持压状态无法切换气室。请先撤开压具，再切换模式。")
+                                            .foregroundStyle(.secondary)
                                     }
                                 }
                             } else {

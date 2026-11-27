@@ -674,7 +674,11 @@ final class SceneState {
                 }
                 return unavailableResources.contains { $0.id == toolID && $0.resource?.sha256 != nil }
             }) else { return false }
+            let openPositions = sealed && prototype.usesOpenPadSupport ? prototype.collisionPositions : nil
             guard prototype.setAirChamber(chamber) else { return false }
+            if let openPositions, openPositions != prototype.collisionPositions,
+               sealingIntroducesPenetration(balloonID: id, tools: prototype.toolIDs,
+                   before: openPositions, after: prototype.collisionPositions) { return false }
             importedDoublePresses[id] = prototype
             importedMembraneSurfaces[id] = prototype.surface
         } else {
@@ -686,6 +690,27 @@ final class SceneState {
         membraneGeometryRevision = UUID()
         schedulePlacementValidation()
         return true
+    }
+
+    private func sealingIntroducesPenetration(balloonID: UUID, tools: [UUID], before: [Int: SIMD3<Float>],
+                                              after: [Int: SIMD3<Float>]) -> Bool {
+        guard let balloon = workspaceObject(balloonID), case .imported(let model) = balloon.kind,
+              let shell = model.rigidContact else { return false }
+        let frame = MembranePose(balloon)
+        for id in tools {
+            guard let object = workspaceObject(id), case .imported(let prop) = object.kind,
+                  let shape = prop.rigidContact else { continue }
+            let pose = MembranePose(object)
+            let origin = frame.local(pose.origin)
+            let rotation = frame.rotation.inverse * pose.rotation
+            // Sealing removes the open mode's finite-pad corrections. Keep the
+            // live surface if that would turn an existing clean fit into a crossing.
+            if shell.hasPlacementPenetration(with: shape, obstacleOrigin: origin, obstacleRotation: rotation, positions: after),
+               !shell.hasPlacementPenetration(with: shape, obstacleOrigin: origin, obstacleRotation: rotation, positions: before) {
+                return true
+            }
+        }
+        return false
     }
 
     func importedMembraneCoverage(for id: UUID) -> (hasSolids: Bool, isComplete: Bool) {

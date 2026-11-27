@@ -139,6 +139,7 @@ struct ImportedDoublePressMembrane {
     private(set) var finiteCorrectedVertexIDs: Set<Int> = []
     private(set) var finiteFaceContacts: [UUID: ImportedRigidContact.SurfaceContact] = [:]
     private var sealedChamber: SealedChamber?
+    var usesOpenPadSupport: Bool { jointOpenSupport && sealedChamber == nil }
     private(set) var presses: [UUID: ImportedLocalMembrane]
     private(set) var contacts: [UUID: ToolContact] = [:]
     private(set) var surface: ImportedMembraneSurface?
