@@ -627,6 +627,7 @@ final class VRMPhotoStage {
         fileprivate var spring: SpringPlayback?
         fileprivate var springError: String?
         fileprivate var unavailable: SceneDocument.Avatar?
+        fileprivate var selectedPoseLimb: VRMLimbPose.Limb?
     }
 
     private(set) var subject: VRMPhotoSubject?
@@ -670,7 +671,8 @@ final class VRMPhotoStage {
                                     rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
                                     expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
                                     springCheckpoint: checkpoint, motion: motionRecord,
-                                    followsPhotoCamera: subject.followsPhotoCamera ? true : nil)
+                                    followsPhotoCamera: subject.followsPhotoCamera ? true : nil,
+                                    selectedPoseLimb: selectedPoseLimb)
     }
 
     static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar?, paused: Bool) async throws -> DocumentAvatarRestore {
@@ -705,6 +707,7 @@ final class VRMPhotoStage {
             var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint)
             restored.motion = motion
             restored.unavailableMotion = unavailableMotion
+            restored.selectedPoseLimb = saved.selectedPoseLimb
             return restored
         } catch is CancellationError {
             throw CancellationError()
@@ -728,6 +731,7 @@ final class VRMPhotoStage {
         selectedPoseLimb = nil
         isPaused = paused
         subject = restored.subject
+        selectPoseLimb(restored.selectedPoseLimb)
         motion = restored.motion
         unavailableMotion = restored.unavailableMotion
         motionLoadID = UUID()

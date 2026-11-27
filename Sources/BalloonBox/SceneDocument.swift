@@ -176,10 +176,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let springCheckpoint: VRMSpringBone.Checkpoint?
         let motion: Motion?
         let followsPhotoCamera: Bool?
+        let selectedPoseLimb: VRMLimbPose.Limb?
 
         init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
-             springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil) {
+             springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil,
+             selectedPoseLimb: VRMLimbPose.Limb? = nil) {
             self.id = id
             self.resource = resource
             self.position = position
@@ -190,6 +192,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.springCheckpoint = springCheckpoint
             self.motion = motion
             self.followsPhotoCamera = followsPhotoCamera
+            self.selectedPoseLimb = selectedPoseLimb
         }
 
         fileprivate var isValid: Bool {

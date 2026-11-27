@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 enum VRMLimbPose {
-    enum Limb: String, CaseIterable, Identifiable {
+    enum Limb: String, CaseIterable, Identifiable, Codable, Sendable {
         case leftArm, rightArm, leftLeg, rightLeg
 
         var id: Self { self }
