@@ -153,6 +153,12 @@ struct ImportedModel: Equatable {
     func makeEntity() -> Entity { content.clone(recursive: true) }
 
     @MainActor
+    var supportsRoundNormalH: Bool {
+        guard sourceSHA256 == RoundNormalH.carrierSHA256 else { return false }
+        return photoParts().parts.contains { $0.roundNormalHRoles != nil }
+    }
+
+    @MainActor
     func photoParts() -> (parts: [PhotoPart], isIncomplete: Bool) {
         if let result = photoPartsCache.result { return result }
         var parts: [PhotoPart] = []

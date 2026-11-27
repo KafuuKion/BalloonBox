@@ -151,7 +151,7 @@ struct BalloonWorkspaceView: View {
                         set: { value in state.edit("写实静帧") { photography.setPhotorealistic(value) } }
                     ))
                     if let selected = state.selectedObject, case .imported(let model) = selected.kind {
-                        let hasExactH = model.photoParts().parts.contains { $0.roundNormalHRoles != nil }
+                        let hasExactH = model.supportsRoundNormalH
                         Picker("选中USDZ的摄影材质", selection: Binding(
                             get: {
                                 let selectedMaterial = photography.membraneMaterials[selected.id]
