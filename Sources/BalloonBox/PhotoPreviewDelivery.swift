@@ -169,15 +169,16 @@ final class PhotoPreviewDelivery {
     @ObservationIgnored private var previewCache = PhotoPreviewCache()
 
     func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
-        if preferCompleted, let lastCompleted, lastCompleted.revision.source == revision.source {
+        let current = displayed?.revision == revision ? displayed?.presentation : nil
+        if !preferCompleted, let current { return current }
+        if let lastCompleted, lastCompleted.revision.source == revision.source {
             return lastCompleted.presentation
         }
-        return visible(for: revision)
+        return current
     }
 
     func visible(for revision: Revision) -> Presentation? {
-        guard displayed?.revision.source == revision.source else { return nil }
-        return displayed?.presentation
+        visible(for: revision, preferCompleted: false)
     }
 
     func finished(for revision: Revision) -> PhotoBackground.Frame? {

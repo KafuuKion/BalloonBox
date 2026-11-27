@@ -155,9 +155,9 @@ private struct PhotoPreviewView: View {
     private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
-            let visible = delivery.visible(for: revision, preferCompleted: showsObjectEditor)
-            let frame = delivery.finished(for: revision)
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
+            let visible = delivery.visible(for: revision, preferCompleted: editing)
+            let frame = delivery.finished(for: revision)
             VStack(spacing: 0) {
                 photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
                            poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
