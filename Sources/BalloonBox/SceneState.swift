@@ -843,12 +843,21 @@ final class SceneState {
     /// Only the selected object's pending or committed point is shown in the workspace.
     var selectedSurfaceAuthoringAnchors: SurfaceAuthoringAnchors? {
         _ = membraneMembershipRevision
-        guard let id = selection, canDisplayImportedSculpt(on: id),
-              importedMembranes[id]?.surface == nil else { return nil }
-        let force = (pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil)
-            ?? importedSurfaceForceControl(for: id)?.anchor
-        let sculpt = (pendingSurfaceSculptPick?.objectID == id ? pendingSurfaceSculptPick?.anchor : nil)
-            ?? importedSurfaceSculptPlacement(for: id)?.anchor
+        guard let id = selection, canDisplayImportedSculpt(on: id) else { return nil }
+        let force: ImportedSurfaceForce.Anchor?
+        let sculpt: ImportedSurfaceForce.Anchor?
+        if importedMembranes[id]?.surface != nil {
+            // A held pad only suppresses a marker if the corresponding layer
+            // was actually parked. The compositor already made that decision.
+            let layers = importedMembraneSurfaces[id]?.authoringLayers ?? []
+            force = layers.contains(.force) ? importedSurfaceForceControl(for: id)?.anchor : nil
+            sculpt = layers.contains(.sculpt) ? importedSurfaceSculptPlacement(for: id)?.anchor : nil
+        } else {
+            force = (pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil)
+                ?? importedSurfaceForceControl(for: id)?.anchor
+            sculpt = (pendingSurfaceSculptPick?.objectID == id ? pendingSurfaceSculptPick?.anchor : nil)
+                ?? importedSurfaceSculptPlacement(for: id)?.anchor
+        }
         guard force != nil || sculpt != nil else { return nil }
         return SurfaceAuthoringAnchors(objectID: id, force: force, sculpt: sculpt)
     }
@@ -1331,10 +1340,12 @@ final class SceneState {
                   let object = placements.first(where: { $0.id == id }) else { return pressure }
 
             var edits = pressure.edits
+            var authoringLayers: ImportedMembraneSurface.AuthoringLayers = []
             var shownForceBounds: ImportedRigidContact.Bounds?
             if let surface = force?.surface, let bounds = force?.displayedBounds,
                Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: placements) {
                 edits += surface.edits
+                authoringLayers.insert(.force)
                 shownForceBounds = bounds
             }
             if let sculpt, canDisplayImportedSculpt(on: id),
@@ -1347,13 +1358,17 @@ final class SceneState {
                     simd_reduce_min($0.upper - bounds.lower) >= 0 &&
                         simd_reduce_min(bounds.upper - $0.lower) >= 0
                 } ?? false
-                if !overlapsForce { edits += sculpt.layer.surface.edits }
+                if !overlapsForce {
+                    edits += sculpt.layer.surface.edits
+                    authoringLayers.insert(.sculpt)
+                }
             }
             // Append the independent edits without changing their normals or
             // the actual pressure anchor, amplitude and support radius.
-            if edits.count == pressure.edits.count { return pressure }
+            guard !authoringLayers.isEmpty else { return pressure }
             return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
-                                           supportRadius: pressure.supportRadius, edits: edits)
+                                           supportRadius: pressure.supportRadius, edits: edits,
+                                           authoringLayers: authoringLayers)
         }
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.

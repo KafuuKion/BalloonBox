@@ -8,10 +8,26 @@ struct ImportedMembraneSurface: Equatable, Sendable {
         let normal: SIMD3<Float>?
     }
 
+    struct AuthoringLayers: OptionSet, Sendable {
+        let rawValue: UInt8
+        static let force = Self(rawValue: 1)
+        static let sculpt = Self(rawValue: 2)
+    }
+
     let anchor: SIMD3<Double>
     let amplitude: Double
     let supportRadius: Double
     let edits: [VertexEdit]
+    let authoringLayers: AuthoringLayers
+
+    init(anchor: SIMD3<Double>, amplitude: Double, supportRadius: Double, edits: [VertexEdit],
+         authoringLayers: AuthoringLayers = []) {
+        self.anchor = anchor
+        self.amplitude = amplitude
+        self.supportRadius = supportRadius
+        self.edits = edits
+        self.authoringLayers = authoringLayers
+    }
 
     func deform(_ original: PhotoMesh) -> PhotoMesh {
         var positions = original.positions
