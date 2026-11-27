@@ -7,6 +7,14 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            case "--offscreen-paired-wall-experiment":
+                guard arguments.count == 5 else {
+                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录和输出 JSON。")
+                }
+                try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]))
+            #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
             case "--offscreen-prop-rod-check":
