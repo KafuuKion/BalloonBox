@@ -245,7 +245,25 @@ func projectPhotoObjects(
         return a.z < b.z
     }
 
-    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color faceColor: SIMD4<Float>) {
+    typealias CornerColors = (a: SIMD4<Float>, b: SIMD4<Float>, c: SIMD4<Float>)
+    enum PreviewPaint {
+        case flat(SIMD4<Float>)
+        case corners(CornerColors)
+    }
+
+    func previewColor(_ swatch: SIMD3<Double>, albedo: SIMD3<Double>, facing normal: SIMD3<Double>) -> SIMD4<Float> {
+        let lit: SIMD3<Double>
+        if let shading {
+            lit = shading.linearColor(albedo, facing: normal)
+        } else {
+            let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(normal, light)))
+            lit = SIMD3(PhotoLighting.linear(swatch.x * brightness), PhotoLighting.linear(swatch.y * brightness),
+                        PhotoLighting.linear(swatch.z * brightness))
+        }
+        return SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3<Float>(lit)), 1)
+    }
+
+    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, paint: () -> PreviewPaint) {
         let pa = frame.project(a)
         let pb = frame.project(b)
         let pc = frame.project(c)
@@ -258,6 +276,8 @@ func projectPhotoObjects(
         let maxY = min(Double(height - 1), floor(max(pa.y, pb.y, pc.y) - 0.5))
         guard minX <= maxX, minY <= maxY else { return }
 
+        // Offscreen and subpixel triangles need no lighting evaluation.
+        let appearance = paint()
         let reciprocalZ = SIMD3<Double>(1 / a.z, 1 / b.z, 1 / c.z)
         for y in Int(minY)...Int(maxY) {
             for x in Int(minX)...Int(maxX) {
@@ -265,9 +285,21 @@ func projectPhotoObjects(
                 let weights = SIMD3<Double>(edge(pb, pc, sample), edge(pc, pa, sample), edge(pa, pb, sample)) / area
                 guard simd_reduce_min(weights) >= 0 else { continue }
                 // Screen-space weights interpolate reciprocal Z under perspective projection.
-                let depth = Float(1 / simd_dot(weights, reciprocalZ))
+                let reciprocalDepth = simd_dot(weights, reciprocalZ)
+                let depth = Float(1 / reciprocalDepth)
                 guard depth.isFinite, depth > 0 else { continue }
                 let pixel = y * width + x
+                guard depth <= cameraDepth[pixel] else { continue }
+                let faceColor: SIMD4<Float>
+                switch appearance {
+                case .flat(let value):
+                    faceColor = value
+                case .corners(let values):
+                    let w = SIMD3<Float>(weights * reciprocalZ / reciprocalDepth)
+                    var lit = w.x * values.a + w.y * values.b + w.z * values.c
+                    lit.w = 1
+                    faceColor = lit
+                }
                 if depth < cameraDepth[pixel] ||
                     (depth == cameraDepth[pixel] && precedes(faceColor, color[pixel])) {
                     cameraDepth[pixel] = depth
@@ -277,35 +309,48 @@ func projectPhotoObjects(
         }
     }
 
-    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, color: SIMD4<Float>) {
+    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, paint: () -> PreviewPaint) {
         if min(a.z, b.z, c.z) >= nearDepth {
-            rasterize(a, b, c, color: color)
+            rasterize(a, b, c, paint: paint)
             return
         }
         guard max(a.z, b.z, c.z) >= nearDepth else { return }
 
-        var polygon: [SIMD3<Double>] = []
-        var previous = c
-        for vertex in [a, b, c] {
-            let previousInside = previous.z >= nearDepth
-            let inside = vertex.z >= nearDepth
+        let appearance = paint()
+        let colors: CornerColors
+        switch appearance {
+        case .flat(let value): colors = (value, value, value)
+        case .corners(let values): colors = values
+        }
+        typealias Vertex = (point: SIMD3<Double>, color: SIMD4<Float>)
+        var polygon: [Vertex] = []
+        var previous: Vertex = (c, colors.c)
+        for vertex: Vertex in [(a, colors.a), (b, colors.b), (c, colors.c)] {
+            let previousInside = previous.point.z >= nearDepth
+            let inside = vertex.point.z >= nearDepth
             if previousInside != inside {
                 // Interpolate from the endpoint nearest the plane to retain precision on long edges.
                 let lower = previousInside ? vertex : previous
                 let upper = previousInside ? previous : vertex
-                let span = upper.z - lower.z
-                let below = nearDepth - lower.z
-                let above = upper.z - nearDepth
-                var intersection = below <= above ? lower + (upper - lower) * (below / span)
-                    : upper + (lower - upper) * (above / span)
+                let span = upper.point.z - lower.point.z
+                let below = nearDepth - lower.point.z
+                let above = upper.point.z - nearDepth
+                let (from, to, amount) = below <= above ? (lower, upper, below / span) : (upper, lower, above / span)
+                var intersection = from.point + (to.point - from.point) * amount
                 intersection.z = nearDepth
-                polygon.append(intersection)
+                polygon.append((intersection, from.color + (to.color - from.color) * Float(amount)))
             }
             if inside { polygon.append(vertex) }
             previous = vertex
         }
         for i in 1..<(polygon.count - 1) {
-            rasterize(polygon[0], polygon[i], polygon[i + 1], color: color)
+            let first = polygon[0], second = polygon[i], third = polygon[i + 1]
+            rasterize(first.point, second.point, third.point) {
+                switch appearance {
+                case .flat: appearance
+                case .corners: .corners((first.color, second.color, third.color))
+                }
+            }
         }
     }
 
@@ -438,6 +483,22 @@ func projectPhotoObjects(
             }
         }
 
+        let swatch = SIMD3<Double>(Double(object.color.x), Double(object.color.y), Double(object.color.z)) / 255
+        let albedo = SIMD3(PhotoLighting.linear(swatch.x), PhotoLighting.linear(swatch.y), PhotoLighting.linear(swatch.z))
+        var frontColors: [SIMD4<Float>] = []
+        var backColors: [SIMD4<Float>] = []
+        func cachedColor(_ index: Int, _ normals: [SIMD3<Double>], front: Bool,
+                         cache: inout [SIMD4<Float>]) -> SIMD4<Float>? {
+            if cache.isEmpty { cache = .init(repeating: .zero, count: normals.count) }
+            if cache[index].w != 0 { return cache[index] }
+            let normal = normals[index]
+            let length = simd_length(normal)
+            guard length.isFinite, length > 0 else { return nil }
+            let lit = previewColor(swatch, albedo: albedo, facing: normal / (front ? length : -length))
+            cache[index] = lit
+            return lit
+        }
+
         let indices = object.mesh.indices
         for i in stride(from: 0, to: indices.count - 2, by: 3) {
             // One imported mesh may contain most of the frame's geometry.
@@ -490,18 +551,25 @@ func projectPhotoObjects(
             guard object.color.w == .max else { continue }
             // Keep both sides visible in the geometric preview.
             let facingNormal = (simd_dot(normal, a) <= 0 ? normal : -normal) / length
-            let swatch = SIMD3<Double>(Double(object.color.x), Double(object.color.y), Double(object.color.z)) / 255
-            let lit: SIMD3<Double>
-            if let shading {
-                let albedo = SIMD3(PhotoLighting.linear(swatch.x), PhotoLighting.linear(swatch.y), PhotoLighting.linear(swatch.z))
-                lit = shading.linearColor(albedo, facing: facingNormal)
-            } else {
-                let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(facingNormal, light)))
-                lit = SIMD3(PhotoLighting.linear(swatch.x * brightness), PhotoLighting.linear(swatch.y * brightness),
-                            PhotoLighting.linear(swatch.z * brightness))
+            rasterizeClipped(a, b, c) {
+                // Respect the normal on each native index, without averaging
+                // coincident vertices across imported hard edges.
+                if let sourceNormals {
+                    let outward = object.mesh.reversesWinding ? normal : -normal
+                    if simd_dot(outward, a) <= 0 {
+                        if let atA = cachedColor(first, sourceNormals, front: true, cache: &frontColors),
+                           let atB = cachedColor(second, sourceNormals, front: true, cache: &frontColors),
+                           let atC = cachedColor(third, sourceNormals, front: true, cache: &frontColors) {
+                            return .corners((atA, atB, atC))
+                        }
+                    } else if let atA = cachedColor(first, sourceNormals, front: false, cache: &backColors),
+                              let atB = cachedColor(second, sourceNormals, front: false, cache: &backColors),
+                              let atC = cachedColor(third, sourceNormals, front: false, cache: &backColors) {
+                        return .corners((atA, atB, atC))
+                    }
+                }
+                return .flat(previewColor(swatch, albedo: albedo, facing: facingNormal))
             }
-            let faceColor = SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3<Float>(lit)), 1)
-            rasterizeClipped(a, b, c, color: faceColor)
         }
     }
 
