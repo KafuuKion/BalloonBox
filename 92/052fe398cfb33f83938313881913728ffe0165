@@ -1,0 +1,26 @@
+Experiments/FixedCameraDepth/Live-Editing.md
+  s_fc9ec212d04b64::t_2d1391f96f405f 65-70
+Sources/BalloonBox/CameraLensFrame.swift
+  s_fc9ec212d04b64::t_730e411828a717 25-26,32,120
+Sources/BalloonBox/PhotoPreviewDelivery.swift
+  s_fc9ec212d04b64::t_730e411828a717 6-12,19,32-39,169,207,222,225
+Sources/BalloonBox/PhotoBackground.swift
+  s_fc9ec212d04b64::t_8695306b649e60 142,145
+  s_fc9ec212d04b64::t_730e411828a717 88,114,143-144,146,149-150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.52-trip",
+  "base_commit_sha": "92052fe398cfb33f83938313881913728ffe0165",
+  "prompts": {},
+  "sessions": {
+    "s_fc9ec212d04b64": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2168e-b1d9-7000-913d-d1be4ada7249",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Kafuu Kion <kafuu.kion@gmail.com>"
+    }
+  }
+}
