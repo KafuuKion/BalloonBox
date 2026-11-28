@@ -365,25 +365,59 @@ final class SceneState {
     }
 
     func removeObjectFromScene(_ id: UUID) {
+        removeObjectsFromScene([id])
+    }
+
+    func removeObjectsFromScene(_ ids: Set<UUID>) {
+        let rows = workspaceRows
+        let removed = rows.filter { ids.contains($0.id) }.map(\.id)
+        guard !removed.isEmpty else { return }
+
+        let retainedSelection = listSelectionIDs.subtracting(ids)
+        let primaryIndex = (selection ?? unavailableSelection).flatMap { primary in
+            ids.contains(primary) ? rows.firstIndex(where: { $0.id == primary }) : nil
+        }
+        let nextSelection = primaryIndex.flatMap { index -> UUID? in
+            let later = rows.dropFirst(index + 1)
+            let earlier = rows.prefix(index).reversed()
+            func selectable(_ row: WorkspaceRow) -> Bool {
+                if case .object = row { return !ids.contains(row.id) }
+                return false
+            }
+            func selected(_ row: WorkspaceRow) -> Bool { retainedSelection.contains(row.id) && selectable(row) }
+            return (later.first(where: selected) ?? earlier.first(where: selected) ??
+                    later.first(where: selectable) ?? earlier.first(where: selectable))?.id
+        }
+
+        var invalidatesPlacement = false
+        for id in removed {
+            if removeSceneObjectStorage(id) { invalidatesPlacement = true }
+        }
+
+        if primaryIndex != nil {
+            selection = nextSelection
+            if !retainedSelection.isEmpty { listSelectionIDs = retainedSelection }
+        } else {
+            listSelectionIDs = retainedSelection
+        }
+
+        if !requiredPhysicsResources.isEmpty,
+           let document = try? assembleDocument(photography: nil, includingCheckpoint: true,
+                                                photoConfiguration: nil, panelLayout: nil),
+           let checkpoint = document.checkpoint {
+            requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
+                                                                   records: document.objects)
+        }
+        if paused && invalidatesPlacement { refreshPlacementPenetrations() }
+    }
+
+    private func removeSceneObjectStorage(_ id: UUID) -> Bool {
         let missing = unavailableResources.firstIndex(where: { $0.id == id })
         let placed = objects.firstIndex(where: { $0.id == id })
         let isAvatar = vrm.contains(id)
-        guard missing != nil || placed != nil || isAvatar else { return }
+        guard missing != nil || placed != nil || isAvatar else { return false }
 
-        let advancesSelection = selection == id || (selection == nil && unavailableSelection == id)
-        var nextSelection: UUID?
-        if advancesSelection {
-            let rows = workspaceRows
-            func selectable(_ row: WorkspaceRow) -> Bool {
-                if case .object = row { return true }
-                return false
-            }
-            if let index = rows.firstIndex(where: { $0.id == id }) {
-                nextSelection = rows.dropFirst(index + 1).first(where: selectable)?.id ??
-                    rows.prefix(index).last(where: selectable)?.id
-            }
-        }
-
+        var invalidatesPlacement = false
         if isAvatar {
             vrm.remove(id)
         } else {
@@ -429,22 +463,12 @@ final class SceneState {
                 membraneGeometryRevision = UUID()
             }
 
-            if !requiredPhysicsResources.isEmpty,
-               let document = try? assembleDocument(photography:nil, includingCheckpoint:true,
-                   photoConfiguration:nil, panelLayout:nil), let checkpoint = document.checkpoint {
-                requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
-                                                                       records: document.objects)
-            }
-            // Clear any pair highlighting immediately, without repeating the crossing
-            // search for unrelated removals or adding work to ordinary dragging.
-            if paused && (placementPenetrationIDs.contains(id) || detachedPress) {
-                refreshPlacementPenetrations()
-            }
+            // Recheck affected pairs once when all requested objects are gone.
+            invalidatesPlacement = placementPenetrationIDs.contains(id) || detachedPress
         }
-        listSelectionIDs.remove(id)
-        if advancesSelection { selection = nextSelection }
         if unavailableSelection == id { unavailableSelection = nil }
         if manipulatedID == id { manipulatedID = nil }
+        return invalidatesPlacement
     }
 
     private func detachRemovedPressTool(_ removed: UUID) -> Bool {

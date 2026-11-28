@@ -857,13 +857,12 @@ private struct SceneObjectList: View {
                     }
                 }
                 .disabled(!canExport)
-                if ids.count == 1, let id = ids.first { removeButton(id) }
+                removeButton(ids)
             }
         }
         .onDeleteCommand {
-            guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true,
-                  state.listSelectionIDs.count == 1, let id = state.selection else { return }
-            state.sceneHistory?.removeSceneObject(id)
+            guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true else { return }
+            state.sceneHistory?.removeSceneObjects(state.listSelectionIDs)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -906,12 +905,13 @@ private struct SceneObjectList: View {
             .font(.caption)
         }
         .selectionDisabled()
-        .contextMenu { removeButton(id) }
+        .contextMenu { removeButton([id]) }
     }
 
-    private func removeButton(_ id: UUID) -> some View {
-        Button("从场景移除", systemImage: "minus.circle", role: .destructive) {
-            state.sceneHistory?.removeSceneObject(id)
+    private func removeButton(_ ids: Set<UUID>) -> some View {
+        let title = ids.count == 1 ? "从场景移除" : "从场景移除 \(ids.count) 项"
+        return Button(title, systemImage: "minus.circle", role: .destructive) {
+            state.sceneHistory?.removeSceneObjects(ids)
         }
     }
 }

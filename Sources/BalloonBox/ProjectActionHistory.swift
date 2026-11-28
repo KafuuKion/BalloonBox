@@ -241,10 +241,21 @@ final class ProjectActionHistory {
     }
 
     func removeSceneObject(_ id: UUID) {
-        guard let name = scene.removableObjectName(id) else { return }
-        perform("从场景移除「\(name)」") {
-            scene.removeObjectFromScene(id)
-            photography.setMembraneMaterial(nil, for: id)
+        removeSceneObjects([id])
+    }
+
+    func removeSceneObjects(_ ids: Set<UUID>) {
+        let removable = ids.filter { scene.removableObjectName($0) != nil }
+        guard !removable.isEmpty else { return }
+        let title: String
+        if removable.count == 1, let id = removable.first, let name = scene.removableObjectName(id) {
+            title = "从场景移除「\(name)」"
+        } else {
+            title = "从场景移除 \(removable.count) 项"
+        }
+        perform(title) {
+            scene.removeObjectsFromScene(removable)
+            for id in removable { photography.setMembraneMaterial(nil, for: id) }
         }
     }
 
