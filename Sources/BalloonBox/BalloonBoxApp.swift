@@ -221,6 +221,10 @@ struct BalloonBoxEntry {
                 }
                 try await VRMPhotoCheck.run(fixtures: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
                                              depthPhoto: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-vrm-anchor-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkSurfaceAnchors(project: URL(fileURLWithPath: arguments[2]),
+                                                               output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-actor-playback-check":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
                 try await VRMWorkspaceCheck.checkActorPlayback(project: URL(fileURLWithPath: arguments[2]),

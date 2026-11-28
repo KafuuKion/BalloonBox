@@ -23,6 +23,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private static let jointSealedWithSurfaceAuthoringVersion = 16
     private static let multipleAvatarsVersion = 17
     private static let avatarSpringPauseVersion = 18
+    private static let avatarSurfaceAnchorsVersion = 19
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -228,11 +229,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let followsPhotoCamera: Bool?
         let selectedPoseLimb: VRMLimbPose.Limb?
         let springPaused: Bool?
+        let anchors: [VRMPosePlaybackSnapshot.Anchor]?
 
         init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
              springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil,
-             selectedPoseLimb: VRMLimbPose.Limb? = nil, springPaused: Bool? = nil) {
+             selectedPoseLimb: VRMLimbPose.Limb? = nil, springPaused: Bool? = nil,
+             anchors: [VRMPosePlaybackSnapshot.Anchor]? = nil) {
             self.id = id
             self.resource = resource
             self.position = position
@@ -245,13 +248,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.followsPhotoCamera = followsPhotoCamera
             self.selectedPoseLimb = selectedPoseLimb
             self.springPaused = springPaused
+            self.anchors = anchors
         }
 
         fileprivate var isValid: Bool {
             resource.isVRMReference && position.allFinite && rotationDegrees.allFinite &&
             angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
             lookTarget?.allFinite != false && springCheckpoint?.isValid != false && motion?.isValid != false &&
-            ((springCheckpoint == nil && springPaused != true) || resource.sha256 != nil)
+            (anchors.map { Set($0.map(\.id)).count == $0.count && $0.allSatisfy(\.isValid) } ?? true) &&
+            ((springCheckpoint == nil && springPaused != true && anchors?.isEmpty != false) || resource.sha256 != nil)
         }
     }
 
@@ -616,7 +621,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
-                version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion else {
+                version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
+                version == Self.avatarSurfaceAnchorsVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -678,6 +684,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if avatars.contains(where: { $0.anchors?.isEmpty == false }) { return avatarSurfaceAnchorsVersion }
         if avatars.contains(where: { $0.springPaused == true }) { return avatarSpringPauseVersion }
         if avatars.count > 1 { return multipleAvatarsVersion }
         let checkpointVersion = version(for: checkpoint)

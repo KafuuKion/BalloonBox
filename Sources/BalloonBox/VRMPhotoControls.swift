@@ -17,6 +17,7 @@ struct VRMPhotoControls: View {
     @State private var rightHandStrength = 1.0
     @State private var fileActionBusy = false
     @State private var savesSpringPlayback = false
+    @State private var anchorError: String?
     private static var presentingFilePanel = false
     private static let poseExtension = "bbpose"
     private static let poseType = UTType(exportedAs: "local.balloonbox.pose", conformingTo: .data)
@@ -127,6 +128,9 @@ struct VRMPhotoControls: View {
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
             }
+            if !stage.anchors(for: subject.id).isEmpty {
+                surfaceAnchorControls
+            }
             if subject.avatar.supportsLookAt {
                 Section("视线") {
                     Toggle("看向场景目标", isOn: Binding(
@@ -170,6 +174,75 @@ struct VRMPhotoControls: View {
         }
         .formStyle(.grouped)
         .frame(width: 360)
+    }
+
+    private var surfaceAnchorControls: some View {
+        let anchors = stage.anchors(for: subject.id)
+        return Section("人物锚点") {
+            ForEach(anchors, id: \.id) { anchor in
+                DisclosureGroup {
+                    ForEach(0..<3) { axis in
+                        let name = ["X", "Y", "Z"][axis]
+                        let extent = max(1, ceil(Double(abs(anchor.targetInModel[axis]))))
+                        WorkspaceHistorySlider(scene: scene, value: Binding(
+                            get: { Double(currentAnchor(anchor.id)?.targetInModel[axis] ?? anchor.targetInModel[axis]) },
+                            set: { value in
+                                guard let current = currentAnchor(anchor.id) else { return }
+                                var target = current.targetInModel
+                                target[axis] = Float(value)
+                                setAnchor(current, target: target, recording: false)
+                            }
+                        ), range: -extent...extent, title: LocalizedStringKey(name), action: "移动人物锚点",
+                           holdsPhotographyPreview: true)
+                    }
+                    axisFields(value: { currentAnchor(anchor.id)?.targetInModel[$0] ?? anchor.targetInModel[$0] },
+                               set: { axis, value in
+                        guard let current = currentAnchor(anchor.id) else { return }
+                        var target = current.targetInModel
+                        target[axis] = value
+                        setAnchor(current, target: target)
+                    })
+                    Button("移除锚点", role: .destructive) {
+                        changeAnchors(stage.anchors(for: subject.id).filter { $0.id != anchor.id }, action: "移除人物锚点")
+                    }
+                } label: {
+                    Toggle("启用锚点", isOn: Binding(
+                        get: { currentAnchor(anchor.id)?.isEnabled ?? false },
+                        set: { enabled in
+                            guard let current = currentAnchor(anchor.id) else { return }
+                            setAnchor(current, enabled: enabled)
+                        }
+                    ))
+                }
+            }
+            if let anchorError { Text(anchorError).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func currentAnchor(_ id: UUID) -> VRMPhotoStage.SurfaceAnchor? {
+        stage.anchors(for: subject.id).first { $0.id == id }
+    }
+
+    private func setAnchor(_ anchor: VRMPhotoStage.SurfaceAnchor, target: SIMD3<Float>? = nil,
+                           enabled: Bool? = nil, recording: Bool = true) {
+        let updated = VRMPhotoStage.SurfaceAnchor(id: anchor.id, attachment: anchor.attachment,
+            targetInModel: target ?? anchor.targetInModel, isEnabled: enabled ?? anchor.isEnabled)
+        let anchors = stage.anchors(for: subject.id).map { $0.id == anchor.id ? updated : $0 }
+        changeAnchors(anchors, action: enabled == nil ? "移动人物锚点" : (enabled == true ? "启用人物锚点" : "停用人物锚点"),
+                      recording: recording)
+    }
+
+    private func changeAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], action: String, recording: Bool = true) {
+        do {
+            if recording {
+                try scene.editVRMAnchors(anchors, for: subject.id, action: action)
+            } else {
+                try stage.applySurfaceAnchors(stage.prepareSurfaceAnchors(anchors, for: subject.id))
+            }
+            anchorError = nil
+        } catch {
+            anchorError = error.localizedDescription
+        }
     }
 
     private var motionControls: some View {

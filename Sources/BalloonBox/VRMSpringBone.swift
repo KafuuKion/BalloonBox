@@ -338,6 +338,11 @@ enum VRMSpringBone {
     }
 
     struct Simulation: Sendable {
+        struct SurfacePin: Equatable, Sendable {
+            let pointInJoint: SIMD3<Float>
+            let target: SIMD3<Float>
+        }
+
         private struct Contact {
             let start: SIMD3<Float>
             let end: SIMD3<Float>
@@ -365,6 +370,7 @@ enum VRMSpringBone {
         private(set) var stepCount = 0
         private(set) var isLocallyPaused = false
         private var externalAccelerations: [Int: SIMD3<Float>] = [:]
+        private var surfacePins: [Int: SurfacePin] = [:]
         private var remainder: Double = 0
         private var rebaseOnResume = false
         private var states: [ChainState?]
@@ -413,6 +419,13 @@ enum VRMSpringBone {
             externalAccelerations[node] = acceleration == .zero ? nil : acceleration
         }
 
+        mutating func setSurfacePins(_ pins: [Int: SurfacePin], rebase: Bool) throws {
+            guard pins.allSatisfy({ rig.simulatedJointNodes.contains($0.key) && finite($0.value.pointInJoint) &&
+                                     finite($0.value.target) }) else { throw Failure.invalidPose }
+            if rebase && surfacePins != pins { rebaseOnResume = true }
+            surfacePins = pins
+        }
+
         /// Pause only this simulation. The next active step can rebase after paused pose edits.
         mutating func setLocallyPaused(_ paused: Bool) {
             isLocallyPaused = paused
@@ -433,6 +446,7 @@ enum VRMSpringBone {
                     let head = try transform(displayed[segment.head])
                     let orientation = simd_quatf(vector: presentedOrientations[index])
                     try apply(orientation, to: segment, head: head, inverseHead: head.inverse, pose: &displayed)
+                    try applySurfacePin(to: segment, pose: &displayed)
                     index += 1
                 }
             }
@@ -493,6 +507,16 @@ enum VRMSpringBone {
                     let neutral = point(head, segment.tailInHead)
                     let length = simd_length(neutral - pivot)
                     guard let neutralAxis = unit(neutral - pivot) else { throw Failure.invalidPose }
+                    if surfacePins[segment.head] != nil, let prior = presentedOrientations?[orientations.count] {
+                        let orientation = simd_quatf(vector: prior)
+                        // Keep the held joint's orientation and reset its free tail velocity while pinned.
+                        let tail = point(spaceFromWorld, point(head, orientation.act(segment.tailInHead)))
+                        if integrating { updated.append(.init(previous: tail, current: tail)) }
+                        orientations.append(prior)
+                        try apply(orientation, to: segment, head: head, inverseHead: head.inverse, pose: &pose)
+                        try applySurfacePin(to: segment, pose: &pose)
+                        continue
+                    }
                     let colliders = try chain.colliders.map { collider -> Contact in
                         let matrix = try transform(pose[collider.node])
                         let radius = collider.radius + segment.hitRadius
@@ -524,6 +548,7 @@ enum VRMSpringBone {
                     let orientation = simd_quatf(from: axis, to: direction)
                     orientations.append(orientation.vector)
                     try apply(orientation, to: segment, head: head, inverseHead: inverseHead, pose: &pose)
+                    try applySurfacePin(to: segment, pose: &pose)
                 }
                 if integrating { states[index] = ChainState(authoredRoot: root, tails: updated) }
             }
@@ -537,6 +562,22 @@ enum VRMSpringBone {
                 let node = rig.order[slot]
                 guard let matrix = pose[node] else { throw Failure.invalidPose }
                 pose[node] = worldCorrection * matrix
+            }
+        }
+
+        // Move the held bone and its descendants by one rigid translation.
+        // The other joints still use their authored length and collision constraints.
+        private func applySurfacePin(to segment: Rig.Segment, pose: inout [simd_float4x4?]) throws {
+            guard let pin = surfacePins[segment.head] else { return }
+            let joint = try transform(pose[segment.head])
+            let offset = pin.target - point(joint, pin.pointInJoint)
+            guard finite(offset) else { throw Failure.invalidPose }
+            for slot in segment.subtree {
+                let node = rig.order[slot]
+                guard var matrix = pose[node] else { throw Failure.invalidPose }
+                matrix.columns.3 += SIMD4(offset, 0)
+                guard finite(position(matrix)) else { throw Failure.invalidPose }
+                pose[node] = matrix
             }
         }
 

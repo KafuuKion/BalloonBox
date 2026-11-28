@@ -7,6 +7,7 @@ enum WorkspaceSurfacePicker {
             let sourceFace: Int
             let corners: SIMD3<Int>
             let barycentric: SIMD3<Double>
+            var partIndex = 0
         }
 
         let objectID: UUID
@@ -79,7 +80,7 @@ enum WorkspaceSurfacePicker {
         var bestDistance = maximumDistance
         var result: Hit?
         for candidate in candidates {
-            for part in candidate.parts {
+            for (partIndex, part) in candidate.parts.enumerated() {
                 let inverse = part.orientation.inverse
                 let localOrigin = SIMD3<Double>(inverse.act(origin - part.position))
                 let localDirection = SIMD3<Double>(inverse.act(direction))
@@ -99,7 +100,7 @@ enum WorkspaceSurfacePicker {
                         bestDistance = hit.distance
                         result = Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
                             triangle: .init(sourceFace: face / 3, corners: [aIndex, bIndex, cIndex],
-                                            barycentric: hit.barycentric))
+                                            barycentric: hit.barycentric, partIndex: partIndex))
                     }
                 }
             }
