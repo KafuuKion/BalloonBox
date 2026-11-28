@@ -10,7 +10,17 @@ struct StaticAssetCatalogSheet: View {
     @State private var catalog: StaticAssetCatalog?
     @State private var selection: String?
     @State private var busy = false
-    @State private var message: String?
+    @State private var failure: Failure?
+
+    private struct Failure {
+        enum Retry {
+            case catalog(URL?)
+            case asset(StaticAssetCatalog.Asset, URL)
+        }
+
+        let error: Error
+        let retry: Retry
+    }
     @State private var request: Task<Void, Never>?
 
     private var selected: StaticAssetCatalog.Asset? {
@@ -85,11 +95,7 @@ struct StaticAssetCatalogSheet: View {
                     .frame(maxHeight: .infinity)
             }
             if busy { ProgressView("正在读取或准备资产…").controlSize(.small) }
-            if let message {
-                Text(message).font(.callout)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-            }
+            if let failure { recovery(failure) }
             HStack {
                 Spacer()
                 Button(busy ? "取消" : "关闭", role: .cancel) { dismiss() }
@@ -109,9 +115,14 @@ struct StaticAssetCatalogSheet: View {
                                         relativeTo: nil, bookmarkDataIsStale: &stale))
                     ?? URL(resolvingBookmarkData: bookmark, options: [.withoutUI],
                            relativeTo: nil, bookmarkDataIsStale: &stale)
-                open(url)
+                start { await load(url) }
             } catch {
-                message = "目录位置已失效。请选择目录 ZIP。"
+                failure = Failure(error: StaticAssetCatalog.CatalogError.archiveUnavailable, retry: .catalog(nil))
+            }
+        }
+        .onChange(of: selection) {
+            if case .asset(let asset, _) = failure?.retry, asset.key != selection {
+                failure = nil
             }
         }
         .onDisappear { request?.cancel() }
@@ -129,57 +140,104 @@ struct StaticAssetCatalogSheet: View {
         .tag(asset.key)
     }
 
-    private func chooseCatalog() {
+    private func recovery(_ failure: Failure) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(failure.error.localizedDescription, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .textSelection(.enabled)
+            HStack {
+                switch failure.retry {
+                case .catalog(let previous):
+                    Button("重新关联目录…") { chooseCatalog(near: previous) }
+                case .asset(let asset, let source):
+                    Button("重新选择「\(asset.display_name)」的文件…") {
+                        chooseModel(near: source)
+                    }
+                    if case .wrongAsset(let matches) = failure.error as? StaticAssetCatalog.CatalogError,
+                       matches.count == 1,
+                       let catalog, let match = catalog.assets.first(where: { $0.key == matches.first }) {
+                        Button("改选「\(match.display_name)」并导入") {
+                            selection = match.key
+                            start { await importFile(source, for: match, in: catalog) }
+                        }
+                    }
+                }
+            }
+        }
+        .disabled(busy)
+    }
+
+    private func chooseCatalog(near previous: URL? = nil) {
         let panel = NSOpenPanel()
         panel.title = "选择 BalloonBox 本机静态资产目录"
+        panel.prompt = previous == nil ? "打开目录" : "重新关联"
+        panel.message = "选择 BalloonBox-Current-Static-Catalog-LOCAL.zip。"
         panel.allowedContentTypes = [.zip]
+        panel.directoryURL = previous?.deletingLastPathComponent()
         start {
             guard await panel.begin() == .OK, let url = panel.url else { return }
-            try await load(url)
+            await load(url)
         }
     }
 
-    private func open(_ url: URL) {
-        start { try await load(url) }
+    private func load(_ url: URL) async {
+        do {
+            let read = try await StaticAssetCatalog.open(url)
+            try Task.checkCancellation()
+            catalog = read
+            if !read.assets.contains(where: { $0.key == selection }) {
+                selection = read.assets.first?.key
+            }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            bookmark = (try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]))
+                ?? (try? url.bookmarkData(options: [.minimalBookmark])) ?? Data()
+            failure = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = Failure(error: error, retry: .catalog(url))
+        }
     }
 
-    private func load(_ url: URL) async throws {
-        let read = try await StaticAssetCatalog.open(url)
-        try Task.checkCancellation()
-        catalog = read
-        selection = read.assets.first?.key
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        bookmark = (try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]))
-            ?? (try? url.bookmarkData(options: [.minimalBookmark])) ?? Data()
-    }
-
-    private func chooseModel() {
+    private func chooseModel(near previous: URL? = nil) {
         guard let catalog, let asset = selected else { return }
         let panel = NSOpenPanel()
         panel.title = asset.display_name
+        panel.prompt = "选取并导入"
         panel.allowedContentTypes = [.usdz]
+        panel.directoryURL = previous?.deletingLastPathComponent()
         if asset.canPrepareLocally {
             panel.allowedContentTypes += ["glb", "fbx"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
         }
+        panel.message = asset.canPrepareLocally
+            ? "选择此形态的正式原件或已验证 USDZ。"
+            : "选择此形态的已验证 USDZ。"
         start {
             guard await panel.begin() == .OK, let source = panel.url else { return }
+            await importFile(source, for: asset, in: catalog)
+        }
+    }
+
+    private func importFile(_ source: URL, for asset: StaticAssetCatalog.Asset, in catalog: StaticAssetCatalog) async {
+        do {
             let model = try await catalog.prepare(source, for: asset)
             try Task.checkCancellation()
             onImport(model)
             dismiss()
+        } catch is CancellationError {
+            return
+        } catch {
+            failure = Failure(error: error, retry: .asset(asset, source))
         }
     }
 
-    private func start(_ action: @escaping @MainActor () async throws -> Void) {
+    private func start(_ action: @escaping @MainActor () async -> Void) {
         guard !busy else { return }
         busy = true
-        message = nil
         request = Task { @MainActor in
             defer { busy = false }
-            do { try await action() }
-            catch is CancellationError { return }
-            catch { message = error.localizedDescription }
+            await action()
         }
     }
 }

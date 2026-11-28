@@ -51,19 +51,26 @@ struct StaticAssetCatalog: Sendable {
             [mac.apple_carrier, mac.local_replay_carrier, mac.native_carrier, cloud_carrier].compactMap { $0 }
         }
 
-        var usdFingerprints: Set<String> {
+        func accepts(_ digest: String, usd: Bool) -> Bool {
+            usd ? usdFingerprints.contains(digest) : canPrepareLocally && source.sha256 == digest
+        }
+
+        private var usdFingerprints: Set<String> {
             let routes = replay_routes ?? []
             return Set(carriers.map(\.sha256) + routes.flatMap { ($0.outputs ?? []).map(\.sha256) })
         }
     }
 
     enum CatalogError: LocalizedError {
-        case unsupportedArchive, wrongAsset, usdRequired, pythonRequired, replayFailed(String)
+        case archiveUnavailable, unsupportedArchive, assetUnavailable
+        case wrongAsset(matches: [String]), usdRequired, pythonRequired, replayFailed(String)
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedArchive: "请选择已验证的 BalloonBox 本机静态资产目录 ZIP。"
-            case .wrongAsset: "文件内容与所选资产的指纹不同，请选择该资产的原件或已验证 USDZ。"
+            case .archiveUnavailable: "原目录文件已移动、删除或无法读取。"
+            case .unsupportedArchive: "这个 ZIP 与当前目录的已验证版本不符。"
+            case .assetUnavailable: "所选文件已移动、删除或无法读取。"
+            case .wrongAsset: "所选文件内容与此形态不符。同名文件也可能是其他版本。"
             case .usdRequired: "此资产请使用目录指定的已验证 USDZ。"
             case .pythonRequired: "未找到支持此回放的本机 Python 3 和 NumPy。可改用已验证 USDZ。"
             case .replayFailed(let detail): "无法从所选原件准备 USDZ。\n\(detail)"
@@ -88,10 +95,13 @@ struct StaticAssetCatalog: Sendable {
         try await background {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == 286_192 else {
-                throw CatalogError.unsupportedArchive
-            }
-            let archive = try Data(contentsOf: url)
+            let size: Int?
+            do { size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+            catch { throw CatalogError.archiveUnavailable }
+            guard size == 286_192 else { throw CatalogError.unsupportedArchive }
+            let archive: Data
+            do { archive = try Data(contentsOf: url) }
+            catch { throw CatalogError.archiveUnavailable }
             guard sha(archive) == archiveDigest else { throw CatalogError.unsupportedArchive }
             return try withScratchDirectory { scratch in
                 let zip = scratch.appending(path: "catalog.zip")
@@ -106,20 +116,26 @@ struct StaticAssetCatalog: Sendable {
     }
 
     func prepare(_ source: URL, for asset: Asset, library: URL? = nil) async throws -> URL {
-        let archive = self.archive
+        let catalog = self
         return try await Self.background {
             let scoped = source.startAccessingSecurityScopedResource()
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-            let digest = try Self.fingerprint(source)
-            if source.pathExtension.lowercased() == "usdz" {
-                guard asset.usdFingerprints.contains(digest) else { throw CatalogError.wrongAsset }
-                return source
+            let digest: String
+            do { digest = try Self.fingerprint(source) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw CatalogError.assetUnavailable }
+            let usd = source.pathExtension.lowercased() == "usdz"
+            if !usd && asset.source.sha256 == digest && !asset.canPrepareLocally {
+                throw CatalogError.usdRequired
             }
-            guard asset.source.sha256 == digest else { throw CatalogError.wrongAsset }
-            guard asset.canPrepareLocally else { throw CatalogError.usdRequired }
+            guard asset.accepts(digest, usd: usd) else {
+                let matches = catalog.assets.filter { $0.accepts(digest, usd: usd) }.map(\.key)
+                throw CatalogError.wrongAsset(matches: matches)
+            }
+            if usd { return source }
             return try Self.withScratchDirectory { scratch in
                 let zip = scratch.appending(path: "catalog.zip")
-                try archive.write(to: zip, options: .withoutOverwriting)
+                try catalog.archive.write(to: zip, options: .withoutOverwriting)
                 let recipe = scratch.appending(path: asset.recipe.file_name)
                 let script = scratch.appending(path: "catalog.py")
                 let index = scratch.appending(path: "catalog.json")
