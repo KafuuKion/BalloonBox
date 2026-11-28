@@ -24,7 +24,7 @@ enum WorkspaceUndoCommand: String {
         let action = Selector(rawValue + ":")
         let navigatingDuringImport = history?.isLoadingImport == true
         if window is NSPanel || window.sheetParent != nil || window !== keyWindow ||
-            (!navigatingDuringImport && (responder is NSText || responder is NSControl)) {
+            (!navigatingDuringImport && isTextEditingResponder(responder)) {
             // A native editor keeps its shortcut even when its local history is empty.
             return responder.tryToPerform(action, with: nil)
         }
@@ -40,6 +40,14 @@ enum WorkspaceUndoCommand: String {
             }
             return true
         } catch { return false }
+    }
+
+    private func isTextEditingResponder(_ responder: NSResponder) -> Bool {
+        if responder is NSText { return true }
+        if let field = responder as? NSTextField {
+            return field.isEditable || field.isSelectable
+        }
+        return (responder as? NSControl)?.currentEditor() != nil
     }
 }
 
