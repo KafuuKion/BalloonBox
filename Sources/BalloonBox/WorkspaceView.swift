@@ -26,6 +26,8 @@ struct BalloonWorkspaceView: View {
     @State private var sceneFileMessage: String?
     @State private var fileDrop = WorkspaceFileDrop()
     @State private var fileDropTargeted = false
+    @State private var embedProjectPhoto = false
+    @State private var compressProjectFile = false
 
     private var editingBusy: Bool {
         workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
@@ -355,8 +357,16 @@ struct BalloonWorkspaceView: View {
         }
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            guard let url = await SceneDocumentPanels.chooseSave() else { return }
-            try document.write(to: url)
+            guard let selection = await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
+                    canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
+                    embedPhoto: embedProjectPhoto, compressed: compressProjectFile) else { return }
+            let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
+                                                                  compressed: selection.compressed, originalPhoto: photography.embeddedOriginal)
+            photography.retainEmbeddedOriginal(embeddedOriginal)
+            if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
+            compressProjectFile = selection.compressed
+        } catch is CancellationError {
+            return
         } catch {
             sceneFileMessage = "无法保存项目。\n\(error.localizedDescription)"
         }
@@ -372,8 +382,19 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            let document = try SceneDocument.read(from: url)
-            try await applySceneDocument(document, action: "打开项目")
+            let project = try await Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }.value
+            let document = project.document
+            try await state.asyncEdit("打开项目") {
+                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
+                                                                                      embeddedOriginal: project.originalPhoto)
+                try await state.open(document)
+                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                     configuration: document.checkpoint?.photoConfiguration)
+                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+                state.isPaused = true
+            }
+            embedProjectPhoto = photography.embeddedOriginal != nil
+            compressProjectFile = project.isCompressed
         } catch is CancellationError {
             return
         } catch {

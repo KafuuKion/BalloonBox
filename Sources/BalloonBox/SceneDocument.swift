@@ -659,20 +659,21 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     static func read(from url: URL) throws -> Self {
-        guard url.isFileURL else { throw DocumentError.fileURLRequired }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        try SceneProjectFile.read(from: url).document
     }
 
-    func write(to url: URL, withoutOverwriting: Bool = false) throws {
+    func write(to url: URL) throws {
         guard url.isFileURL else { throw DocumentError.fileURLRequired }
-        try validate()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        try encodedJSON().write(to: url, options: .atomic)
+    }
+
+    func encodedJSON() throws -> Data {
+        try validate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self).write(to: url, options: withoutOverwriting ? .withoutOverwriting : .atomic)
+        return try encoder.encode(self)
     }
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],

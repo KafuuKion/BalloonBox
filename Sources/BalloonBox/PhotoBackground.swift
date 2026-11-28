@@ -167,9 +167,10 @@ final class PhotoBackground {
 
     struct LoadedPhoto {
         let photo: FixedCameraPhoto
-        let sourceURL: URL
+        let sourceURL: URL?
         let lighting: PhotoLighting?
         let resource: SceneDocument.Resource?
+        var embeddedOriginal: ProjectAttachmentArchive.Photo? = nil
     }
 
     enum DocumentRestore {
@@ -191,6 +192,7 @@ final class PhotoBackground {
     var activeStrokeChangesDepth: Bool { depthEditing.strokeChangesDepth }
 
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
+    private(set) var embeddedOriginal: ProjectAttachmentArchive.Photo?
     private var photoResource: SceneDocument.Resource?
     private var sourceURL: URL?
     // Scene-only lighting is opt-in. Keep its settings when switching to a photo background.
@@ -433,8 +435,9 @@ final class PhotoBackground {
 
     func historyState(for record: SceneDocument.Photography?) -> HistoryState {
         let restore: DocumentRestore
-        if let record, let photo, let sourceURL {
-            let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting, resource: photoResource)
+        if let record, let photo {
+            let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting,
+                                     resource: photoResource, embeddedOriginal: embeddedOriginal)
             restore = .available(record, loaded, reference, shadowReceiver, nil)
         } else if let record {
             restore = .unavailable(record)
@@ -460,8 +463,19 @@ final class PhotoBackground {
         savedDepthEdits = (state.editingID, document.photography?.depthEdits)
     }
 
-    static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
+    static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?,
+                                           embeddedOriginal: ProjectAttachmentArchive.Photo? = nil) async throws -> DocumentRestore {
         guard let saved else { return .none }
+        if let embeddedOriginal, let fingerprint = saved.resource.sha256 {
+            do {
+                let loaded = try await readEmbeddedPhoto(embeddedOriginal, resource: saved.resource, fingerprint: fingerprint)
+                return try restoreDocumentPhotography(saved, loaded: loaded)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A damaged attachment can still be recovered from the verified original reference.
+            }
+        }
         do {
             if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil ||
                                                 saved.depthEdits != nil || saved.referenceDepth != nil) {
@@ -474,6 +488,10 @@ final class PhotoBackground {
         } catch {
             return .unavailable(saved)
         }
+    }
+
+    func retainEmbeddedOriginal(_ original: ProjectAttachmentArchive.Photo?) {
+        if let original { embeddedOriginal = original }
     }
 
     static func prepareRelinkedPhotography(_ saved: SceneDocument.Photography, to url: URL) async throws -> DocumentRestore {
@@ -666,9 +684,10 @@ final class PhotoBackground {
         matchingRenderedProjection = false
         photo = loaded?.photo
         sourceURL = loaded?.sourceURL
-        filename = loaded?.sourceURL.lastPathComponent ?? ""
+        filename = loaded?.resource?.filename ?? loaded?.sourceURL?.lastPathComponent ?? ""
         self.camera = camera
         photoResource = loaded?.resource
+        embeddedOriginal = loaded?.embeddedOriginal
         unavailableDocumentPhotography = nil
         reference = nil
         registeredScale = nil
@@ -680,6 +699,19 @@ final class PhotoBackground {
         photoLighting = loaded?.lighting
         usesPhotoLighting = usesPhotoLighting && photoLighting != nil
         photoSourceRevision = UUID()
+    }
+
+    private static func readEmbeddedPhoto(_ original: ProjectAttachmentArchive.Photo, resource: SceneDocument.Resource,
+                                          fingerprint: String) async throws -> LoadedPhoto {
+        let worker = Task.detached(priority: .userInitiated) {
+            try original.withOriginalFile(verifying: fingerprint) { url in
+                let photo = try FixedCameraPhoto.load(from: url)
+                try Task.checkCancellation()
+                return (photo, PhotoLighting.estimate(from: photo.color))
+            }
+        }
+        let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return LoadedPhoto(photo: photo, sourceURL: nil, lighting: lighting, resource: resource, embeddedOriginal: original)
     }
 
     private static func readPhoto(from url: URL, savedResource: SceneDocument.Resource? = nil) async throws -> LoadedPhoto {
