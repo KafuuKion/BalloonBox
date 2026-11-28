@@ -1,5 +1,8 @@
 #if BALLOONBOX_PAIRED_WALL_QA
+import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import simd
 
 /// Offscreen replay of the paired support, then optionally the original
@@ -81,13 +84,32 @@ enum ObliquePairedWallNativeCheck {
         let cLiftContinuation:[F]
         let cWithdrawn:F
         let cFinal:StepEvidence
+        let actors: ActorEvidence?
+        let cPressedNext: F?
+        let cPressedFirst: StepEvidence?
+    }
+
+    struct ActorInputs {
+        let project: URL
+        let alicia: URL
+        let twist: URL
+    }
+
+    private struct ActorEvidence: Codable {
+        let alicia: UUID
+        let twist: UUID
+        let initialTwistSteps: Int
+        let heldAliciaSteps: Int
+        let heldTwistSteps: Int
+        let aliciaMeshSHA256: String
     }
 
     private static func vec(_ a:[Double])->P { P(a[0],a[1],a[2]) }
     private static func arr(_ a:P)->[Double] { [a.x,a.y,a.z] }
 
     static func run(donut:URL, inputs:URL, slideFolder:URL, output:URL,
-                    continueToRelease:Bool = false, writeProjectProof:Bool = false) async throws {
+                    continueToRelease:Bool = false, writeProjectProof:Bool = false,
+                    actorInputs: ActorInputs? = nil) async throws {
         let data=try Data(contentsOf:inputs.appendingPathComponent("ObliquePoses.json"))
         let stage=try JSONDecoder().decode(Poses.self,from:data).stages
         try OffscreenCheck.require(stage.map(\.stage)==["01-oblique-clear","02-partial-conformal-near-contact","03-oblique-withdrawn"],
@@ -123,6 +145,10 @@ enum ObliquePairedWallNativeCheck {
         scene.setImportedMembrane(true,for:balloon)
         scene.setPosition(innerPose,for:inner)
         scene.setPosition(base+F(clear),for:outer)
+        let photo = PhotoBackground()
+        let actors: ActorEvidence?
+        if let actorInputs { actors = try await installActors(actorInputs, in: scene, photo: photo) }
+        else { actors = nil }
         let rejected=scene.configureObliqueWallExperiment(for:balloon,chamberTool:inner,exteriorTool:outer)
         guard rejected==nil else {throw OffscreenCheck(step:"real paused oblique admission: \(String(describing:rejected))")}
         _ = try requiresSaveRefusal(scene)
@@ -171,7 +197,7 @@ enum ObliquePairedWallNativeCheck {
         try OffscreenCheck.require(movedOut && same && i.contact.normal.z>0 && o.contact.normal.z<0 &&
             heldDisplay==model.collisionPositions.count && (model.obliqueClearance ?? 0)>0 &&
             scene.revalidatePlacementAfterHistoryRestore().isEmpty, "old support released, new paired reaction, actual geometry clear")
-        let bDocument=try heldDocument(scene,balloon:balloon)
+        let bDocument=try heldDocument(scene,balloon:balloon, photo: photo)
         if writeProjectProof { try bDocument.write(to:output.appendingPathComponent("held-B.balloonbox.json")) }
         let report=Report(oldAuthoredSupportOutsideNewCap:movedOut,newClippedExteriorSourceFace:shared.sourceFace,
             newClippedExteriorWitnessM:arr(shared.point),actualInnerNormal:arr(i.contact.normal),actualOuterNormal:arr(o.contact.normal),
@@ -204,16 +230,38 @@ enum ObliquePairedWallNativeCheck {
             exterior.rejectedFreeNormalMotionM>0 && cEdits>0 &&
             cEdits==unpaired.collisionPositions.count && (unpaired.obliqueClearance ?? 0)>0 &&
             crossings.isEmpty,"C loses paired support while exterior contact and clear placement remain")
-        let cDocument=try heldDocument(scene,balloon:balloon)
+        let cDocument=try heldDocument(scene,balloon:balloon, photo: photo)
         if writeProjectProof { try cDocument.write(to:output.appendingPathComponent("held-C.balloonbox.json")) }
         let cReport=UnpairedReport(sourceTimecode:cTime,exteriorSourceFace:exterior.sourceFace,
             exteriorNormal:arr(exterior.normal),independentInnerContact:unpaired.finiteFaceContacts[inner] != nil,
             publishedEdits:cEdits,placementCrossings:crossings.count,projectVersion:cDocument.version)
         try format.encode(cReport).write(to:output.appendingPathComponent("oblique-scene-unpaired-C.json"),options:.atomic)
+        let actorEvidence = try actors.map { baseline -> ActorEvidence in
+            let held = try actorObservation(scene, alicia: baseline.alicia, twist: baseline.twist,
+                                            initialTwistSteps: baseline.initialTwistSteps)
+            try OffscreenCheck.require(held.heldAliciaSteps == baseline.heldAliciaSteps &&
+                held.aliciaMeshSHA256 == baseline.aliciaMeshSHA256 && held.heldTwistSteps > held.initialTwistSteps &&
+                cDocument.checkpoint?.photoConfiguration?.studioLighting?.enabled == true,
+                "Alicia stays frozen while Twist and the Donut advance, with a saved studio key")
+            return held
+        }
 
         let withdrawn=vec(stage[2].outside_center_m)
         let lift=P(cPose.x,cPose.y,withdrawn.z)
         scene.isPaused=false
+        var cPressedNext: F?
+        var cPressedFirst: StepEvidence?
+        if let actorEvidence {
+            // Use a small reversal on the actual last authored C segment before fully lifting.
+            let next = base + F(travel(cTime - (cTime - endpoint) / 32) + down)
+            try OffscreenCheck.require(next != scene.workspaceObject(outer)?.position, "C resume moves the actual tool")
+            let pressing = try moveAbsolute(scene, balloon: balloon, outer: outer, to: next, label: "continued C pressure")
+            try OffscreenCheck.require(pressing.finiteFaceContacts[outer] != nil && !pressing.collisionPositions.isEmpty,
+                                       "C continuation keeps exterior contact and a visible loaded wall")
+            try verifyContinuedActors(scene, expected: actorEvidence)
+            cPressedNext = next
+            cPressedFirst = try StepEvidence(scene, balloon: balloon, tools: [inner, outer])
+        }
         var firstClear:P?
         var cFirst: StepEvidence?
         let liftPath=(1...48).map { cPose+(lift-cPose)*Double($0)/48 }
@@ -247,7 +295,8 @@ enum ObliquePairedWallNativeCheck {
                 inner:inner,outer:outer,bNext:bNext,bFirst:try OffscreenCheck.value(bFirst,"B first reference"),
                 cNext:cNext,cFirst:try OffscreenCheck.value(cFirst,"C first reference"),
                 cLiftContinuation:liftPath.dropFirst().map { base+F($0) },
-                cWithdrawn:base+F(withdrawn),cFinal:final)
+                cWithdrawn:base+F(withdrawn),cFinal:final,actors:actorEvidence,
+                cPressedNext:cPressedNext,cPressedFirst:cPressedFirst)
             try format.encode(reference).write(to:output.appendingPathComponent("project-continuation.json"),options:.atomic)
             try verifyDisarmedSave(scene,balloon:balloon)
         }
@@ -260,8 +309,8 @@ enum ObliquePairedWallNativeCheck {
         throw OffscreenCheck(step:"armed state without verified held evidence must refuse save")
     }
 
-    private static func heldDocument(_ scene:SceneState,balloon:UUID) throws -> SceneDocument {
-        let doc=try scene.makeProjectDocument(photography:PhotoBackground())
+    private static func heldDocument(_ scene: SceneState, balloon: UUID, photo: PhotoBackground) throws -> SceneDocument {
+        let doc=try scene.makeProjectDocument(photography:photo)
         try OffscreenCheck.require(doc.version==20 && doc.isPaused &&
             doc.checkpoint?.importedDoublePresses?.first(where:{$0.objectID==balloon})?.state.hasObliqueWall==true,
             "actual held V20 project")
@@ -272,7 +321,8 @@ enum ObliquePairedWallNativeCheck {
         try OffscreenCheck.require(scene.removeDoublePressTrial(for:balloon),"clear oblique trial can exit normally")
         let document=try scene.makeProjectDocument(photography:PhotoBackground())
         try document.validate()
-        try OffscreenCheck.require(document.version<18,"explicit exit restores ordinary portable save")
+        try OffscreenCheck.require(document.version < 20 && document.checkpoint?.importedDoublePresses?.first(
+            where: { $0.objectID == balloon }) == nil, "explicit exit restores portable save with any actors intact")
     }
 
     private static func moveAbsolute(_ scene:SceneState,balloon:UUID,outer:UUID,to:F,label:String) throws
@@ -288,10 +338,11 @@ enum ObliquePairedWallNativeCheck {
         return solver
     }
 
-    static func readProjectProof(inputs:URL,output:URL) async throws {
+    static func readProjectProof(inputs:URL,output:URL,requiresActors: Bool = false) async throws {
         let reference=try JSONDecoder().decode(ProjectReference.self,
             from:Data(contentsOf:output.appendingPathComponent("project-continuation.json")))
         try OffscreenCheck.require(reference.writerPID != ProcessInfo.processInfo.processIdentifier,"independent reader")
+        try OffscreenCheck.require(!requiresActors || reference.actors != nil, "combined writer evidence exists")
         let balloon=reference.balloon, inner=reference.inner, outer=reference.outer, tools=[inner,outer]
         let b=try SceneDocument.read(from:output.appendingPathComponent("held-B.balloonbox.json"))
         let c=try SceneDocument.read(from:output.appendingPathComponent("held-C.balloonbox.json"))
@@ -319,10 +370,12 @@ enum ObliquePairedWallNativeCheck {
             let observed=try StepEvidence(scene,balloon:balloon,tools:tools)
             try OffscreenCheck.require(observed==expected,"\(label) matches uninterrupted run")
         }
-        let bScene=SceneState()
-        try await bScene.open(b)
-        try verifyHeld(bScene,b,bSaved)
-        try next(bScene,to:reference.bNext,expected:reference.bFirst,label:"B first continuation")
+        if !requiresActors {
+            let bScene=SceneState()
+            try await bScene.open(b)
+            try verifyHeld(bScene,b,bSaved)
+            try next(bScene,to:reference.bNext,expected:reference.bFirst,label:"B first continuation")
+        }
 
         func verifyCExit(_ scene:SceneState) throws {
             for to in reference.cLiftContinuation {
@@ -339,6 +392,31 @@ enum ObliquePairedWallNativeCheck {
         let cScene=SceneState()
         try await cScene.open(c)
         try verifyHeld(cScene,c,cSaved)
+        let photo = PhotoBackground()
+        photo.applyDocumentPhotography(.none, workspaceCamera: cScene.editorCamera, configuration: c.checkpoint?.photoConfiguration)
+        let photoRequest: Result<PhotoBackground.RenderRequest, Error>?
+        if let actors = reference.actors {
+            try verifyRestoredActors(cScene, expected: actors)
+            photoRequest = Result {
+                try OffscreenCheck.require(photo.usesPhotoLighting && photo.keyLightArea == .init(diameter: 0.32, distance: 1.25),
+                                           "saved studio lighting is restored through the photo path")
+                return try photo.prepareRender(objects: cScene.objects, mode: photo.renderMode, captureEvidence: true,
+                    avatars: cScene.vrm.subjects, workspaceCamera: cScene.editorCamera,
+                    membraneSurfaces: cScene.membraneSurfaces, importedMembranes: cScene.importedMembraneSurfaces)
+            }
+        } else {
+            photoRequest = nil
+        }
+        func verifyCPressure(_ scene: SceneState, actors: ActorEvidence) throws {
+            let to = try OffscreenCheck.value(reference.cPressedNext, "uninterrupted C movement")
+            let first = try OffscreenCheck.value(reference.cPressedFirst, "uninterrupted C pressure")
+            try next(scene, to: to, expected: first, label: "C cold continued pressure")
+            try verifyContinuedActors(scene, expected: actors)
+        }
+        if let actors = reference.actors {
+            try verifyCPressure(cScene, actors: actors)
+            try verifyGlobalPauseEditing(cScene, actors: actors, balloon: balloon, tools: tools)
+        }
         try next(cScene,to:reference.cNext,expected:reference.cFirst,label:"C first withdrawal step")
         try verifyCExit(cScene)
 
@@ -354,11 +432,17 @@ enum ObliquePairedWallNativeCheck {
         waiting.isPaused=false
         try OffscreenCheck.require(waiting.isPaused && waiting.physicsResumeBlockers.map(\.id).contains(inner) &&
             waiting.doublePressPrototype(for:balloon)==nil,"missing inner source blocks resume without a partial solver")
-        let pending=try heldDocument(waiting,balloon:balloon)
+        if let actors = reference.actors { try verifyRestoredActors(waiting, expected: actors) }
+        let pending=try heldDocument(waiting,balloon:balloon, photo: photo)
         let pendingURL=output.appendingPathComponent("missing-C.balloonbox.json")
         try pending.write(to:pendingURL)
-        let pendingPayload=try payload(SceneDocument.read(from:pendingURL))
+        let pendingCold = try SceneDocument.read(from:pendingURL)
+        let pendingPayload=try payload(pendingCold)
         try OffscreenCheck.require(pendingPayload==cSaved,"missing asset re-save retains exact archive")
+        if reference.actors != nil {
+            try OffscreenCheck.require(pendingCold.avatars == c.avatars && pendingCold.checkpoint?.photoConfiguration?.studioLighting ==
+                c.checkpoint?.photoConfiguration?.studioLighting, "missing jaw does not drop either actor or studio setup")
+        }
         do {
             try await waiting.relinkResource(id:inner,to:inputs.appendingPathComponent("ExteriorContouredJaw.usdz"))
             throw OffscreenCheck(step:"incorrect resource unexpectedly linked")
@@ -368,13 +452,137 @@ enum ObliquePairedWallNativeCheck {
         try await waiting.relinkResource(id:inner,to:original)
         try OffscreenCheck.require(waiting.physicsResumeBlockers.isEmpty,"verified relink clears blocker")
         try verifyHeld(waiting,c,cSaved)
-        try next(waiting,to:reference.cNext,expected:reference.cFirst,label:"first withdrawal step after exact relink")
-        let receipt:[String:Any]=["version":b.version,"writerPID":reference.writerPID,
+        if let actors = reference.actors {
+            try verifyRestoredActors(waiting, expected: actors)
+            try verifyCPressure(waiting, actors: actors)
+        } else {
+            try next(waiting,to:reference.cNext,expected:reference.cFirst,label:"first withdrawal step after exact relink")
+        }
+        var receipt:[String:Any]=["version":b.version,"writerPID":reference.writerPID,
             "readerPID":ProcessInfo.processInfo.processIdentifier,"bEdits":bSaved.state.edits.count,
-            "cEdits":cSaved.state.edits.count,"coldBAndC":true,"eachFirstStepMatches":true,"cFullExit":true,
+            "cEdits":cSaved.state.edits.count,"coldBAndC":!requiresActors,"eachFirstStepMatches":!requiresActors,"cFullExit":true,
             "missingSaveOnDisk":true,"wrongAssetRejected":true,"exactRelinkAndNextStep":true]
+        if let actors = reference.actors {
+            try verifyContinuedActors(waiting, expected: actors)
+            receipt["coldC"] = true
+            receipt["continuedCMatches"] = true
+            receipt["aliciaFrozenStep"] = actors.heldAliciaSteps
+            receipt["aliciaMeshSHA256"] = actors.aliciaMeshSHA256
+            receipt["twistWriterStartStep"] = actors.initialTwistSteps
+            receipt["twistAtSaveStep"] = actors.heldTwistSteps
+            receipt["twistAfterColdStep"] = waiting.vrm.springStepCounts[actors.twist]
+            receipt["cEditsOnFirstContinuedMove"] = reference.cPressedFirst?.edits.count
+            if let held = c.objects.first(where: { $0.id == outer })?.position, let moved = reference.cPressedNext {
+                receipt["continuedToolMotionMicrometres"] = simd_length(P(moved) - P(held)) * 1e6
+            }
+            receipt["pausedEdit"] = true
+        }
         try JSONSerialization.data(withJSONObject:receipt,options:[.prettyPrinted,.sortedKeys])
             .write(to:output.appendingPathComponent("oblique-project-cold-receipt.json"),options:.atomic)
+        if let actors = reference.actors, let photoRequest {
+            try await photographHeldActors(photoRequest.get(), actors: actors, balloon: balloon, output: output)
+        }
+    }
+
+    private static func installActors(_ input: ActorInputs, in scene: SceneState, photo: PhotoBackground) async throws -> ActorEvidence {
+        let source = try SceneDocument.read(from: input.project)
+        let alicia = try OffscreenCheck.value(source.avatars.first { $0.springPaused == true }, "real frozen actor")
+        let twist = try OffscreenCheck.value(source.avatars.first { $0.id != alicia.id }, "real active actor")
+        let aliciaSHA = try await SceneDocument.Resource.fingerprint(of: input.alicia)
+        let twistSHA = try await SceneDocument.Resource.fingerprint(of: input.twist)
+        try OffscreenCheck.require(source.avatars.count == 2 && alicia.resource.sha256 == aliciaSHA &&
+            twist.resource.sha256 == twistSHA && alicia.springCheckpoint?.chains.isEmpty == false,
+            "exact Alicia and Twist sources and a real captured hair state")
+        let restoredAlicia = try await VRMPhotoStage.prepareRelinkedAvatar(alicia, to: input.alicia, paused: true)
+        let restoredTwist = try await VRMPhotoStage.prepareRelinkedAvatar(twist, to: input.twist, paused: true)
+        scene.vrm.applyDocumentAvatars([restoredAlicia, restoredTwist], activeID: alicia.id, paused: true)
+        try OffscreenCheck.require(scene.vrm.subject(withID: alicia.id)?.avatar.version == .legacy &&
+            scene.vrm.subject(withID: twist.id)?.avatar.version == .modern,
+            "product imports both real VRM versions")
+        scene.setViewCamera(source.camera.value)
+        photo.presentScene(camera: scene.editorCamera)
+        photo.setPhotoLightingEnabled(true)
+        photo.setPhotorealistic(true)
+        _ = photo.setKeyLightArea(.init(diameter: 0.32, distance: 1.25))
+        let initialTwistSteps = try OffscreenCheck.value(scene.vrm.springStepCounts[twist.id], "active Twist springs")
+        return try actorObservation(scene, alicia: alicia.id, twist: twist.id, initialTwistSteps: initialTwistSteps)
+    }
+
+    private static func actorObservation(_ scene: SceneState, alicia: UUID, twist: UUID,
+                                         initialTwistSteps: Int) throws -> ActorEvidence {
+        let aliciaSteps = try OffscreenCheck.value(scene.vrm.springStepCounts[alicia], "Alicia spring solver")
+        let twistSteps = try OffscreenCheck.value(scene.vrm.springStepCounts[twist], "Twist spring solver")
+        try OffscreenCheck.require(scene.vrm.isSpringPaused(for: alicia) && !scene.vrm.isSpringPaused(for: twist),
+                                   "only Alicia is locally paused")
+        return ActorEvidence(alicia: alicia, twist: twist, initialTwistSteps: initialTwistSteps,
+            heldAliciaSteps: aliciaSteps, heldTwistSteps: twistSteps, aliciaMeshSHA256: try actorMeshSHA(scene, alicia))
+    }
+
+    private static func actorMeshSHA(_ scene: SceneState, _ id: UUID) throws -> String {
+        let subject = try OffscreenCheck.value(scene.vrm.subject(withID: id), "renderable saved actor")
+        let parts = try subject.photoObjects()
+        try OffscreenCheck.require(!parts.isEmpty, "actual skinned mesh is nonempty")
+        var digest = SHA256()
+        for part in parts {
+            let positions = part.mesh.positions.map { part.position + part.orientation.act($0 * part.size) }
+            // Hash only the XYZ components; SIMD3 storage may have an unspecified padding lane.
+            let xyz = positions.flatMap { [$0.x, $0.y, $0.z] }
+            try OffscreenCheck.require(!xyz.isEmpty && xyz.allSatisfy(\.isFinite), "renderable skinned positions")
+            xyz.withUnsafeBytes { digest.update(bufferPointer: $0) }
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func verifyRestoredActors(_ scene: SceneState, expected: ActorEvidence) throws {
+        let actual = try actorObservation(scene, alicia: expected.alicia, twist: expected.twist,
+                                           initialTwistSteps: expected.initialTwistSteps)
+        try OffscreenCheck.require(actual.heldAliciaSteps == expected.heldAliciaSteps &&
+            actual.heldTwistSteps == expected.heldTwistSteps && actual.aliciaMeshSHA256 == expected.aliciaMeshSHA256,
+            "cold actor geometry, spring checkpoints and local pause match the writer")
+    }
+
+    private static func verifyContinuedActors(_ scene: SceneState, expected: ActorEvidence) throws {
+        let actual = try actorObservation(scene, alicia: expected.alicia, twist: expected.twist,
+                                           initialTwistSteps: expected.initialTwistSteps)
+        try OffscreenCheck.require(actual.heldAliciaSteps == expected.heldAliciaSteps &&
+            actual.aliciaMeshSHA256 == expected.aliciaMeshSHA256 && actual.heldTwistSteps > expected.heldTwistSteps,
+            "same resumed wall motion leaves Alicia frozen and advances Twist")
+    }
+
+    private static func verifyGlobalPauseEditing(_ scene: SceneState, actors: ActorEvidence,
+                                                 balloon: UUID, tools: [UUID]) throws {
+        scene.isPaused = true
+        let counts = scene.vrm.springStepCounts
+        let position = try OffscreenCheck.value(scene.vrm.subject(withID: actors.alicia)?.position, "Alicia position")
+        let original = try StepEvidence(scene, balloon: balloon, tools: tools)
+        let edited = position + [0.09, 0, 0]
+        scene.setPosition(edited, for: actors.alicia)
+        scene.advance(by: 0.1)
+        let after = try StepEvidence(scene, balloon: balloon, tools: tools)
+        let afterSHA = try actorMeshSHA(scene, actors.alicia)
+        try OffscreenCheck.require(scene.isPaused && scene.vrm.subject(withID: actors.alicia)?.position == edited &&
+            scene.vrm.springStepCounts == counts && after == original &&
+            afterSHA != actors.aliciaMeshSHA256, "global pause permits position editing without any solver steps")
+    }
+
+    private static func photographHeldActors(_ request: PhotoBackground.RenderRequest, actors: ActorEvidence,
+                                              balloon: UUID, output: URL) async throws {
+        let frame = try await request.render(longestEdge: 241)
+        let rays = try OffscreenCheck.value(frame.transmission, "direct still-render evidence")
+        let hits = rays.rays.values.compactMap(\.terminalObject)
+        let aliciaRays = hits.filter { $0 == actors.alicia }.count
+        let twistRays = hits.filter { $0 == actors.twist }.count
+        let donutRays = hits.filter { $0 == balloon }.count
+        let url = output.appendingPathComponent("cold-C-studio.png")
+        let destination = try OffscreenCheck.value(
+            CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil), "PNG destination")
+        CGImageDestinationAddImage(destination, frame.sdrImage, nil)
+        try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write actual studio still")
+        try OffscreenCheck.require(aliciaRays > 0 && twistRays > 0 && frame.incompleteModels.isEmpty,
+            "the real photo renderer hits both loaded models")
+        let receipt = ["width": frame.sdrImage.width, "height": frame.sdrImage.height,
+                       "aliciaTerminalRays": aliciaRays, "twistTerminalRays": twistRays, "donutTerminalRays": donutRays]
+        try JSONEncoder().encode(receipt).write(to: output.appendingPathComponent("cold-C-studio.json"), options: .atomic)
     }
 }
 #endif

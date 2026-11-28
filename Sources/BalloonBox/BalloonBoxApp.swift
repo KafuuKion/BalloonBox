@@ -27,6 +27,25 @@ struct BalloonBoxEntry {
                 } else {
                     try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output)
                 }
+            case "--offscreen-oblique-actors-project":
+                guard arguments.count == 10 else {
+                    throw OffscreenCheck(step: "expected Donut, jaw fixtures, slide, output, actor project, Alicia, Twist and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                switch arguments[9] {
+                case "write":
+                    let actorInputs = ObliquePairedWallNativeCheck.ActorInputs(
+                        project: URL(fileURLWithPath: arguments[6]), alicia: URL(fileURLWithPath: arguments[7]),
+                        twist: URL(fileURLWithPath: arguments[8]))
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true,
+                        actorInputs: actorInputs)
+                case "read":
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output, requiresActors: true)
+                default:
+                    throw OffscreenCheck(step: "expected write or read")
+                }
             case "--offscreen-oblique-paired-wall-experiment":
                 let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
                 guard arguments.count == 6 || continueToRelease else {
