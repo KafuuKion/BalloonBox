@@ -518,6 +518,12 @@ private struct VRMSource: Decodable {
         }
         struct Legacy: Decodable {
             struct Meta: Decodable { let title: String? }
+            struct MaterialProperties: Decodable {
+                let shader: String?
+                let floatProperties: [String: Float]?
+                let vectorProperties: [String: [Float]]?
+                let textureProperties: [String: Int]?
+            }
             struct Humanoid: Decodable {
                 struct Bone: Decodable { let bone: String; let node: Int }
                 let humanBones: [Bone]
@@ -575,8 +581,9 @@ private struct VRMSource: Decodable {
             let humanoid: Humanoid
             let blendShapeMaster: BlendShapes?
             let firstPerson: FirstPerson?
+            let materialProperties: [MaterialProperties?]?
 
-            private enum CodingKeys: String, CodingKey { case meta, humanoid, blendShapeMaster, firstPerson }
+            private enum CodingKeys: String, CodingKey { case meta, humanoid, blendShapeMaster, firstPerson, materialProperties }
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -584,6 +591,7 @@ private struct VRMSource: Decodable {
                 humanoid = try c.decode(Humanoid.self, forKey: .humanoid)
                 blendShapeMaster = try c.decodeIfPresent(BlendShapes.self, forKey: .blendShapeMaster)
                 firstPerson = try? c.decode(FirstPerson.self, forKey: .firstPerson)
+                materialProperties = try? c.decode([MaterialProperties?].self, forKey: .materialProperties)
             }
         }
         let VRMC_vrm: Modern?
@@ -964,7 +972,7 @@ private struct VRMGeometryReader {
         let cutoff = definition.alphaCutoff ?? 0.5
         guard cutoff.isFinite, cutoff >= 0 else { throw VRMDecodeError.malformed("透明裁切阈值") }
         let baseColorTexture = try texture(definition.pbrMetallicRoughness?.baseColorTexture)
-        let toon = try definition.extensions?.VRMC_materials_mtoon.map { properties -> PhotoMaterial.Toon in
+        let modernToon = try definition.extensions?.VRMC_materials_mtoon.map { properties -> PhotoMaterial.Toon in
             let shade = properties.shadeColorFactor ?? [0, 0, 0]
             let shift = properties.shadingShiftFactor ?? 0
             let toony = properties.shadingToonyFactor ?? 0.9
@@ -975,11 +983,33 @@ private struct VRMGeometryReader {
             return try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
                                           shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
         }
+        let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture)
         let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
                                    doubleSided: definition.doubleSided ?? false, toon: toon)
         materials[index] = result
         return result
+    }
+
+    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?) -> PhotoMaterial.Toon? {
+        guard source.extensions?.VRMC_vrm == nil,
+              let materials = source.extensions?.VRM?.materialProperties, materials.indices.contains(index),
+              let properties = materials[index], properties.shader == "VRM/MToon" else { return nil }
+        let shade = properties.vectorProperties?["_ShadeColor"] ?? [0.97, 0.81, 0.86, 1]
+        let shadeLimit = properties.floatProperties?["_ShadeShift"] ?? 0
+        let legacyToony = properties.floatProperties?["_ShadeToony"] ?? 0.9
+        guard shade.count == 4, shade.prefix(3).allSatisfy({ (0...1).contains($0) }),
+              (-1...1).contains(shadeLimit), (0...1).contains(legacyToony) else { return nil }
+
+        // UniVRM migrates the 0.x shade and lit bounds to a midpoint shift and a transition width.
+        let litLimit = 1 + (shadeLimit - 1) * legacyToony
+        let tint = SIMD3(Float(PhotoLighting.linear(Double(shade[0]))),
+                         Float(PhotoLighting.linear(Double(shade[1]))),
+                         Float(PhotoLighting.linear(Double(shade[2]))))
+        let shadeIndex = properties.textureProperties?["_ShadeTexture"]
+        let shadeTexture = try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) })
+        return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
+                                  shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2)
     }
 
     private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {
