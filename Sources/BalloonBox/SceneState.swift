@@ -541,10 +541,14 @@ final class SceneState {
             return
         }
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
-        objects[index].position = position
-        objects[index].velocity = .zero
-        objects[index].angularVelocity = .zero
-        rememberEditedPlatform(objects[index])
+        var object = objects[index]
+        if object.position != position || object.velocity != .zero || object.angularVelocity != .zero {
+            object.position = position
+            object.velocity = .zero
+            object.angularVelocity = .zero
+            objects[index] = object
+        }
+        rememberEditedPlatform(object)
         if membranes[id] != nil { membraneGeometryRevision = UUID() }
     }
 

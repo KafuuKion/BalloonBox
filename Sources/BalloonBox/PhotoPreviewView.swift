@@ -821,7 +821,8 @@ private struct PhotoLightingControls: View {
             var lightWithNewDirection = previous
             lightWithNewDirection?.groundDirection = lighting.groundDirection
             if lightWithNewDirection == lighting {
-                draft.groundDirection = lighting.groundDirection
+                // A pending manual horizontal move must still override ground calibration on Apply.
+                draft.groundDirection = draft.source.x == lighting.source.x ? lighting.groundDirection : nil
             } else {
                 draft = lighting
             }
