@@ -146,6 +146,10 @@ final class PhotoPreviewDelivery {
             // A spring tick also used to refresh other moving objects in the same photo.
             return vrm.subjects.map(\.poseID) != avatarPoses || scene.objects != objects
         }
+
+        func matchesRenderedContent(_ other: SimulationSample) -> Bool {
+            membraneGeometry == other.membraneGeometry && avatarPoses == other.avatarPoses && objects == other.objects
+        }
     }
 
     enum Presentation {
@@ -183,6 +187,7 @@ final class PhotoPreviewDelivery {
 
     private var lastCompleted: (revision: Revision, presentation: Presentation)?
 
+    @ObservationIgnored private var lastRenderedContent: (sample: SimulationSample, useOutputSize: Bool)?
     @ObservationIgnored private var previewCache = PhotoPreviewCache()
 
     func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
@@ -213,6 +218,12 @@ final class PhotoPreviewDelivery {
         displayed?.revision == revision && displayed?.presentation.isDevelopingLens == true
     }
 
+    func canReuseCompleted(for revision: Revision, sample: SimulationSample, useOutputSize: Bool) -> Bool {
+        guard finished(for: revision) != nil, let lastRenderedContent,
+              lastRenderedContent.useOutputSize == useOutputSize else { return false }
+        return lastRenderedContent.sample.matchesRenderedContent(sample)
+    }
+
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
@@ -223,6 +234,7 @@ final class PhotoPreviewDelivery {
         if displayed?.revision.source != revision.source {
             displayed = nil
             lastCompleted = nil
+            lastRenderedContent = nil
             previewCache = PhotoPreviewCache()
         }
         // On simulation ticks keep the finished lens image until its replacement is
@@ -234,6 +246,7 @@ final class PhotoPreviewDelivery {
                 self.displayed = (revision, .developingLens(input))
             }
         }
+        let renderedSample = SimulationSample(scene: scene, vrm: vrm)
         let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
             avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
@@ -256,6 +269,7 @@ final class PhotoPreviewDelivery {
             ? .ready(PhotoExportSnapshot(frame: frame), request)
             : .render(request)
         let completed = (revision: revision, presentation: Presentation.complete(frame, output))
+        lastRenderedContent = (renderedSample, useOutputSize)
         lastCompleted = completed
         displayed = completed
     }

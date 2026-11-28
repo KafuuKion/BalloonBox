@@ -376,15 +376,20 @@ private struct PhotoPreviewView: View {
                     return
                 }
                 renderingError = nil
-                rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
                 do {
                     let still = photography.isPhotorealistic
                     let fullSize = outputSizeRevision == revision
                     repeat {
                         let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
-                        try await delivery.render(scene: scene, photography: photography, vrm: vrm,
-                                                  revision: revision, useOutputSize: fullSize)
+                        // A held edit restarts this task even if it ends at the same pose.
+                        if delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: fullSize) {
+                            rendering = false
+                        } else {
+                            rendering = true
+                            try await delivery.render(scene: scene, photography: photography, vrm: vrm,
+                                                      revision: revision, useOutputSize: fullSize)
+                        }
                         if fullSize || still || (!sample.hasSpringPlayback && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
