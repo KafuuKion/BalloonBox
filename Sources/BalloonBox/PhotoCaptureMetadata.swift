@@ -17,6 +17,9 @@ struct PhotoCaptureMetadata: Sendable {
         if let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any], !gps.isEmpty {
             capture[kCGImagePropertyGPSDictionary as String] = gps
         }
+        // ImageIO can add the standard scene type to a JPEG with no source EXIF.
+        if capture.count == 1, let exif = capture[kCGImagePropertyExifDictionary as String] as? [String: Any],
+           exif.count == 1, (exif["SceneCaptureType"] as? NSNumber)?.doubleValue == 0 { return nil }
         guard !capture.isEmpty, let bytes = try? PropertyListSerialization.data(
             fromPropertyList: capture, format: .binary, options: 0
         ) else { return nil }
