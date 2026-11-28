@@ -1131,7 +1131,8 @@ final class WorkspaceARView: ARView {
     override func mouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
         finishInteractions()
-        guard navigationEnabled else { return }
+        // An unbound navigation chord must not start a model or camera edit.
+        guard navigationEnabled, !event.modifierFlags.contains(.option) else { return }
         window?.makeFirstResponder(self)
         guard let state, state.sceneHistory?.isBusy != true else { return }
         let point = convert(event.locationInWindow, from: nil)
