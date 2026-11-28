@@ -2942,7 +2942,9 @@ extension SceneState {
         unavailableResources.remove(at: missingIndex)
         unavailableImportedMembraneProps.remove(id)
         requiredPhysicsResources.remove(id)
-        if !relinkedPaired.isEmpty { refreshPlacementPenetrations() }
+        if model.rigidContact != nil || !relinkedPaired.isEmpty {
+            revalidatePlacementAfterHistoryRestore()
+        }
     }
 
     private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>,
