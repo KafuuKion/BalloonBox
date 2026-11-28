@@ -175,6 +175,16 @@ struct ImportedDoublePressMembrane {
     var finiteCorrectedVertexIDs: Set<Int> { Set(finiteCorrectionPositions.keys) }
     private(set) var finiteFaceContacts: [UUID: ImportedRigidContact.SurfaceContact] = [:]
     private var pairedWall: PairedWallExperiment?
+    #if BALLOONBOX_PAIRED_WALL_QA
+    private var obliqueWall: ObliquePairedWallRuntime?
+    var obliqueHistory: ObliquePairedWallRuntime.History? { obliqueWall?.history(issue: pairedWallIssue) }
+    var obliqueWitnesses: [ObliquePairedWallConstraint.Witness?]? { obliqueWall?.step?.witness }
+    var obliqueSharedExteriorWitness: ObliquePairedWallConstraint.Witness? { obliqueWall?.step?.sharedExteriorWitness }
+    var obliqueClearance: Double? { obliqueWall?.step?.positiveFilmGapM }
+    var usesObliqueWallExperiment: Bool { obliqueWall != nil }
+    #else
+    var usesObliqueWallExperiment: Bool { false }
+    #endif
     private(set) var pairedWallIssue: PairedWallExperiment.Rejection?
     var usesPairedWallExperiment: Bool { pairedWall != nil }
     var pairedWallClearance: Double? { pairedWall?.clearance }
@@ -308,16 +318,85 @@ struct ImportedDoublePressMembrane {
     }
 
     mutating func preparePairedWallExperiment(chamber: DonutAirChamber, geometries: [UUID: ToolContact.Geometry]) throws {
-        guard usesOpenPadSupport, pairedWall == nil, presses.values.allSatisfy({ $0.checkpoint == .rest }),
+        guard usesOpenPadSupport, pairedWall == nil, !usesObliqueWallExperiment, presses.values.allSatisfy({ $0.checkpoint == .rest }),
               let inner = geometries[toolIDs[0]], let outer = geometries[toolIDs[1]] else {
             throw PairedWallExperiment.Rejection.notReady
         }
         pairedWall = try PairedWallExperiment(chamber: chamber, mesh: mesh, shell: index, geometry: [inner,outer])
     }
 
+    #if BALLOONBOX_PAIRED_WALL_QA
+    mutating func prepareObliqueWallExperiment(chamber: DonutAirChamber, geometries: [UUID: ToolContact.Geometry]) throws {
+        guard usesOpenPadSupport, pairedWall == nil, obliqueWall == nil,
+              presses.values.allSatisfy({ $0.checkpoint == .rest })
+        else { throw PairedWallExperiment.Rejection.notReady }
+        do {
+            obliqueWall = try .init(chamber: chamber, mesh: mesh, shell: index, tools: toolIDs.compactMap { geometries[$0] })
+        } catch ObliquePairedWallConstraint.Failure.unsupportedCap {
+            throw PairedWallExperiment.Rejection.unsupportedPose
+        } catch ObliquePairedWallConstraint.Failure.unreachablePose {
+            throw PairedWallExperiment.Rejection.unsupportedPose
+        }
+    }
+
+    mutating func advanceObliqueWallExperiment(geometries: [UUID: ToolContact.Geometry],
+                                                otherImports: [ToolContact.Geometry], by seconds: Double) {
+        guard seconds.isFinite, seconds > 0, var candidate = obliqueWall else { return }
+        let tools = toolIDs.compactMap { geometries[$0] }
+        do {
+            try candidate.advance(to: tools)
+            let result = candidate.step
+            let offsets = result?.positions ?? [:]
+            guard otherImports.allSatisfy({ tool in
+                !index.hasPlacementPenetration(with: tool.mesh, obstacleOrigin: tool.origin,
+                    obstacleRotation: tool.orientation, positions: offsets)
+            }) else { throw ObliquePairedWallConstraint.Failure.crossedShell }
+            var hit: [UUID: ImportedRigidContact.SurfaceContact] = [:]
+            var input: [UUID: ToolContact] = [:]
+            let radius = result?.supportRadius ?? 0
+            for (i, witness) in (result?.witness ?? []).enumerated() {
+                guard let w = witness else { continue }
+                let id = toolIDs[i]
+                let contact = ImportedRigidContact.SurfaceContact(
+                    contact: .init(normal: w.normal, depth: 0, point: w.point), restPoint: w.restPoint,
+                    vertexIndices: w.vertices, usesDeformedTriangle: true, supportPoint: w.point, supportAxis: w.normal)
+                hit[id] = contact
+                input[id] = .init(witness: contact, supportRadius: radius, geometry: tools[i])
+            }
+            let edits = offsets.keys.sorted().map {
+                ImportedMembraneSurface.VertexEdit(index: $0, position: offsets[$0]!, normal: nil)
+            }
+            let rest = result?.witness.compactMap { $0?.restPoint }.first ?? .zero
+            let amplitude = offsets.reduce(0.0) {
+                max($0, abs(Double($1.value.z) - Double(mesh.positions[$1.key].z)))
+            }
+            let surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: rest, amplitude: amplitude,
+                supportRadius: radius, edits: edits)
+            obliqueWall = candidate
+            pairedWallIssue = nil
+            contacts = input
+            finiteFaceContacts = hit
+            publish(.init(surface: surface, collisionPositions: offsets, sharedOpenSupportVertexCount: 0))
+        } catch {
+            // Keep the exact prior accepted pose/wall. The SceneState
+            // placement classifier, not a failed solve, decides highlighting.
+            switch error as? ObliquePairedWallConstraint.Failure {
+            case .unsupportedCap, .unreachablePose:
+                pairedWallIssue = .unsupportedPose
+            case .unpairedChamber:
+                pairedWallIssue = .unpairedSource
+            case .unloadedContinuationUnavailable:
+                pairedWallIssue = .unresolvedGeometry
+            default:
+                pairedWallIssue = .unresolvedGeometry
+            }
+        }
+    }
+    #endif
+
     @discardableResult
     mutating func setAirChamber(_ chamber: DonutAirChamber?, useJointSupport: Bool = false) -> Bool {
-        if usesPairedWallExperiment { return chamber == nil }
+        if usesPairedWallExperiment || usesObliqueWallExperiment { return chamber == nil }
         if chamber == nil, usesJointSealedSupport {
             guard let predictor = makeSurface(presses: presses, chamber: nil) else { return false }
             var positions = predictor.collisionPositions
@@ -354,6 +433,12 @@ struct ImportedDoublePressMembrane {
     mutating func advance(contacts: [UUID: ToolContact], geometries: [UUID: ToolContact.Geometry] = [:],
                           by seconds: Double) {
         guard seconds.isFinite, seconds > 0 else { return }
+        #if BALLOONBOX_PAIRED_WALL_QA
+        if usesObliqueWallExperiment {
+            advanceObliqueWallExperiment(geometries: geometries, otherImports: [], by: seconds)
+            return
+        }
+        #endif
         if var paired = pairedWall {
             let tools = toolIDs.compactMap { geometries[$0] }
             do {

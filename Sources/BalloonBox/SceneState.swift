@@ -349,7 +349,8 @@ final class SceneState {
             }
 
             if !requiredPhysicsResources.isEmpty,
-               let document = try? makeDocument(includingCheckpoint: true), let checkpoint = document.checkpoint {
+               let document = try? assembleDocument(photography:nil, includingCheckpoint:true,
+                   photoConfiguration:nil, panelLayout:nil), let checkpoint = document.checkpoint {
                 requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
                                                                        records: document.objects)
             }
@@ -1145,6 +1146,24 @@ final class SceneState {
     /// Explicit experiment entry. Old open/exterior and sealed trials do not call it.
     func configurePairedWallExperiment(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID)
         -> PairedWallExperiment.Rejection? {
+        configurePairedWallTrial(for: balloonID, chamberTool: chamberTool, exteriorTool: exteriorTool) {
+            try $0.preparePairedWallExperiment(chamber: $1, geometries: $2)
+        }
+    }
+
+    #if BALLOONBOX_PAIRED_WALL_QA
+    func configureObliqueWallExperiment(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID)
+        -> PairedWallExperiment.Rejection? {
+        configurePairedWallTrial(for: balloonID, chamberTool: chamberTool, exteriorTool: exteriorTool) {
+            try $0.prepareObliqueWallExperiment(chamber: $1, geometries: $2)
+        }
+    }
+    #endif
+
+    private func configurePairedWallTrial(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID,
+        prepare: (inout ImportedDoublePressMembrane, DonutAirChamber,
+                  [UUID: ImportedDoublePressMembrane.ToolContact.Geometry]) throws -> Void)
+        -> PairedWallExperiment.Rejection? {
         let tools = [chamberTool, exteriorTool]
         let inUse = Set(importedDoublePresses.values.flatMap(\.toolIDs) +
             unavailableImportedDoublePresses.values.flatMap { $0.presses.map(\.toolID) })
@@ -1168,7 +1187,7 @@ final class SceneState {
             geometry[id] = .init(mesh: mesh, origin: frame.local(pose.origin), orientation: frame.rotation.inverse * pose.rotation)
         }
         var trial = ImportedDoublePressMembrane(toolIDs: tools, mesh: membrane, index: shell, jointOpenSupport: true)
-        do { try trial.preparePairedWallExperiment(chamber: chamber, geometries: geometry) }
+        do { try prepare(&trial, chamber, geometry) }
         catch let issue as PairedWallExperiment.Rejection { return issue }
         catch { return .unpairedSource }
         importedDoublePresses[balloonID] = trial
@@ -1574,12 +1593,26 @@ final class SceneState {
                 let geometry = ImportedDoublePressMembrane.ToolContact.Geometry(mesh: toolMesh, origin: frame.local(tool.origin),
                     orientation: frame.rotation.inverse * tool.rotation)
                 geometries[obstacle.id] = geometry
+                if prototype.usesObliqueWallExperiment { continue }
                 let loadedPatch = prototype.presses[obstacle.id]?.loadedPressPatch
                 if let hit = importedMembraneContact(on: object, with: obstacle, loadedPatch: loadedPatch) {
                     contacts[obstacle.id] = .init(witness: hit, supportRadius: 0.75 * Double(simd_reduce_min(obstacle.size)),
                                                   geometry: geometry)
                 }
             }
+            #if BALLOONBOX_PAIRED_WALL_QA
+            if prototype.usesObliqueWallExperiment {
+                let otherImports = obstacles.compactMap { obstacle -> ImportedDoublePressMembrane.ToolContact.Geometry? in
+                    guard !prototype.toolIDs.contains(obstacle.id), !obstacle.isBalloon,
+                          case .imported(let prop) = obstacle.kind, let shape = prop.rigidContact else { return nil }
+                    let tool = MembranePose(obstacle)
+                    return .init(mesh: shape, origin: frame.local(tool.origin), orientation: frame.rotation.inverse * tool.rotation)
+                }
+                prototype.advanceObliqueWallExperiment(geometries: geometries, otherImports: otherImports, by: Double(Self.step))
+                importedDoublePresses[object.id] = prototype
+                return
+            }
+            #endif
             prototype.advance(contacts: contacts, geometries: geometries, by: Double(Self.step))
             importedDoublePresses[object.id] = prototype
             return
@@ -1647,7 +1680,7 @@ extension SceneState {
         // The document handles solver values, editable poses, camera and configuration.
         func hasSameRuntimeDisposition(as other: Self) -> Bool {
             missing == other.missing && requiredResources == other.requiredResources &&
-                platforms == other.platforms && order == other.order &&
+                sameObliqueRuntime(as: other) && platforms == other.platforms && order == other.order &&
                 selection == other.selection && missingSelection == other.missingSelection && tool == other.tool &&
                 missingAvatar == other.missingAvatar && missingMotion == other.missingMotion &&
                 springError == other.springError && retainsStep == other.retainsStep &&
@@ -1655,6 +1688,14 @@ extension SceneState {
                 missingSurfaceForces == other.missingSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 doublePresses.mapValues(\.checkpoint) == other.doublePresses.mapValues(\.checkpoint)
+        }
+
+        private func sameObliqueRuntime(as other: Self) -> Bool {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            doublePresses.compactMapValues(\.obliqueHistory) == other.doublePresses.compactMapValues(\.obliqueHistory)
+            #else
+            true
+            #endif
         }
     }
 
@@ -1742,9 +1783,26 @@ extension SceneState {
                          photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout)
     }
 
+    func makeHistoryDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout) throws -> SceneDocument {
+        // The full private runtime is carried by HistoryState, not this
+        // in-memory configuration/photo/panel comparison representation.
+        try assembleDocument(photography: photography.makeDocumentPhotography(), includingCheckpoint: true,
+            photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout)
+    }
+
     func makeDocument(photography: SceneDocument.Photography? = nil, includingCheckpoint: Bool = false,
                       photoConfiguration: SceneDocument.PhotoConfiguration? = nil,
                       panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
+        guard !importedDoublePresses.values.contains(where: \.usesObliqueWallExperiment) else {
+            throw PhotoCheckError("斜向双壁目前只供隔离试验，尚不能保存此物理状态。请保留当前工作区，不会写出缺失形变的文件。")
+        }
+        return try assembleDocument(photography: photography, includingCheckpoint: includingCheckpoint,
+                                    photoConfiguration: photoConfiguration, panelLayout: panelLayout)
+    }
+
+    private func assembleDocument(photography: SceneDocument.Photography?, includingCheckpoint: Bool,
+                                  photoConfiguration: SceneDocument.PhotoConfiguration?,
+                                  panelLayout: WorkspacePanelActions.Layout?) throws -> SceneDocument {
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
@@ -1798,7 +1856,9 @@ extension SceneState {
         var imported: [SceneDocument.Checkpoint.ImportedMembrane] = []
         var doublePresses: [SceneDocument.Checkpoint.ImportedDoublePress] = []
         for record in records {
-            if let saved = importedDoublePresses[record.id]?.checkpoint ?? unavailableImportedDoublePresses[record.id],
+            let liveDouble = importedDoublePresses[record.id]
+            let diskCompatible = liveDouble?.usesObliqueWallExperiment == true ? nil : liveDouble?.checkpoint
+            if let saved = diskCompatible ?? unavailableImportedDoublePresses[record.id],
                saved.chamber != nil || saved.jointOpen != nil || saved.pairedWall != nil {
                 doublePresses.append(.init(objectID: record.id, state: saved))
             } else if let saved = importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id] {

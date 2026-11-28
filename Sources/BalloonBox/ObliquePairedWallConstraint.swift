@@ -10,20 +10,27 @@ struct ObliquePairedWallConstraint {
     typealias P = SIMD3<Double>
     typealias F = SIMD3<Float>
     typealias Geometry = ImportedDoublePressMembrane.ToolContact.Geometry
-    enum Failure: String, Error { case unpairedChamber, unsupportedCap, unreachablePose, crossedJaw, crossedShell, numericalGap }
+    enum Failure: String, Error {
+        case unpairedChamber, unsupportedCap, unreachablePose, crossedJaw, crossedShell, numericalGap
+        case unloadedContinuationUnavailable
+    }
 
     struct Witness {
         let sourceFace: Int
         let toolFace: Int
         let normal: P
         let point: P
+        let restPoint: P
+        let vertices: SIMD3<Int>
         let rejectedFreeNormalMotionM: Double
         let wallGapM: Double
     }
     struct Step {
         let positions: [Int:F]
         let witness: [Witness?]
+        let sharedExteriorWitness: Witness?
         let positiveFilmGapM: Double
+        let supportRadius: Double
     }
     private struct CapFace {
         let index: Int
@@ -121,7 +128,7 @@ struct ObliquePairedWallConstraint {
 
     init(chamber: DonutAirChamber, mesh: PhotoMesh, shell:ImportedRigidContact,
          inner: Geometry, outer: Geometry, contactNeighborhood: [P]) throws {
-        guard chamber.matchesGeometry(mesh), !contactNeighborhood.isEmpty else {throw Failure.unpairedChamber}
+        guard chamber.matchesGeometry(mesh) else {throw Failure.unpairedChamber}
         self.shell=shell
         let inside=try Cap(inner,sign:1),outside=try Cap(outer,sign:-1)
         caps=[inside,outside]
@@ -155,6 +162,15 @@ struct ObliquePairedWallConstraint {
               inside.minZ+inner.origin.z>maxRear else {throw Failure.unpairedChamber}
         rear=maxRear
         try verifyUnloaded(exterior:outer.origin)
+        let insideRows=rows(side:0,origin:inner.origin)
+        guard !insideRows.isEmpty, insideRows.allSatisfy({
+            dot($0.source,$0.barycentric,[:]) >= $0.planeZ
+        }) else {throw Failure.unpairedChamber}
+    }
+
+    var exteriorStartsBeyondSource: Bool {
+        guard let bounds=shell.nodes.first?.bounds else {return false}
+        return caps[1].minZ+caps[1].geo.origin.z > Double(bounds.upper.z)
     }
 
     func containsContactChart(exterior origin:P)->Bool {
@@ -213,6 +229,8 @@ struct ObliquePairedWallConstraint {
         }
         let archived=final.mapValues{Double($0.z)}
         var witnesses:[Witness?]=[]
+        var sharedOuter:Witness?
+        let chamberFootprint=caps[0].rectangle(origins[0])
         for (i,load) in [inner,outer].enumerated() {
             let sign:Double=i==0 ? 1 : -1
             var closest:Witness?
@@ -220,9 +238,15 @@ struct ObliquePairedWallConstraint {
                 let height=dot(row.source,row.barycentric,archived)
                 let gap=sign*(height-row.planeZ)*abs(row.tool.normal.z)
                 guard gap>=0 else {throw Failure.numericalGap}
-                if load.activeRows.contains(j) && gap<(closest?.wallGapM ?? .infinity) {
-                    closest = .init(sourceFace:row.source.ordinal,toolFace:row.tool.index,normal:row.tool.normal,
-                                   point:P(row.xy.x,row.xy.y,height),rejectedFreeNormalMotionM:load.peak,wallGapM:gap)
+                if load.activeRows.contains(j) {
+                    let witness = Witness(sourceFace:row.source.ordinal,toolFace:row.tool.index,normal:row.tool.normal,
+                                   point:P(row.xy.x,row.xy.y,height),
+                                   restPoint:P(row.xy.x,row.xy.y,dot(row.source,row.barycentric,[:])),
+                                   vertices:row.source.vertex,rejectedFreeNormalMotionM:load.peak,wallGapM:gap)
+                    if gap<(closest?.wallGapM ?? .infinity) { closest=witness }
+                    if i==1, chamberFootprint.contains(row.xy), gap<(sharedOuter?.wallGapM ?? .infinity) {
+                        sharedOuter=witness
+                    }
                 }
             }
             witnesses.append(closest)
@@ -233,7 +257,8 @@ struct ObliquePairedWallConstraint {
             return !shell.hasPlacementPenetration(with:g.mesh,obstacleOrigin:origins[i],
                       obstacleRotation:g.orientation,positions:final)
         }) else {throw Failure.crossedShell}
-        return .init(positions:final,witness:witnesses,positiveFilmGapM:certificate.worstGapM)
+        return .init(positions:final,witness:witnesses,sharedExteriorWitness:sharedOuter,positiveFilmGapM:certificate.worstGapM,
+                     supportRadius:simd_length(wall.footprint.hi-wall.footprint.lo))
     }
 
     private func rows(side:Int,origin:P) -> [Row] {

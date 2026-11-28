@@ -15,6 +15,13 @@ struct BalloonBoxEntry {
                 try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                     inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
                     phase: arguments[5])
+            case "--offscreen-oblique-paired-wall-experiment":
+                guard arguments.count == 6 else {
+                    throw PhotoCheckError("需要原 Donut USDZ、原斜入夹具目录、真滑移轨迹目录及私有输出目录。")
+                }
+                try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), slideFolder: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]))
             #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
