@@ -116,6 +116,7 @@ final class PhotoBackground {
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
+                    recordsPreviewDepth: Bool = true,
                     onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false) async throws -> Frame {
             try Task.checkCancellation()
             let size = previewSize ?? nativeSize.limited(to: longestEdge)
@@ -163,7 +164,8 @@ final class PhotoBackground {
                         nil as LinearPhotoImage?
                     }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
-                                                          background: background, depthEdges: depthEdges, layerCapture: layerCapture)
+                                                          background: background, depthEdges: depthEdges, layerCapture: layerCapture,
+                                                          recordsVisibleDepth: recordsPreviewDepth)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
