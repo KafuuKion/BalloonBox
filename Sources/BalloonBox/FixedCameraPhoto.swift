@@ -256,10 +256,10 @@ struct ProjectedSurface: Sendable {
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
-    let owners: [UUID?]
+    let owners: [Int32]
 
     init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:],
-         owners: [UUID?] = []) {
+         owners: [Int32] = []) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
@@ -325,7 +325,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 hasDepth = hasDepth || visible.isFinite
             }
             var destination = color[pixel]
-            var opaqueOwner: UUID?
+            var opaqueOwner = PhotoLayerPixels.plate
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
@@ -338,20 +338,14 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
             }
             guard !layers.isEmpty else {
                 color[pixel] = destination
-                if let owner = opaqueOwner, let index = layerCapture?.indices[owner] {
-                    layerPixels?.owners[pixel] = index
+                if opaqueOwner >= 0 {
+                    layerPixels?.owners[pixel] = opaqueOwner
                 }
                 continue
             }
             let fragments = layers
                 .filter { $0.depth > 0 && $0.depth < nearest }
-                .sorted {
-                    if $0.depth != $1.depth { return $0.depth > $1.depth }
-                    let leftID = $0.objectID?.uuidString ?? ""
-                    let rightID = $1.objectID?.uuidString ?? ""
-                    if leftID != rightID { return leftID < rightID }
-                    return $0.surfaceIndex < $1.surfaceIndex
-                }
+                .sorted(by: ProjectedFragment.fartherFirst)
             if let layerCapture {
                 var remaining: Float = 1
                 var contributions: [PhotoLayerContribution] = []
@@ -361,8 +355,8 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                     contributions.add(owner: index, source * remaining)
                     remaining *= 1 - source.w
                 }
-                if let owner = opaqueOwner, let index = layerCapture.indices[owner] {
-                    contributions.add(owner: index, destination * remaining)
+                if opaqueOwner >= 0 {
+                    contributions.add(owner: opaqueOwner, destination * remaining)
                 }
                 layerPixels?.record(pixel, contributions: contributions)
             }

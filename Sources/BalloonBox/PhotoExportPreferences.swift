@@ -19,7 +19,7 @@ enum PhotoExportFormat: String, CaseIterable {
         case .heic: .heic
         case .jpeg: .jpeg
         case .png: .png
-        case .psd: .photoshop
+        case .psd: UTType(importedAs: "com.adobe.photoshop-image")
         }
     }
 

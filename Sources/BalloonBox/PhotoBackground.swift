@@ -79,6 +79,16 @@ final class PhotoBackground {
 
         var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
 
+        func posedPhotoObjects() throws -> [PhotoObject] {
+            photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+        }
+
+        func projectionIntrinsics(for size: PhotoPreviewSize) -> PhotoIntrinsics? {
+            CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
+                                       width: size.width, height: size.height,
+                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+        }
+
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
@@ -94,14 +104,12 @@ final class PhotoBackground {
             let depthScale = photoDepth?.scale
             let (width, height) = (size.width, size.height)
             if captureLayers { try PhotoPSD.checkCanvas(width: width, height: height) }
-            let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
-                                                       width: width, height: height,
-                                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+            let intrinsics = projectionIntrinsics(for: size)
             let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
             let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
             let developsLens = lens.isEnabled && editingQuality != .fast
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
-                let renderObjects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+                let renderObjects = try posedPhotoObjects()
                 let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
@@ -111,7 +119,7 @@ final class PhotoBackground {
                 case .preview:
                     let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                           width: width, height: height, lighting: lighting,
-                                                          captureOwners: captureLayers)
+                                                          ownersByID: layerCapture?.indices)
                     try Task.checkCancellation()
                     // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
                     let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
