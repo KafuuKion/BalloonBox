@@ -9,11 +9,12 @@ struct BalloonBoxEntry {
             switch arguments.dropFirst().first {
             #if BALLOONBOX_PAIRED_WALL_QA
             case "--offscreen-paired-wall-experiment":
-                guard arguments.count == 5 else {
-                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录和输出 JSON。")
+                guard arguments.count == 6, ["write","read"].contains(arguments[5]) else {
+                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录、私有输出目录和 write 或 read。")
                 }
                 try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
-                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]))
+                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
+                    phase: arguments[5])
             #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
