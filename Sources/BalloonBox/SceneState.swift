@@ -536,11 +536,11 @@ final class SceneState {
             force.geometryIdentity.isRoundNormalAsset && importedMembraneSurfaces[id] != nil
         }
         let checksRigidProps = objects.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
+        let checksImportedBalloons = objects.contains(where: \.importedAsBalloon)
         let showsAnchor = importedSurfaceAnchors.contains { id, anchor in
             anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id)
         }
         if balloons == nil && importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsRoundForce && !showsAnchor {
-            // Only collidable imports participate in the paused crossing check.
             // A newly linked mesh has a new model identity even at the same pose.
             let inputs = objects.compactMap { object -> RigidPlacement? in
                 let importedCollider: Bool
@@ -549,7 +549,8 @@ final class SceneState {
                 } else {
                     importedCollider = false
                 }
-                guard importedCollider || (checksRigidProps && !object.isBalloon && object.supportsFixing)
+                guard importedCollider || (checksImportedBalloons && object.kind == .box) ||
+                        (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
                 return RigidPlacement(objectID: object.id, kind: object.kind, pose: MembranePose(object),
                                       size: object.size, fixed: object.fixed, isBalloon: object.isBalloon)
@@ -559,12 +560,10 @@ final class SceneState {
         } else {
             validatedRigidPlacement = nil
         }
-        let props = objects.compactMap { object -> (UUID, MembranePose, ImportedRigidContact)? in
-            guard !object.isBalloon, case .imported(let model) = object.kind, let shape = model.rigidContact else {
-                return nil
-            }
+        let props: [(UUID, MembranePose, ImportedRigidContact)] = checksImportedBalloons ? objects.compactMap { object in
+            guard !object.isBalloon, let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
             return (object.id, MembranePose(object), shape)
-        }
+        } : []
         var affected = checksRigidProps ? PropRigidDynamics.fixedPropPenetrations(in: objects) : []
         if !props.isEmpty {
             for balloon in objects where balloon.importedAsBalloon && (balloons?.contains(balloon.id) ?? true) {
