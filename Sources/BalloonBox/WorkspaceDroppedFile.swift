@@ -53,6 +53,12 @@ struct WorkspaceDroppedFile {
         return nil
     }
 
+    func failureName(in batch: [Self]) -> String {
+        let name = url.lastPathComponent
+        let hasAnotherSource = batch.contains { $0.url != url && $0.url.lastPathComponent == name }
+        return hasAnotherSource ? url.path : name
+    }
+
     static func receive(_ provider: NSItemProvider) -> AsyncStream<Result<Self, Error>> {
         let (stream, continuation) = AsyncStream.makeStream(of: Result<Self, Error>.self)
         // Request all URLs while the drop handler still owns the item providers.

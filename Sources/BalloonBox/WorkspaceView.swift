@@ -558,7 +558,7 @@ struct BalloonWorkspaceView: View {
             while let file = batch.next() {
                 guard !Task.isCancelled else { return }
                 let reportFailure: (Error) -> Void = { error in
-                    failures.append("「\(file.url.lastPathComponent)」\n\(error.localizedDescription)")
+                    failures.append("「\(file.failureName(in: files))」\n\(error.localizedDescription)")
                 }
                 do {
                     switch file.kind {
