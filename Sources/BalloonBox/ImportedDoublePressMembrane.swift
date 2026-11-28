@@ -408,7 +408,7 @@ struct ImportedDoublePressMembrane {
         guard seconds.isFinite, seconds > 0, var candidate = obliqueWall else { return }
         let tools = toolIDs.compactMap { geometries[$0] }
         do {
-            try candidate.advance(to: tools)
+            try candidate.advance(to: tools, otherTools: otherImports)
             let result = candidate.step
             let offsets = result?.positions ?? [:]
             guard otherImports.allSatisfy({ tool in

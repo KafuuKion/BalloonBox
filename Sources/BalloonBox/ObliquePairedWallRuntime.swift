@@ -97,7 +97,7 @@ struct ObliquePairedWallRuntime {
               chartOrigins:chartOrigins,issue:issue)
     }
 
-    mutating func advance(to tools:[Geometry]) throws {
+    mutating func advance(to tools: [Geometry], otherTools: [Geometry] = []) throws {
         guard tools.count==2, Self.pose(tools[0])==admission[0],
               tools[1].orientation.vector==admission[1].orientation,
               zip(tools,original).allSatisfy({actual,pinned in
@@ -120,9 +120,19 @@ struct ObliquePairedWallRuntime {
                 // surface. Try the composed, not-yet-published wall instead.
             }
         }
+        let start = lastAccepted.origin
+        let sideways = pose.origin.x != start.x || pose.origin.y != start.y
+        let insideCurrentChart = activeChart.containsContactChart(exterior: pose.origin)
+        if sideways, !insideCurrentChart, let held = step, !held.positions.isEmpty,
+           let rest = try? activeChart.unloadBeyondContactChart(from: start, to: pose.origin,
+               positions: held.positions, otherTools: otherTools) {
+            step = rest
+            lastAccepted = pose
+            return
+        }
         var candidate=activeChart
         var candidateOrigins=chartOrigins
-        if !candidate.containsContactChart(exterior:pose.origin) {
+        if !insideCurrentChart {
             // Bound only the genuine new cap and retained accepted cap; the
             // earlier approach is never used as a fictitious contact patch.
             candidateOrigins=loaded ? [lastAccepted.origin,pose.origin]:[pose.origin]
@@ -131,12 +141,16 @@ struct ObliquePairedWallRuntime {
         }
         let accepted=try candidate.step(exterior:pose.origin)
         if loaded && accepted.positions.isEmpty {
-            // Clear the edited wall only after a straight pull away from the
-            // same cap footprint has reached an unstrained, valid geometry.
-            guard pose.origin.x == lastAccepted.origin.x, pose.origin.y == lastAccepted.origin.y,
-                  pose.origin.z > lastAccepted.origin.z, accepted.witness.allSatisfy({ $0 == nil })
+            guard accepted.witness.allSatisfy({ $0 == nil }), let held = step
             else { throw Constraint.Failure.unloadedContinuationUnavailable }
-            try candidate.verifyUnloaded(exterior: pose.origin)
+            if !sideways {
+                // Preserve the existing proven straight release.
+                guard pose.origin.z > start.z else { throw Constraint.Failure.unloadedContinuationUnavailable }
+                try candidate.verifyUnloaded(exterior: pose.origin)
+            } else {
+                try candidate.verifySideWithdrawal(from: start, to: pose.origin, positions: held.positions,
+                                                   otherTools: otherTools)
+            }
         }
         activeChart=candidate
         chartOrigins=candidateOrigins

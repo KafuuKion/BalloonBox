@@ -189,6 +189,62 @@ struct ObliquePairedWallConstraint {
         }) else {throw Failure.crossedShell}
     }
 
+    #if BALLOONBOX_PAIRED_WALL_QA
+    /// Keep the last certified film for the entire actual rigid path. After
+    /// the exterior tool reaches its requested pose, certify the film's
+    /// vertical return with every tool fixed. The preceding step has already
+    /// certified the unedited endpoint and both assigned tool placements.
+    func verifySideWithdrawal(from start: P, to end: P, positions: [Int: F],
+                              otherTools: [Geometry]) throws {
+        let inner = caps[0].geo
+        let exterior = caps[1].geo
+        // With a straight translation, the closest separation between the
+        // assigned tool slabs is attained at one of the two endpoints.
+        guard caps[0].maxZ + inner.origin.z < caps[1].minZ + min(start.z, end.z)
+        else { throw Failure.crossedJaw }
+        let startPose = ImportedRigidContact.Pose(position: start, orientation: exterior.orientation)
+        let endPose = ImportedRigidContact.Pose(position: end, orientation: exterior.orientation)
+        guard !shell.hasTranslationSurfaceContact(with: exterior.mesh, from: startPose, to: end,
+                                                  positions: positions),
+              !shell.hasVerticalReturnSurfaceContact(with: exterior.mesh, at: endPose, positions: positions) else {
+            throw Failure.crossedShell
+        }
+
+        let innerPose = ImportedRigidContact.Pose(position: inner.origin, orientation: inner.orientation)
+        guard !shell.hasVerticalReturnSurfaceContact(with: inner.mesh, at: innerPose, positions: positions)
+        else { throw Failure.crossedShell }
+
+        for tool in otherTools {
+            let inverse = tool.orientation.inverse
+            let relativeStart = ImportedRigidContact.Pose(position: inverse.act(start - tool.origin),
+                                                          orientation: inverse * exterior.orientation)
+            let relativeEnd = inverse.act(end - tool.origin)
+            guard !tool.mesh.hasPlacementPenetration(with: exterior.mesh, obstacleOrigin: relativeStart.position,
+                                                     obstacleRotation: inverse * exterior.orientation),
+                  !tool.mesh.hasTranslationSurfaceContact(with: exterior.mesh, from: relativeStart, to: relativeEnd) else {
+                throw Failure.crossedJaw
+            }
+            let pose = ImportedRigidContact.Pose(position: tool.origin, orientation: tool.orientation)
+            guard !shell.hasPlacementPenetration(with: tool.mesh, obstacleOrigin: tool.origin,
+                                                 obstacleRotation: tool.orientation, positions: positions),
+                  !shell.hasVerticalReturnSurfaceContact(with: tool.mesh, at: pose, positions: positions) else {
+                throw Failure.crossedShell
+            }
+        }
+    }
+    /// An out-of-chart endpoint needs no paired solve once both the
+    /// complete path and the return to the exact authored film are clear.
+    func unloadBeyondContactChart(from start: P, to end: P, positions: [Int: F],
+                                  otherTools: [Geometry]) throws -> Step {
+        try verifyUnloaded(exterior: end)
+        try verifySideWithdrawal(from: start, to: end, positions: positions, otherTools: otherTools)
+        let certificate = try wall.certify([:])
+        return .init(positions: [:], witness: [nil, nil], sharedExteriorWitness: nil,
+                     positiveFilmGapM: certificate.worstGapM,
+                     supportRadius: simd_length(wall.footprint.hi - wall.footprint.lo))
+    }
+    #endif
+
     /// One geometric equilibrium in a local graph. The exterior constraint
     /// drives the paired inner wall toward the same displacement; the fixed
     /// chamber cap contributes its own independent reaction. Neither
