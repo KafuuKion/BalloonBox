@@ -583,6 +583,12 @@ private func rasterizePhotoObjects(
     }
 
     var fragments: [Int: [ProjectedFragment]] = [:]
+    let authorQueues = objects.map { $0.material?.authorTransparentDepthQueue }
+    let lastQueueByActor = Dictionary(objects.indices.compactMap { index -> (UUID, Int)? in
+        guard let actor = objects[index].objectID, let queue = authorQueues[index] else { return nil }
+        return (actor, queue)
+    }, uniquingKeysWith: max)
+    var depthByActorAndQueue: [UUID: [Int: [Int: Float]]] = [:]
     for (surfaceIndex, object) in objects.enumerated() where object.mesh.indices.count >= 3 {
         try Task.checkCancellation()
         let owner = object.objectID.flatMap { ownersByID?[$0] } ?? PhotoLayerPixels.plate
@@ -691,8 +697,26 @@ private func rasterizePhotoObjects(
                 return .flat(previewColor(swatch, albedo: albedo, facing: facingNormal))
             }
         }
+        if let actor = object.objectID, let queue = authorQueues[surfaceIndex],
+           queue < lastQueueByActor[actor, default: queue], !transparentDepth.isEmpty {
+            depthByActorAndQueue[actor, default: [:]][queue, default: [:]].merge(transparentDepth, uniquingKeysWith: min)
+        }
     }
 
+    // A nearer earlier-queue draw can reject a later draw by the same actor,
+    // even when its texel has zero alpha. Only surviving color contributes to photo depth.
+    if !depthByActorAndQueue.isEmpty {
+        for pixel in Array(fragments.keys) {
+            fragments[pixel]?.removeAll { fragment in
+                guard let actor = fragment.objectID, let earlier = depthByActorAndQueue[actor],
+                      let queue = authorQueues[fragment.surfaceIndex] else { return false }
+                return earlier.contains { writtenQueue, depth in
+                    writtenQueue < queue && depth[pixel, default: .infinity] < fragment.depth
+                }
+            }
+            if fragments[pixel]?.isEmpty == true { fragments.removeValue(forKey: pixel) }
+        }
+    }
     raster.fragments = fragments
     return raster
 }

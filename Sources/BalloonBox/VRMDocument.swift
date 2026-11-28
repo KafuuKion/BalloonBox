@@ -525,6 +525,20 @@ private struct VRMSource: Decodable {
                 let floatProperties: [String: Float]?
                 let vectorProperties: [String: [Float]]?
                 let textureProperties: [String: Int]?
+                let renderQueue: Int?
+
+                private enum CodingKeys: String, CodingKey {
+                    case shader, floatProperties, vectorProperties, textureProperties, renderQueue
+                }
+
+                init(from decoder: Decoder) throws {
+                    let values = try decoder.container(keyedBy: CodingKeys.self)
+                    shader = try values.decodeIfPresent(String.self, forKey: .shader)
+                    floatProperties = try values.decodeIfPresent([String: Float].self, forKey: .floatProperties)
+                    vectorProperties = try values.decodeIfPresent([String: [Float]].self, forKey: .vectorProperties)
+                    textureProperties = try values.decodeIfPresent([String: Int].self, forKey: .textureProperties)
+                    renderQueue = try? values.decode(Int.self, forKey: .renderQueue)
+                }
             }
             struct Humanoid: Decodable {
                 struct Bone: Decodable { let bone: String; let node: Int }
@@ -1023,7 +1037,8 @@ private struct VRMGeometryReader {
             && properties.floatProperties?["_ZWrite"] == 1
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
                                   shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
-                                  matcap: sphereTexture.map { .init(texture: $0) }, writesTransparentDepth: writesDepth)
+                                  matcap: sphereTexture.map { .init(texture: $0) }, writesTransparentDepth: writesDepth,
+                                  transparentRenderQueue: properties.renderQueue.flatMap { $0 >= 0 ? $0 : nil })
     }
 
     private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {

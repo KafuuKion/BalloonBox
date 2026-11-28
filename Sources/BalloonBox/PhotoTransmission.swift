@@ -917,6 +917,7 @@ private struct PhotoRayTracer: Sendable {
         while var path = next {
             let primary = path.firstReflection == nil
             var earlierDepthWriters: [Int: Int] = [:]
+            var nearerQueues: [UUID: Int] = [:]
             // Keep the legacy transmission-or-total-reflection path for geometry evidence.
             // Each path retains the original bound on trapped rays inside the shell.
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
@@ -957,7 +958,15 @@ private struct PhotoRayTracer: Sendable {
                             // this face only when its source order is earlier.
                             let previous = earlierDepthWriters[triangle.surface, default: .max]
                             visibleSide = triangle.sourceFace <= previous
-                            if visibleSide { earlierDepthWriters[triangle.surface] = triangle.sourceFace }
+                            if visibleSide {
+                                earlierDepthWriters[triangle.surface] = triangle.sourceFace
+                                if let actor = surface.owner, let queue = material.authorTransparentDepthQueue {
+                                    // The ray walks near to far. Only a nearer draw with a lower
+                                    // author queue can reject this draw from the same actor.
+                                    visibleSide = queue <= nearerQueues[actor, default: queue]
+                                    if visibleSide { nearerQueues[actor] = queue }
+                                }
+                            }
                         }
                         let shadow = visibleSide && path.interfaces == 0 && material.toon == nil && material.alphaMode != .blend
                             ? surfaceShadow(at: point, facing: opposing, hit: hit, incoming: ray, sample: sample, subject: subject) : nil

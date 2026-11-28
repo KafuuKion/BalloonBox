@@ -199,6 +199,7 @@ struct PhotoMaterial: Equatable, Sendable {
         var toony: Float = 0.9
         var matcap: MatCap? = nil
         var writesTransparentDepth = false
+        var transparentRenderQueue: Int? = nil
     }
 
     struct MatCap: Equatable, Sendable {
@@ -245,6 +246,10 @@ struct PhotoMaterial: Equatable, Sendable {
     var doubleSided = false
     var toon: Toon? = nil
     var emission: Emission? = nil
+
+    var authorTransparentDepthQueue: Int? {
+        toon?.writesTransparentDepth == true ? toon?.transparentRenderQueue : nil
+    }
 
     var textureCoordinateSets: [Int] { [baseColorTexture?.texCoord, toon?.shadeTexture?.texCoord].compactMap { $0 } }
 
