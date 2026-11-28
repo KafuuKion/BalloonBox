@@ -18,6 +18,7 @@ struct VRMPhotoControls: View {
     @State private var fileActionBusy = false
     @State private var savesSpringPlayback = false
     @State private var anchorError: String?
+    @State private var localForceError: String?
     private static var presentingFilePanel = false
     private static let poseExtension = "bbpose"
     private static let poseType = UTType(exportedAs: "local.balloonbox.pose", conformingTo: .data)
@@ -128,6 +129,7 @@ struct VRMPhotoControls: View {
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
             }
+            if hasSpringPlayback { localForceControls }
             if !stage.anchors(for: subject.id).isEmpty {
                 surfaceAnchorControls
             }
@@ -174,6 +176,44 @@ struct VRMPhotoControls: View {
         }
         .formStyle(.grouped)
         .frame(width: 360)
+    }
+
+    private var localForceControls: some View {
+        let id = subject.id
+        return Section("弹簧骨局部施力") {
+            if let force = stage.localSpringForce(for: id) {
+                LabeledContent("方向（人物坐标）") {
+                    axisFields(value: { (stage.localSpringForce(for: id) ?? force).directionInModel[$0] },
+                               set: { axis, value in
+                        guard var updated = stage.localSpringForce(for: id) else { return }
+                        updated.directionInModel[axis] = value
+                        changeLocalForce(updated, action: "调整人物施力方向")
+                    })
+                }
+                ObjectCoordinateField(name: "力度（m/s²）", value: force.magnitude) { value in
+                    guard var updated = stage.localSpringForce(for: id) else { return }
+                    updated.magnitude = value
+                    changeLocalForce(updated, action: "调整人物施力力度")
+                }
+                Button("移除局部施力", role: .destructive) { changeLocalForce(nil, action: "移除人物局部施力") }
+                if stage.isSpringPaused(for: id) || !stage.penetratingAnchorIDs(for: id).isEmpty || scene.isPaused {
+                    Text("此人物的弹簧骨暂停，继续后施力生效。").foregroundStyle(.secondary)
+                }
+            }
+            Text(stage.localSpringForce(for: id) == nil
+                 ? "在视口右键点选支持的发束或配饰表面，设置施力点。"
+                 : "在视口右键点选另一处，移动施力点。").foregroundStyle(.secondary)
+            if let localForceError { Text(localForceError).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func changeLocalForce(_ force: VRMLocalSpringForce?, action: String) {
+        do {
+            try scene.editVRMLocalSpringForce(force, for: subject.id, action: action)
+            localForceError = nil
+        } catch {
+            localForceError = error.localizedDescription
+        }
     }
 
     private var surfaceAnchorControls: some View {

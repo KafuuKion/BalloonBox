@@ -4,6 +4,22 @@ import Observation
 import simd
 import Synchronization
 
+struct VRMLocalSpringForce: Codable, Equatable, Sendable {
+    let attachment: VRMPosePlaybackSnapshot.Anchor.SurfacePoint
+    var directionInModel: SIMD3<Float> = [1, 0, 0]
+    var magnitude: Float = 25
+
+    var isValid: Bool {
+        attachment.isValid && unitDirection != nil && magnitude.isFinite && magnitude >= 0
+    }
+
+    var unitDirection: SIMD3<Float>? {
+        let scale = simd_reduce_max(simd_abs(directionInModel))
+        guard scale > 0, directionInModel.indices.allSatisfy({ directionInModel[$0].isFinite }) else { return nil }
+        return simd_normalize(directionInModel / scale)
+    }
+}
+
 struct VRMAvatar: Sendable {
     struct Edit: Equatable, Sendable {
         var angles: [String: SIMD3<Float>] = [:]
@@ -163,6 +179,23 @@ struct VRMAvatar: Sendable {
         return true
     }
 
+    func localForceTargets(for surface: SurfaceAnchor.SurfacePoint) -> [Int: Float]? {
+        guard let rig = springRig, let binding = springAnchorBinding(surface) else { return nil }
+        switch binding.binding {
+        case .joint:
+            return [binding.node: 1]
+        case .blended(let contributions):
+            var weights: [Int: Float] = [:]
+            for contribution in contributions where contribution.weightedPoint.w > 0 {
+                guard let head = rig.nearestSpringHead(to: contribution.node) else { return nil }
+                weights[head, default: 0] += contribution.weightedPoint.w
+            }
+            let total = weights.keys.sorted().reduce(Float.zero) { $0 + (weights[$1] ?? 0) }
+            guard total.isFinite, total > 0 else { return nil }
+            return weights.mapValues { $0 / total }
+        }
+    }
+
     fileprivate func anchorContacts(_ surface: SurfaceAnchor.SurfacePoint, pose: Pose) throws -> [VRMSpringBone.Contact] {
         guard let rig = springRig, let binding = springAnchorBinding(surface) else { return [] }
         return try rig.contacts(for: binding.node, pose: pose.matrices)
@@ -180,7 +213,7 @@ struct VRMAvatar: Sendable {
         return affected
     }
 
-    private func posedAnchorTriangle(_ surface: SurfaceAnchor.SurfacePoint, skinPose: SkinPose) throws -> [SIMD3<Float>] {
+    fileprivate func posedAnchorTriangle(_ surface: SurfaceAnchor.SurfacePoint, skinPose: SkinPose) throws -> [SIMD3<Float>] {
         let pose = skinPose.pose
         let node = document.nodes[surface.node]
         guard let mesh = node.mesh, let transform = pose.matrices[surface.node] else { throw LoadError.invalidGeometry }
@@ -677,6 +710,15 @@ struct VRMPhotoSubject: Sendable {
         }
     }
 
+    func localForceMarker(at surface: VRMAvatar.SurfaceAnchor.SurfacePoint) throws
+        -> (position: SIMD3<Float>, normal: SIMD3<Float>)? {
+        guard let springPose else { return nil }
+        let vertices = try avatar.posedAnchorTriangle(surface, skinPose: springPose)
+        let normal = simd_normalize(simd_cross(vertices[1] - vertices[0], vertices[2] - vertices[0]))
+        let source = (0..<3).reduce(SIMD3<Float>.zero) { $0 + Float(surface.barycentric[$1]) * vertices[$1] }
+        return (position + orientation.act(avatar.centeredModelPoint(source)), orientation.act(normal))
+    }
+
     func surfacePosition(_ surface: VRMAvatar.SurfaceAnchor.SurfacePoint) throws -> SIMD3<Float>? {
         guard surface.isValid, let index = avatar.sourcePart(for: surface) else { return nil }
         let part = try photoObjects()[index]
@@ -757,6 +799,27 @@ final class VRMPhotoStage {
     fileprivate struct SpringPlayback {
         var simulation: VRMSpringBone.Simulation
         var input: VRMAvatar.SpringInput
+        var forceNodes: Set<Int> = []
+
+        mutating func setLocalForce(_ force: VRMLocalSpringForce?, for subject: VRMPhotoSubject) throws {
+            var next: [Int: Float] = [:]
+            var acceleration = SIMD3<Float>.zero
+            if let force {
+                guard force.isValid, let direction = force.unitDirection else { throw VRMSpringBone.Failure.invalidAcceleration }
+                guard let targets = subject.avatar.localForceTargets(for: force.attachment) else {
+                    throw VRMSpringBone.Failure.invalidForceTarget
+                }
+                next = targets
+                acceleration = subject.orientation.act(direction * force.magnitude)
+            }
+            for old in forceNodes where next[old] == nil {
+                try simulation.setExternalAcceleration(.zero, forJointNode: old)
+            }
+            for (node, weight) in next {
+                try simulation.setExternalAcceleration(acceleration * weight, forJointNode: node)
+            }
+            forceNodes = Set(next.keys)
+        }
 
         static func surfacePins(_ anchors: [SurfaceAnchor], for subject: VRMPhotoSubject) throws -> [Int: VRMSpringBone.Simulation.SurfacePin] {
             var pins: [Int: VRMSpringBone.Simulation.SurfacePin] = [:]
@@ -805,6 +868,7 @@ final class VRMPhotoStage {
         fileprivate var selectedPoseLimb: VRMLimbPose.Limb?
         fileprivate var anchors: [SurfaceAnchor] = []
         fileprivate var penetratingAnchorIDs: Set<UUID> = []
+        fileprivate var localForce: VRMLocalSpringForce?
     }
 
     struct HistoryState {
@@ -829,6 +893,7 @@ final class VRMPhotoStage {
         var selectedPoseLimb: VRMLimbPose.Limb?
         var anchors: [SurfaceAnchor]
         var penetratingAnchorIDs: Set<UUID>
+        var localForce: VRMLocalSpringForce?
         @ObservationIgnored var spring: SpringPlayback?
         @ObservationIgnored var motionLoadID = UUID()
 
@@ -844,6 +909,7 @@ final class VRMPhotoStage {
             unavailable = restored.unavailable
             anchors = restored.anchors
             penetratingAnchorIDs = restored.penetratingAnchorIDs
+            localForce = restored.localForce
             if let limb = restored.selectedPoseLimb, subject?.avatar.limbJointIndices(limb) != nil {
                 selectedPoseLimb = limb
             }
@@ -853,7 +919,7 @@ final class VRMPhotoStage {
             DocumentAvatarRestore(id: id, subject: subject?.historyCopy(), motion: motion, unavailableMotion: unavailableMotion,
                                   spring: spring, springError: springError, unavailable: unavailable,
                                   selectedPoseLimb: selectedPoseLimb, anchors: anchors,
-                                  penetratingAnchorIDs: penetratingAnchorIDs)
+                                  penetratingAnchorIDs: penetratingAnchorIDs, localForce: localForce)
         }
 
         func documentRecord(includingCheckpoint: Bool) throws -> SceneDocument.Avatar {
@@ -881,7 +947,7 @@ final class VRMPhotoStage {
                                         followsPhotoCamera: subject.followsPhotoCamera ? true : nil,
                                         selectedPoseLimb: selectedPoseLimb,
                                         springPaused: spring?.simulation.isLocallyPaused == true ? true : nil,
-                                        anchors: anchors.isEmpty ? nil : anchors)
+                                        anchors: anchors.isEmpty ? nil : anchors, springForce: localForce)
         }
     }
 
@@ -928,6 +994,32 @@ final class VRMPhotoStage {
               current != paused else { return }
         character.spring?.simulation.setLocallyPaused(paused)
         revision = UUID()
+    }
+
+    func localSpringForce(for id: UUID) -> VRMLocalSpringForce? { characters[id]?.localForce }
+
+    struct PreparedLocalForce {
+        fileprivate let id: UUID
+        fileprivate let poseID: UUID
+        fileprivate let force: VRMLocalSpringForce?
+        fileprivate let playback: SpringPlayback
+    }
+
+    func prepareLocalSpringForce(_ force: VRMLocalSpringForce?, for id: UUID) throws -> PreparedLocalForce {
+        guard let character = characters[id], let subject = character.subject, var playback = character.spring else {
+            throw VRMSpringBone.Failure.invalidForceTarget
+        }
+        try playback.setLocalForce(force, for: subject)
+        return PreparedLocalForce(id: id, poseID: subject.poseID, force: force, playback: playback)
+    }
+
+    func applyLocalSpringForce(_ prepared: PreparedLocalForce) throws {
+        guard let character = characters[prepared.id], character.subject?.poseID == prepared.poseID else {
+            throw VRMPosePreset.Failure.changedSubject
+        }
+        guard character.localForce != prepared.force else { return }
+        character.localForce = prepared.force
+        character.spring = prepared.playback
     }
 
     var anchorPenetrationActorIDs: Set<UUID> {
@@ -1075,7 +1167,8 @@ final class VRMPhotoStage {
         // The spring checkpoint was captured against the combined motion and manual pose.
         let checkpoint = unavailableMotion == nil ? saved.springCheckpoint : nil
         var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint,
-                                          locallyPaused: saved.springPaused == true, anchors: saved.anchors ?? [])
+                                          locallyPaused: saved.springPaused == true, anchors: saved.anchors ?? [],
+                                          localForce: saved.springForce)
         restored.motion = motion
         restored.unavailableMotion = unavailableMotion
         restored.selectedPoseLimb = saved.selectedPoseLimb
@@ -1142,9 +1235,10 @@ final class VRMPhotoStage {
     private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool,
                                        checkpoint: VRMSpringBone.Checkpoint? = nil,
                                        locallyPaused: Bool = false,
-                                       anchors: [SurfaceAnchor] = []) throws -> DocumentAvatarRestore {
+                                       anchors: [SurfaceAnchor] = [], localForce: VRMLocalSpringForce? = nil) throws -> DocumentAvatarRestore {
         var subject = snapshot
-        var restored = DocumentAvatarRestore(id: snapshot.id, anchors: anchors)
+        var restored = DocumentAvatarRestore(id: snapshot.id, anchors: anchors, localForce: localForce)
+        if localForce != nil && subject.avatar.springRig == nil { throw VRMSpringBone.Failure.invalidForceTarget }
         if !anchors.isEmpty && subject.avatar.springRig == nil {
             throw VRMPosePlaybackSnapshot.Failure.unsupportedSpringSurface
         }
@@ -1155,19 +1249,21 @@ final class VRMPhotoStage {
             let input = try subject.springInput()
             var playback = SpringPlayback(simulation: simulation, input: input)
             try playback.setAnchors(anchors, for: subject, rebase: false)
+            try playback.setLocalForce(localForce, for: subject)
             subject.springPose = try playback.displayedPose()
             restored.spring = playback
         } else if let rig = subject.avatar.springRig {
             do {
                 var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try subject.springInput())
                 try initial.setAnchors(anchors, for: subject)
+                try initial.setLocalForce(localForce, for: subject)
                 subject.springPose = try initial.sample(elapsed: 0, paused: paused, refresh: true)
                 if locallyPaused { initial.simulation.setLocallyPaused(true) }
                 restored.spring = initial
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if !anchors.isEmpty { throw error }
+                if !anchors.isEmpty || localForce != nil { throw error }
                 restored.springError = error.localizedDescription
             }
         }
@@ -1230,6 +1326,7 @@ final class VRMPhotoStage {
             do {
                 playback.input = try snapshot.springInput()
                 try playback.setAnchors(character.anchors, for: snapshot)
+                try playback.setLocalForce(character.localForce, for: snapshot)
                 snapshot.springPose = character.penetratingAnchorIDs.isEmpty
                     ? try playback.sample(elapsed: 0, paused: isPaused, refresh: true) : try playback.displayedPose()
                 character.penetratingAnchorIDs = try snapshot.avatar.penetratingAnchors(character.anchors, skinPose: snapshot.springPose)
@@ -1404,6 +1501,7 @@ final class VRMPhotoStage {
         } else {
             try staged.simulation.setSurfacePins(pins, rebase: true)
         }
+        try staged.setLocalForce(character.localForce, for: subject)
         subject.springPose = try staged.displayedPose()
         let penetrations = try subject.avatar.penetratingAnchors(anchors, skinPose: subject.springPose)
         prepared.restoredSpring = (subject, staged, anchors, penetrations)

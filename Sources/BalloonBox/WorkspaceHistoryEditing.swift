@@ -11,6 +11,27 @@ extension SceneState {
         try edit(action) { try vrm.applySurfaceAnchors(prepared) }
     }
 
+    func editVRMLocalSpringForce(_ force: VRMLocalSpringForce?, for id: UUID, action: String) throws {
+        let prepared = try vrm.prepareLocalSpringForce(force, for: id)
+        try edit(action) { try vrm.applyLocalSpringForce(prepared) }
+    }
+
+    func placeVRMLocalSpringForce(at hit: WorkspaceSurfacePicker.Hit) throws {
+        let id = hit.objectID
+        guard selection == id, let subject = vrm.subject(withID: id),
+              let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                                        barycentric: hit.triangle.barycentric) else {
+            throw VRMSpringBone.Failure.invalidForceTarget
+        }
+        let current = vrm.localSpringForce(for: id)
+        var force = VRMLocalSpringForce(attachment: surface)
+        if let current {
+            force.directionInModel = current.directionInModel
+            force.magnitude = current.magnitude
+        }
+        try editVRMLocalSpringForce(force, for: id, action: current == nil ? "添加人物局部施力" : "移动人物施力点")
+    }
+
     @discardableResult
     func edit<Result>(_ label: String, _ action: () throws -> Result) rethrows -> Result? {
         guard let sceneHistory else { return try action() }

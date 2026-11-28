@@ -14,8 +14,8 @@ enum VRMSpringBone {
             case .invalidCollider: "VRM弹簧骨引用的碰撞器或分组无效。"
             case .invalidPose: "VRM弹簧骨无法使用当前姿势矩阵。"
             case .invalidCheckpoint: "VRM发束存档与当前人物不匹配。"
-            case .invalidForceTarget: "此节点没有可施力的VRM弹簧骨段。"
-            case .invalidAcceleration: "VRM弹簧骨的外力加速度必须为有限数值。"
+            case .invalidForceTarget: "请选择可施力的VRM弹簧骨表面。"
+            case .invalidAcceleration: "请输入非零方向和有限的非负加速度。"
             case .overlappingSurfacePins: "此锚点会与同一束弹簧骨上已启用的锚点重叠。"
             }
         }
@@ -94,6 +94,15 @@ enum VRMSpringBone {
 
         fileprivate func springSubtree(_ head: Int) -> Range<Int>? {
             chains.lazy.compactMap { $0.segments.first(where: { $0.head == head })?.subtree }.first
+        }
+
+        func nearestSpringHead(to node: Int) -> Int? {
+            var current: Int? = node
+            while let next = current, parents.indices.contains(next) {
+                if simulatedJointNodes.contains(next) { return next }
+                current = parents[next]
+            }
+            return nil
         }
 
         // Bound the translation to one strand. A shared ancestor that would collect

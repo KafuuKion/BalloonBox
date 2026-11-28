@@ -879,6 +879,156 @@ enum VRMWorkspaceCheck {
         print("Each overlapping actor held independently. Global resume, native outline option, undo, redo, tangent, release and re-open passed.")
     }
 
+    static func checkActorLocalForce(project: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let input = try SceneDocument.read(from: project)
+        let scene = SceneState()
+        let reference = SceneState()
+        try await scene.open(input)
+        try await reference.open(input)
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "production undo history")
+        let actors = scene.vrm.subjects
+        let twist = try OffscreenCheck.value(actors.first { $0.avatar.version == .modern }, "actual Twist original")
+        let alicia = try OffscreenCheck.value(actors.first { $0.avatar.version == .legacy }, "actual Alicia original")
+        scene.selection = twist.id
+        typealias Surface = VRMPhotoStage.SurfaceAnchor.SurfacePoint
+        let centroid = SIMD3<Double>(repeating: 1.0 / 3.0)
+
+        func actor(in workspace: SceneState, id: UUID) throws -> VRMPhotoSubject {
+            try OffscreenCheck.value(workspace.vrm.subject(withID: id), "source actor in the scene")
+        }
+
+        func forceHit(avoiding excluded: Set<Int>) async throws -> WorkspaceSurfacePicker.Hit {
+            let subject = try actor(in: scene, id: twist.id)
+            let parts = try subject.photoObjects()
+            var tries = 0
+            for (part, geometry) in parts.enumerated().reversed() {
+                for face in 0..<(geometry.mesh.indices.count / 3) {
+                    guard let sample = subject.avatar.anchorSurface(part: part, triangle: face, barycentric: centroid),
+                          let targets = subject.avatar.localForceTargets(for: sample), excluded.isDisjoint(with: targets.keys),
+                          let point = try subject.surfacePosition(sample) else { continue }
+                    for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
+                        tries += 1
+                        if let hit = await WorkspaceSurfacePicker.pick(in: scene, origin: point + 0.7 * axis, direction: -axis,
+                                                                      minimumDistance: 0.03, maximumDistance: 0.75),
+                           hit.objectID == twist.id, hit.triangle.partIndex == parts.count - 1,
+                           let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex,
+                               triangle: hit.triangle.sourceFace, barycentric: hit.triangle.barycentric),
+                           let actual = subject.avatar.localForceTargets(for: surface), excluded.isDisjoint(with: actual.keys) {
+                            return hit
+                        }
+                        if tries == 64 { throw OffscreenCheck(step: "select another visible author hair strand with the workspace ray") }
+                    }
+                }
+            }
+            throw OffscreenCheck(step: "select a real force surface")
+        }
+
+        let before = try actor(in: scene, id: twist.id).photoObjects()
+        let picked = try await forceHit(avoiding: [])
+        try scene.placeVRMLocalSpringForce(at: picked)
+        var force = try OffscreenCheck.value(scene.vrm.localSpringForce(for: twist.id), "the normal viewport action chooses a load")
+        let originalNodes = try OffscreenCheck.value(twist.avatar.localForceTargets(for: force.attachment), "author skin weights")
+        force.directionInModel = [1, 0, 0]
+        force.magnitude = 55
+        try scene.editVRMLocalSpringForce(force, for: twist.id, action: "调整人物施力力度")
+        let still = try actor(in: scene, id: twist.id)
+        let marker = try OffscreenCheck.value(still.localForceMarker(at: force.attachment), "surface marker")
+        let actual = try OffscreenCheck.value(still.surfacePosition(force.attachment), "actual skinned pick point")
+        let stillMeshes = try still.photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(stillMeshes == before.map { $0.mesh.positions } &&
+                                   simd_distance(marker.position, actual) < 0.00001,
+                                   "applying force while paused draws a marker without moving the mesh")
+
+        scene.isPaused = false
+        reference.isPaused = false
+        let step = Float(VRMSpringBone.Simulation.step)
+        scene.advance(by: step * 8)
+        reference.advance(by: step * 8)
+        let posed = try actor(in: scene, id: twist.id).photoObjects()
+        let ordinary = try actor(in: reference, id: twist.id).photoObjects()
+        let loadedHair = try OffscreenCheck.value(posed.last, "original Twist hair mesh")
+        let freeHair = try OffscreenCheck.value(ordinary.last, "unforced hair mesh at the same time")
+        let hairDisplacement = maximumDistance(loadedHair.mesh.positions, freeHair.mesh.positions)
+        let other = try scene.makeProjectDocument(photography: photo).avatars.first { $0.id == alicia.id }
+        let referenceOther = try reference.makeProjectDocument(photography: photo).avatars.first { $0.id == alicia.id }
+        try OffscreenCheck.require(hairDisplacement > 0.001 &&
+                                   posed.dropLast().map { $0.mesh.positions } == ordinary.dropLast().map { $0.mesh.positions } &&
+                                   other?.springCheckpoint == referenceOther?.springCheckpoint,
+                                   "real hair moves while the face, clothes and other actor stay exact")
+
+        let movedHit = try await forceHit(avoiding: Set(originalNodes.keys))
+        try scene.placeVRMLocalSpringForce(at: movedHit)
+        let moved = try OffscreenCheck.value(scene.vrm.localSpringForce(for: twist.id), "repicked force location")
+        try OffscreenCheck.require(moved.attachment != force.attachment && moved.directionInModel == force.directionInModel &&
+                                   moved.magnitude == force.magnitude,
+                                   "moving the point to a different actual strand keeps force settings")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == force, "undo restores the prior point")
+        try await history.redo()
+        var edited = moved
+        edited.directionInModel = [-1, 0, 0]
+        edited.magnitude = 43
+        try scene.editVRMLocalSpringForce(edited, for: twist.id, action: "反向调整人物施力")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == moved, "one undo restores the previous direction and strength")
+        try await history.redo()
+
+        let file = output.appendingPathComponent("actors-local-force.balloonbox.json")
+        try scene.makeProjectDocument(photography: photo).write(to: file)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: file))
+        try OffscreenCheck.require(reopened.vrm.localSpringForce(for: twist.id) == edited &&
+                                   reopened.vrm.localSpringForce(for: alicia.id) == nil,
+                                   "reopen keeps the load on the owning actor")
+        reopened.isPaused = false
+        scene.advance(by: step)
+        reopened.advance(by: step)
+        let continued = try scene.makeProjectDocument(photography: photo)
+        let restored = try reopened.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(continued.avatars == restored.avatars,
+                                   "first resumed step is exact and no force remains on the previous strand")
+
+        scene.vrm.setSpringPaused(true, for: twist.id)
+        let paused = scene.vrm.springStepCounts
+        scene.advance(by: step * 4)
+        try OffscreenCheck.require(scene.vrm.springStepCounts[twist.id] == paused[twist.id] &&
+                                   (scene.vrm.springStepCounts[alicia.id] ?? 0) > (paused[alicia.id] ?? 0),
+                                   "the loaded actor's pause does not stop the other actor")
+        scene.vrm.setSpringPaused(false, for: twist.id)
+
+        let hair = Surface(node: 2, primitive: 0, triangle: 331, barycentric: centroid)
+        let currentTwist = try actor(in: scene, id: twist.id)
+        let head = try OffscreenCheck.value(currentTwist.authorContacts(on: hair).first { $0.node == 25 }, "authored head sphere")
+        let hairPoint = try OffscreenCheck.value(currentTwist.surfacePosition(hair), "actual hair point")
+        let anchor = try scene.vrm.makeSurfaceAnchor(hair, at: hairPoint, for: twist.id)
+        let inside = VRMPhotoStage.SurfaceAnchor(id: anchor.id, attachment: hair, targetInModel: head.start, isEnabled: true)
+        try scene.editVRMAnchors([inside], for: twist.id, action: "把锚点拖入碰撞体")
+        let blocked = scene.vrm.springStepCounts
+        scene.advance(by: step * 4)
+        try OffscreenCheck.require(scene.penetrationHighlightIDs == [twist.id] &&
+                                   scene.vrm.springStepCounts[twist.id] == blocked[twist.id] &&
+                                   (scene.vrm.springStepCounts[alicia.id] ?? 0) > (blocked[alicia.id] ?? 0) &&
+                                   scene.vrm.localSpringForce(for: twist.id) == edited,
+                                   "an anchor conflict holds the loaded actor and leaves the configured force available")
+        try scene.editVRMAnchors([], for: twist.id, action: "移除冲突锚点")
+        let poseFile = output.appendingPathComponent("Twist-while-driven.bbpose")
+        try scene.vrm.makePosePreset(for: twist.id, includingSpringPlayback: true).write(to: poseFile)
+        let poseJSON = try String(contentsOf: poseFile, encoding: .utf8)
+        let preset = try VRMPosePreset.read(from: poseFile)
+        try scene.applyVRMPosePreset(preset, to: twist.id)
+        try OffscreenCheck.require(!poseJSON.contains("springForce") && scene.vrm.localSpringForce(for: twist.id) == edited,
+                                   "the portable pose stores the shown spring state without copying project force settings")
+        try scene.editVRMLocalSpringForce(nil, for: twist.id, action: "移除人物局部施力")
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == nil, "remove clears the force")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == edited, "undo restores the removed force")
+        print("Twist actual hair changed by \(hairDisplacement * 1_000) mm; picked segments \(originalNodes.keys.sorted()).")
+        print("Reposition, direction and strength, undo/redo, project next step, independent pause/contact, and pose separation passed.")
+    }
+
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
         let subject = try OffscreenCheck.value(scene.vrm.subject, "immutable current photo and editor pose")
         viewport.syncForOffscreenCheck(scene)

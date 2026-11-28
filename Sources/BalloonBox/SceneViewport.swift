@@ -105,6 +105,7 @@ struct SceneViewport: View {
             placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
+            localSpringForce: state.selection.flatMap { state.vrm.localSpringForce(for: $0) },
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
             framingRequest: framingRequest,
@@ -212,6 +213,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    let localSpringForce: VRMLocalSpringForce?
     let tool: TransformTool
     let combinesMoveAndRotate: Bool
     let framingRequest: Int
@@ -228,7 +230,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatars: avatars, selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, tool: tool,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
                     membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
@@ -264,6 +266,7 @@ final class WorkspaceARView: ARView {
     private weak var state: SceneState?
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    private var localSpringForce: VRMLocalSpringForce?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
     private var tool: TransformTool = .move
@@ -322,6 +325,7 @@ final class WorkspaceARView: ARView {
         avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
+        localSpringForce: VRMLocalSpringForce? = nil,
         tool: TransformTool,
         combinesMoveAndRotate: Bool = false,
         framingRequest: Int,
@@ -390,6 +394,7 @@ final class WorkspaceARView: ARView {
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
+        self.localSpringForce = localSpringForce
         updateGizmo()
         updateSurfaceMarkers()
 
@@ -718,9 +723,21 @@ final class WorkspaceARView: ARView {
 
     /// Workspace-only, depth-tested glyphs; they have no collision, gesture, or photo object.
     private func updateSurfaceMarkers() {
-        guard let anchors = authoringAnchors, let object = selectedObject, object.id == anchors.objectID,
-              entities[object.id]?.isEnabled == true, let basis = Self.authoringMesh(for: object),
-              bounds.height > 0 else {
+        guard let object = selectedObject, entities[object.id]?.isEnabled == true, bounds.height > 0 else {
+            for marker in surfaceMarkers.values { marker.isEnabled = false }
+            return
+        }
+        if object.kind == .vrm {
+            surfaceMarkers[.sculpt]?.isEnabled = false
+            if let localSpringForce, let actor = state?.vrm.subject(withID: object.id),
+               let point = try? actor.localForceMarker(at: localSpringForce.attachment) {
+                updateSurfaceMarker(.force, point: point, object: object)
+            } else {
+                surfaceMarkers[.force]?.isEnabled = false
+            }
+            return
+        }
+        guard let anchors = authoringAnchors, object.id == anchors.objectID, let basis = Self.authoringMesh(for: object) else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
@@ -732,39 +749,44 @@ final class WorkspaceARView: ARView {
             // One marker is sufficient when both controls name the same source point.
             guard let markerAnchor, markerAnchor.modelID == basis.modelID,
                   !(kind == .sculpt && anchors.force == anchors.sculpt),
-                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: basis.mesh, edits: edits, objectPose: objectPose),
-                  let screen = project(point.position), bounds.contains(screen) else {
+                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: basis.mesh, edits: edits, objectPose: objectPose) else {
                 surfaceMarkers[kind]?.isEnabled = false
                 continue
             }
-            let depth = -simd_dot(point.position - pose.eye, pose.orbitDirection)
-            guard depth > Float(PhotoCameraGeometry.nearDepth),
-                  simd_dot(point.normal, pose.eye - point.position) > 0 else {
-                surfaceMarkers[kind]?.isEnabled = false
-                continue
-            }
-            let angle = camera.camera.fieldOfViewInDegrees * .pi / 360
-            let radius = min(7 * depth * tan(angle) / Float(bounds.height), 0.03 * simd_reduce_min(object.size))
-            guard radius.isFinite, radius > 0 else {
-                surfaceMarkers[kind]?.isEnabled = false
-                continue
-            }
-            let marker: ModelEntity
-            if let existing = surfaceMarkers[kind] {
-                marker = existing
-            } else {
-                let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
-                marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
-                // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
-                anchor.addChild(marker)
-                surfaceMarkers[kind] = marker
-            }
-            let position = point.position + 0.32 * radius * point.normal
-            let scale = SIMD3<Float>(repeating: radius)
-            if marker.position != position { marker.position = position }
-            if marker.scale != scale { marker.scale = scale }
-            if !marker.isEnabled { marker.isEnabled = true }
+            updateSurfaceMarker(kind, point: point, object: object)
         }
+    }
+
+    private func updateSurfaceMarker(_ kind: SurfaceMarkerKind, point: (position: SIMD3<Float>, normal: SIMD3<Float>),
+                                     object: SceneObject) {
+        let depth = -simd_dot(point.position - pose.eye, pose.orbitDirection)
+        guard let screen = project(point.position), bounds.contains(screen),
+              depth > Float(PhotoCameraGeometry.nearDepth),
+              simd_dot(point.normal, pose.eye - point.position) > 0 else {
+            surfaceMarkers[kind]?.isEnabled = false
+            return
+        }
+        let angle = camera.camera.fieldOfViewInDegrees * .pi / 360
+        let radius = min(7 * depth * tan(angle) / Float(bounds.height), 0.03 * simd_reduce_min(object.size))
+        guard radius.isFinite, radius > 0 else {
+            surfaceMarkers[kind]?.isEnabled = false
+            return
+        }
+        let marker: ModelEntity
+        if let existing = surfaceMarkers[kind] {
+            marker = existing
+        } else {
+            let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
+            marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
+            // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
+            anchor.addChild(marker)
+            surfaceMarkers[kind] = marker
+        }
+        let position = point.position + 0.32 * radius * point.normal
+        let scale = SIMD3<Float>(repeating: radius)
+        if marker.position != position { marker.position = position }
+        if marker.scale != scale { marker.scale = scale }
+        if !marker.isEnabled { marker.isEnabled = true }
     }
 
     private static func surfaceMarkerPoint(_ anchor: ImportedSurfaceForce.Anchor, mesh: PhotoMesh,
@@ -1079,10 +1101,15 @@ final class WorkspaceARView: ARView {
             if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject {
                 let target = SurfaceEditMenuTarget(selected: selectedAtClick, hit: hit)
                 if let subject = state.vrm.subject(withID: hit.objectID),
-                   subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
-                                               barycentric: hit.triangle.barycentric) != nil {
+                   let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                                               barycentric: hit.triangle.barycentric) {
                     self.addSurfaceEditMenuItem("在此添加人物锚点", action: #selector(addVRMSurfaceAnchor(_:)),
                                                 target: target, to: menu)
+                    if state.vrm.hasSpringPlayback(for: subject.id), subject.avatar.localForceTargets(for: surface) != nil {
+                        let title = state.vrm.localSpringForce(for: subject.id) == nil
+                            ? "在此添加人物局部施力" : "将人物施力点移至此处"
+                        self.addSurfaceEditMenuItem(title, action: #selector(placeVRMLocalSpringForce(_:)), target: target, to: menu)
+                    }
                 }
                 if state.canStageImportedSurfaceForcePick(hit) {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
@@ -1122,6 +1149,16 @@ final class WorkspaceARView: ARView {
             guard let point = try subject.surfacePosition(surface) else { return }
             let anchor = try state.vrm.makeSurfaceAnchor(surface, at: point, for: subject.id)
             try state.editVRMAnchors(state.vrm.anchors(for: subject.id) + [anchor], for: subject.id, action: "添加人物锚点")
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
+    }
+
+    @objc private func placeVRMLocalSpringForce(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget else { return }
+        do {
+            try state.placeVRMLocalSpringForce(at: target.hit)
         } catch {
             if let window { NSAlert(error: error).beginSheetModal(for: window) }
         }
@@ -1683,7 +1720,8 @@ private final class WorkspaceAvatarFrames {
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
-               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
+               selection: state.selection, localSpringForce: state.selection.flatMap { state.vrm.localSpringForce(for: $0) },
+               tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
                placementPenetrationIDs: state.penetrationHighlightIDs)
