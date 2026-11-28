@@ -101,6 +101,7 @@ final class SceneState {
         didSet { schedulePlacementValidation() }
     }
     private(set) var placementPenetrationIDs: Set<UUID> = []
+    var penetrationHighlightIDs: Set<UUID> { placementPenetrationIDs.union(vrm.anchorPenetrationActorIDs) }
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
