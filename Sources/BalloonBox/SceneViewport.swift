@@ -106,6 +106,7 @@ struct SceneViewport: View {
             placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
+            vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
             localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
@@ -216,6 +217,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    let vrmAnchors: [VRMPhotoStage.SurfaceAnchor]
     let localSpringForce: VRMLocalSpringForce?
     let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
@@ -234,7 +236,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatars: avatars, selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
                     membranes: membranes, importedMembranes: importedMembranes, preparedRoundPads: preparedRoundPads,
@@ -274,6 +276,8 @@ final class WorkspaceARView: ARView {
     private weak var state: SceneState?
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    private var vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = []
+    private var vrmAnchorMarkers: [UUID: ModelEntity] = [:]
     private var localSpringForce: VRMLocalSpringForce?
     private var springPosePick: SceneState.VRMSpringPosePick?
     private var springTailHandle: ModelEntity?
@@ -338,6 +342,7 @@ final class WorkspaceARView: ARView {
         avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
+        vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = [],
         localSpringForce: VRMLocalSpringForce? = nil,
         springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
@@ -417,10 +422,15 @@ final class WorkspaceARView: ARView {
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
+        self.vrmAnchors = vrmAnchors
         self.localSpringForce = localSpringForce
         self.springPosePick = springPosePick
         if case .springTail(let spring) = pointerAction,
            springPosePick?.actor != spring.edit.actor || springPosePick?.node != spring.edit.node {
+            finishDrag()
+        }
+        if case .vrmAnchor(let drag) = pointerAction,
+           selection != drag.actor || !vrmAnchors.contains(where: { $0.id == drag.anchor.id }) {
             finishDrag()
         }
         updateGizmo()
@@ -784,9 +794,10 @@ final class WorkspaceARView: ARView {
         updateSurfaceMarkers()
     }
 
-    /// Workspace-only, depth-tested glyphs; they have no collision, gesture, or photo object.
+    /// Workspace-only, depth-tested glyphs without collision shapes or photo geometry.
     private func updateSurfaceMarkers() {
         updateSpringTailHandle()
+        updateVRMAnchorMarkers()
         guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
             vrmForceArrow?.isEnabled = false
             fixedPointMarker?.isEnabled = false
@@ -845,6 +856,25 @@ final class WorkspaceARView: ARView {
                 continue
             }
             updateSurfaceMarker(kind, point: point, object: object)
+        }
+    }
+
+    private func updateVRMAnchorMarkers() {
+        let actor = selectedObject.flatMap { state?.vrm.subject(withID: $0.id) }
+        let visible = navigationEnabled && bounds.height > 0 && actor.map {
+            entities[$0.id]?.isEnabledInHierarchy == true
+        } == true
+        let anchors = visible ? vrmAnchors : []
+        let ids = Set(anchors.map(\.id))
+        for id in vrmAnchorMarkers.keys.filter({ !ids.contains($0) }) {
+            vrmAnchorMarkers.removeValue(forKey: id)?.removeFromParent()
+        }
+        guard let actor, let object = selectedObject else { return }
+        for value in anchors {
+            let position = actor.position + actor.orientation.act(value.targetInModel)
+            let marker = vrmAnchorMarkers[value.id] ?? newAnchorMarker()
+            vrmAnchorMarkers[value.id] = marker
+            showAnchorMarker(marker, at: position, active: value.isEnabled, object: object)
         }
     }
 
@@ -938,20 +968,24 @@ final class WorkspaceARView: ARView {
 
     private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
         guard let point else { fixedPointMarker?.isEnabled = false; return }
-        let position = SIMD3<Float>(point.worldTargetMetres)
+        let marker = fixedPointMarker ?? newAnchorMarker()
+        fixedPointMarker = marker
+        showAnchorMarker(marker, at: SIMD3<Float>(point.worldTargetMetres),
+                         active: point.isEnabled && state?.canSolveSurfaceAnchor(on: object.id) == true, object: object)
+    }
+
+    private func newAnchorMarker() -> ModelEntity {
+        let marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemYellow)])
+        anchor.addChild(marker)
+        return marker
+    }
+
+    private func showAnchorMarker(_ marker: ModelEntity, at position: SIMD3<Float>, active: Bool, object: SceneObject) {
         let depth = -simd_dot(position - pose.eye, pose.orbitDirection)
-        guard depth > Float(PhotoCameraGeometry.nearDepth), let screen = project(position), bounds.contains(screen) else {
-            fixedPointMarker?.isEnabled = false
+        guard bounds.height > 0, depth > Float(PhotoCameraGeometry.nearDepth),
+              let screen = project(position), bounds.contains(screen) else {
+            marker.isEnabled = false
             return
-        }
-        let active = point.isEnabled && state?.canSolveSurfaceAnchor(on: object.id) == true
-        let marker: ModelEntity
-        if let existing = fixedPointMarker {
-            marker = existing
-        } else {
-            marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemYellow)])
-            anchor.addChild(marker)
-            fixedPointMarker = marker
         }
         let shade: NSColor = active ? .systemYellow : .systemGray
         let style = active ? "enabled" : "disabled"
@@ -1073,10 +1107,18 @@ final class WorkspaceARView: ARView {
     }
 
     private func springTailGrab(at point: CGPoint, in state: SceneState) -> SpringTailDrag? {
-        guard let marker = springTailHandle, marker.isEnabled,
+        guard let marker = springTailHandle,
               let pick = state.selectedVRMSpringPosePick, pick == springPosePick,
               entities[pick.actor]?.isEnabledInHierarchy == true,
-              let cursorRay = ray(through: point), let center = project(marker.position) else { return nil }
+              visibleHandleDepth(marker, at: point, in: state) != nil,
+              let edit = try? state.vrm.beginSpringTailEdit(for: pick.node, actor: pick.actor),
+              let center = project(marker.position), let centerRay = ray(through: center) else { return nil }
+        let farSide = simd_dot(edit.frame.tail - edit.frame.head, centerRay.direction) > 0
+        return SpringTailDrag(edit: edit, cursorStart: point, handleStart: center, farSide: farSide)
+    }
+
+    private func visibleHandleDepth(_ marker: ModelEntity, at point: CGPoint, in state: SceneState) -> Float? {
+        guard marker.isEnabled, let cursorRay = ray(through: point) else { return nil }
         let direction = simd_normalize(cursorRay.direction)
         let delta = marker.position - pose.eye
         let middle = simd_dot(delta, direction)
@@ -1091,11 +1133,33 @@ final class WorkspaceARView: ARView {
         let displayed = avatarFrames.compactMapValues { $0.pickParts() }
         guard !WorkspaceSurfacePicker.occludesHandle(in: state, origin: pose.eye, direction: direction,
                   minimum: Float(PhotoCameraGeometry.nearDepth) / forward, maximum: first,
-                  visibleIDs: visible, displayedAvatarParts: displayed),
-              let edit = try? state.vrm.beginSpringTailEdit(for: pick.node, actor: pick.actor),
-              let centerRay = ray(through: center) else { return nil }
-        let farSide = simd_dot(edit.frame.tail - edit.frame.head, centerRay.direction) > 0
-        return SpringTailDrag(edit: edit, cursorStart: point, handleStart: center, farSide: farSide)
+                  visibleIDs: visible, displayedAvatarParts: displayed) else { return nil }
+        return first
+    }
+
+    private func vrmAnchorGrab(at point: CGPoint, in state: SceneState) -> VRMAnchorDrag? {
+        guard let actor = state.selection, entities[actor]?.isEnabledInHierarchy == true else { return nil }
+        let visible = state.vrm.anchors(for: actor).compactMap { value -> (VRMPhotoStage.SurfaceAnchor, SIMD3<Float>, Float)? in
+            guard let marker = vrmAnchorMarkers[value.id],
+                  let depth = visibleHandleDepth(marker, at: point, in: state) else { return nil }
+            return (value, marker.position, depth)
+        }
+        guard let (value, position, _) = visible.min(by: { $0.2 < $1.2 }) else { return nil }
+        let normal = camera.orientation.act([0, 0, 1])
+        guard let grab = planePoint(at: point, center: position, normal: normal) else { return nil }
+        return VRMAnchorDrag(actor: actor, anchor: value, position: position, grab: grab, normal: normal)
+    }
+
+    private func moveVRMAnchor(_ drag: VRMAnchorDrag, to target: SIMD3<Float>) {
+        guard let state else { return }
+        var anchors = state.vrm.anchors(for: drag.actor)
+        guard let index = anchors.firstIndex(where: { $0.id == drag.anchor.id }),
+              anchors[index].targetInModel != target else { return }
+        let value = anchors[index]
+        anchors[index] = .init(id: value.id, attachment: value.attachment, targetInModel: target, isEnabled: value.isEnabled)
+        if let prepared = try? state.vrm.prepareSurfaceAnchors(anchors, for: drag.actor) {
+            try? state.vrm.applySurfaceAnchors(prepared)
+        }
     }
 
     private func dragSpringTail(_ drag: SpringTailDrag, to point: CGPoint) {
@@ -1141,6 +1205,8 @@ final class WorkspaceARView: ARView {
         let hit = objectHit(at: point)
         if let spring = springTailGrab(at: point, in: state) {
             pointerAction = .springTail(spring)
+        } else if let anchor = vrmAnchorGrab(at: point, in: state) {
+            pointerAction = .vrmAnchor(anchor)
         } else if let fixedPoint = fixedPointDrag(at: point, hit: hit) {
             pointerAction = .fixedPoint(fixedPoint)
         } else if var handle = handle(at: point, objectHit: hit) {
@@ -1163,7 +1229,8 @@ final class WorkspaceARView: ARView {
         let object = pointerAction.objectID.flatMap(state.workspaceObject)
         let photographedObject = onObjectTransformEnded != nil ? object : nil
         let dragsObjectOrAnchor = pointerAction.objectID != nil || pointerAction.isFixedPointDrag
-        let editsPhotographedObject = pointerAction.isSpringTail || (dragsObjectOrAnchor && onObjectTransformEnded != nil)
+        let editsPhotographedObject = pointerAction.isSpringTail || pointerAction.isVRMAnchor ||
+            (dragsObjectOrAnchor && onObjectTransformEnded != nil)
         let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag
         let finish: () -> Void = { [weak self] in
             self?.finishDrag()
@@ -1193,6 +1260,14 @@ final class WorkspaceARView: ARView {
         switch pointerAction {
         case .springTail(let spring):
             dragSpringTail(spring, to: point)
+        case .vrmAnchor(let drag):
+            guard let state, state.selection == drag.actor, let actor = state.vrm.subject(withID: drag.actor) else {
+                finishDrag()
+                return
+            }
+            if let destination = planePoint(at: point, center: drag.position, normal: drag.normal) {
+                moveVRMAnchor(drag, to: drag.anchor.targetInModel + actor.orientation.inverse.act(destination - drag.grab))
+            }
         case .fixedPoint(let drag):
             guard state?.selection == drag.objectID else { finishDrag(); return }
             if let destination = planePoint(at: point, center: SIMD3<Float>(drag.original), normal: drag.normal) {
@@ -1268,6 +1343,10 @@ final class WorkspaceARView: ARView {
                 try? state?.vrm.updateSpringTail(spring.edit, toward: nil)
                 clearPointerDrag()
                 state?.sceneHistory?.end(start.token, changed: false)
+            } else if case .vrmAnchor(let drag) = pointerAction {
+                moveVRMAnchor(drag, to: drag.anchor.targetInModel)
+                clearPointerDrag()
+                state?.sceneHistory?.end(start.token, changed: false)
             } else {
                 clearPointerDrag()
                 state?.sceneHistory?.cancel(start.token)
@@ -1308,6 +1387,9 @@ final class WorkspaceARView: ARView {
         var anchorMoved = false
         if case .fixedPoint(let drag) = pointerAction {
             anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID)?.worldTargetMetres != drag.original
+        } else if case .vrmAnchor(let drag) = pointerAction,
+                  let target = state?.vrm.anchors(for: drag.actor).first(where: { $0.id == drag.anchor.id }) {
+            anchorMoved = target.targetInModel != drag.anchor.targetInModel
         }
         clearPointerDrag()
         guard let start else { return }
@@ -1951,6 +2033,14 @@ final class WorkspaceARView: ARView {
         let farSide: Bool
     }
 
+    private struct VRMAnchorDrag {
+        let actor: UUID
+        let anchor: VRMPhotoStage.SurfaceAnchor
+        let position: SIMD3<Float>
+        let grab: SIMD3<Float>
+        let normal: SIMD3<Float>
+    }
+
     private struct FixedPointDrag {
         let objectID: UUID
         let original: SIMD3<Double>
@@ -1960,6 +2050,7 @@ final class WorkspaceARView: ARView {
 
     private enum PointerAction {
         case springTail(SpringTailDrag)
+        case vrmAnchor(VRMAnchorDrag)
         case handle(HandleDrag)
         case body(SceneObject, grabPoint: SIMD3<Float>, normal: SIMD3<Float>)
         case fixedPoint(FixedPointDrag)
@@ -1970,12 +2061,17 @@ final class WorkspaceARView: ARView {
             switch self {
             case .handle(let handle): handle.object.id
             case .body(let object, _, _): object.id
-            case .springTail, .fixedPoint, .select, .orbit: nil
+            case .springTail, .vrmAnchor, .fixedPoint, .select, .orbit: nil
             }
         }
 
         var isSpringTail: Bool {
             if case .springTail = self { return true }
+            return false
+        }
+
+        var isVRMAnchor: Bool {
+            if case .vrmAnchor = self { return true }
             return false
         }
 
@@ -1987,6 +2083,7 @@ final class WorkspaceARView: ARView {
         var historyLabel: String {
             switch self {
             case .springTail: "拖动人物发束末端"
+            case .vrmAnchor: "移动人物锚点"
             case .handle(let handle) where handle.combinesTranslation: "移动并旋转物体"
             case .handle(let handle) where handle.tool == .rotate: "旋转物体"
             case .handle, .body: "移动物体"
@@ -2091,6 +2188,7 @@ extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
                selection: state.selection, surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
+               vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
                localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
                springPosePick: state.selectedVRMSpringPosePick, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
