@@ -16,6 +16,7 @@ struct VRMPhotoControls: View {
     @State private var leftHandStrength = 1.0
     @State private var rightHandStrength = 1.0
     @State private var fileActionBusy = false
+    @State private var savesSpringPlayback = false
     private static var presentingFilePanel = false
     private static let poseExtension = "bbpose"
     private static let poseType = UTType(filenameExtension: poseExtension)!
@@ -40,6 +41,16 @@ struct VRMPhotoControls: View {
                 LabeledContent("格式", value: "VRM \(subject.avatar.version.rawValue)")
                 if let notice = stage.springError ?? subject.avatar.springNotice {
                     Text(notice).foregroundStyle(.secondary)
+                }
+                if stage.hasSpringPlayback(for: subject.id) {
+                    Toggle("暂停此人物发束", isOn: Binding(
+                        get: { stage.isSpringPaused(for: subject.id) },
+                        set: { paused in
+                            scene.edit(paused ? "暂停人物发束" : "继续人物发束") {
+                                stage.setSpringPaused(paused, for: subject.id)
+                            }
+                        }
+                    ))
                 }
             }
             if includesPlacement {
@@ -97,10 +108,17 @@ struct VRMPhotoControls: View {
                     .help("将手动设置的表情恢复为原值，不改变骨骼姿势、视线目标和动作时点。")
                 }
             }
-            if !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty {
+            let hasManualPose = !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty
+            let hasSpringPlayback = stage.hasSpringPlayback(for: subject.id)
+            if hasManualPose {
                 VRMPoseLibraryControls(scene: scene, stage: stage, subjectID: subject.id, library: .local)
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
+            }
+            if hasManualPose || hasSpringPlayback {
                 Section("姿势文件") {
+                    if hasSpringPlayback {
+                        Toggle("保存姿势时包含发束状态", isOn: $savesSpringPlayback)
+                    }
                     HStack {
                         Button("保存姿势…", systemImage: "square.and.arrow.down", action: savePose)
                         Button("应用姿势…", systemImage: "folder", action: applyPose)
@@ -232,8 +250,7 @@ struct VRMPhotoControls: View {
     private func savePose() {
         let id = subject.id
         performFileAction(failureTitle: "无法保存姿势") { window in
-            guard let source = stage.subject(withID: id) else { throw VRMPosePreset.Failure.changedSubject }
-            let preset = try stage.makePosePreset(for: id).recordingSource(subjectID: id, modelSHA256: source.avatar.modelFingerprint)
+            let preset = try stage.makePosePreset(for: id, includingSpringPlayback: savesSpringPlayback)
             let panel = NSSavePanel()
             panel.title = "保存姿势"
             panel.allowedContentTypes = [Self.poseType]
@@ -253,7 +270,7 @@ struct VRMPhotoControls: View {
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             let preset = try VRMPosePreset.read(from: url)
-            try scene.edit("应用人物姿势") { try stage.applyPosePreset(preset, to: id) }
+            try scene.applyVRMPosePreset(preset, to: id)
         }
     }
 
