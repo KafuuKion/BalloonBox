@@ -325,6 +325,7 @@ struct VRMPhotoControls: View {
                             setAnchor(current, enabled: enabled)
                         }
                     ))
+                    .help("在视口拖动锚点，或展开后调整坐标。")
                 }
             }
             if let anchorError { Text(anchorError).foregroundStyle(.secondary) }
