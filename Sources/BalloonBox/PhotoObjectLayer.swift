@@ -109,17 +109,15 @@ struct PhotoObjectLayerRenderer: Sendable {
     private func composite(_ ids: Set<UUID>, includesDepth: Bool, indices: [UUID: Int32]? = nil) throws
         -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?, pixels: PhotoLayerPixels?, sources: PhotoLayerSources?) {
         let (width, height) = (size.width, size.height)
-        let (selected, others) = objects.reduce(into: (selected: [PhotoObject](), others: [PhotoObject]())) { groups, object in
-            if let id = object.objectID, ids.contains(id) { groups.selected.append(object) }
-            else { groups.others.append(object) }
+        guard !ids.isEmpty, ids.isSubset(of: Set(objects.compactMap(\.objectID))) else {
+            throw PhotoCheckError("部分所选物体没有可用的摄影网格。")
         }
-        let renderedIDs = Set(selected.compactMap(\.objectID))
-        guard !ids.isEmpty, renderedIDs == ids else { throw PhotoCheckError("部分所选物体没有可用的摄影网格。") }
 
-        let foreground = try projectPhotoObjects(selected, camera: camera, intrinsics: intrinsics,
-                                                 width: width, height: height, lighting: lighting, ownersByID: indices)
-        let occluders = others.isEmpty ? nil : try projectPhotoObjects(others, camera: camera, intrinsics: intrinsics,
-                                                                      width: width, height: height, lighting: lighting)
+        // Resolve depth ties in the same projection as the full photograph. Only the winning
+        // owner publishes opaque color, even when identical surfaces are exported separately.
+        let owners = indices ?? Dictionary(uniqueKeysWithValues: ids.map { ($0, Int32(0)) })
+        let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: intrinsics,
+                                              width: width, height: height, lighting: lighting, ownersByID: owners)
         var result = LinearPhotoImage(width: width, height: height)
         var depth = includesDepth ? [Float](repeating: .infinity, count: width * height) : []
         var bounds = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
@@ -130,23 +128,23 @@ struct PhotoObjectLayerRenderer: Sendable {
             try Task.checkCancellation()
             for x in 0..<width {
                 let index = y * width + x
-                let objectDepth = foreground.cameraDepth[index]
-                let transparent = foreground.fragments[index]
-                guard objectDepth.isFinite || transparent != nil else { continue }
-                let externalOpaque = occluders?.cameraDepth[index] ?? .infinity
-                let opaqueLimit = min(objectDepth, externalOpaque)
-                let fragments = ((transparent ?? []) + (occluders?.fragments[index] ?? []))
-                    .filter { $0.depth > 0 && $0.depth < opaqueLimit }.sorted(by: ProjectedFragment.fartherFirst)
+                let opaqueDepth = surface.cameraDepth[index]
+                let opaqueOwner = surface.owners[index]
+                let transparent = surface.fragments[index]
+                let selectedTransparent = transparent?.filter { $0.objectID.map(ids.contains) == true }
+                guard opaqueOwner >= 0 || selectedTransparent?.isEmpty == false else { continue }
+                let fragments = (transparent ?? []).filter { $0.depth > 0 && $0.depth < opaqueDepth }
+                    .sorted(by: ProjectedFragment.fartherFirst)
                 contributions.removeAll(keepingCapacity: true)
                 func composite(plateDepth: Float, weight: Float) -> (color: SIMD4<Float>, depth: Float) {
-                    let opaqueSelected = objectDepth < min(externalOpaque, plateDepth)
-                    var color: SIMD4<Float> = opaqueSelected ? foreground.color[index] : .zero
+                    let opaqueSelected = opaqueOwner >= 0 && opaqueDepth < plateDepth
+                    var color: SIMD4<Float> = opaqueSelected ? surface.color[index] : .zero
                     if let indices {
-                        let owner = opaqueSelected ? foreground.owners[index] : PhotoLayerPixels.plate
+                        let owner = opaqueSelected ? opaqueOwner : PhotoLayerPixels.plate
                         contributions.addVisible(fragments: fragments, before: plateDepth, indices: indices,
                                                  opaqueOwner: owner, opaqueColor: color, weight: weight)
                     }
-                    var depth: Float = opaqueSelected ? objectDepth : .infinity
+                    var depth: Float = opaqueSelected ? opaqueDepth : .infinity
                     // Only selected fragments contribute color. Other translucent meshes are holdouts.
                     for fragment in fragments where fragment.depth < plateDepth {
                         let alpha = fragment.color.w
@@ -161,8 +159,8 @@ struct PhotoObjectLayerRenderer: Sendable {
                 }
 
                 let center = photoDepth?.cameraDepth(x: x, y: y, width: width, height: height) ?? .infinity
-                let covered = edgePixel(x: x, y: y, center: center, opaqueDepth: objectDepth,
-                                        fragments: transparent, composite: composite)
+                let covered = edgePixel(x: x, y: y, center: center, opaqueDepth: opaqueOwner >= 0 ? opaqueDepth : .infinity,
+                                        fragments: selectedTransparent, composite: composite)
                     ?? composite(plateDepth: center, weight: 1)
                 guard Float16(covered.color.w) > 0 else { continue }
                 result[index] = covered.color
@@ -173,7 +171,8 @@ struct PhotoObjectLayerRenderer: Sendable {
         }
 
         return (result, bounds.isEmpty ? nil : bounds,
-                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels, foreground.layerSources)
+                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels,
+                indices == nil ? nil : surface.layerSources)
     }
 
     private func edgePixel(x: Int, y: Int, center: Float, opaqueDepth: Float, fragments: [ProjectedFragment]?,
