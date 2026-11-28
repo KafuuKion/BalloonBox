@@ -16,6 +16,8 @@ struct WorkspaceLayoutMenu: View {
         }
     }
 
+    private static let widthStep: CGFloat = 24
+
     let actions: WorkspacePanelActions
     let presets: WorkspaceLayoutPresets
     @State private var draft: Draft?
@@ -28,6 +30,17 @@ struct WorkspaceLayoutMenu: View {
             }
             Button("恢复标准布局") { actions.applyStandardLayout() }
                 .disabled(actions.layout == nil)
+            Menu("调整面板宽度") {
+                Button("加宽场景层级") { actions.adjustWidth(of: .scene, by: Self.widthStep) }
+                    .disabled(actions.layout?.sceneVisible != true)
+                Button("收窄场景层级") { actions.adjustWidth(of: .scene, by: -Self.widthStep) }
+                    .disabled(actions.layout?.sceneVisible != true)
+                Divider()
+                Button("加宽检查器") { actions.adjustWidth(of: .inspector, by: Self.widthStep) }
+                    .disabled(actions.layout?.inspectorVisible != true)
+                Button("收窄检查器") { actions.adjustWidth(of: .inspector, by: -Self.widthStep) }
+                    .disabled(actions.layout?.inspectorVisible != true)
+            }
             if !presets.presets.isEmpty {
                 Divider()
                 ForEach(presets.presets) { preset in

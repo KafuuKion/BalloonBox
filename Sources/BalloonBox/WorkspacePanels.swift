@@ -86,6 +86,11 @@ final class WorkspacePanelActions {
         presets.remember(layout)
     }
 
+    func adjustWidth(of panel: WorkspacePanel, by delta: CGFloat) {
+        guard let controller, sceneHistory?.isBusy != true else { return }
+        trackDivider { controller.adjustWidth(of: panel, by: delta) }
+    }
+
     func trackDivider(_ track: () -> Void) {
         var changed = false
         func resize() {
@@ -316,6 +321,22 @@ final class WorkspacePanelController: NSSplitViewController {
         view.layoutSubtreeIfNeeded()
         setDividerPosition(splitView.bounds.maxX - CGFloat(width), at: 1)
         view.layoutSubtreeIfNeeded()
+    }
+
+    fileprivate func adjustWidth(of panel: WorkspacePanel, by delta: CGFloat) {
+        view.layoutSubtreeIfNeeded()
+        switch panel {
+        case .scene:
+            guard !scenePanel.isCollapsed else { return }
+            let view = scenePanel.viewController.view
+            let edge = splitView.convert(view.bounds, from: view).maxX
+            setDividerPosition(edge + delta, at: 0)
+        case .inspector:
+            guard !inspectorPanel.isCollapsed else { return }
+            let view = inspectorPanel.viewController.view
+            let edge = splitView.convert(view.bounds, from: view).minX
+            setDividerPosition(edge - delta, at: 1)
+        }
     }
 
     private func setDividerPosition(_ position: CGFloat, at index: Int) {
