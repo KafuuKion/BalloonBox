@@ -379,6 +379,7 @@ struct VRMPhotoControls: View {
                 LabeledContent("动作文件不可用", value: missing.resource.filename)
                     .lineLimit(1)
                     .help(missing.resource.filename)
+                Button("重新关联动作…", action: relinkMotion)
                 Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
             }
         }
@@ -424,12 +425,26 @@ struct VRMPhotoControls: View {
     private func importMotion() {
         let id = subject.id
         performFileAction(failureTitle: "无法导入VRM动作") { window in
-            let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
-            let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", types: [type])
+            let panel = Self.openMotionPanel(title: "导入VRM动作", prompt: "导入")
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             try await scene.asyncEdit("导入人物动作") { try await stage.loadMotion(from: url, for: id) }
         }
+    }
+
+    private func relinkMotion() {
+        let id = subject.id
+        performFileAction(failureTitle: "无法重新关联VRM动作") { window in
+            let panel = Self.openMotionPanel(title: "重新关联VRM动作", prompt: "重新关联")
+            guard let url = await Self.selectedURL(from: panel, window: window) else { return }
+            guard stage.subject?.id == id else { throw CancellationError() }
+            try await scene.asyncEdit("重新关联人物动作") { try await stage.relinkMotion(from: url, for: id) }
+        }
+    }
+
+    private static func openMotionPanel(title: String, prompt: String) -> NSOpenPanel {
+        let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
+        return openPanel(title: title, prompt: prompt, types: [type])
     }
 
     private func savePose() {

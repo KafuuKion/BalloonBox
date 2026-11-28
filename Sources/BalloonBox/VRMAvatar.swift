@@ -1615,6 +1615,29 @@ final class VRMPhotoStage {
         character.unavailableMotion = nil
     }
 
+    func relinkMotion(from url: URL, for id: UUID) async throws {
+        guard let character = characters[id], let subject = character.subject,
+              let saved = character.unavailableMotion?.record else { throw MotionFailure.changedSubject }
+        guard let digest = saved.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
+        guard url.pathExtension.lowercased() == "vrma" else { throw VRMAnimation.Failure.invalidFile }
+        let reference = try SceneDocument.Resource.capture(url, sha256: digest)
+        let loadID = UUID()
+        character.motionLoadID = loadID
+        let motion = try await Self.readMotion(from: url, avatar: subject.avatar, sceneResource: reference, time: saved.time)
+        try Task.checkCancellation()
+        guard characters[id] === character, character.motionLoadID == loadID,
+              let missing = character.unavailableMotion, missing.record == saved,
+              var current = character.subject else { throw CancellationError() }
+
+        current.motionRotations = motion.localRotations()
+        var restored = try Self.prepareSubject(current, paused: isPaused, checkpoint: missing.checkpoint,
+                                               locallyPaused: character.spring?.simulation.isLocallyPaused == true,
+                                               anchors: character.anchors, localForce: character.localForce)
+        restored.motion = motion
+        restored.selectedPoseLimb = character.selectedPoseLimb
+        applyRelinkedAvatar(restored)
+    }
+
     func setMotionTime(_ time: Double, for id: UUID) {
         guard let character = characters[id], var current = character.motion, time.isFinite else { return }
         let bounded = min(current.duration, max(0, time))
