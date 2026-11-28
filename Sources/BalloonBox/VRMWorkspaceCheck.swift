@@ -604,6 +604,138 @@ enum VRMWorkspaceCheck {
         try OffscreenCheck.require(!receipts.isEmpty, "at least one real actor supplies an eligible spring surface")
     }
 
+    static func checkBlendedAnchor(project: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let document = try SceneDocument.read(from: project)
+        let scene = SceneState()
+        let reference = SceneState()
+        try await scene.open(document)
+        try await reference.open(document)
+        let actor = try OffscreenCheck.value(scene.vrm.subjects.first { $0.avatar.version == .modern }, "published Twist")
+        let neighbor = try OffscreenCheck.value(scene.vrm.subjects.first { $0.id != actor.id }, "Alicia in the same workspace")
+        let stage = scene.vrm
+        typealias Surface = VRMPhotoStage.SurfaceAnchor.SurfacePoint
+        let centroid = SIMD3<Double>(repeating: 1.0 / 3.0)
+        let tolerance: Float = 0.00002
+
+        func visiblyBlendedSurface() async throws -> Surface? {
+            let parts = try actor.photoObjects()
+            var attempts = 0
+            for (part, geometry) in parts.enumerated().reversed() {
+                for face in 0..<(geometry.mesh.indices.count / 3) {
+                    guard let surface = actor.avatar.anchorSurface(part: part, triangle: face, barycentric: centroid),
+                          actor.avatar.springAnchorBinding(surface)?.binding.isBlended == true,
+                          let point = try actor.surfacePosition(surface) else { continue }
+                    for direction: SIMD3<Float> in [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-1, 0, 0]] {
+                        attempts += 1
+                        let rayStart = point + 0.7 * direction
+                        if let hit = await WorkspaceSurfacePicker.pick(in: scene, origin: rayStart, direction: -direction,
+                                                                      minimumDistance: 0.03, maximumDistance: 0.75),
+                           hit.objectID == actor.id,
+                           let selected = actor.avatar.anchorSurface(part: hit.triangle.partIndex,
+                               triangle: hit.triangle.sourceFace, barycentric: hit.triangle.barycentric),
+                           actor.avatar.springAnchorBinding(selected)?.binding.isBlended == true {
+                            return selected
+                        }
+                        if attempts == 40 { return nil }
+                    }
+                }
+            }
+            return nil
+        }
+
+        let picked = try await visiblyBlendedSurface()
+        let surface = try OffscreenCheck.value(picked, "a visible blended hair surface selected by a workspace ray")
+        let binding = try OffscreenCheck.value(actor.avatar.springAnchorBinding(surface), "actual source skin binding")
+        guard case .blended(let influences) = binding.binding, influences.count > 1 else {
+            throw OffscreenCheck(step: "expected at least two contributing bones")
+        }
+
+        func current(_ scene: SceneState, for id: UUID) throws -> VRMPhotoSubject {
+            try OffscreenCheck.value(scene.vrm.subject(withID: id), "actor in current scene")
+        }
+
+        func point(_ scene: SceneState, _ surface: Surface) throws -> SIMD3<Float> {
+            try OffscreenCheck.value(current(scene, for: actor.id).surfacePosition(surface), "source triangle in posed mesh")
+        }
+
+        let sourceIndex = try OffscreenCheck.value(actor.avatar.sourcePart(for: surface), "source hair mesh")
+        let partCount = try actor.photoObjects().count
+        try OffscreenCheck.require(sourceIndex == partCount - 1, "visible selected part is Twist's original Hair primitive")
+        let before = try current(scene, for: actor.id).photoObjects()
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "anchor edit history")
+        let original = try stage.makeSurfaceAnchor(surface, at: point(scene, surface), for: actor.id)
+        let offset: SIMD3<Float> = [0.037, 0.022, -0.017]
+        let moved = VRMPhotoStage.SurfaceAnchor(id: original.id, attachment: surface,
+                                               targetInModel: original.targetInModel + offset, isEnabled: true)
+        let otherPose = neighbor.poseID
+        try scene.editVRMAnchors([moved], for: actor.id, action: "移动混合权重发束")
+        let after = try current(scene, for: actor.id).photoObjects()
+        let delta = actor.orientation.act(offset)
+        let target = actor.position + actor.orientation.act(moved.targetInModel)
+        let selectedPoint = try point(scene, surface)
+        let heldError = simd_distance(target, selectedPoint)
+        try OffscreenCheck.require(heldError < tolerance && stage.subject(withID: neighbor.id)?.poseID == otherPose,
+                                   "the real mixed point hits the target and the other actor stays exact")
+        for corner in 0..<3 {
+            var weights = SIMD3<Double>.zero
+            weights[corner] = 1
+            let vertex = Surface(node: surface.node, primitive: surface.primitive, triangle: surface.triangle, barycentric: weights)
+            let movedVertex = try point(scene, vertex)
+            let originalVertex = try point(reference, vertex)
+            try OffscreenCheck.require(simd_distance(movedVertex - originalVertex, delta) < tolerance,
+                                       "all points on the selected blended triangle translate together")
+        }
+        let oldHair = before[sourceIndex].mesh.positions
+        let newHair = after[sourceIndex].mesh.positions
+        let unchangedHair = zip(oldHair, newHair).filter { $0 == $1 }.count
+        try OffscreenCheck.require(before.dropLast().map { $0.mesh.positions } == after.dropLast().map { $0.mesh.positions } &&
+                                   unchangedHair > 0 && unchangedHair < oldHair.count,
+                                   "body and face stay exact, with untouched vertices elsewhere on the same hair mesh")
+        try await history.undo()
+        let undone = try point(scene, surface)
+        let originalPoint = try point(reference, surface)
+        try OffscreenCheck.require(undone == originalPoint, "one undo restores the same posed triangle")
+        try await history.redo()
+
+        scene.isPaused = false
+        reference.isPaused = false
+        let step = Float(VRMSpringBone.Simulation.step)
+        scene.advance(by: step * 7)
+        reference.advance(by: step * 7)
+        let simulated = try point(scene, surface)
+        try OffscreenCheck.require(simd_distance(simulated, target) < tolerance, "the mixed triangle stays anchored while its strand bends")
+        let anchored = try scene.makeProjectDocument(photography: photo)
+        let unanchored = try reference.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(anchored.avatars.map(\.springCheckpoint) == unanchored.avatars.map(\.springCheckpoint),
+                                   "anchored display leaves both actors' ordinary spring integration exactly intact")
+        let disabled = VRMPhotoStage.SurfaceAnchor(id: moved.id, attachment: surface,
+                                                   targetInModel: moved.targetInModel + [0, 0.015, 0], isEnabled: false)
+        try scene.editVRMAnchors([disabled], for: actor.id, action: "停用锚点")
+        let unsupportedTarget = try point(scene, surface)
+        let ordinary = try point(reference, surface)
+        try OffscreenCheck.require(unsupportedTarget == ordinary, "disabling releases only the display constraint")
+        try scene.editVRMAnchors([moved], for: actor.id, action: "启用锚点")
+
+        let poseFile = output.appendingPathComponent("Twist-blended-anchor.bbpose")
+        try stage.makePosePreset(for: actor.id, includingSpringPlayback: true).write(to: poseFile)
+        try scene.editVRMAnchors([], for: actor.id, action: "移除锚点")
+        try scene.applyVRMPosePreset(VRMPosePreset.read(from: poseFile), to: actor.id)
+        let posePoint = try point(scene, surface)
+        try OffscreenCheck.require(simd_distance(posePoint, target) < tolerance && stage.isSpringPaused(for: actor.id),
+                                   "pose file restores the mixed target and pauses just its actor")
+        let file = output.appendingPathComponent("Twist-blended-anchor.balloonbox.json")
+        try scene.makeProjectDocument(photography: photo).write(to: file)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: file))
+        let afterReopen = try point(reopened, surface)
+        try OffscreenCheck.require(afterReopen == posePoint && reopened.vrm.anchors(for: actor.id) == [moved],
+                                   "the saved project restores the same triangle and actor-owned anchor")
+        print("Twist Hair visible pick: node \(surface.node), primitive \(surface.primitive), triangle \(surface.triangle), bones \(influences.map(\.node)); error \(heldError) m; \(unchangedHair)/\(oldHair.count) Hair vertices unchanged")
+    }
+
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
         let subject = try OffscreenCheck.value(scene.vrm.subject, "immutable current photo and editor pose")
         viewport.syncForOffscreenCheck(scene)

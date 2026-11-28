@@ -99,14 +99,14 @@ struct VRMAvatar: Sendable {
             let count = document.meshes[mesh].count
             if offset < count {
                 let surface = SurfaceAnchor.SurfacePoint(node: node, primitive: offset, triangle: triangle, barycentric: barycentric)
-                return springAnchorJoint(surface) == nil ? nil : surface
+                return springAnchorBinding(surface) == nil ? nil : surface
             }
             offset -= count
         }
         return nil
     }
 
-    fileprivate func springAnchorJoint(_ surface: SurfaceAnchor.SurfacePoint) -> (node: Int, point: SIMD3<Float>)? {
+    func springAnchorBinding(_ surface: SurfaceAnchor.SurfacePoint) -> (node: Int, binding: VRMSpringBone.Simulation.SurfacePin.Binding)? {
         guard surface.isValid, restPose.meshNodes.contains(surface.node),
               let mesh = document.nodes[surface.node].mesh,
               document.meshes[mesh].indices.contains(surface.primitive), let rig = springRig else { return nil }
@@ -114,29 +114,53 @@ struct VRMAvatar: Sendable {
         guard surface.triangle < primitive.indices.count / 3 else { return nil }
         let first = surface.triangle * 3
         var restPoint = SIMD3<Float>.zero
-        var bone: Int?
+        var influences: [Int: SIMD4<Float>] = [:]
         let skin = document.nodes[surface.node].skin.map { document.skins[$0] }
         for corner in 0..<3 where surface.barycentric[corner] > 0 {
             let vertex = Int(primitive.indices[first + corner])
             guard primitive.morphs.allSatisfy({ $0?[vertex] ?? .zero == .zero }) else { return nil }
-            restPoint += Float(surface.barycentric[corner]) * primitive.positions[vertex]
-            if skin != nil {
-                for set in primitive.jointSets {
-                    for lane in 0..<4 where set.weights[vertex][lane] > 0 {
-                        let joint = set.joints[vertex][lane]
-                        if let bone, bone != joint { return nil }
-                        bone = joint
-                    }
-                }
+            let weight = Float(surface.barycentric[corner])
+            let source = primitive.positions[vertex]
+            restPoint += weight * source
+            if let skin, !addSurfaceInfluences(primitive, skin: skin, vertex: vertex,
+                                                weight: weight, to: &influences) { return nil }
+        }
+        guard let skin else {
+            guard rig.simulatedJointNodes.contains(surface.node) else { return nil }
+            return (surface.node, .joint(restPoint))
+        }
+        let joints = influences.keys.sorted()
+        if joints.count == 1, let index = joints.first, rig.simulatedJointNodes.contains(skin.joints[index]) {
+            let point = Self.xyz(skin.inverseBind[index] * SIMD4(restPoint, 1))
+            return (skin.joints[index], .joint(point))
+        }
+        let nodes = joints.map { skin.joints[$0] }
+        guard Set(nodes).isDisjoint(with: document.humanoid.values), let owner = rig.commonStrandHead(for: nodes) else { return nil }
+        let contributions = joints.compactMap { joint -> VRMSpringBone.Simulation.SurfacePin.Contribution? in
+            guard let point = influences[joint] else { return nil }
+            return .init(node: skin.joints[joint], weightedPoint: point)
+        }
+        return (owner, .blended(contributions))
+    }
+
+    private func addSurfaceInfluences(_ primitive: VRMDocument.Primitive, skin: VRMDocument.Skin, vertex: Int,
+                                      weight: Float, to influences: inout [Int: SIMD4<Float>]) -> Bool {
+        var weights: [(joint: Int, value: Float)] = []
+        var total: Float = 0
+        for set in primitive.jointSets {
+            for lane in 0..<4 where set.weights[vertex][lane] > 0 {
+                let value = set.weights[vertex][lane]
+                weights.append((set.joints[vertex][lane], value))
+                total += value
             }
         }
-        if let skin {
-            guard let bone, rig.simulatedJointNodes.contains(skin.joints[bone]) else { return nil }
-            let point = Self.xyz(skin.inverseBind[bone] * SIMD4(restPoint, 1))
-            return (skin.joints[bone], point)
+        guard total.isFinite, total > 0 else { return false }
+        let point = SIMD4(primitive.positions[vertex], 1)
+        for (joint, value) in weights {
+            let localPoint = skin.inverseBind[joint] * point
+            influences[joint, default: .zero] += (weight * (value / total)) * localPoint
         }
-        guard rig.simulatedJointNodes.contains(surface.node) else { return nil }
-        return (surface.node, restPoint)
+        return true
     }
 
     func sourcePart(for surface: SurfaceAnchor.SurfacePoint) -> Int? {
@@ -687,13 +711,13 @@ final class VRMPhotoStage {
         static func surfacePins(_ anchors: [SurfaceAnchor], for subject: VRMPhotoSubject) throws -> [Int: VRMSpringBone.Simulation.SurfacePin] {
             var pins: [Int: VRMSpringBone.Simulation.SurfacePin] = [:]
             for anchor in anchors {
-                guard anchor.isValid, let joint = subject.avatar.springAnchorJoint(anchor.attachment) else {
+                guard anchor.isValid, let joint = subject.avatar.springAnchorBinding(anchor.attachment) else {
                     throw VRMPosePlaybackSnapshot.Failure.unsupportedSpringSurface
                 }
                 if anchor.isEnabled {
                     guard pins[joint.node] == nil else { throw VRMPosePlaybackSnapshot.Failure.duplicateSpringAnchor }
                     let target = subject.position + subject.orientation.act(anchor.targetInModel)
-                    pins[joint.node] = .init(pointInJoint: joint.point, target: target)
+                    pins[joint.node] = .init(binding: joint.binding, target: target)
                 }
             }
             return pins
@@ -856,7 +880,7 @@ final class VRMPhotoStage {
 
     func makeSurfaceAnchor(_ attachment: SurfaceAnchor.SurfacePoint, at worldPoint: SIMD3<Float>,
                            for id: UUID) throws -> SurfaceAnchor {
-        guard let subject = subject(withID: id), subject.avatar.springAnchorJoint(attachment) != nil else {
+        guard let subject = subject(withID: id), subject.avatar.springAnchorBinding(attachment) != nil else {
             throw VRMPosePlaybackSnapshot.Failure.unsupportedSpringSurface
         }
         return SurfaceAnchor(id: UUID(), attachment: attachment,
@@ -1292,7 +1316,7 @@ final class VRMPhotoStage {
         guard includePlayback, let playback = preset.playback else { return prepared }
         guard character.unavailableMotion == nil else { throw VRMPosePlaybackSnapshot.Failure.differentAuthoredPose }
         let savedAnchors = try playback.resolvedAnchors(modelSHA256: subject.avatar.modelFingerprint) {
-            subject.avatar.springAnchorJoint($0) != nil
+            subject.avatar.springAnchorBinding($0) != nil
         }
         let anchors = savedAnchors.isEmpty ? character.anchors : savedAnchors
         subject.edit = edit

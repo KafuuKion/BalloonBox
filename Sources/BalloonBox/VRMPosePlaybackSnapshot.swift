@@ -22,7 +22,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
             case .incompatibleSpringRig: "存档发束无法对应当前人物的弹簧骨链。"
             case .unverifiedSpringPlacement: "无法在当前摆位保持存档的发束形状。"
             case .unavailableAnchor: "存档中的锚点无法定位到当前人物表面。"
-            case .unsupportedSpringSurface: "请选择由同一根弹簧骨控制的表面。"
+            case .unsupportedSpringSurface: "请选择由同一束弹簧骨控制的表面。"
             case .duplicateSpringAnchor: "同一根弹簧骨只能启用一个锚点。"
             }
         }
