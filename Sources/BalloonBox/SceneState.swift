@@ -78,11 +78,13 @@ final class SceneState {
     enum WorkspaceRow: Identifiable {
         case object(SceneObject)
         case unavailable(SceneDocument.Object)
+        case unavailableAvatar(SceneDocument.Avatar)
 
         var id: UUID {
             switch self {
             case .object(let object): object.id
             case .unavailable(let record): record.id
+            case .unavailableAvatar(let record): record.id
             }
         }
     }
@@ -114,6 +116,7 @@ final class SceneState {
     var selection: UUID? {
         didSet {
             if oldValue != selection {
+                if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
                 pendingSurfaceSculptPick = nil
             }
@@ -149,11 +152,9 @@ final class SceneState {
     }
 
     func unavailableResourceNames(photography: PhotoBackground, avatarStage: VRMPhotoStage) -> [String] {
-        unavailableResources.map { $0.resource?.filename ?? $0.name } + [
-            photography.unavailableDocumentPhotography?.resource.filename,
-            avatarStage.unavailableDocumentAvatar?.resource.filename,
-            avatarStage.unavailableDocumentMotion?.resource.filename
-        ].compactMap { $0 }
+        unavailableResources.map { $0.resource?.filename ?? $0.name } +
+            [photography.unavailableDocumentPhotography?.resource.filename].compactMap { $0 } +
+            avatarStage.unavailableResourceNames
     }
 
     private struct RigidPlacement: Equatable {
@@ -196,26 +197,24 @@ final class SceneState {
         selection.flatMap(workspaceObject)
     }
 
-    private var avatarObject: SceneObject? {
-        vrm.subject.map { avatar in
-            SceneObject(id: avatar.id, kind: .vrm, name: avatar.avatar.name, position: avatar.position,
-                        rotationDegrees: avatar.rotationDegrees, size: avatar.avatar.size)
+    private func avatarObject(_ subject: VRMPhotoSubject) -> SceneObject {
+        SceneObject(id: subject.id, kind: .vrm, name: subject.avatar.name, position: subject.position,
+                    rotationDegrees: subject.rotationDegrees, size: subject.avatar.size)
+    }
+
+    var workspaceObjects: [SceneObject] { objects + vrm.subjects.map(avatarObject) }
+
+    var workspaceRows: [WorkspaceRow] {
+        let objectRows = inDocumentOrder(objects.map(WorkspaceRow.object) +
+                                         unavailableResources.map(WorkspaceRow.unavailable), id: \.id)
+        return objectRows + vrm.characterIDs.compactMap { id in
+            if let subject = vrm.subject(withID: id) { return .object(avatarObject(subject)) }
+            return vrm.unavailableAvatar(withID: id).map(WorkspaceRow.unavailableAvatar)
         }
     }
 
-    var workspaceObjects: [SceneObject] {
-        guard let avatarObject else { return objects }
-        return objects + [avatarObject]
-    }
-
-    var workspaceRows: [WorkspaceRow] {
-        inDocumentOrder(workspaceObjects.map(WorkspaceRow.object) +
-                        unavailableResources.map(WorkspaceRow.unavailable), id: \.id)
-    }
-
     func workspaceObject(_ id: UUID) -> SceneObject? {
-        if let avatarObject, avatarObject.id == id { return avatarObject }
-        return objects.first { $0.id == id }
+        vrm.subject(withID: id).map(avatarObject) ?? objects.first { $0.id == id }
     }
 
     var hasPhotographySet: Bool { objects.contains(where: \.isPhotographySet) }
@@ -259,7 +258,7 @@ final class SceneState {
 
     @discardableResult
     func placeImportedModel(_ model: ImportedModel, asBalloon: Bool) -> UUID {
-        let rightEdge = max(propRightEdge, avatarObject.map { $0.position.x + $0.size.x / 2 } ?? 0)
+        let rightEdge = max(propRightEdge, vrm.rightEdge)
         let height = asBalloon ? max(1.15, simd_reduce_max(model.size) / 2) : model.size.y / 2
         let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, height, 0)
         var object = SceneObject(kind: .imported(model), name: model.name, position: position, size: model.size)
@@ -274,30 +273,23 @@ final class SceneState {
     }
 
     func placeImportedVRM(_ avatar: VRMAvatar) throws {
-        let previous = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id
-        try vrm.installImportedAvatar(avatar, rightEdge: propRightEdge)
-        if manipulatedID == previous { manipulatedID = nil }
-        if unavailableSelection == previous { unavailableSelection = nil }
-        selection = vrm.subject?.id
+        selection = try vrm.installImportedAvatar(avatar, rightEdge: propRightEdge)
     }
 
     func removeVRM() {
-        guard let id = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id else { return }
-        vrm.remove()
-        if selection == id { selection = nil }
-        if manipulatedID == id { manipulatedID = nil }
-        if unavailableSelection == id { unavailableSelection = nil }
+        guard let id = vrm.activeID else { return }
+        removeObjectFromScene(id)
     }
 
     func removableObjectName(_ id: UUID) -> String? {
         workspaceObject(id)?.name ?? unavailableResources.first(where: { $0.id == id })?.name ??
-            vrm.unavailableDocumentAvatar.flatMap { $0.id == id ? $0.resource.filename : nil }
+            vrm.unavailableAvatar(withID: id)?.resource.filename
     }
 
     func removeObjectFromScene(_ id: UUID) {
         let missing = unavailableResources.firstIndex(where: { $0.id == id })
         let placed = objects.firstIndex(where: { $0.id == id })
-        let isAvatar = (vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id) == id
+        let isAvatar = vrm.contains(id)
         guard missing != nil || placed != nil || isAvatar else { return }
 
         let advancesSelection = selection == id || (selection == nil && unavailableSelection == id)
@@ -315,7 +307,7 @@ final class SceneState {
         }
 
         if isAvatar {
-            removeVRM()
+            vrm.remove(id)
         } else {
             if let placed { objects.remove(at: placed) }
             if let missing { unavailableResources.remove(at: missing) }
@@ -536,8 +528,8 @@ final class SceneState {
 
     func setPosition(_ position: SIMD3<Float>, for id: UUID) {
         guard position.x.isFinite, position.y.isFinite, position.z.isFinite else { return }
-        if vrm.subject?.id == id {
-            vrm.setPosition(position)
+        if vrm.contains(id) {
+            vrm.setPosition(position, for: id)
             return
         }
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
@@ -550,8 +542,8 @@ final class SceneState {
 
     func setRotation(_ rotationDegrees: SIMD3<Float>, for id: UUID) {
         guard rotationDegrees.x.isFinite, rotationDegrees.y.isFinite, rotationDegrees.z.isFinite else { return }
-        if vrm.subject?.id == id {
-            vrm.setRotation(rotationDegrees)
+        if vrm.contains(id) {
+            vrm.setRotation(rotationDegrees, for: id)
             return
         }
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
@@ -1586,10 +1578,7 @@ extension SceneState {
         fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
         fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
         fileprivate let platforms: [UUID: MembranePose]
-        fileprivate let avatar: VRMPhotoStage.DocumentAvatarRestore
-        fileprivate let missingAvatar: SceneDocument.Avatar?
-        fileprivate let missingMotion: SceneDocument.Avatar.Motion?
-        fileprivate let springError: String?
+        fileprivate let avatars: VRMPhotoStage.HistoryState
         fileprivate let retainsStep: Bool
         fileprivate let remainder: Float
 
@@ -1598,8 +1587,7 @@ extension SceneState {
             missing == other.missing && requiredResources == other.requiredResources &&
                 platforms == other.platforms && order == other.order &&
                 selection == other.selection && missingSelection == other.missingSelection && tool == other.tool &&
-                missingAvatar == other.missingAvatar && missingMotion == other.missingMotion &&
-                springError == other.springError && retainsStep == other.retainsStep &&
+                avatars.hasSameRuntimeDisposition(as: other.avatars) && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
                 missingSurfaceForces == other.missingSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
@@ -1617,8 +1605,7 @@ extension SceneState {
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      surfaceForces: importedSurfaceForces, surfaceSculpts: importedSurfaceSculpts,
                      solids: membraneSolids, platforms: membranePlatformPoses,
-                     avatar: vrm.historyState(), missingAvatar: vrm.unavailableDocumentAvatar,
-                     missingMotion: vrm.unavailableDocumentMotion, springError: vrm.springError,
+                     avatars: vrm.historyState(),
                      retainsStep: preservesRestoredStep, remainder: simulationRemainder)
     }
 
@@ -1642,7 +1629,7 @@ extension SceneState {
         requiredPhysicsResources = state.requiredResources
         documentOrder = state.order
         openedDocumentRevision = UUID()
-        vrm.applyHistory(state.avatar)
+        vrm.applyHistory(state.avatars)
         selection = state.selection
         unavailableSelection = state.missingSelection
         transformTool = state.tool
@@ -1716,15 +1703,15 @@ extension SceneState {
                                         isPhotographySet: object.isPhotographySet, resource: resource)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
-        let avatar = try vrm.makeDocumentAvatar(includingCheckpoint: includingCheckpoint)
+        let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint)
         let selectedID = (selection ?? unavailableSelection).flatMap { id in
-            records.contains(where: { $0.id == id }) || avatar?.id == id ? id : nil
+            records.contains(where: { $0.id == id }) || vrm.contains(id) ? id : nil
         }
         let checkpoint = includingCheckpoint ? makeCheckpoint(records: records,
             photoConfiguration: photoConfiguration, panelLayout: panelLayout) : nil
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
-                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatar: avatar,
-                             checkpoint: checkpoint, cameraViews: cameraViews)
+                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatars: avatars,
+                             activeAvatarID: vrm.activeID, checkpoint: checkpoint, cameraViews: cameraViews)
     }
 
     private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
@@ -1783,7 +1770,7 @@ extension SceneState {
         try document.validate()
         let checkpoint = document.checkpoint
         let paused = checkpoint != nil || document.isPaused
-        let avatar = try await VRMPhotoStage.prepareDocumentAvatar(document.avatar, paused: paused)
+        let avatars = try await VRMPhotoStage.prepareDocumentAvatars(document.avatars, paused: paused)
         let bodies = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0) })
         let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
         let importedStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedMembranes ?? []).map { ($0.objectID, $0.state) })
@@ -1893,9 +1880,10 @@ extension SceneState {
         } ?? []
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
-        vrm.applyDocumentAvatar(avatar, paused: paused)
+        let selectedAvatarID = document.selectedID.flatMap { id in document.avatars.first { $0.id == id }?.id }
+        vrm.applyDocumentAvatars(avatars, activeID: selectedAvatarID ?? document.activeAvatarID, paused: paused)
         selection = document.selectedID.flatMap { id in
-            restored.contains(where: { $0.id == id }) || vrm.subject?.id == id ? id : nil
+            restored.contains(where: { $0.id == id }) || vrm.subject(withID: id) != nil ? id : nil
         }
         unavailableSelection = selection == nil ? document.selectedID : nil
         manipulatedID = nil
@@ -1982,17 +1970,17 @@ extension SceneState {
     }
 
     func relinkAvatar(id: UUID, to url: URL) async throws {
-        guard let saved = vrm.unavailableDocumentAvatar, saved.id == id else {
+        guard let saved = vrm.unavailableAvatar(withID: id) else {
             throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
         }
         let revision = openedDocumentRevision
         let restored = try await VRMPhotoStage.prepareRelinkedAvatar(saved, to: url, paused: isPaused)
         try Task.checkCancellation()
-        guard revision == openedDocumentRevision, vrm.unavailableDocumentAvatar == saved else {
+        guard revision == openedDocumentRevision, vrm.unavailableAvatar(withID: id) == saved else {
             throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
         }
 
-        vrm.applyDocumentAvatar(restored, paused: isPaused)
+        vrm.applyRelinkedAvatar(restored)
         if unavailableSelection == id {
             if selection == nil { selection = id }
             unavailableSelection = nil

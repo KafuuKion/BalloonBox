@@ -193,6 +193,8 @@ cp "$area_run/round-p-area-source.png" "$area_project_run/photo.png"
 
 ## 恢复VRM人物与姿势
 
+两名或以上VRM人物的项目使用版本17。字段 `avatars` 逐件保存人物UUID、原件书签、SHA-256、摆位、编辑和支持的检查点，`activeAvatarID` 保存人物控件的当前对象。反复导入同一原件产生不同的场景UUID，共用相同的模型指纹。版本1–16现有的单件 `avatar` 字段仍可读取。多人物项目缺少原件时，从场景层级重新关联指定人物，其余可用人物仍可编辑和保存。
+
 重开场景会从本机书签读取VRM原件并核对SHA-256。照片的固定机位和工作区机位分别恢复。原件暂不可读时，人物引用和姿势保留在文件中。
 
 用[官方Twist夹具](../Experiments/VRMProbe/README.md#公开样本)、ContactPads与已有深度HEIF跑保存和重开。以下命令都用签名应用执行，每次调用启动一个独立进程。

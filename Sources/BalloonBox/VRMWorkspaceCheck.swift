@@ -40,7 +40,7 @@ enum VRMWorkspaceCheck {
         let createdWindow: Bool
     }
 
-    static func run(modelURL: URL, springURL: URL, outputDirectory: URL) async throws {
+    static func run(modelURL: URL, springURL: URL, outputDirectory: URL, aliciaURL: URL? = nil) async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         let source = try Data(contentsOf: modelURL, options: .mappedIfSafe)
         let sha = SHA256.hash(data: source).map { String(format: "%02x", $0) }.joined()
@@ -135,10 +135,12 @@ enum VRMWorkspaceCheck {
         try await scene.importVRM(from: springURL)
         let springRest = try await sample(viewport, scene: scene)
         let springID = springRest.subject.id
-        try checkLayer(scene, selected: springID, balloon: balloon.id)
-        try OffscreenCheck.require(springID != twist && viewport.offscreenEntity(twist) == nil && avatarRoot.parent == nil &&
+        try OffscreenCheck.require(springID != twist && scene.selection == springID &&
+                                   scene.workspaceObjects.map(\.id) == [balloon.id, twist, springID] &&
+                                   viewport.offscreenEntity(twist) === avatarRoot && avatarRoot.parent != nil &&
+                                   scene.vrm.subject(withID: twist)?.edit == placed.subject.edit &&
                                    scene.vrm.springStepCount == 0 && springRest.native.count > 4 && springRest.native[4].positions.count == 6,
-                                   "replacing the avatar removes the old root and starts the generated strand fresh")
+                                   "adding the generated fixture keeps the edited Twist root and starts its own strand fresh")
 
         scene.isPaused = false
         for _ in 0..<8 { scene.advance(by: step) }
@@ -180,10 +182,10 @@ enum VRMWorkspaceCheck {
         try write(captured.image, to: outputDirectory.appendingPathComponent("spring-paused-photo-preview.png"))
         scene.removeVRM()
         viewport.syncForOffscreenCheck(scene)
-        try OffscreenCheck.require(scene.selectedObject == nil && scene.workspaceObjects.map(\.id) == [balloon.id] &&
-                                   viewport.offscreenAvatar == nil && viewport.offscreenEntity(balloon.id) === balloonRoot &&
+        try OffscreenCheck.require(scene.selection == twist && scene.workspaceObjects.map(\.id) == [balloon.id, twist] &&
+                                   viewport.offscreenAvatar === rest.bridge && viewport.offscreenEntity(balloon.id) === balloonRoot &&
                                    resumed.bridge.root.parent == nil && viewport.window == nil,
-                                   "removing the avatar detaches only its UUID and native root without a window")
+                                   "removing the fixture selects the neighboring character and detaches only the fixture root")
 
         let allPoses = [rest, gaze, posed, expressed, placed, twistStep, springRest, frozen, edited, resumed]
         let report = Report(twistSHA256: sha, twistBytes: source.count, twistParts: rest.native.count,
@@ -200,6 +202,179 @@ enum VRMWorkspaceCheck {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: outputDirectory.appendingPathComponent("vrm-workspace-check.json"), options: .atomic)
         print("VRM workspace: \(report.twistTriangles) Twist triangles, mesh parity \(report.maximumWorkspacePhotoVertexErrorMetres) m, spring \(halted) → \(resumedSteps), raycast avatar=\(picks.avatar) balloon=\(picks.balloon)")
+        if let aliciaURL { try await checkMultipleAvatars(twistURL: modelURL, aliciaURL: aliciaURL, output: outputDirectory) }
+    }
+
+    private static func checkMultipleAvatars(twistURL: URL, aliciaURL: URL, output: URL) async throws {
+        let scene = SceneState()
+        scene.isPaused = true
+        let photo = PhotoBackground()
+        let panels = WorkspacePanelActions()
+        scene.installActionHistory(photography: photo, panels: panels, preferences: nil)
+        let history = try OffscreenCheck.value(scene.sceneHistory, "undoable production VRM imports")
+        let balloon = try OffscreenCheck.value(scene.selectedObject, "existing scene object")
+        scene.setPosition([0, 0.6, -0.72], for: balloon.id)
+        let camera = WorkspaceCamera(focus: [0, 0.9, 0], yaw: 0, tilt: 0, distance: 4.8)
+        scene.setViewCamera(camera)
+
+        func add(_ url: URL) async throws -> VRMPhotoSubject {
+            let changeCount = history.rows.count
+            var failure: Error?
+            let task = try OffscreenCheck.value(history.startVRMImport(from: url, showPhotography: false) { failure = $0 },
+                                                "start VRM import from the workspace history")
+            await task.value
+            if let failure { throw failure }
+            try OffscreenCheck.require(history.rows.count == changeCount + 1, "record one history step for each import")
+            return try OffscreenCheck.value(scene.vrm.subject, "imported VRM is active")
+        }
+
+        let alicia = try await add(aliciaURL)
+        try OffscreenCheck.require(alicia.avatar.version == .legacy &&
+                                   alicia.avatar.modelFingerprint == "237bb02efadf8c13a114af91dd8e860173081457dee87017e51011c448d05dc2",
+                                   "pinned Alicia Solid original exported by UniVRM 0.51")
+        scene.edit("摆放 Alicia") {
+            scene.setPosition([-0.63, alicia.avatar.size.y / 2, 0], for: alicia.id)
+            scene.vrm.setAngle(19, axis: 2, bone: "leftUpperArm")
+            scene.vrm.setExpression("joy", weight: 0.6)
+        }
+        let legacy = try scene.makeProjectDocument(photography: photo)
+        let twist = try await add(twistURL)
+        try OffscreenCheck.require(scene.workspaceRows.map(\.id) == [balloon.id, alicia.id, twist.id] &&
+                                   scene.vrm.subject(withID: alicia.id)?.edit.expressions == ["joy": 0.6] &&
+                                   scene.vrm.poseSubjects(matching: alicia.avatar.modelFingerprint).map(\.id) == [alicia.id] &&
+                                   scene.vrm.poseSubjects(matching: String(repeating: "0", count: 64)).isEmpty,
+                                   "second import adds a layer and keeps Alicia's expression and source identity")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.subject?.id == alicia.id && scene.vrm.subjects.count == 1,
+                                   "undo the second import while keeping Alicia")
+        try await history.redo()
+        try OffscreenCheck.require(scene.vrm.subject?.id == twist.id && scene.vrm.subjects.count == 2,
+                                   "redo import restores exactly the same Twist instance")
+        scene.edit("摆放 Twist") {
+            scene.setPosition([0.63, twist.avatar.size.y / 2, 0], for: twist.id)
+            scene.setRotation([0, 12, 0], for: twist.id)
+            scene.vrm.setAngle(-23, axis: 2, bone: "leftUpperArm")
+            scene.vrm.setExpression("happy", weight: 0.75)
+        }
+        let viewport = WorkspaceARView(frame: NSRect(x: 0, y: 0, width: 360, height: 240))
+        let modernNative = try await sample(viewport, scene: scene)
+        scene.selection = alicia.id
+        let legacyNative = try await sample(viewport, scene: scene)
+        try OffscreenCheck.require(viewport.offscreenEntity(alicia.id) === legacyNative.bridge.root &&
+                                   viewport.offscreenEntity(twist.id) === modernNative.bridge.root &&
+                                   legacyNative.bridge.root.parent === modernNative.bridge.root.parent && viewport.window == nil,
+                                   "both real characters have separate native roots in the shared viewport")
+        for actor in [legacyNative, modernNative] {
+            let hit = actor.mesh.parts.lazy.compactMap { part -> UUID? in
+                let target = point(actor.bridge.root.transform.matrix, part.bounds.center)
+                return viewport.offscreenPick(origin: target + [0, 0, 3], direction: [0, 0, -1])
+            }.first { $0 == actor.subject.id }
+            try OffscreenCheck.require(hit == actor.subject.id && scene.vrm.subject?.id == actor.subject.id,
+                                       "picking each character selects its own editing state")
+        }
+
+        let clone = try await add(twistURL)
+        try OffscreenCheck.require(clone.id != twist.id &&
+                                   scene.vrm.poseSubjects(matching: twist.avatar.modelFingerprint).map(\.id) == [twist.id, clone.id],
+                                   "same-source twins have distinct instance IDs and both require consideration")
+        try await history.undo()
+        let editedTwist = try OffscreenCheck.value(scene.vrm.subject(withID: twist.id), "Twist survives undo of its twin")
+        let editedAlicia = try OffscreenCheck.value(scene.vrm.subject(withID: alicia.id), "Alicia retains her own edits")
+        try OffscreenCheck.require(editedTwist.edit.angles["leftUpperArm"] == [0, 0, -23] &&
+                                   editedAlicia.edit.angles["leftUpperArm"] == [0, 0, 19],
+                                   "the two characters preserve opposite edits on the same named bone")
+
+        photo.presentVRM(camera: camera)
+        func render(_ scene: SceneState, avatars: [VRMPhotoSubject], mode: PhotoBackground.RenderMode) async throws
+            -> (CGImage, [UInt8]) {
+            let request = try photo.prepareRender(objects: scene.objects, mode: mode, avatars: avatars, workspaceCamera: camera)
+            let frame = try await request.render(longestEdge: 164)
+            return (frame.image, try RGBAImage(frame.image).bytes)
+        }
+        let doc = try scene.makeProjectDocument(photography: photo)
+        let project = output.appendingPathComponent("two-characters.balloonbox.json")
+        try doc.write(to: project)
+        let data = try Data(contentsOf: project)
+        let reopenedDocument = try SceneDocument.read(from: project)
+        try OffscreenCheck.require(data.count < 1_000_000 && reopenedDocument.avatars.map(\.id) == [alicia.id, twist.id] &&
+                                   reopenedDocument.avatars.map { $0.resource.sha256 } ==
+                                       [alicia.avatar.modelFingerprint, twist.avatar.modelFingerprint],
+                                   "saved project carries independent references to both source models")
+        let reopened = SceneState()
+        try await reopened.open(reopenedDocument)
+        try OffscreenCheck.require(reopened.vrm.subject?.id == scene.vrm.subject?.id &&
+                                   reopened.vrm.subjects.map(\.edit) == scene.vrm.subjects.map(\.edit),
+                                   "reopen restores both manual poses and selected character")
+        let oldProject = output.appendingPathComponent("one-character.balloonbox.json")
+        try legacy.write(to: oldProject)
+        let restoredLegacy = SceneState()
+        try await restoredLegacy.open(SceneDocument.read(from: oldProject))
+        try OffscreenCheck.require(legacy.version < reopenedDocument.version && restoredLegacy.vrm.subjects.map(\.id) == [alicia.id],
+                                   "read the earlier single avatar document format")
+
+        for (label, mode): (String, PhotoBackground.RenderMode) in [("preview", .preview), ("still", .photorealistic(membranes: [:]))] {
+            let both = try await render(scene, avatars: scene.vrm.subjects, mode: mode)
+            let onlyAlicia = try await render(scene, avatars: [editedAlicia], mode: mode)
+            let onlyTwist = try await render(scene, avatars: [editedTwist], mode: mode)
+            let afterReopen = try await render(reopened, avatars: reopened.vrm.subjects, mode: mode)
+            let bothVisible = both.1 != onlyAlicia.1 && both.1 != onlyTwist.1
+            let restoredExactly = both.1 == afterReopen.1
+            try OffscreenCheck.require(bothVisible && restoredExactly,
+                                       "each character contributes to \(label) and the saved project reopens pixel-identically")
+            try write(both.0, to: output.appendingPathComponent("alicia-and-twist-\(label).png"))
+        }
+
+        let targeted = VRMPosePreset(edit: .init(angles: ["leftUpperArm": [0, 0, 31]]))
+        try scene.edit("应用 Alicia 姿势") { try scene.vrm.applyPosePreset(targeted, to: alicia.id) }
+        try OffscreenCheck.require(scene.vrm.subject?.id == twist.id &&
+                                   scene.vrm.subject(withID: alicia.id)?.edit.angles["leftUpperArm"] == [0, 0, 31] &&
+                                   scene.vrm.subject(withID: twist.id)?.edit == editedTwist.edit,
+                                   "explicitly applying a pose to an inactive character preserves the selected character")
+        try await history.undo()
+
+        try await checkMissingAvatar(data, missingID: alicia.id, survivingID: twist.id, original: aliciaURL)
+        history.removeSceneObject(alicia.id)
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(scene.vrm.subjects.map(\.id) == [twist.id] &&
+                                   viewport.offscreenEntity(alicia.id) == nil && viewport.offscreenEntity(twist.id) === modernNative.bridge.root,
+                                   "removing Alicia leaves Twist and its native root in place")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.subjects.map(\.id) == [alicia.id, twist.id] &&
+                                   scene.vrm.subjects.map(\.edit) == [editedAlicia.edit, editedTwist.edit],
+                                   "undo removal restores both actors with their original IDs and independent edits")
+        try await history.redo()
+        try OffscreenCheck.require(scene.vrm.subjects.map(\.id) == [twist.id] && scene.vrm.subject?.edit == editedTwist.edit,
+                                   "redo removal keeps the other character's edits")
+        print("Alicia + Twist: independent native picking, poses and undo, identical reopened preview and still, \(data.count)-byte project")
+    }
+
+    private static func checkMissingAvatar(_ project: Data, missingID: UUID, survivingID: UUID, original: URL) async throws {
+        var json = try OffscreenCheck.value(JSONSerialization.jsonObject(with: project) as? [String: Any],
+                                           "read saved project data")
+        var actors = try OffscreenCheck.value(json["avatars"] as? [[String: Any]], "read both saved actor records")
+        var resource = try OffscreenCheck.value(actors[0]["resource"] as? [String: Any], "read Alicia's original file reference")
+        resource["bookmark"] = Data("unresolvable bookmark".utf8).base64EncodedString()
+        actors[0]["resource"] = resource
+        json["avatars"] = actors
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let document = try JSONDecoder().decode(SceneDocument.self, from: data)
+        let scene = SceneState()
+        try await scene.open(document)
+        let retained = try scene.makeDocument(includingCheckpoint: true)
+        try OffscreenCheck.require(scene.vrm.subject?.id == survivingID && scene.workspaceRows.contains(where: { $0.id == missingID }) &&
+                                   scene.vrm.unavailableAvatar(withID: missingID) == document.avatars[0] &&
+                                   retained.avatars[0] == document.avatars[0],
+                                   "retaining an unavailable actor leaves the other actor available and preserves the missing reference")
+        do {
+            try SceneDocument(objects: document.objects, selectedID: nil, isPaused: true, camera: document.camera,
+                                  avatars: [document.avatars[0], document.avatars[0]], activeAvatarID: missingID).validate()
+            throw OffscreenCheck(step: "a project accepted the same scene ID twice")
+        } catch SceneDocument.DocumentError.invalidContents {}
+        try await scene.relinkAvatar(id: missingID, to: original)
+        try OffscreenCheck.require(scene.vrm.subjects.map(\.id) == [missingID, survivingID] &&
+                                   scene.vrm.subject(withID: missingID)?.edit.expressions == ["joy": 0.6] &&
+                                   scene.vrm.subject?.id == survivingID,
+                                   "relinking the exact original restores only the missing actor in place")
     }
 
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {

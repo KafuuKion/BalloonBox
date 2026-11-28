@@ -36,9 +36,11 @@ struct BalloonWorkspaceView: View {
     var body: some View {
         WorkspacePanels(
             actions: panelActions,
-            sceneList: SceneObjectList(state: state) { record in
+            sceneList: SceneObjectList(state: state, relink: { record in
                 Task { await relinkResource(record) }
-            },
+            }, relinkAvatar: { record in
+                Task { await relinkAvatar(record) }
+            }),
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
@@ -177,18 +179,18 @@ struct BalloonWorkspaceView: View {
                     if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             state.edit("移除照片背景") {
-                                let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
+                                let continueScene = photography.showsPreview && (state.hasPhotographySet || !vrm.subjects.isEmpty)
                                 photography.remove()
                                 if continueScene { photography.presentScene(camera: state.editorCamera) }
                             }
                         }
                     }
-                    if let missing = vrm.unavailableDocumentAvatar, missing.resource.sha256 != nil {
-                        Button("重新关联VRM人物原件…", systemImage: "link") {
+                    ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
+                        Button("重新关联「\(missing.resource.filename)」…", systemImage: "link") {
                             Task { await relinkAvatar(missing) }
                         }
                     }
-                    if let avatarID = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id {
+                    if let avatarID = vrm.activeID {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             state.sceneHistory?.removeSceneObject(avatarID)
                         }
@@ -393,7 +395,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkAvatar(_ record: SceneDocument.Avatar) async {
-        guard !editingBusy, !filePickerVisible, vrm.unavailableDocumentAvatar == record else { return }
+        guard !editingBusy, !filePickerVisible, vrm.unavailableAvatar(withID: record.id) == record else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -438,6 +440,7 @@ struct BalloonWorkspaceView: View {
 private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
+    let relinkAvatar: (SceneDocument.Avatar) -> Void
 
     var body: some View {
         List(selection: Binding(get: { state.selection }, set: { selected in
@@ -471,20 +474,11 @@ private struct SceneObjectList: View {
                     .tag(object.id)
                     .contextMenu { removeButton(object.id) }
                 case .unavailable(let record):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(record.name, systemImage: "exclamationmark.triangle")
-                            .lineLimit(1)
-                            .help(record.name)
-                        HStack {
-                            Text("资源未找到").foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Button("重新关联…") { relink(record) }
-                                .buttonStyle(.link)
-                        }
-                        .font(.caption)
+                    unavailableRow(record.name, id: record.id, canRelink: true) { relink(record) }
+                case .unavailableAvatar(let record):
+                    unavailableRow(record.resource.filename, id: record.id, canRelink: record.resource.sha256 != nil) {
+                        relinkAvatar(record)
                     }
-                    .selectionDisabled()
-                    .contextMenu { removeButton(record.id) }
                 }
             }
         }
@@ -503,6 +497,24 @@ private struct SceneObjectList: View {
         }
         .accessibilityLabel("场景对象")
         .frame(idealWidth: 180)
+    }
+
+    private func unavailableRow(_ name: String, id: UUID, canRelink: Bool, relink: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(name, systemImage: "exclamationmark.triangle")
+                .lineLimit(1)
+                .help(name)
+            HStack {
+                Text("资源未找到").foregroundStyle(.secondary)
+                if canRelink {
+                    Spacer(minLength: 4)
+                    Button("重新关联…", action: relink).buttonStyle(.link)
+                }
+            }
+            .font(.caption)
+        }
+        .selectionDisabled()
+        .contextMenu { removeButton(id) }
     }
 
     private func removeButton(_ id: UUID) -> some View {
@@ -634,7 +646,7 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     coordinates(for: object, rotation: true)
                 }
-                if object.kind == .vrm, let subject = state.vrm.subject {
+                if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {

@@ -21,6 +21,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Readers of V11–V15 can ignore the later optional jointSealed field.
     // Do not let them silently reopen and re-save a combined scene as V8 contact.
     private static let jointSealedWithSurfaceAuthoringVersion = 16
+    private static let multipleAvatarsVersion = 17
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -537,9 +538,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let isPaused: Bool
     let camera: Camera
     let photography: Photography?
-    let avatar: Avatar?
+    let avatars: [Avatar]
+    let activeAvatarID: UUID?
     let checkpoint: Checkpoint?
     let cameraViews: [CameraView]?
+    var avatar: Avatar? { avatars.count == 1 ? avatars.first : nil }
+
+    private enum CodingKeys: String, CodingKey {
+        case format, version, objects, selectedID, isPaused, camera, photography, avatar, avatars, activeAvatarID
+        case checkpoint, cameraViews
+    }
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
@@ -575,14 +583,22 @@ struct SceneDocument: Codable, Equatable, Sendable {
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil,
          cameraViews: [CameraView]? = nil) {
+        self.init(objects: objects, selectedID: selectedID, isPaused: isPaused, camera: camera, photography: photography,
+                  avatars: avatar.map { [$0] } ?? [], activeAvatarID: nil, checkpoint: checkpoint, cameraViews: cameraViews)
+    }
+
+    init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
+         photography: Photography? = nil, avatars: [Avatar], activeAvatarID: UUID?, checkpoint: Checkpoint? = nil,
+         cameraViews: [CameraView]? = nil) {
         format = Self.identifier
-        version = Self.requiredVersion(objects: objects, photography: photography, checkpoint: checkpoint)
+        version = Self.requiredVersion(objects: objects, photography: photography, avatars: avatars, checkpoint: checkpoint)
         self.objects = objects
         self.selectedID = selectedID
         self.isPaused = isPaused
         self.camera = camera
         self.photography = photography
-        self.avatar = avatar
+        self.avatars = avatars
+        self.activeAvatarID = avatars.count > 1 ? activeAvatarID : nil
         self.checkpoint = checkpoint
         self.cameraViews = cameraViews.flatMap { $0.isEmpty ? nil : $0 }
     }
@@ -596,7 +612,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
         guard (Self.layoutVersion...Self.jointSealedSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
-                version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion else {
+                version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
+                version == Self.multipleAvatarsVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -604,10 +621,38 @@ struct SceneDocument: Codable, Equatable, Sendable {
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
-        avatar = try values.decodeIfPresent(Avatar.self, forKey: .avatar)
+        if version == Self.multipleAvatarsVersion {
+            guard !values.contains(.avatar) else { throw DocumentError.invalidContents }
+            avatars = try values.decode([Avatar].self, forKey: .avatars)
+            activeAvatarID = try values.decodeIfPresent(UUID.self, forKey: .activeAvatarID)
+        } else {
+            guard !values.contains(.avatars), !values.contains(.activeAvatarID) else { throw DocumentError.invalidContents }
+            let legacyAvatar = try values.decodeIfPresent(Avatar.self, forKey: .avatar)
+            avatars = legacyAvatar.map { [$0] } ?? []
+            activeAvatarID = nil
+        }
         checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
         cameraViews = try values.decodeIfPresent([CameraView].self, forKey: .cameraViews).flatMap { $0.isEmpty ? nil : $0 }
         try validate()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(format, forKey: .format)
+        try values.encode(version, forKey: .version)
+        try values.encode(objects, forKey: .objects)
+        try values.encodeIfPresent(selectedID, forKey: .selectedID)
+        try values.encode(isPaused, forKey: .isPaused)
+        try values.encode(camera, forKey: .camera)
+        try values.encodeIfPresent(photography, forKey: .photography)
+        if version == Self.multipleAvatarsVersion {
+            try values.encode(avatars, forKey: .avatars)
+            try values.encodeIfPresent(activeAvatarID, forKey: .activeAvatarID)
+        } else {
+            try values.encodeIfPresent(avatar, forKey: .avatar)
+        }
+        try values.encodeIfPresent(checkpoint, forKey: .checkpoint)
+        try values.encodeIfPresent(cameraViews, forKey: .cameraViews)
     }
 
     static func read(from url: URL) throws -> Self {
@@ -627,7 +672,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
         try encoder.encode(self).write(to: url, options: .atomic)
     }
 
-    private static func requiredVersion(objects: [Object], photography: Photography?, checkpoint: Checkpoint?) -> Int {
+    private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
+                                        checkpoint: Checkpoint?) -> Int {
+        if avatars.count > 1 { return multipleAvatarsVersion }
         let checkpointVersion = version(for: checkpoint)
         if checkpointVersion >= sealedDoublePressVersion { return checkpointVersion }
         if objects.contains(where: { !$0.kind.isBalloon && !$0.fixed }) ||
@@ -638,7 +685,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     }
 
     private var validVersion: Bool {
-        let required = Self.requiredVersion(objects: objects, photography: photography, checkpoint: checkpoint)
+        let required = Self.requiredVersion(objects: objects, photography: photography, avatars: avatars, checkpoint: checkpoint)
         if version == required { return true }
         // The standalone depth editor already wrote version 4 without sealed gas state.
         return version == Self.sealedAirChamberVersion && required == Self.photoDepthVersion &&
@@ -656,10 +703,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
               objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }) else {
             throw DocumentError.invalidContents
         }
-        if let avatar {
-            guard avatar.isValid, ids.insert(avatar.id).inserted else { throw DocumentError.invalidContents }
-        }
-        guard selectedID.map({ ids.contains($0) }) ?? true,
+        guard avatars.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }),
+              activeAvatarID.map({ id in avatars.contains { $0.id == id } }) ?? true,
+              selectedID.map({ ids.contains($0) }) ?? true,
               validVersion,
               checkpoint?.isValid(for: objects) ?? true else {
             throw DocumentError.invalidContents

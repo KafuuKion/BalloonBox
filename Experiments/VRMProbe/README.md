@@ -2,7 +2,7 @@
 
 ## 产品摄影预览
 
-「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。每次导入将人物按源尺寸放到现有场景物体右侧并选中。可以在层级、视口或摄影的「人物设置」切换人物。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
 在仓库根目录生成两版同源人形夹具，并用签名应用复跑。可额外传入[固定机位深度实验](../FixedCameraDepth/README.md)生成的`depth.heic`，使用能访问系统HEIF解码服务的本机运行权限。
 
@@ -136,6 +136,8 @@ python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fi
 "$app/Contents/MacOS/BalloonBox" --offscreen-vrm-workspace-check \
   "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
 ```
+
+在复跑命令的输出目录后添加 [Alicia Solid作者原件](SpringBone.md#alicia-solid作者原件)的路径，可继续用真实VRM 0.x和1.0核对同场显示、单独点选、独立手动姿势、导入与移除的撤回／重做、同模型重复加载，以及存档前后同机位画面。复跑生成两人同场的预览和写实PNG，以及可重开的单人物和多人物项目。
 
 ## 真实角色基础材质
 

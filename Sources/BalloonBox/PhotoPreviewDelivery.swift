@@ -114,23 +114,24 @@ final class PhotoPreviewDelivery {
 
     @MainActor
     struct SimulationSample {
-        let springStep: Int?
-        private let avatarPose: UUID?
+        private let springSteps: [UUID: Int]
+        var hasSpringPlayback: Bool { !springSteps.isEmpty }
+        private let avatarPoses: [UUID]
         private let membraneGeometry: UUID
         private let objects: [SceneObject]
 
         init(scene: SceneState, vrm: VRMPhotoStage) {
-            springStep = vrm.springStepCount
-            avatarPose = vrm.subject?.poseID
+            springSteps = vrm.springStepCounts
+            avatarPoses = vrm.subjects.map(\.poseID)
             membraneGeometry = scene.membraneGeometryRevision
             objects = scene.objects
         }
 
         func hasChanged(scene: SceneState, vrm: VRMPhotoStage) -> Bool {
             if scene.membraneGeometryRevision != membraneGeometry { return true }
-            guard vrm.springStepCount != springStep else { return false }
+            guard vrm.springStepCounts != springSteps else { return false }
             // A spring tick also used to refresh other moving objects in the same photo.
-            return vrm.subject?.poseID != avatarPose || scene.objects != objects
+            return vrm.subjects.map(\.poseID) != avatarPoses || scene.objects != objects
         }
     }
 
@@ -221,7 +222,7 @@ final class PhotoPreviewDelivery {
             }
         }
         let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
-            vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)

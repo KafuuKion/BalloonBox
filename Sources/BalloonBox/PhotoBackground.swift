@@ -60,7 +60,7 @@ final class PhotoBackground {
         fileprivate let photoObjects: [PhotoObject]
         fileprivate let incompleteModels: [String]
         fileprivate let camera: WorkspaceCamera
-        fileprivate let vrm: VRMPhotoSubject?
+        fileprivate let avatars: [VRMPhotoSubject]
         fileprivate let mode: RenderMode
         fileprivate let captureEvidence: Bool
         fileprivate let lighting: PhotoLighting?
@@ -100,8 +100,7 @@ final class PhotoBackground {
             let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
             let developsLens = lens.isEnabled && editingQuality != .fast
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
-                let avatars = try vrm?.photoObjects(photographyEye: camera.eye) ?? []
-                let renderObjects = photoObjects + avatars
+                let renderObjects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -869,6 +868,16 @@ final class PhotoBackground {
                        workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
                        importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+        try prepareRender(objects: objects, mode: mode, captureEvidence: captureEvidence,
+                          avatars: vrm.map { [$0] } ?? [], workspaceCamera: workspaceCamera,
+                          membraneSurfaces: membraneSurfaces, importedMembranes: importedMembranes)
+    }
+
+    func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
+                       captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
+                       workspaceCamera: WorkspaceCamera? = nil,
+                       membraneSurfaces: [UUID: MembraneSnapshot] = [:],
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
         try Task.checkCancellation()
         guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
         let photoDepth = compositingDepth
@@ -882,7 +891,7 @@ final class PhotoBackground {
         let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
         return RenderRequest(photo: photo, photoDepth: photoDepth,
                              photoObjects: photoObjects, incompleteModels: incompleteModels,
-                             camera: camera, vrm: vrm, mode: mode,
+                             camera: camera, avatars: avatars, mode: mode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
                              keyLightArea: keyLightArea, membraneShadows: usesMembraneShadows,
                              receiver: fixedPhoto ? shadowReceiver : nil, sourceURL: sourceURL,

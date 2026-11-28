@@ -35,11 +35,14 @@ enum WorkspaceSurfacePicker {
                                                                     importedMembranes: importedMembranes) else { return nil }
             return Candidate(objectID: object.id, parts: parts)
         }
-        let avatar = scene.vrm.subject
-        let worker = Task.detached(priority: .userInitiated) {
+        let avatars = scene.vrm.subjects
+        let worker = Task.detached(priority: .userInitiated) { () -> Hit? in
             var parts = candidates
-            if let avatar, let meshes = try? avatar.photoObjects() {
-                parts.append(Candidate(objectID: avatar.id, parts: meshes))
+            for avatar in avatars {
+                guard !Task.isCancelled else { return nil }
+                if let meshes = try? avatar.photoObjects() {
+                    parts.append(Candidate(objectID: avatar.id, parts: meshes))
+                }
             }
             return nearest(in: parts, origin: origin, direction: direction,
                            minimumDistance: Double(minimumDistance), maximumDistance: Double(maximumDistance))
