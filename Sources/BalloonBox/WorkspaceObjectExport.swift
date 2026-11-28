@@ -1,0 +1,153 @@
+import AppKit
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+enum ObjectExportLayout: Sendable {
+    case merged, separate
+}
+
+enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
+    case png
+
+    var label: String { "透明 PNG" }
+    var contentType: UTType { .png }
+
+    func encode(_ objects: [WorkspaceObjectExport.Object], from renderer: PhotoObjectLayerRenderer,
+                framing: ObjectExportFraming, to url: URL) throws {
+        switch self {
+        case .png:
+            let layer = try renderer.render(Set(objects.map(\.id)))
+            let image = try PhotoOutput.sdrPNGImage(layer.framed(framing))
+            guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, contentType.identifier as CFString, 1, nil)
+            else { throw PhotoCheckError("无法开始编码透明 PNG。") }
+            CGImageDestinationAddImage(encoder, image, nil)
+            guard CGImageDestinationFinalize(encoder) else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
+        }
+    }
+}
+
+struct WorkspaceObjectExport: Sendable {
+    struct Object: Sendable {
+        let id: UUID
+        let name: String
+    }
+
+    let request: PhotoBackground.RenderRequest
+    let objects: [Object]
+    let layout: ObjectExportLayout
+    let framing: ObjectExportFraming
+    let format: ObjectExportFormat
+
+    var suggestedName: String {
+        objects.count == 1 ? Self.filenameBase(objects[0].name) : "BalloonBox-所选物体"
+    }
+
+    @MainActor
+    func chooseDestination(window: NSWindow?) async -> URL? {
+        let panel: NSSavePanel
+        switch layout {
+        case .merged:
+            let save = NSSavePanel()
+            save.title = "导出所选物体 · \(format.label) · \(framing.label)"
+            save.allowedContentTypes = [format.contentType]
+            save.allowsOtherFileTypes = false
+            save.isExtensionHidden = false
+            save.nameFieldStringValue = suggestedName + "." + format.rawValue
+            panel = save
+        case .separate:
+            let folder = NSOpenPanel()
+            folder.title = "选择批量导出的文件夹"
+            folder.prompt = "导出"
+            folder.canChooseDirectories = true
+            folder.canChooseFiles = false
+            folder.allowsMultipleSelection = false
+            panel = folder
+        }
+        panel.canCreateDirectories = true
+        panel.message = "沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
+        let response: NSApplication.ModalResponse
+        if let window {
+            response = await panel.beginSheetModal(for: window)
+        } else {
+            response = await withCheckedContinuation { continuation in
+                panel.begin { continuation.resume(returning: $0) }
+            }
+        }
+        return response == .OK ? panel.url : nil
+    }
+
+    func write(to destination: URL) throws -> [URL] {
+        try Task.checkCancellation()
+        guard destination.isFileURL, !objects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
+        let access = destination.startAccessingSecurityScopedResource()
+        defer { if access { destination.stopAccessingSecurityScopedResource() } }
+        let renderer = try request.objectLayerRenderer()
+        let files = FileManager.default
+
+        switch layout {
+        case .merged:
+            try request.checkObjectExportDestination(destination)
+            let staging = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: staging, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: staging) }
+            let file = staging.appendingPathComponent("output." + format.rawValue)
+            try format.encode(objects, from: renderer, framing: framing, to: file)
+            try Task.checkCancellation()
+            try Data(contentsOf: file, options: .mappedIfSafe).write(to: destination, options: .atomic)
+            return [destination]
+        case .separate:
+            return try writeBatch(using: renderer, in: destination)
+        }
+    }
+
+    private func writeBatch(using renderer: PhotoObjectLayerRenderer, in directory: URL) throws -> [URL] {
+        let files = FileManager.default
+        let staging = directory.appendingPathComponent(".BalloonBox-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: staging) }
+
+        let staged = try objects.enumerated().map { index, object in
+            try Task.checkCancellation()
+            let file = staging.appendingPathComponent("\(index).\(format.rawValue)")
+            do {
+                try format.encode([object], from: renderer, framing: framing, to: file)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw PhotoCheckError("「\(object.name)」导出失败。\n\(error.localizedDescription)")
+            }
+            return (file: file, name: Self.filenameBase(object.name))
+        }
+
+        var published: [URL] = []
+        do {
+            for item in staged {
+                try Task.checkCancellation()
+                var suffix = 1
+                while true {
+                    let base = suffix == 1 ? item.name : "\(item.name)-\(suffix)"
+                    let target = directory.appendingPathComponent(base + "." + format.rawValue)
+                    do {
+                        try files.moveItem(at: item.file, to: target)
+                        published.append(target)
+                        break
+                    } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                        suffix += 1
+                    }
+                }
+            }
+            return published
+        } catch {
+            for file in published { try? files.removeItem(at: file) }
+            throw error
+        }
+    }
+
+    private static func filenameBase(_ name: String) -> String {
+        let separators = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        let stem = name.components(separatedBy: separators).joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return stem.isEmpty ? "物体" : String(decoding: stem.utf8.prefix(144), as: UTF8.self)
+    }
+}

@@ -77,6 +77,31 @@ final class PhotoBackground {
 
         var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
 
+        func checkObjectExportDestination(_ destination: URL) throws {
+            guard let original = (try? sourceResource?.resolve()) ?? sourceURL else { return }
+            let source = original.standardizedFileURL.resolvingSymlinksInPath()
+            let target = destination.standardizedFileURL.resolvingSymlinksInPath()
+            let sourceID = try? source.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+            let targetID = try? target.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+            guard source.path != target.path && !(sourceID?.isEqual(targetID) ?? false) else {
+                throw PhotoCheckError("请选择其他文件名，保留导入的照片原件。")
+            }
+        }
+
+        func objectLayerRenderer() throws -> PhotoObjectLayerRenderer {
+            try Task.checkCancellation()
+            guard incompleteModels.isEmpty else {
+                throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
+            }
+            let size = nativeSize
+            let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
+                                                       width: size.width, height: size.height,
+                                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+            let objects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+            return PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
+                                            size: size, lighting: lighting, photoDepth: photoDepth)
+        }
+
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
@@ -918,11 +943,13 @@ final class PhotoBackground {
 
     func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
                        captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
-                       workspaceCamera: WorkspaceCamera? = nil,
+                       allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
                        importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
         try Task.checkCancellation()
-        guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
+        guard let source = previewPhoto ?? (allowHiddenStudio && isStudio ? Self.studioPhoto : nil) else {
+            throw PhotoCheckError("请先导入照片背景。")
+        }
         let photoDepth = compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)

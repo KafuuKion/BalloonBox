@@ -44,6 +44,9 @@ struct BalloonBoxEntry {
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
                 try await ProjectActionHistoryCheck.run(modelURL: model, photoURL: photo)
                 if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+            case "--offscreen-object-png-check":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要所选物体导出的验收目录。") }
+                try await WorkspaceObjectExportCheck.run(to: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-photo-preview-size-check":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
                 try await PhotoPreviewDeliveryCheck.runPreviewSizing(photoURL: URL(fileURLWithPath: arguments[2]),

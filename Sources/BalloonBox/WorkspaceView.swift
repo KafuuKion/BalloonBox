@@ -32,6 +32,9 @@ struct BalloonWorkspaceView: View {
     @State private var fileDropTargeted = false
     @State private var embedProjectPhoto = false
     @State private var compressProjectFile = false
+    @State private var objectExportTask: Task<Void, Never>?
+    @State private var objectExportIsWriting = false
+    @State private var objectExportError: String?
 
     private var editingBusy: Bool {
         workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
@@ -51,6 +54,19 @@ struct BalloonWorkspaceView: View {
             importError == nil && sceneFileMessage == nil
     }
 
+    @ViewBuilder
+    private var objectExportStatus: some View {
+        if objectExportIsWriting {
+            HStack {
+                ProgressView("正在导出物体…").controlSize(.small)
+                Button("取消") { objectExportTask?.cancel() }
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(8)
+        }
+    }
+
     private var fileDropWindow: some View {
         WorkspaceDropWindow(drop: fileDrop)
             .onReceive(Self.systemOpenReadiness) { _ in
@@ -65,7 +81,7 @@ struct BalloonWorkspaceView: View {
                 Task { await relinkResource(record) }
             }, relinkAvatar: { record in
                 Task { await relinkAvatar(record) }
-            }),
+            }, canExport: objectExportTask == nil && !editingBusy, export: exportObjects),
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
                                         navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
@@ -116,6 +132,15 @@ struct BalloonWorkspaceView: View {
             }
         }
         .overlay(alignment: .bottom) { droppedUSDZChoices }
+        .overlay(alignment: .bottom) { objectExportStatus }
+        .alert("无法导出物体", isPresented: Binding(get: { objectExportError != nil }, set: {
+            if !$0 { objectExportError = nil }
+        })) {
+            Button("好") { objectExportError = nil }
+        } message: {
+            Text(objectExportError ?? "")
+        }
+
         .onAppear {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
@@ -320,24 +345,26 @@ struct BalloonWorkspaceView: View {
         } message: {
             Text(sceneFileMessage ?? "")
         }
-        .task {
-            let clock = ContinuousClock()
-            var lastFrame = clock.now
-            var revision = state.simulationClockRevision
-            while !Task.isCancelled {
-                do {
-                    try await clock.sleep(for: .milliseconds(16))
-                } catch {
-                    return
-                }
-                let frame = clock.now
-                let elapsed = (frame - lastFrame).components
-                let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
-                let currentRevision = state.simulationClockRevision
-                if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
-                revision = currentRevision
-                lastFrame = frame
+        .task { await runSimulation() }
+    }
+
+    private func runSimulation() async {
+        let clock = ContinuousClock()
+        var lastFrame = clock.now
+        var revision = state.simulationClockRevision
+        while !Task.isCancelled {
+            do {
+                try await clock.sleep(for: .milliseconds(16))
+            } catch {
+                return
             }
+            let frame = clock.now
+            let elapsed = (frame - lastFrame).components
+            let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
+            let currentRevision = state.simulationClockRevision
+            if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
+            revision = currentRevision
+            lastFrame = frame
         }
     }
 
@@ -663,6 +690,46 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private func exportObjects(_ ids: Set<UUID>, layout: ObjectExportLayout,
+                               framing: ObjectExportFraming, format: ObjectExportFormat) {
+        guard objectExportTask == nil, !editingBusy, !ids.isEmpty else { return }
+        let objects = state.workspaceRows.compactMap { row -> WorkspaceObjectExport.Object? in
+            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
+            return .init(id: object.id, name: object.name)
+        }
+        guard objects.count == ids.count else { return }
+        do {
+            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
+            guard missing.isEmpty else {
+                throw PhotoCheckError("请先重新关联：" + missing.joined(separator: "、"))
+            }
+            let request = try photography.prepareRender(objects: state.objects, avatars: vrm.subjects,
+                allowHiddenStudio: true, workspaceCamera: state.editorCamera, membraneSurfaces: state.membraneSurfaces,
+                importedMembranes: state.importedMembraneSurfaces)
+            let job = WorkspaceObjectExport(request: request, objects: objects, layout: layout,
+                                            framing: framing, format: format)
+            let window = NSApp.keyWindow
+            objectExportTask = Task { @MainActor in
+                defer {
+                    objectExportTask = nil
+                    objectExportIsWriting = false
+                }
+                guard let destination = await job.chooseDestination(window: window), !Task.isCancelled else { return }
+                objectExportIsWriting = true
+                let worker = Task.detached(priority: .userInitiated) { try job.write(to: destination) }
+                do {
+                    _ = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    objectExportError = error.localizedDescription
+                }
+            }
+        } catch {
+            objectExportError = error.localizedDescription
+        }
+    }
+
     private func relinkResource(_ record: SceneDocument.Object) async {
         guard !editingBusy, !filePickerVisible else { return }
         sceneFileBusy = true
@@ -689,11 +756,13 @@ private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
     let relinkAvatar: (SceneDocument.Avatar) -> Void
+    let canExport: Bool
+    let export: (Set<UUID>, ObjectExportLayout, ObjectExportFraming, ObjectExportFormat) -> Void
 
     var body: some View {
-        List(selection: Binding(get: { state.selection }, set: { selected in
-            guard state.selection != selected else { return }
-            state.edit("选择对象") { state.selection = selected }
+        List(selection: Binding(get: { state.listSelectionIDs }, set: { selected in
+            guard state.listSelectionIDs != selected else { return }
+            state.edit("选择对象") { state.selectWorkspaceRows(selected) }
         })) {
             ForEach(state.workspaceRows) { row in
                 switch row {
@@ -720,7 +789,7 @@ private struct SceneObjectList: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
                     .tag(object.id)
-                    .contextMenu { removeButton(object.id) }
+
                 case .unavailable(let record):
                     unavailableRow(record.name, id: record.id, canRelink: true) { relink(record) }
                 case .unavailableAvatar(let record):
@@ -730,9 +799,23 @@ private struct SceneObjectList: View {
                 }
             }
         }
+        .contextMenu(forSelectionType: UUID.self) { ids in
+            if !ids.isEmpty {
+                Menu("导出物体", systemImage: "square.and.arrow.up") {
+                    if ids.count == 1 {
+                        exportFormats(ids, layout: .merged)
+                    } else {
+                        Menu("合并为一张") { exportFormats(ids, layout: .merged) }
+                        Menu("分别导出") { exportFormats(ids, layout: .separate) }
+                    }
+                }
+                .disabled(!canExport)
+                if ids.count == 1, let id = ids.first { removeButton(id) }
+            }
+        }
         .onDeleteCommand {
             guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true,
-                  let id = state.selection else { return }
+                  state.listSelectionIDs.count == 1, let id = state.selection else { return }
             state.sceneHistory?.removeSceneObject(id)
         }
         .listStyle(.sidebar)
@@ -745,6 +828,16 @@ private struct SceneObjectList: View {
         }
         .accessibilityLabel("场景对象")
         .frame(idealWidth: 180)
+    }
+
+    private func exportFormats(_ ids: Set<UUID>, layout: ObjectExportLayout) -> some View {
+        ForEach(ObjectExportFormat.allCases, id: \.self) { format in
+            Section(format.label) {
+                ForEach(ObjectExportFraming.allCases.reversed(), id: \.self) { framing in
+                    Button(framing.label + "…") { export(ids, layout, framing, format) }
+                }
+            }
+        }
     }
 
     private func unavailableRow(_ name: String, id: UUID, canRelink: Bool, relink: @escaping () -> Void) -> some View {

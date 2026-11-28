@@ -132,8 +132,10 @@ final class SceneState {
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
+    private(set) var listSelectionIDs: Set<UUID> = []
     var selection: UUID? {
         didSet {
+            listSelectionIDs = selection.map { [$0] } ?? []
             if oldValue != selection {
                 if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
@@ -216,6 +218,17 @@ final class SceneState {
 
     var selectedObject: SceneObject? {
         selection.flatMap(workspaceObject)
+    }
+
+    func selectWorkspaceRows(_ ids: Set<UUID>) {
+        let selected = workspaceRows.compactMap { row -> UUID? in
+            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
+            return object.id
+        }
+        let available = Set(selected)
+        guard available != listSelectionIDs else { return }
+        selection = selection.flatMap { available.contains($0) ? $0 : nil } ?? selected.first
+        listSelectionIDs = available
     }
 
     private func avatarObject(_ subject: VRMPhotoSubject) -> SceneObject {
@@ -372,6 +385,7 @@ final class SceneState {
                 refreshPlacementPenetrations()
             }
         }
+        listSelectionIDs.remove(id)
         if advancesSelection { selection = nextSelection }
         if unavailableSelection == id { unavailableSelection = nil }
         if manipulatedID == id { manipulatedID = nil }
@@ -1593,6 +1607,7 @@ extension SceneState {
         fileprivate let requiredResources: Set<UUID>
         fileprivate let order: [UUID]
         fileprivate let selection: UUID?
+        fileprivate let listSelectionIDs: Set<UUID>
         fileprivate let missingSelection: UUID?
         fileprivate let tool: TransformTool
         fileprivate let cameraViews: [SceneDocument.CameraView]
@@ -1611,7 +1626,8 @@ extension SceneState {
         func hasSameRuntimeDisposition(as other: Self) -> Bool {
             missing == other.missing && requiredResources == other.requiredResources &&
                 platforms == other.platforms && order == other.order &&
-                selection == other.selection && missingSelection == other.missingSelection && tool == other.tool &&
+                selection == other.selection && listSelectionIDs == other.listSelectionIDs &&
+                missingSelection == other.missingSelection && tool == other.tool &&
                 avatars.hasSameRuntimeDisposition(as: other.avatars) && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
                 missingSurfaceForces == other.missingSurfaceForces &&
@@ -1626,7 +1642,8 @@ extension SceneState {
                      missingSurfaceForces: unavailableImportedSurfaceForces,
                      missingSurfaceSculpts: unavailableImportedSurfaceSculpts, missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
-                     selection: selection, missingSelection: unavailableSelection, tool: transformTool, cameraViews: cameraViews,
+                     selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
+                     tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      surfaceForces: importedSurfaceForces, surfaceSculpts: importedSurfaceSculpts,
                      solids: membraneSolids, platforms: membranePlatformPoses,
@@ -1657,6 +1674,7 @@ extension SceneState {
         openedDocumentRevision = UUID()
         vrm.applyHistory(state.avatars)
         selection = state.selection
+        listSelectionIDs = state.listSelectionIDs
         unavailableSelection = state.missingSelection
         transformTool = state.tool
         cameraViews = state.cameraViews
