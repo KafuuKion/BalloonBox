@@ -71,11 +71,12 @@ struct BalloonWorkspaceView: View {
 
     private func objectExportReport(_ result: WorkspaceObjectExport.Result) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(result.files.isEmpty ? "没有物体可紧裁" : "批量导出结果")
+            Text(result.files.isEmpty && result.failed.isEmpty ? "没有物体可紧裁" : "批量导出结果")
                 .font(.headline)
-            Text("已导出 \(result.files.count) 个，跳过 \(result.skipped.count) 个。")
+            Text("已导出 \(result.files.count) 个，跳过 \(result.skipped.count) 个，失败 \(result.failed.count) 个。")
             List(result.items, id: \.object.id) { item in
-                LabeledContent(item.object.name, value: item.file?.lastPathComponent ?? "当前画幅没有可见像素")
+                    LabeledContent(item.object.name, value: item.file?.lastPathComponent
+                        ?? item.failure ?? "当前画幅没有可见像素")
             }
             Text("需要保留不可见物体的透明文件时，选择「整画幅」。")
                 .font(.callout)
@@ -774,7 +775,7 @@ struct BalloonWorkspaceView: View {
                     let result = try await withTaskCancellationHandler {
                         try await worker.value
                     } onCancel: { worker.cancel() }
-                    if !Task.isCancelled, !result.skipped.isEmpty { objectExportResult = result }
+                    if !Task.isCancelled, !result.skipped.isEmpty || !result.failed.isEmpty { objectExportResult = result }
                 } catch is CancellationError {
                     return
                 } catch {

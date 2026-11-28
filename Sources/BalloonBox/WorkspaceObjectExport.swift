@@ -50,6 +50,7 @@ struct WorkspaceObjectExport: Sendable {
     struct ItemResult: Sendable {
         let object: Object
         let file: URL?
+        var failure: String? = nil
     }
 
     struct Result: Sendable, Identifiable {
@@ -57,7 +58,8 @@ struct WorkspaceObjectExport: Sendable {
         let files: [URL]
         let items: [ItemResult]
 
-        var skipped: [ItemResult] { items.filter { $0.file == nil } }
+        var skipped: [ItemResult] { items.filter { $0.file == nil && $0.failure == nil } }
+        var failed: [ItemResult] { items.filter { $0.failure != nil } }
     }
 
     let request: PhotoBackground.RenderRequest
@@ -150,7 +152,7 @@ struct WorkspaceObjectExport: Sendable {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                throw PhotoCheckError("「\(object.name)」导出失败。\n\(error.localizedDescription)")
+                return ItemResult(object: object, file: nil, failure: error.localizedDescription)
             }
             return ItemResult(object: object, file: file)
         }
@@ -164,26 +166,37 @@ struct WorkspaceObjectExport: Sendable {
                     results.append(item)
                     continue
                 }
-                let name = Self.filenameBase(item.object.name)
-                var suffix = 1
-                while true {
-                    try Task.checkCancellation()
-                    let base = suffix == 1 ? name : "\(name)-\(suffix)"
-                    let target = directory.appendingPathComponent(base + "." + format.rawValue)
-                    do {
-                        try files.moveItem(at: file, to: target)
-                        published.append(target)
-                        results.append(ItemResult(object: item.object, file: target))
-                        break
-                    } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                        suffix += 1
-                    }
+                do {
+                    let target = try publish(file, named: item.object.name, in: directory)
+                    published.append(target)
+                    results.append(ItemResult(object: item.object, file: target))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    results.append(ItemResult(object: item.object, file: nil, failure: error.localizedDescription))
                 }
             }
+            try Task.checkCancellation()
             return Result(files: published, items: results)
         } catch {
             for file in published { try? files.removeItem(at: file) }
             throw error
+        }
+    }
+
+    private func publish(_ file: URL, named name: String, in directory: URL) throws -> URL {
+        let stem = Self.filenameBase(name)
+        var suffix = 1
+        while true {
+            try Task.checkCancellation()
+            let base = suffix == 1 ? stem : "\(stem)-\(suffix)"
+            let target = directory.appendingPathComponent(base + "." + format.rawValue)
+            do {
+                try FileManager.default.moveItem(at: file, to: target)
+                return target
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                suffix += 1
+            }
         }
     }
 
