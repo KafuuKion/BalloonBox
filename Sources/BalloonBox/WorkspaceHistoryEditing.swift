@@ -3,7 +3,10 @@ import Foundation
 extension SceneState {
     func applyVRMPosePreset(_ preset: VRMPosePreset, to id: UUID, includePlayback: Bool = true) throws {
         let prepared = try vrm.preparePosePreset(preset, to: id, includePlayback: includePlayback)
-        try edit("应用人物姿势") { try vrm.applyPreparedPosePreset(prepared) }
+        try edit("应用人物姿势") {
+            try vrm.applyPreparedPosePreset(prepared)
+            vrm.setSpringPaused(true, for: id)
+        }
     }
 
     func editVRMAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], for id: UUID, action: String) throws {

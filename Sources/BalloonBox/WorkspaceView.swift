@@ -627,11 +627,7 @@ struct BalloonWorkspaceView: View {
         let plan = try WorkspacePoseDropPlan(preset: preset, stage: vrm, selectedID: state.selection)
 
         sceneFileBusy = true
-        state.beginDocumentOperation()
-        defer {
-            state.endDocumentOperation()
-            sceneFileBusy = false
-        }
+        defer { sceneFileBusy = false }
 
         let target: WorkspacePoseTarget
         if let preferred = plan.preferred {
