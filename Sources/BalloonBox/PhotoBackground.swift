@@ -969,6 +969,11 @@ final class PhotoBackground {
                           membraneSurfaces: membraneSurfaces, importedMembranes: importedMembranes)
     }
 
+    func hasProjectionBlurScale(workspaceCamera: WorkspaceCamera?) -> Bool {
+        usesRecordedLensScale || matchingRenderedProjection ||
+            renderingCamera(workspaceCamera: workspaceCamera).equivalentFocalLengthMM != nil
+    }
+
     func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
                        captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
                        allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
@@ -985,8 +990,8 @@ final class PhotoBackground {
         let photo = source.replacingDepth(photoDepth?.map)
         let camera = renderingCamera(workspaceCamera: workspaceCamera)
         let recordedIntrinsics = Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection)
-        // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
-        let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
+        let useProjectionScale = lensSettings.usesLensDimensionsForBlur != true &&
+            hasProjectionBlurScale(workspaceCamera: workspaceCamera)
         var subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
         for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
             subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))

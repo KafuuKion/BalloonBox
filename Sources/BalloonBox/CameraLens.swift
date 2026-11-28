@@ -8,6 +8,8 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
     var focalLengthMM = 50.0
     var sensorWidthMM = 36.0
     var sensorHeightMM = 24.0
+    // Existing projects keep the projection's pixel scale where available.
+    var usesLensDimensionsForBlur: Bool? = nil
     var focusDistanceMeters = 2.0
     var nearClearMeters = 0.0
     var farClearMeters = 0.0
