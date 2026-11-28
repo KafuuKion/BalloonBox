@@ -947,7 +947,13 @@ private struct PhotoLightingControls: View {
                 }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
-                Slider(value: $draft.fillFraction, onEditingChanged: sliderEditingChanged) { Text("补光比例") }
+                Slider(value: $draft.fillFraction, onEditingChanged: sliderEditingChanged) { Text("补光配比") }
+                LabeledContent("补光强度倍率") {
+                    TextField("补光强度倍率", value: $draft.fillGain, format: .number)
+                        .labelsHidden()
+                        .frame(width: 80)
+                }
+                .help("1 保留当前补光，0 关闭补光。调整倍率时主光强度不变。")
                 LabeledContent("主光直径（米）") {
                     TextField("主光直径（米）", text: $areaDraft.diameter)
                         .labelsHidden()
