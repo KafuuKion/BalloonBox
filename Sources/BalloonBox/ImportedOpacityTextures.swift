@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 import RealityKit
-import SceneKit
+import SceneKit.ModelIO
 
 @MainActor
 enum ImportedOpacityTextures {
@@ -19,14 +19,15 @@ enum ImportedOpacityTextures {
     private struct Part {
         let key: PartKey
         let mesh: MeshResource.Part
-        let texture: MaterialParameters.Texture
+        let texture: MaterialParameters.Texture?
     }
 
     private struct Source {
         let vertices: SCNGeometrySource
         let uv: SCNGeometrySource
         let element: SCNGeometryElement
-        let material: SCNMaterialProperty
+        let material: SCNMaterialProperty?
+        var cutout: MDLTexture? = nil
     }
 
     static func read(from url: URL, model: Entity) async throws -> [PartKey: Coverage] {
@@ -39,14 +40,21 @@ enum ImportedOpacityTextures {
                 for part in mesh.parts {
                     guard component.materials.indices.contains(part.materialIndex),
                           let material = component.materials[part.materialIndex] as? PhysicallyBasedMaterial,
-                          material.baseColor.texture == nil, (material.opacityThreshold ?? 0) <= 0,
-                          case .transparent(let opacity) = material.blending, let texture = opacity.texture,
-                          texture.uvIndex == 0, texture.resource.pixelFormat == .rgba8Unorm else { continue }
-                    let swizzle = texture.swizzle
-                    guard swizzle.red == .red, swizzle.green == .green,
-                          swizzle.blue == .blue, swizzle.alpha == .alpha else { continue }
-                    parts.append(Part(key: .init(entity: ObjectIdentifier(node), model: mesh.id, part: part.id),
-                                      mesh: part, texture: texture))
+                          material.baseColor.texture == nil else { continue }
+                    let key = PartKey(entity: ObjectIdentifier(node), model: mesh.id, part: part.id)
+                    let threshold = material.opacityThreshold ?? 0
+                    switch material.blending {
+                    case .opaque where threshold > 0 && threshold <= 1 && material.baseColor.tint.alphaComponent == 1:
+                        parts.append(Part(key: key, mesh: part, texture: nil))
+                    case .transparent(let opacity) where threshold <= 0:
+                        guard let texture = opacity.texture, texture.uvIndex == 0,
+                              texture.resource.pixelFormat == .rgba8Unorm else { continue }
+                        let swizzle = texture.swizzle
+                        guard swizzle.red == .red, swizzle.green == .green,
+                              swizzle.blue == .blue, swizzle.alpha == .alpha else { continue }
+                        parts.append(Part(key: key, mesh: part, texture: texture))
+                    default: continue
+                    }
                 }
             }
         }
@@ -64,6 +72,7 @@ enum ImportedOpacityTextures {
         }
 
         var result: [PartKey: Coverage] = [:]
+        var cutouts: [Source]?
         for part in parts {
             try Task.checkCancellation()
             let matches = sources.filter { matchesGeometry(part.mesh, source: $0) }
@@ -71,10 +80,72 @@ enum ImportedOpacityTextures {
                   material.contents is URL, material.mappingChannel == 0,
                   SCNMatrix4EqualToMatrix4(material.contentsTransform, SCNMatrix4Identity),
                   let lane = channel(material.textureComponents) else { continue }
-            if let coverage = try? await read(part.texture, channel: lane) { result[part.key] = coverage }
+            if let texture = part.texture {
+                if let coverage = try? await read(texture, channel: lane) { result[part.key] = coverage }
+            } else if material.textureComponents == .alpha {
+                if cutouts == nil { cutouts = readCutoutSources(from: url) }
+                let matches = cutouts?.filter { matchesGeometry(part.mesh, source: $0) } ?? []
+                if matches.count == 1, let texture = matches.first?.cutout {
+                    result[part.key] = readCutout(texture, sampler: material)
+                }
+            }
         }
         try Task.checkCancellation()
         return result
+    }
+
+    private static func readCutoutSources(from url: URL) -> [Source] {
+        let asset = MDLAsset(url: url)
+        asset.loadTextures()
+        var sources: [Source] = []
+        for case let mesh as MDLMesh in asset.childObjects(of: MDLMesh.self) {
+            let geometry = SCNGeometry(mdlMesh: mesh)
+            guard let vertices = geometry.sources(for: .vertex).first,
+                  let uv = geometry.sources(for: .texcoord).first,
+                  vertices.usesFloatComponents, vertices.bytesPerComponent == 4, vertices.componentsPerVector == 3,
+                  uv.usesFloatComponents, uv.bytesPerComponent == 4, uv.componentsPerVector == 2,
+                  let submeshes = mesh.submeshes as? [MDLSubmesh], geometry.elements.count == submeshes.count else { continue }
+            for (element, submesh) in zip(geometry.elements, submeshes) where element.primitiveType == .triangles {
+                let opacity = submesh.material?.property(with: .opacity)?.textureSamplerValue?.texture
+                sources.append(Source(vertices: vertices, uv: uv, element: element, material: nil, cutout: opacity))
+            }
+        }
+        return sources
+    }
+
+    private static func readCutout(_ texture: MDLTexture, sampler: SCNMaterialProperty) -> Coverage? {
+        func wrap(_ mode: SCNWrapMode) -> PhotoTexture.Wrap? {
+            switch mode {
+            case .clamp: .clamped
+            case .repeat: .repeated
+            case .mirror: .mirrored
+            default: nil
+            }
+        }
+        let (width, height) = (Int(texture.dimensions.x), Int(texture.dimensions.y))
+        guard width > 0, height > 0, texture.channelCount == 4, texture.channelEncoding == .uInt8,
+              let wrapS = wrap(sampler.wrapS), let wrapT = wrap(sampler.wrapT),
+              sampler.minificationFilter == sampler.magnificationFilter,
+              let raw = texture.texelDataWithTopLeftOrigin(), raw.count == width * height * 4 else { return nil }
+        var rgba = raw
+        var fullyOpaque = true
+        // Model I/O exposes the alpha opacity map as a scalar repeated in RGBA.
+        // The SceneKit graph must explicitly select alpha before using this raster.
+        let isScalar = rgba.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for i in stride(from: 0, to: bytes.count, by: 4) {
+                let sample = bytes[i + 3]
+                guard bytes[i] == sample, bytes[i + 1] == sample, bytes[i + 2] == sample else { return false }
+                fullyOpaque = fullyOpaque && sample == 255
+                bytes[i] = 255
+                bytes[i + 1] = 255
+                bytes[i + 2] = 255
+            }
+            return true
+        }
+        guard isScalar, let image = PhotoTextureImage(width: width, height: height, straightRGBA: rgba) else { return nil }
+        let photo = PhotoTexture(image: image, wrapS: wrapS, wrapT: wrapT,
+                                 filter: sampler.minificationFilter == .nearest ? .nearest : .linear)
+        return Coverage(texture: photo, fullyOpaque: fullyOpaque)
     }
 
     // The two loaders can renumber vertices. Compare the actual indexed corners

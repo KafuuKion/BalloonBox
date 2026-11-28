@@ -310,19 +310,30 @@ struct ImportedModel: Equatable {
 
     private static func photoBlend(_ material: (any Material)?, color: SIMD4<UInt8>,
                                    coverage: ImportedOpacityTextures.Coverage?) -> PhotoMaterial? {
-        guard let material = material as? PhysicallyBasedMaterial,
-              case let .transparent(opacity) = material.blending, opacity.texture == nil || coverage != nil,
-              material.baseColor.texture == nil, (material.opacityThreshold ?? 0) <= 0 else { return nil }
-        let alpha = Float(material.baseColor.tint.alphaComponent) * opacity.scale
+        guard let material = material as? PhysicallyBasedMaterial, material.baseColor.texture == nil else { return nil }
+        let threshold = material.opacityThreshold ?? 0
         let texture = coverage.flatMap { $0.fullyOpaque ? nil : $0.texture }
-        guard alpha.isFinite, alpha >= 0, alpha <= 1, alpha < 1 || texture != nil else { return nil }
+        let alpha: Float
+        let mode: PhotoMaterial.AlphaMode
+        switch material.blending {
+        case .opaque where threshold > 0 && threshold <= 1:
+            guard texture != nil else { return nil }
+            alpha = 1
+            mode = .mask
+        case .transparent(let opacity) where threshold <= 0:
+            guard opacity.texture == nil || coverage != nil else { return nil }
+            alpha = Float(material.baseColor.tint.alphaComponent) * opacity.scale
+            guard alpha.isFinite, alpha >= 0, alpha <= 1, alpha < 1 || texture != nil else { return nil }
+            mode = .blend
+        default: return nil
+        }
         let rgb = SIMD3(color.x, color.y, color.z)
         let linear = SIMD3<Float>(
             Float(PhotoLighting.linear(Double(rgb.x) / 255)),
             Float(PhotoLighting.linear(Double(rgb.y) / 255)),
             Float(PhotoLighting.linear(Double(rgb.z) / 255))
         )
-        return PhotoMaterial(baseColorFactor: SIMD4(linear, alpha), baseColorTexture: texture, alphaMode: .blend,
+        return PhotoMaterial(baseColorFactor: SIMD4(linear, alpha), baseColorTexture: texture, alphaMode: mode, alphaCutoff: mode == .mask ? threshold : 0.5,
                              doubleSided: material.faceCulling == .none)
     }
 
