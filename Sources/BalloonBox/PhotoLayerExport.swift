@@ -25,6 +25,8 @@ struct PhotoLayerExport: Sendable {
         let developed = try hasLens ? master.map(CameraLensFrame.readLinear) : nil
         func sourceIndex(x: Int, y: Int) -> Int { (y + source.top) * width + x + source.left }
         var rects = [PhotoPixelBounds](repeating: empty, count: subjects.count + 1)
+        let orderObjectLayers = capture.background == nil && subjects.count > 1
+        var behind = [Set<Int>](repeating: [], count: subjects.count)
         var lensRect = empty
         var needsLensReplacement = false
         var hasAlpha = false
@@ -40,6 +42,11 @@ struct PhotoLayerExport: Sendable {
                     rects[Int(owner)].include(x: x, y: y)
                 } else if owner == PhotoLayerPixels.weighted, let mixture = capture.pixels.mixtures[i] {
                     for item in mixture { rects[Int(item.owner)].include(x: x, y: y) }
+                    if orderObjectLayers {
+                        for (front, rear) in zip(mixture, mixture.dropFirst()) {
+                            behind[Int(front.owner)].insert(Int(rear.owner))
+                        }
+                    }
                 }
                 let pinhole = sharp[i]
                 let final = developed?[i] ?? pinhole
@@ -67,7 +74,9 @@ struct PhotoLayerExport: Sendable {
             })
         }
         let names = subjects.map(\.name) + (capture.background == nil ? [] : ["背景落影"])
-        for index in names.indices.reversed() {
+        let order = orderObjectLayers ? Self.objectLayerOrder(behind: behind) : Array(names.indices)
+        let rank = order.enumerated().reduce(into: Array(names.indices)) { $0[$1.element] = $1.offset }
+        for index in order.reversed() {
             let subject = index < subjects.count ? subjects[index].id : nil
             let sourceBounds = subject.flatMap { capture.sources?.bounds[$0] }?.intersection(source)
             let bounds = sourceBounds.map { rects[index].union($0) } ?? rects[index]
@@ -85,7 +94,7 @@ struct PhotoLayerExport: Sendable {
                       let sample = mixture.first(where: { $0.owner == owner }) else { return .zero }
                 // Order may change across pixels. Earlier layers have already
                 // claimed their share, so express this mask in the remainder.
-                let inFront = mixture.reduce(Float(0)) { $0 + ($1.owner < owner ? $1.value.w : 0) }
+                let inFront = mixture.reduce(Float(0)) { $0 + (rank[Int($1.owner)] < rank[index] ? $1.value.w : 0) }
                 var value = Self.straight(sample.value)
                 value.w = min(1, sample.value.w / max(sample.value.w, 1 - inFront))
                 return value
@@ -182,6 +191,25 @@ struct PhotoLayerExport: Sendable {
             let white = 1 - pixel.w
             return SIMD4(pixel.x + white, pixel.y + white, pixel.z + white, pixel.w)
         }, profile: profile as Data, xmp: xmp as Data, exif: exif)
+    }
+
+    /// Prefer the observed front-to-back order so masks do not inflate intrinsic alpha.
+    /// Interleaved objects may have no single depth order for the entire PSD.
+    private static func objectLayerOrder(behind: [Set<Int>]) -> [Int] {
+        let original = Array(behind.indices)
+        var pending = original
+        var predecessors = [Int](repeating: 0, count: behind.count)
+        for inBack in behind {
+            for index in inBack { predecessors[index] += 1 }
+        }
+        var ordered: [Int] = []
+        while !pending.isEmpty {
+            guard let next = pending.firstIndex(where: { predecessors[$0] == 0 }) else { return original }
+            let front = pending.remove(at: next)
+            ordered.append(front)
+            for rear in behind[front] { predecessors[rear] -= 1 }
+        }
+        return ordered
     }
 
     private static func straight(_ pixel: SIMD4<Float>) -> SIMD4<Float> {
