@@ -24,9 +24,11 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
+    @State private var fileDrop = WorkspaceFileDrop()
+    @State private var fileDropTargeted = false
 
     private var editingBusy: Bool {
-        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true
+        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
     }
 
     private var workspaceCommandsBusy: Bool {
@@ -48,6 +50,16 @@ struct BalloonWorkspaceView: View {
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
+        .background(WorkspaceDropWindow(drop: fileDrop))
+        .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
+        .overlay {
+            if fileDropTargeted && !editingBusy && !filePickerVisible {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(5)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .top) {
             let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
             if !missing.isEmpty {
@@ -68,11 +80,15 @@ struct BalloonWorkspaceView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) { droppedUSDZChoices }
         .onAppear {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
         }
-        .onDisappear { state.sceneHistory?.cancelPendingImport() }
+        .onDisappear {
+            fileDrop.task?.cancel()
+            state.sceneHistory?.cancelPendingImport()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let history = state.sceneHistory {
@@ -357,19 +373,193 @@ struct BalloonWorkspaceView: View {
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
             let document = try SceneDocument.read(from: url)
-            try await state.asyncEdit("打开项目") {
-                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
-                try await state.open(document)
-                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
-                                                     configuration: document.checkpoint?.photoConfiguration)
-                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
-                state.isPaused = true
-            }
+            try await applySceneDocument(document, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
             sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
         }
+    }
+
+    @discardableResult
+    private func applySceneDocument(_ document: SceneDocument, action: String) async throws -> Bool {
+        try await state.asyncEdit(action) {
+            let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
+            try await state.open(document)
+            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                 configuration: document.checkpoint?.photoConfiguration)
+            if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+            state.isPaused = true
+            return true
+        } ?? false
+    }
+
+    private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        guard !editingBusy, !filePickerVisible, let history = state.sceneHistory,
+              !providers.isEmpty else { return false }
+        let loads = providers.map(WorkspaceDroppedFile.receive)
+        fileDrop.task = Task { @MainActor in
+            defer { fileDrop.task = nil }
+            var files: [WorkspaceDroppedFile] = []
+            var failures: [String] = []
+            for load in loads {
+                for await result in load {
+                    switch result {
+                    case .success(let file): files.append(file)
+                    case .failure(let error): failures.append(error.localizedDescription)
+                    }
+                }
+            }
+
+            let ordered = files.enumerated().sorted { left, right in
+                let lhs = left.element.kind.batchOrder
+                let rhs = right.element.kind.batchOrder
+                return lhs == rhs ? left.offset < right.offset : lhs < rhs
+            }
+            for (_, file) in ordered {
+                guard !Task.isCancelled else { return }
+                let reportFailure: (Error) -> Void = { error in
+                    failures.append("「\(file.url.lastPathComponent)」\n\(error.localizedDescription)")
+                }
+                do {
+                    switch file.kind {
+                    case .project:
+                        guard try await replaceDroppedProject(file.url, history: history) else {
+                            // The remaining files may belong to the project the user declined to open.
+                            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+                            return
+                        }
+                    case .model:
+                        let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
+                            fileDrop.modelsNeedingRole.append($0)
+                        }, onError: reportFailure)
+                        await loading?.value
+                    case .vrm:
+                        try await addDroppedVRM(file.url, history: history, onError: reportFailure)
+                    case .pose:
+                        try await replaceDroppedPose(file.url)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    reportFailure(error)
+                    if file.kind == .project { break }
+                }
+            }
+            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+        }
+        return true
+    }
+
+    private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory) async throws -> Bool {
+        let document = try SceneDocument.read(from: url)
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let canKeepInHistory = history.limit > 0
+        let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
+        let message = canKeepInHistory
+            ? "保存副本可保留当前项目的未保存编辑。直接替换后，可用 ⌘Z 回到当前项目。"
+            : "当前操作历史已关闭。请先将当前项目保存为新副本。"
+        let response = await fileDrop.ask("用「\(url.lastPathComponent)」替换当前项目？",
+                                          message: message, buttons: buttons)
+        if response == .alertFirstButtonReturn {
+            let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+            guard let destination = await SceneDocumentPanels.chooseSave() else { return false }
+            try Task.checkCancellation()
+            try copy.write(to: destination, withoutOverwriting: true)
+        } else if response != .alertSecondButtonReturn || !canKeepInHistory {
+            return false
+        }
+        try Task.checkCancellation()
+        return try await applySceneDocument(document, action: "替换当前项目")
+    }
+
+    private func addDroppedVRM(_ url: URL, history: ProjectActionHistory,
+                               onError: @escaping (Error) -> Void) async throws {
+        // Until the scene registry supports multiple subjects, the existing import replaces its one stage.
+        guard vrm.subject == nil, vrm.unavailableDocumentAvatar == nil else {
+            throw PhotoCheckError("当前场景已有 VRM 人物。此版本的拖放无法添加第二个人物。")
+        }
+        let loading = history.startVRMImport(from: url, showPhotography: false, preservePhotography: true, onError: onError)
+        await loading?.value
+    }
+
+    private func droppedPoseTargets() -> [WorkspacePoseTarget] {
+        guard let subject = vrm.subject else { return [] }
+        let hash = (try? vrm.makeDocumentAvatar())?.resource.sha256
+        return [WorkspacePoseTarget(id: subject.id, name: subject.avatar.name, modelSHA256: hash)]
+    }
+
+    private func replaceDroppedPose(_ url: URL) async throws {
+        let preset = try VRMPosePreset.read(from: url)
+        let available = droppedPoseTargets()
+        guard !available.isEmpty else {
+            throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
+        }
+        if let subject = vrm.subject { _ = try preset.edit(for: subject.avatar) }
+
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let target: WorkspacePoseTarget
+        if let preferred = WorkspacePoseTarget.preferred(in: available, for: preset) {
+            let response = await fileDrop.ask("替换「\(preferred.name)」的当前姿势？",
+                                              message: "将应用「\(url.lastPathComponent)」。替换后可用 ⌘Z 撤回。",
+                                              buttons: ["替换姿势", "取消"])
+            guard response == .alertFirstButtonReturn else { return }
+            target = preferred
+        } else {
+            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 290, height: 26), pullsDown: false)
+            picker.addItem(withTitle: "选择人物…")
+            for (index, candidate) in available.enumerated() {
+                picker.addItem(withTitle: "\(candidate.name)（场景人物 \(index + 1)）")
+            }
+            let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
+                                              message: "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。",
+                                              buttons: ["替换姿势", "取消"], picker: picker)
+            guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
+            target = available[picker.indexOfSelectedItem - 1]
+        }
+        try Task.checkCancellation()
+        try state.edit("替换「\(target.name)」的姿势") { try vrm.applyPosePreset(preset, to: target.id) }
+    }
+
+    @ViewBuilder
+    private var droppedUSDZChoices: some View {
+        if let model = fileDrop.modelsNeedingRole.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("选择「\(model.name)」的导入方式")
+                    .font(.callout)
+                HStack {
+                    Button("作为3D物体") { finishDroppedUSDZ(asBalloon: false) }
+                    Button("作为气球") { finishDroppedUSDZ(asBalloon: true) }
+                    Button("取消") { finishDroppedUSDZ(asBalloon: nil) }
+                }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(12)
+            .disabled(editingBusy || filePickerVisible)
+        }
+    }
+
+    private func finishDroppedUSDZ(asBalloon: Bool?) {
+        guard !editingBusy, !filePickerVisible, let model = fileDrop.modelsNeedingRole.first else { return }
+        if let asBalloon {
+            guard let history = state.sceneHistory else { return }
+            history.commitDroppedModel(model, asBalloon: asBalloon)
+            guard history.lastErrorMessage == nil else { return }
+        }
+        fileDrop.modelsNeedingRole.removeFirst()
     }
 
     private func relinkPhoto(_ record: SceneDocument.Photography) async {

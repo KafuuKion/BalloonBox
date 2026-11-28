@@ -662,14 +662,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     }
 
-    func write(to url: URL) throws {
+    func write(to url: URL, withoutOverwriting: Bool = false) throws {
         guard url.isFileURL else { throw DocumentError.fileURLRequired }
         try validate()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(self).write(to: url, options: .atomic)
+        try encoder.encode(self).write(to: url, options: withoutOverwriting ? .withoutOverwriting : .atomic)
     }
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],

@@ -24,9 +24,13 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
     private let version: Int
     let angles: [String: SIMD3<Float>]
     let expressions: [String: Float]
+    let sourceSubjectID: UUID?
+    let modelSHA256: String?
 
-    init(edit: VRMAvatar.Edit) {
+    init(edit: VRMAvatar.Edit, sourceSubjectID: UUID? = nil, modelSHA256: String? = nil) {
         version = 1
+        self.sourceSubjectID = sourceSubjectID
+        self.modelSHA256 = modelSHA256
         angles = edit.angles.filter { $0.value != .zero }
         expressions = edit.expressions.filter { $0.value != 0 }
     }
@@ -67,7 +71,10 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
 
     private func validate() throws {
         guard version == 1 else { throw Failure.unsupportedVersion(version) }
-        guard angles.keys.allSatisfy({ !$0.isEmpty }), expressions.keys.allSatisfy({ !$0.isEmpty }),
+        guard modelSHA256.map({ hash in
+            hash.utf8.count == 64 && hash.lowercased().utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }) ?? true,
+              angles.keys.allSatisfy({ !$0.isEmpty }), expressions.keys.allSatisfy({ !$0.isEmpty }),
               angles.values.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
               expressions.values.allSatisfy({ (0...1).contains($0) }) else { throw Failure.invalidFile }
     }
