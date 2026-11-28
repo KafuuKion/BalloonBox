@@ -266,7 +266,7 @@ struct PhotoDepthEditing {
         let brush: PhotoDepthBrush
         let boundary: DepthSelectionBoundary?
         let edge: PhotoDepthBrushEdge
-        var lastPoint: SIMD2<Float>
+        var lastPoint: SIMD2<Float>?
         var depthOffset: Float?
         var touched: [Int: Sample] = [:]
 
@@ -322,7 +322,7 @@ struct PhotoDepthEditing {
     mutating func move(to point: SIMD2<Float>, source: ScreenDepth) -> Bool {
         guard var stroke, Self.contains(point) else { return false }
         let size = SIMD2(Float(source.width), Float(source.height))
-        let start = stroke.lastPoint * size
+        let start = (stroke.lastPoint ?? point) * size
         let end = point * size
         let radius = max(1, stroke.brush.radius * min(size.x, size.y))
         let feather = radius * stroke.edge.softness
@@ -377,6 +377,9 @@ struct PhotoDepthEditing {
         self.stroke = stroke
         return changed
     }
+
+    /// Keep the stroke's undo entry without drawing a segment across the space outside the image.
+    mutating func breakStrokePath() { stroke?.lastPoint = nil }
 
     mutating func finish() {
         defer { stroke = nil }

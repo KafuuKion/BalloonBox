@@ -729,7 +729,7 @@ struct PhotoDepthEditorView: View {
             .onChanged { event in continueStroke(event, using: layout) }
             .onEnded { event in
                 if strokeActive, canEdit(with: strokeHistoryToken), photography.photoSourceRevision == photoID,
-                   let point = layout.normalized(viewportPoint: event.location) {
+                   let point = layout.normalized(viewportPoint: event.location, clampOutside: false) {
                     photography.moveDepthStroke(to: point)
                 }
                 finishStroke()
@@ -739,8 +739,9 @@ struct PhotoDepthEditorView: View {
 
     private func continueStroke(_ event: DragGesture.Value, using layout: PhotoDepthCanvasLayout) {
         guard !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection, photography.photoSourceRevision == photoID,
-              let brush, let point = layout.normalized(viewportPoint: event.location) else { return }
-        if !strokeActive, let start = layout.normalized(viewportPoint: event.startLocation) {
+              let brush else { return }
+        if !strokeActive {
+            guard let start = layout.normalized(viewportPoint: event.startLocation, clampOutside: false) else { return }
             let edge = PhotoDepthBrushEdge(softness: Float(tools.edgeSoftness / 100), preservesGradient: tools.preservesGradient)
             strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度") {
                 finishStroke()
@@ -756,7 +757,12 @@ struct PhotoDepthEditorView: View {
                 strokeHistoryToken = nil
             }
         }
-        if strokeActive, canEdit(with: strokeHistoryToken) { photography.moveDepthStroke(to: point) }
+        guard strokeActive, canEdit(with: strokeHistoryToken) else { return }
+        if let point = layout.normalized(viewportPoint: event.location, clampOutside: false) {
+            photography.moveDepthStroke(to: point)
+        } else {
+            photography.breakDepthStrokePath()
+        }
     }
 
     private func canEdit(with token: UUID?) -> Bool {
