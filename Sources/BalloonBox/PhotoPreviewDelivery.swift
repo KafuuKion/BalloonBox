@@ -164,26 +164,27 @@ final class PhotoPreviewDelivery {
     enum Presentation {
         case developingLens(PhotoBackground.LensInput)
         case objectPreview(PhotoBackground.Frame)
+        case pendingObjectPose(PhotoBackground.Frame)
         case complete(PhotoBackground.Frame, PhotoPreviewOutput)
 
         func image(hdrEnabled: Bool) -> CGImage {
             switch self {
             case .developingLens(let input): hdrEnabled ? input.hdr : input.sdr
-            case .objectPreview(let frame), .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
+            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
             }
         }
 
         var cameraGeometry: PhotoCameraGeometry? {
             switch self {
             case .developingLens(let input): input.camera
-            case .objectPreview(let frame), .complete(let frame, _): frame.cameraGeometry
+            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame.cameraGeometry
             }
         }
 
         var photographDepth: PhotoDepthSnapshot? {
             switch self {
             case .developingLens(let input): input.photoDepth
-            case .objectPreview(let frame), .complete(let frame, _): frame.photoDepth
+            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame.photoDepth
             }
         }
 
@@ -287,8 +288,10 @@ final class PhotoPreviewDelivery {
         guard let dragFrame, dragFrame.token == token else { return }
         self.dragFrame = nil
         guard dragFrame.revision == previous.forMovingObject(dragFrame.object), previous.source == next.source,
-              let object = currentObject(dragFrame.object.id), Self.samePose(dragFrame.object, object) else { return }
-        displayed = (next, .objectPreview(dragFrame.frame))
+              let object = currentObject(dragFrame.object.id) else { return }
+        let preview: Presentation = Self.samePose(dragFrame.object, object)
+            ? .objectPreview(dragFrame.frame) : .pendingObjectPose(dragFrame.frame)
+        displayed = (next, preview)
     }
 
     func canReuseCompleted(for revision: Revision, sample: SimulationSample, useOutputSize: Bool) -> Bool {
@@ -314,7 +317,8 @@ final class PhotoPreviewDelivery {
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
         var onLensInput: PhotoBackground.LensInputHandler?
-        if displayed?.revision != revision {
+        let needsCommittedPose = if case .pendingObjectPose = displayed?.presentation { true } else { false }
+        if displayed?.revision != revision || needsCommittedPose {
             onLensInput = { input in
                 guard isCurrent() else { return }
                 self.displayed = (revision, .developingLens(input))
