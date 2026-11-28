@@ -38,6 +38,20 @@ final class PhotoTextureImage: Sendable, Equatable {
         }
     }
 
+    init?(width: Int, height: Int, straightRGBA: Data) {
+        let row = width * 4
+        let bitmap = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.last.rawValue
+        guard let provider = CGDataProvider(data: straightRGBA as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: row, space: space, bitmapInfo: CGBitmapInfo(rawValue: bitmap),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+        source = image
+        rgba = straightRGBA
+        stride = row
+        premultiplied = false
+    }
+
     func colorImage() throws -> CGImage {
         if [.none, .noneSkipFirst, .noneSkipLast].contains(source.alphaInfo) { return source }
         var colors = rgba

@@ -27,6 +27,7 @@ struct ImportedModel: Equatable {
     @MainActor
     private final class PhotoPartsCache {
         var result: (parts: [PhotoPart], isIncomplete: Bool)?
+        var coverage: [ImportedOpacityTextures.PartKey: ImportedOpacityTextures.Coverage] = [:]
         var airChamber: DonutAirChamber?
         var bx33GeometryIdentity: ImportedSurfaceForce.GeometryIdentity?
     }
@@ -184,6 +185,8 @@ struct ImportedModel: Equatable {
 
         let model = try await Entity(contentsOf: url)
         try Task.checkCancellation()
+        let cache = PhotoPartsCache()
+        cache.coverage = try await ImportedOpacityTextures.read(from: url, model: model)
         if let digest {
             // Detect a file replacement during RealityKit's asynchronous load.
             let loadedDigest = try? await SceneDocument.Resource.fingerprint(of: url)
@@ -209,7 +212,7 @@ struct ImportedModel: Equatable {
         }
         let name = url.deletingPathExtension().lastPathComponent
         var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
-                            sourceSHA256: digest, content: centered, photoPartsCache: PhotoPartsCache())
+                            sourceSHA256: digest, content: centered, photoPartsCache: cache)
         let meshes = imported.photoParts().parts.map(\.mesh)
         if !meshes.isEmpty {
             let worker = Task.detached(priority: .userInitiated) { ImportedRigidContact(meshes: meshes) }
@@ -272,9 +275,15 @@ struct ImportedModel: Equatable {
                         // RealityKit retains the constant USD display color separately from the material tint.
                         let displayColor = part.buffers.first { $0.key.name == "primvars:displayColor" }?.value
                         let color = Self.photoColor(material, displayColor: displayColor)
+                        let key = ImportedOpacityTextures.PartKey(entity: ObjectIdentifier(node), model: geometry.id, part: part.id)
+                        let photoMaterial = Self.photoBlend(material, color: color, coverage: photoPartsCache.coverage[key])
+                        let texcoords = photoMaterial?.baseColorTexture == nil ? [:] : [
+                            0: (part.textureCoordinates?.elements ?? []).map { SIMD2($0.x, 1 - $0.y) }
+                        ]
                         parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices,
-                                                              normals: normals, reversesWinding: determinant < 0),
-                                               color: color, material: Self.photoBlend(material, color: color)))
+                                                              normals: normals, texcoords: texcoords,
+                                                              reversesWinding: determinant < 0),
+                                               color: color, material: photoMaterial))
                     }
                 }
             }
@@ -299,19 +308,21 @@ struct ImportedModel: Equatable {
         return result
     }
 
-    private static func photoBlend(_ material: (any Material)?, color: SIMD4<UInt8>) -> PhotoMaterial? {
+    private static func photoBlend(_ material: (any Material)?, color: SIMD4<UInt8>,
+                                   coverage: ImportedOpacityTextures.Coverage?) -> PhotoMaterial? {
         guard let material = material as? PhysicallyBasedMaterial,
-              case let .transparent(opacity) = material.blending, opacity.texture == nil,
+              case let .transparent(opacity) = material.blending, opacity.texture == nil || coverage != nil,
               material.baseColor.texture == nil, (material.opacityThreshold ?? 0) <= 0 else { return nil }
         let alpha = Float(material.baseColor.tint.alphaComponent) * opacity.scale
-        guard alpha.isFinite, alpha >= 0, alpha < 1 else { return nil }
+        let texture = coverage.flatMap { $0.fullyOpaque ? nil : $0.texture }
+        guard alpha.isFinite, alpha >= 0, alpha <= 1, alpha < 1 || texture != nil else { return nil }
         let rgb = SIMD3(color.x, color.y, color.z)
         let linear = SIMD3<Float>(
             Float(PhotoLighting.linear(Double(rgb.x) / 255)),
             Float(PhotoLighting.linear(Double(rgb.y) / 255)),
             Float(PhotoLighting.linear(Double(rgb.z) / 255))
         )
-        return PhotoMaterial(baseColorFactor: SIMD4(linear, alpha), alphaMode: .blend,
+        return PhotoMaterial(baseColorFactor: SIMD4(linear, alpha), baseColorTexture: texture, alphaMode: .blend,
                              doubleSided: material.faceCulling == .none)
     }
 
