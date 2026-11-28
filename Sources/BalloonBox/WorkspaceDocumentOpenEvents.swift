@@ -13,7 +13,8 @@ final class WorkspaceDocumentOpenEvents: NSObject, NSApplicationDelegate {
         if !documents.isEmpty { batches.append(documents) }
     }
 
-    func takeNextBatch() -> [WorkspaceDroppedFile]? {
-        batches.isEmpty ? nil : batches.removeFirst()
+    func takeNextBatch(ifReady ready: Bool) -> [WorkspaceDroppedFile]? {
+        guard ready, !batches.isEmpty else { return nil }
+        return batches.removeFirst()
     }
 }

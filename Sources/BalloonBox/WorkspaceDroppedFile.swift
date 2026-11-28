@@ -72,6 +72,27 @@ struct WorkspaceDroppedFile {
     }
 }
 
+struct WorkspaceFileBatch {
+    private var remaining: ArraySlice<WorkspaceDroppedFile>
+
+    init(_ files: [WorkspaceDroppedFile]) {
+        let ordered = files.enumerated().sorted { left, right in
+            let lhs = left.element.kind.batchOrder
+            let rhs = right.element.kind.batchOrder
+            return lhs == rhs ? left.offset < right.offset : lhs < rhs
+        }
+        remaining = ArraySlice(ordered.map(\.element))
+    }
+
+    var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
+
+    mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
+
+    mutating func skipDependentFiles() {
+        remaining.removeAll { $0.kind != .project }
+    }
+}
+
 struct WorkspacePoseTarget: Identifiable {
     let id: UUID
     let name: String

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -40,9 +41,21 @@ struct BalloonWorkspaceView: View {
         sceneFileBusy || photoPickerVisible || state.sceneHistory?.isHistoryNavigationBlocked == true
     }
 
+    private static let systemOpenReadiness = Publishers.MergeMany(
+        [NSWindow.didBecomeKeyNotification, NSWindow.didEndSheetNotification, NSApplication.didBecomeActiveNotification]
+            .map { NotificationCenter.default.publisher(for: $0) }
+    )
+
     private var canReceiveFileBatch: Bool {
         fileDrop.hasWindow && state.sceneHistory != nil && !editingBusy && !filePickerVisible &&
             importError == nil && sceneFileMessage == nil
+    }
+
+    private var fileDropWindow: some View {
+        WorkspaceDropWindow(drop: fileDrop)
+            .onReceive(Self.systemOpenReadiness) { _ in
+                Task { @MainActor in drainSystemOpenQueue() }
+            }
     }
 
     var body: some View {
@@ -61,7 +74,7 @@ struct BalloonWorkspaceView: View {
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
-        .background(WorkspaceDropWindow(drop: fileDrop))
+        .background(fileDropWindow)
         .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
         .overlay {
             if fileDropTargeted && !editingBusy && !filePickerVisible {
@@ -453,9 +466,9 @@ struct BalloonWorkspaceView: View {
     }
 
     private func drainSystemOpenQueue() {
-        guard canReceiveFileBatch, let history = state.sceneHistory, let window = fileDrop.window,
-              let documents = documentOpenEvents.takeNextBatch() else { return }
-        if window.isMiniaturized { window.deminiaturize(nil) }
+        guard let history = state.sceneHistory, let window = fileDrop.window else { return }
+        let ready = canReceiveFileBatch && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
+        guard let documents = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
         startFileBatch(history: history) { (documents, []) }
     }
 
@@ -465,12 +478,8 @@ struct BalloonWorkspaceView: View {
             defer { fileDrop.task = nil }
             let (files, loadFailures) = await load()
             var failures = loadFailures
-            let ordered = files.enumerated().sorted { left, right in
-                let lhs = left.element.kind.batchOrder
-                let rhs = right.element.kind.batchOrder
-                return lhs == rhs ? left.offset < right.offset : lhs < rhs
-            }
-            for (_, file) in ordered {
+            var batch = WorkspaceFileBatch(files)
+            while let file = batch.next() {
                 guard !Task.isCancelled else { return }
                 let reportFailure: (Error) -> Void = { error in
                     failures.append("「\(file.url.lastPathComponent)」\n\(error.localizedDescription)")
@@ -478,11 +487,9 @@ struct BalloonWorkspaceView: View {
                 do {
                     switch file.kind {
                     case .project:
-                        guard try await replaceDroppedProject(file.url, history: history) else {
-                            // The remaining files may belong to the project the user declined to open.
-                            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
-                            return
-                        }
+                        let replaced = try await replaceDroppedProject(file.url, history: history,
+                                                                       hasDependentFiles: batch.hasDependentFiles)
+                        if !replaced { batch.skipDependentFiles() }
                     case .model:
                         let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
                             fileDrop.modelsNeedingRole.append($0)
@@ -499,14 +506,14 @@ struct BalloonWorkspaceView: View {
                     return
                 } catch {
                     reportFailure(error)
-                    if file.kind == .project { break }
+                    if file.kind == .project { batch.skipDependentFiles() }
                 }
             }
             if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
         }
     }
 
-    private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory) async throws -> Bool {
+    private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory, hasDependentFiles: Bool) async throws -> Bool {
         let project = try await WorkspaceFileDrop.readProject(from: url)
         sceneFileBusy = true
         state.beginDocumentOperation()
@@ -517,9 +524,10 @@ struct BalloonWorkspaceView: View {
 
         let canKeepInHistory = history.limit > 0
         let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
-        let message = canKeepInHistory
+        var message = canKeepInHistory
             ? "保存副本可保留当前项目的未保存编辑。直接替换后，可用 ⌘Z 回到当前项目。"
             : "当前操作历史已关闭。请先将当前项目保存为新副本。"
+        if hasDependentFiles { message += "\n取消替换将跳过本批次中的姿势和场景资源。" }
         let response = await fileDrop.ask("用「\(url.lastPathComponent)」替换当前项目？",
                                           message: message, buttons: buttons)
         if response == .alertFirstButtonReturn {
