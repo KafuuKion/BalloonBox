@@ -235,14 +235,63 @@ struct PhotoOcclusionSampling: Sendable {
         edges.support[rows[y].center * map.width + columns[x].center]
     }
 
+    private struct GuideFit {
+        let axis: Int
+        let sourceIndex: Int
+        let guide: Guide
+    }
+
     func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> Guide? {
+        guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else { return nil }
+        guard flags & 0x0F != 0, flags & 0xF0 != 0,
+              fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
+
+        // Crossed candidates can pick a shallower far limit for a single output pixel.
+        // Restore the common measured edge only if the intervening photo color supports it.
+        let center = SIMD2(x, y)
+        let plate = color[y * color.width + x]
+        for axis in 0..<2 {
+            var step = SIMD2<Int>.zero
+            step[axis] = 1
+            let before = center &- step, after = center &+ step
+            guard before.x >= 0, before.y >= 0, after.x < color.width, after.y < color.height,
+                  let previous = fitGuide(x: before.x, y: before.y, color: color, flags: self.flags(x: before.x, y: before.y)),
+                  previous.axis == axis, previous.guide.nearDepth == fit.guide.nearDepth,
+                  previous.guide.farDepth > fit.guide.farDepth,
+                  let next = fitGuide(x: after.x, y: after.y, color: color, flags: self.flags(x: after.x, y: after.y)),
+                  next.axis == previous.axis, next.sourceIndex == previous.sourceIndex,
+                  0 < previous.guide.nearCoverage, previous.guide.nearCoverage < 1,
+                  0 < next.guide.nearCoverage, next.guide.nearCoverage < 1 else { continue }
+            let a = color[before.y * color.width + before.x], b = color[after.y * color.width + after.x]
+            let difference = b - a
+            let direction = SIMD3(difference.x, difference.y, difference.z)
+            let contrast = simd_length_squared(direction)
+            guard contrast > 0 else { continue }
+            let delta = plate - a
+            let t = simd_dot(SIMD3(delta.x, delta.y, delta.z), direction) / contrast
+            guard 0 < t, t < 1 else { continue }
+            let residual = plate - simd_mix(a, b, SIMD4(repeating: t))
+            guard simd_length_squared(SIMD3(residual.x, residual.y, residual.z)) <= contrast * 0.04 else { continue }
+
+            let weight = SIMD4(repeating: t)
+            let coverage = previous.guide.nearCoverage + t * (next.guide.nearCoverage - previous.guide.nearCoverage)
+            let near = simd_mix(previous.guide.nearColor, next.guide.nearColor, weight)
+            let far = simd_mix(previous.guide.farColor, next.guide.farColor, weight)
+            let adjustment = plate - simd_mix(far, near, SIMD4(repeating: coverage))
+            return Guide(nearDepth: previous.guide.nearDepth, farDepth: previous.guide.farDepth,
+                         nearColor: near + adjustment, farColor: far + adjustment, nearCoverage: coverage)
+        }
+        return fit.guide
+    }
+
+    private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> GuideFit? {
         let cell = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * mapPerPixel
         let center = SIMD2(Int(cell.x), Int(cell.y))
         let centerDepth = map.values[center.y * map.width + center.x]
         guard centerDepth > 0, centerDepth.isFinite else { return nil }
         let plate = color[y * color.width + x]
         let target = SIMD3(plate.x, plate.y, plate.z)
-        var best: (distance: Double, separation: Float, guide: Guide)?
+        var best: (distance: Double, separation: Float, fit: GuideFit)?
         for axis in 0..<2 {
             let stride = axis == 0 ? 1 : map.width
             let perpendicular = 1 - axis
@@ -288,11 +337,11 @@ struct PhotoOcclusionSampling: Sendable {
                                       nearColor: (leftIsNear ? left : right) + residual,
                                       farColor: (leftIsNear ? right : left) + residual,
                                       nearCoverage: leftIsNear ? 1 - rightCoverage : rightCoverage)
-                    best = (distance, separation, value)
+                    best = (distance, separation, GuideFit(axis: axis, sourceIndex: firstIndex, guide: value))
                 }
             }
         }
-        return best?.guide
+        return best?.fit
     }
 
     func depth(at pixel: SIMD2<Double>, fallback: Float) -> Float {
