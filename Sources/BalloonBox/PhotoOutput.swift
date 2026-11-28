@@ -25,9 +25,18 @@ enum PhotoOutput {
         return tagged
     }
 
-    static func sdrPNGImage(_ master: CGImage) throws -> CGImage {
-        if master.bitsPerComponent == 8 && master.colorSpace == sRGB { return master }
-        return try sdrImage(master, format: .RGBA8, colorSpace: sRGB)
+    /// The optional crop uses top-left coordinates in the original image.
+    static func sdrPNGImage(_ master: CGImage, croppingTo crop: CGRect? = nil) throws -> CGImage {
+        if master.bitsPerComponent == 8 && master.colorSpace == sRGB {
+            if let crop {
+                guard let image = master.cropping(to: crop) else {
+                    throw PhotoCheckError("无法按可见像素裁切导出图像。")
+                }
+                return image
+            }
+            return master
+        }
+        return try sdrImage(master, format: .RGBA8, colorSpace: sRGB, croppingTo: crop)
     }
 
     static func hdrPNGImage(_ master: CGImage) throws -> CGImage {
@@ -39,7 +48,8 @@ enum PhotoOutput {
         return raster
     }
 
-    private static func sdrImage(_ master: CGImage, format: CIFormat, colorSpace: CGColorSpace, deferred: Bool = false) throws -> CGImage {
+    private static func sdrImage(_ master: CGImage, format: CIFormat, colorSpace: CGColorSpace,
+                                 deferred: Bool = false, croppingTo crop: CGRect? = nil) throws -> CGImage {
         let headroom = master.contentHeadroom > 0 ? master.contentHeadroom : master.calculatedContentHeadroom
         var image = CIImage(cgImage: master)
         if headroom > 1 {
@@ -50,7 +60,10 @@ enum PhotoOutput {
             guard let mapped = toneMap.outputImage else { throw PhotoCheckError("无法映射SDR高光。") }
             image = mapped
         }
-        guard let rendered = context.createCGImage(image, from: image.extent, format: format,
+        // Headroom is evaluated on the original canvas. Render only the requested region.
+        let region = crop.map { CGRect(x: $0.minX, y: CGFloat(master.height) - $0.maxY,
+                                       width: $0.width, height: $0.height) } ?? image.extent
+        guard let rendered = context.createCGImage(image, from: region, format: format,
                                                     colorSpace: colorSpace, deferred: deferred) else {
             throw PhotoCheckError("无法生成SDR画面。")
         }

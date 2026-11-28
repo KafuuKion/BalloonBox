@@ -12,7 +12,7 @@ struct PhotoObjectLayer: Sendable {
         guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
 
         // Render only the float-alpha bounds, then trim any margins that vanish in 8-bit alpha.
-        let sdr = try PhotoOutput.sdrPNGImage(crop(image, to: visibleBounds))
+        let sdr = try PhotoOutput.sdrPNGImage(image, croppingTo: visibleBounds)
         let raster = try RGBAImage(sdr)
         var bounds = PhotoPixelBounds(top: raster.height, left: raster.width, bottom: 0, right: 0)
         for y in 0..<raster.height {
