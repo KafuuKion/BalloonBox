@@ -357,9 +357,7 @@ struct BalloonWorkspaceView: View {
         }
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            guard let selection = await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
-                    canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
-                    embedPhoto: embedProjectPhoto, compressed: compressProjectFile) else { return }
+            guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed, originalPhoto: photography.embeddedOriginal)
             photography.retainEmbeddedOriginal(embeddedOriginal)
@@ -372,6 +370,12 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private func chooseProjectSave(for document: SceneDocument, embedPhoto: Bool) async -> SceneDocumentPanels.SaveSelection? {
+        await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
+            canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
+            embedPhoto: embedPhoto, compressed: compressProjectFile)
+    }
+
     private func openScene() async {
         guard !editingBusy else { return }
         sceneFileBusy = true
@@ -382,19 +386,8 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            let project = try await Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }.value
-            let document = project.document
-            try await state.asyncEdit("打开项目") {
-                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
-                                                                                      embeddedOriginal: project.originalPhoto)
-                try await state.open(document)
-                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
-                                                     configuration: document.checkpoint?.photoConfiguration)
-                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
-                state.isPaused = true
-            }
-            embedProjectPhoto = photography.embeddedOriginal != nil
-            compressProjectFile = project.isCompressed
+            let project = try await WorkspaceFileDrop.readProject(from: url)
+            try await applySceneProject(project, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
@@ -403,9 +396,15 @@ struct BalloonWorkspaceView: View {
     }
 
     @discardableResult
-    private func applySceneDocument(_ document: SceneDocument, action: String) async throws -> Bool {
-        try await state.asyncEdit(action) {
-            let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
+    private func applySceneProject(_ project: SceneProjectFile, action: String) async throws -> Bool {
+        let document = project.document
+        let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
+                                                                               embeddedOriginal: project.originalPhoto)
+        if project.originalPhoto != nil, case .unavailable = background {
+            throw PhotoCheckError("内嵌背景原图无法读取，也未找到经校验的外部原图。")
+        }
+        try Task.checkCancellation()
+        let applied = try await state.asyncEdit(action) {
             try await state.open(document)
             photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
                                                  configuration: document.checkpoint?.photoConfiguration)
@@ -413,6 +412,11 @@ struct BalloonWorkspaceView: View {
             state.isPaused = true
             return true
         } ?? false
+        if applied {
+            embedProjectPhoto = photography.embeddedOriginal != nil
+            compressProjectFile = project.isCompressed
+        }
+        return applied
     }
 
     private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
@@ -475,7 +479,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory) async throws -> Bool {
-        let document = try SceneDocument.read(from: url)
+        let project = try await WorkspaceFileDrop.readProject(from: url)
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -492,14 +496,16 @@ struct BalloonWorkspaceView: View {
                                           message: message, buttons: buttons)
         if response == .alertFirstButtonReturn {
             let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            guard let destination = await SceneDocumentPanels.chooseSave() else { return false }
+            let embeddedOriginal = photography.embeddedOriginal
+            guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
+            else { return false }
             try Task.checkCancellation()
-            try copy.write(to: destination, withoutOverwriting: true)
+            try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal)
         } else if response != .alertSecondButtonReturn || !canKeepInHistory {
             return false
         }
         try Task.checkCancellation()
-        return try await applySceneDocument(document, action: "替换当前项目")
+        return try await applySceneProject(project, action: "替换当前项目")
     }
 
     private func replaceDroppedPose(_ url: URL) async throws {

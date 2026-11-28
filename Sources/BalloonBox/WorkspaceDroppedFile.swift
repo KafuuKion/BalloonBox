@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -112,6 +113,34 @@ final class WorkspaceFileDrop {
     @ObservationIgnored weak var window: NSWindow?
     var task: Task<Void, Never>?
     var modelsNeedingRole: [ImportedModel] = []
+
+    static func readProject(from url: URL) async throws -> SceneProjectFile {
+        let reader = Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }
+        return try await withTaskCancellationHandler {
+            let project = try await reader.value
+            try Task.checkCancellation()
+            return project
+        } onCancel: { reader.cancel() }
+    }
+
+    static func saveProjectCopy(_ document: SceneDocument, using selection: SceneDocumentPanels.SaveSelection,
+                                originalPhoto: ProjectAttachmentArchive.Photo?) async throws {
+        let destination = selection.url
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+        let files = FileManager.default
+        let parentFolder = destination.deletingLastPathComponent()
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: parentFolder, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let draft = staging.appendingPathComponent(destination.lastPathComponent)
+        _ = try await SceneProjectFile.write(document, to: draft, embedPhoto: selection.embedPhoto,
+                                             compressed: selection.compressed, originalPhoto: originalPhoto)
+        try Task.checkCancellation()
+        // Publish the complete archive in one operation and reject any existing destination.
+        guard renamex_np(draft.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
 
     func ask(_ title: String, message: String, buttons: [String],
              picker: WorkspacePosePicker? = nil) async -> NSApplication.ModalResponse? {
