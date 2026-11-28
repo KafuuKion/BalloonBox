@@ -3,17 +3,34 @@ import RealityKit
 
 @MainActor
 final class WorkspaceProjectPreview {
-    struct Photograph {
+    struct Photograph: Equatable {
         let image: CGImage
         let source: ProjectPreviewSnapshot.Source
+        var overlay: CGImage? = nil
+        var overlayOpacity: CGFloat = 1
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.image === rhs.image && lhs.source == rhs.source &&
+                lhs.overlay === rhs.overlay && lhs.overlayOpacity == rhs.overlayOpacity
+        }
     }
 
     weak var viewport: ARView?
-    var photograph: Photograph?
+    private var photograph: (owner: UUID, value: Photograph)?
+
+    func show(_ photograph: Photograph, from owner: UUID) {
+        self.photograph = (owner, photograph)
+    }
+
+    func clearPhotograph(from owner: UUID) {
+        if photograph?.owner == owner { photograph = nil }
+    }
 
     func capture(prefersPhotography: Bool) async -> ProjectPreviewSnapshot? {
-        if prefersPhotography, let photograph {
-            return ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source)
+        if prefersPhotography {
+            guard let photograph = photograph?.value else { return nil }
+            return ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source,
+                                          overlay: photograph.overlay, overlayOpacity: photograph.overlayOpacity)
         }
         guard let viewport, viewport.window != nil, !viewport.isHiddenOrHasHiddenAncestor,
               viewport.bounds.width > 0, viewport.bounds.height > 0,

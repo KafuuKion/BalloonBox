@@ -30,12 +30,13 @@ struct ProjectPreviewSnapshot {
     let width: Int
     let height: Int
 
-    init?(capturing image: CGImage, source: Source) {
+    init?(capturing image: CGImage, source: Source, overlay: CGImage? = nil, overlayOpacity: CGFloat = 1) {
         guard image.width > 0, image.height > 0 else { return nil }
         let scale = min(1, Double(Self.longestEdge) / Double(max(image.width, image.height)))
         let width = max(1, Int((Double(image.width) * scale).rounded()))
         let height = max(1, Int((Double(image.height) * scale).rounded()))
-        guard let pixels = Self.previewPixels(image, width: width, height: height) else { return nil }
+        guard let pixels = Self.previewPixels(image, width: width, height: height,
+                                              overlay: overlay, overlayOpacity: overlayOpacity) else { return nil }
 
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
@@ -76,18 +77,26 @@ struct ProjectPreviewSnapshot {
         self.height = height
     }
 
-    private static func previewPixels(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    private static func previewPixels(_ image: CGImage, width: Int, height: Int,
+                                      overlay: CGImage?, overlayOpacity: CGFloat) -> CGImage? {
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
         let colorSpace = image.colorSpace == sRGB ? sRGB : displayP3
-        if image.width == width, image.height == height, image.bitsPerComponent == 8, image.colorSpace == colorSpace {
+        if overlay == nil, image.width == width, image.height == height,
+           image.bitsPerComponent == 8, image.colorSpace == colorSpace {
             return image
         }
         guard let context = CGContext(data: nil, width: width, height: height,
                                       bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        context.draw(image, in: bounds)
+        if let overlay {
+            context.setAlpha(overlayOpacity)
+            context.interpolationQuality = .none
+            context.draw(overlay, in: bounds)
+        }
         return context.makeImage()
     }
 }

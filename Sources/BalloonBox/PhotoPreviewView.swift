@@ -6,6 +6,7 @@ struct WorkspaceViewport: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    let projectPreview: WorkspaceProjectPreview
     let navigationEnabled: Bool
 
     @State private var showsObjectEditor = false
@@ -16,14 +17,14 @@ struct WorkspaceViewport: View {
         VStack(spacing: 0) {
             if showsBoth {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
-                              onObjectTransformEnded: { photography.refresh() })
+                              onObjectTransformEnded: { photography.refresh() }, projectPreview: projectPreview)
             } else if !showsPhoto {
-                SceneViewport(state: scene, navigationEnabled: navigationEnabled)
+                SceneViewport(state: scene, navigationEnabled: navigationEnabled, projectPreview: projectPreview)
             }
             if showsBoth { Divider() }
             if showsPhoto {
                 PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
-                                 showsObjectEditor: $showsObjectEditor)
+                                 projectPreview: projectPreview, showsObjectEditor: $showsObjectEditor)
             }
         }
         .onChange(of: showsPhoto) { _, visible in
@@ -74,7 +75,9 @@ private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    let projectPreview: WorkspaceProjectPreview
     @Binding var showsObjectEditor: Bool
+    @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
     @State private var delivery = PhotoPreviewDelivery()
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
@@ -134,7 +137,7 @@ private struct PhotoPreviewView: View {
         if isEditingDepth, let photo = photography.photo {
             let sourceID = photography.photoSourceRevision
             PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
-                                 photography: photography, renderOcclusion: renderDepthOcclusion) {
+                                 photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion) {
                 photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
                     $0.isEditing = false
                 }
@@ -158,9 +161,19 @@ private struct PhotoPreviewView: View {
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             let visible = delivery.visible(for: revision, preferCompleted: editing)
             let frame = delivery.finished(for: revision)
+            let image = isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color
+            let source: ProjectPreviewSnapshot.Source = if isSelectingOnPhoto || visible == nil {
+                .photography
+            } else if visible?.isDevelopingLens == true {
+                .photographyDeveloping
+            } else {
+                frame == nil ? .photographyPreviousFrame : .photography
+            }
+            let snapshot = WorkspaceProjectPreview.Photograph(image: image, source: source)
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
-                           poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
+                photoFrame(image, poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
+                    .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
+                    .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {

@@ -8,6 +8,7 @@ struct SceneViewport: View {
     let state: SceneState
     let navigationEnabled: Bool
     var onObjectTransformEnded: (() -> Void)? = nil
+    var projectPreview: WorkspaceProjectPreview? = nil
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
@@ -108,7 +109,7 @@ struct SceneViewport: View {
             combinesMoveAndRotate: combinesMoveAndRotate,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
-            onObjectTransformEnded: onObjectTransformEnded
+            onObjectTransformEnded: onObjectTransformEnded, projectPreview: projectPreview
         )
         .id(state.viewportRevision)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
@@ -217,9 +218,12 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let cameraRevision: UUID
     let navigationEnabled: Bool
     let onObjectTransformEnded: (() -> Void)?
+    let projectPreview: WorkspaceProjectPreview?
 
     func makeNSView(context: Context) -> WorkspaceARView {
-        WorkspaceARView(frame: .zero)
+        let view = WorkspaceARView(frame: .zero)
+        projectPreview?.viewport = view
+        return view
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {

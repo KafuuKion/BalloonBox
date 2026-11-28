@@ -17,6 +17,7 @@ struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions(presets: .shared)
     @State private var photography = PhotoBackground()
+    @State private var projectPreview = WorkspaceProjectPreview()
     private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
     @State private var photoPickerVisible = false
@@ -41,7 +42,8 @@ struct BalloonWorkspaceView: View {
             sceneList: SceneObjectList(state: state) { record in
                 Task { await relinkResource(record) }
             },
-            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, navigationEnabled: !editingBusy && !filePickerVisible)
+            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
+                                        navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
@@ -339,11 +341,13 @@ struct BalloonWorkspaceView: View {
         }
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
             guard let selection = await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
                     canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
                     embedPhoto: embedProjectPhoto, compressed: compressProjectFile) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
-                                                                  compressed: selection.compressed, originalPhoto: photography.embeddedOriginal)
+                                                                  compressed: selection.compressed,
+                                                                  originalPhoto: photography.embeddedOriginal, preview: preview)
             photography.retainEmbeddedOriginal(embeddedOriginal)
             if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
             compressProjectFile = selection.compressed
