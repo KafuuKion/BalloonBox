@@ -5,6 +5,7 @@ import ImageIO
 /// Camera geometry of BalloonBox's rendered pixels. The background's capture EXIF has a different meaning.
 struct PhotoCompositionMetadata: Sendable {
     let intrinsics: PhotoIntrinsics?
+    var relativeDepthIsInSceneMetres = false
 
     private static let namespace = "urn:balloonbox:photography:1.0"
     private static let name = "RenderedFrame"
@@ -16,12 +17,15 @@ struct PhotoCompositionMetadata: Sendable {
         let height: Int
         let focal: SIMD2<Float>?
         let center: SIMD2<Float>?
+        let relativeDepthIsInSceneMetres: Bool?
     }
 
     static func make(projection: PhotoIntrinsics?, width: Int, height: Int,
-                     psdDepth: PhotoLayerExport.DepthEncoding? = nil) throws -> CGImageMetadata {
+                     psdDepth: PhotoLayerExport.DepthEncoding? = nil,
+                     relativeDepthIsInSceneMetres: Bool = false) throws -> CGImageMetadata {
         let record = Record(version: 1, width: width, height: height, focal: projection?.focal,
-                            center: projection?.center)
+                            center: projection?.center,
+                            relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres ? true : nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = String(decoding: try encoder.encode(record), as: UTF8.self)
@@ -89,6 +93,7 @@ struct PhotoCompositionMetadata: Sendable {
         case .left: center = [c.y, 1 - c.x]
         @unknown default: return uncalibrated
         }
-        return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center))
+        return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center),
+                    relativeDepthIsInSceneMetres: record.relativeDepthIsInSceneMetres == true)
     }
 }

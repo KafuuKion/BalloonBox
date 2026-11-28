@@ -490,11 +490,13 @@ struct FixedCameraPhoto: Sendable {
     private(set) var cameraExif: PhotoCameraExif? = nil
     private(set) var isRenderedComposite = false
     private(set) var renderedProjection: PhotoIntrinsics? = nil
+    private(set) var relativeDepthIsInSceneMetres = false
 
     func replacingDepth(_ depth: ScreenDepth?) -> Self {
         Self(color: color, depth: depth, auxiliaryKind: auxiliaryKind, orientation: orientation,
              auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
-             isRenderedComposite: isRenderedComposite, renderedProjection: renderedProjection)
+             isRenderedComposite: isRenderedComposite, renderedProjection: renderedProjection,
+             relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres)
     }
 
     private static let decodeContext = CIContext(options: [
@@ -543,9 +545,12 @@ struct FixedCameraPhoto: Sendable {
                    let depth = try? ScreenDepth(original.applyingExifOrientation(orientation)) {
                     let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
                     if abs(registeredWidth - Double(depth.width)) <= 1 {
+                        let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
+                            depth.accuracy == .relative && depth.width == color.width && depth.height == color.height
                         return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
                                     auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
-                                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics)
+                                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
+                                    relativeDepthIsInSceneMetres: registeredScale)
                     }
                 }
             }
@@ -744,8 +749,9 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
             color[pixel] = destination
         }
     }
+    let isRelative = photo.depth?.accuracy == .relative
     let depth = hasDepth ? PhotoFrameDepth(width: width, height: height, metres: visibleDepth,
-                                           isRelative: photo.depth?.accuracy == .relative) : nil
+                                           isRelative: isRelative, relativeDepthIsInSceneMetres: isRelative) : nil
     if let layerCapture, let layerPixels, let plate, let surface = surfaces.first {
         let registered = try depth ?? PhotoFrameDepth.preview(photo: photo, depthScale: depthScale,
                                                               surface: surface, retainVirtualDepth: true)
