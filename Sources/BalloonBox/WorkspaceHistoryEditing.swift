@@ -1,6 +1,11 @@
 import Foundation
 
 extension SceneState {
+    func applyVRMPosePreset(_ preset: VRMPosePreset, to id: UUID, includePlayback: Bool = true) throws {
+        let prepared = try vrm.preparePosePreset(preset, to: id, includePlayback: includePlayback)
+        try edit("应用人物姿势") { try vrm.applyPreparedPosePreset(prepared) }
+    }
+
     @discardableResult
     func edit<Result>(_ label: String, _ action: () throws -> Result) rethrows -> Result? {
         guard let sceneHistory else { return try action() }

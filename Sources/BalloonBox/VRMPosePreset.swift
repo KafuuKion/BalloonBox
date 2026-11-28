@@ -28,6 +28,7 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
     let angles: [String: SIMD3<Float>]
     let expressions: [String: Float]
     let playback: VRMPosePlaybackSnapshot?
+    var sourceModelFingerprint: String? { playback?.modelSHA256 }
 
     init(edit: VRMAvatar.Edit, playback: VRMPosePlaybackSnapshot? = nil) {
         version = playback == nil ? 1 : 2

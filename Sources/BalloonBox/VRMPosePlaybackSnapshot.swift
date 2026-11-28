@@ -11,6 +11,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
         case incompatibleSpringRig
         case unverifiedSpringPlacement
         case unavailableAnchor
+        case anchorsRequireRuntime
 
         var errorDescription: String? {
             switch self {
@@ -20,6 +21,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
             case .incompatibleSpringRig: "存档发束无法对应当前人物的弹簧骨链。"
             case .unverifiedSpringPlacement: "无法在当前摆位保持存档的发束形状。"
             case .unavailableAnchor: "存档中的锚点无法定位到当前人物表面。"
+            case .anchorsRequireRuntime: "此姿势含有人物锚点，当前入口无法应用这些约束。"
             }
         }
     }

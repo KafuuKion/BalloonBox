@@ -377,6 +377,97 @@ enum VRMWorkspaceCheck {
                                    "relinking the exact original restores only the missing actor in place")
     }
 
+    static func checkActorPlayback(project: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let scene = SceneState()
+        let document = try SceneDocument.read(from: project)
+        try await scene.open(document)
+        let alicia = try OffscreenCheck.value(scene.vrm.subjects.first { $0.avatar.version == .legacy }, "Alicia from the real two-actor project")
+        let twist = try OffscreenCheck.value(scene.vrm.subjects.first { $0.avatar.version == .modern }, "Twist from the same project")
+        let balloon = try OffscreenCheck.value(scene.objects.first, "scene balloon")
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "production action history")
+        let step = Float(VRMSpringBone.Simulation.step)
+
+        scene.selection = alicia.id
+        scene.setFixed(false, for: balloon.id)
+        scene.isPaused = false
+        scene.advance(by: step * 9)
+        scene.edit("给 Alicia 转头") { scene.vrm.setAngle(22, axis: 1, bone: "head") }
+        scene.advance(by: step * 7)
+
+        func positions(_ scene: SceneState, id: UUID) throws -> [[SIMD3<Float>]] {
+            let actor = try OffscreenCheck.value(scene.vrm.subject(withID: id), "actor still in the scene")
+            return try actor.photoObjects().map { $0.mesh.positions }
+        }
+
+        let captured = try positions(scene, id: alicia.id)
+        let presetURL = output.appendingPathComponent("Alicia-with-spring.bbpose")
+        try scene.vrm.makePosePreset(for: alicia.id, includingSpringPlayback: true).write(to: presetURL)
+        let preset = try VRMPosePreset.read(from: presetURL)
+        let spring = try OffscreenCheck.value(preset.playback?.spring?.checkpoint, "read the real captured hair state")
+        let matches = preset.sourceModelFingerprint.map(scene.vrm.poseSubjects(matching:)) ?? []
+        try OffscreenCheck.require(matches.map(\.id) == [alicia.id] && spring.stepCount > 0,
+                                   "source matching identifies the saved actor while hair has advanced")
+        scene.edit("改为另一姿势") { scene.vrm.setAngle(-14, axis: 1, bone: "head") }
+        scene.advance(by: step * 5)
+        let before = try scene.makeProjectDocument(photography: photo)
+        let beforePose = try positions(scene, id: alicia.id)
+        try scene.applyVRMPosePreset(preset, to: alicia.id)
+        let after = try scene.makeProjectDocument(photography: photo)
+        let restoredPose = try positions(scene, id: alicia.id)
+        let aliciaRecord = try OffscreenCheck.value(after.avatars.first { $0.id == alicia.id }, "Alicia persisted state")
+        try OffscreenCheck.require(restoredPose == captured && restoredPose != beforePose &&
+                                   aliciaRecord.springCheckpoint?.chains == spring.chains &&
+                                   aliciaRecord.springCheckpoint?.remainder == spring.remainder &&
+                                   scene.vrm.isSpringPaused(for: alicia.id) && !scene.vrm.isSpringPaused(for: twist.id) &&
+                                   !scene.isPaused && before.avatars.last == after.avatars.last && before.objects == after.objects,
+                                   "file application restores Alicia's shown pose, tails and fractional step without touching Twist or the scene")
+        try await history.undo()
+        let undone = try scene.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(undone == before && !scene.vrm.isSpringPaused(for: alicia.id),
+                                   "one undo restores the prior pose, running state and tails")
+        try await history.redo()
+        let redone = try scene.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(redone == after, "redo restores the exact imported hair and local pause")
+
+        scene.edit("微调 Alicia") { scene.vrm.setAngle(25, axis: 1, bone: "head") }
+        let adjusted = try positions(scene, id: alicia.id)
+        let otherStep = scene.vrm.springStepCounts[twist.id] ?? 0
+        let balloonPosition = scene.workspaceObject(balloon.id)?.position
+        scene.advance(by: step * 5)
+        let frozen = try positions(scene, id: alicia.id)
+        let checkpoint = try scene.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(adjusted != captured && frozen == adjusted && scene.vrm.springStepCounts[alicia.id] == spring.stepCount &&
+                                   (scene.vrm.springStepCounts[twist.id] ?? 0) > otherStep &&
+                                   scene.workspaceObject(balloon.id)?.position != balloonPosition &&
+                                   checkpoint.avatars.first { $0.id == alicia.id }?.springCheckpoint?.presentedOrientations ==
+                                       spring.presentedOrientations,
+                                   "paused actor remains editable while its hair shape holds and Twist and the balloon advance")
+
+        let savedProject = output.appendingPathComponent("Alicia-paused-with-Twist.balloonbox.json")
+        try checkpoint.write(to: savedProject)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: savedProject))
+        let reopenedPose = try positions(reopened, id: alicia.id)
+        try OffscreenCheck.require(reopenedPose == adjusted && reopened.vrm.isSpringPaused(for: alicia.id) &&
+                                   !reopened.vrm.isSpringPaused(for: twist.id),
+                                   "durable project checkpoint retains only the selected actor's pause")
+        reopened.isPaused = false
+        let reopenedOther = reopened.vrm.springStepCounts[twist.id] ?? 0
+        reopened.advance(by: step)
+        try OffscreenCheck.require(reopened.vrm.springStepCounts[alicia.id] == spring.stepCount &&
+                                   (reopened.vrm.springStepCounts[twist.id] ?? 0) > reopenedOther,
+                                   "resuming the scene keeps the imported hair frozen")
+        reopened.vrm.setSpringPaused(false, for: alicia.id)
+        reopened.advance(by: step)
+        try OffscreenCheck.require(reopened.vrm.springStepCounts[alicia.id] == spring.stepCount + 1,
+                                   "explicitly resuming Alicia advances exactly one step")
+        let presetBytes = try Data(contentsOf: presetURL).count
+        print("Alicia actor playback: \(presetBytes)-byte pose restored step \(spring.stepCount); undo, isolated edit, save and resume passed")
+    }
+
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
         let subject = try OffscreenCheck.value(scene.vrm.subject, "immutable current photo and editor pose")
         viewport.syncForOffscreenCheck(scene)

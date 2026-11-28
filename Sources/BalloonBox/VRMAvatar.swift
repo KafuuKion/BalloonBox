@@ -27,6 +27,7 @@ struct VRMAvatar: Sendable {
     }
 
     fileprivate struct SpringInput {
+        let modelMatrices: [simd_float4x4?]
         let worldMatrices: [simd_float4x4?]
         let modelFromWorld: simd_float4x4
         let meshNodes: [Int]
@@ -199,7 +200,8 @@ struct VRMAvatar: Sendable {
         let authored = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: modelTarget)
         var worldFromModel = simd_float4x4(orientation)
         worldFromModel.columns.3 = SIMD4(position - orientation.act(center), 1)
-        return SpringInput(worldMatrices: authored.pose.matrices.map { $0.map { worldFromModel * $0 } },
+        return SpringInput(modelMatrices: authored.pose.matrices,
+                           worldMatrices: authored.pose.matrices.map { $0.map { worldFromModel * $0 } },
                            modelFromWorld: worldFromModel.inverse, meshNodes: authored.pose.meshNodes,
                            expressions: authored.expressions)
     }
@@ -700,7 +702,8 @@ final class VRMPhotoStage {
                                         expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
                                         springCheckpoint: checkpoint, motion: motionRecord,
                                         followsPhotoCamera: subject.followsPhotoCamera ? true : nil,
-                                        selectedPoseLimb: selectedPoseLimb)
+                                        selectedPoseLimb: selectedPoseLimb,
+                                        springPaused: spring?.simulation.isLocallyPaused == true ? true : nil)
         }
     }
 
@@ -731,6 +734,23 @@ final class VRMPhotoStage {
     func subject(withID id: UUID) -> VRMPhotoSubject? { characters[id]?.subject }
     func unavailableAvatar(withID id: UUID) -> SceneDocument.Avatar? { characters[id]?.unavailable }
     func contains(_ id: UUID) -> Bool { characters[id] != nil }
+
+    func hasSpringPlayback(for id: UUID) -> Bool {
+        _ = revision
+        return characters[id]?.spring != nil
+    }
+
+    func isSpringPaused(for id: UUID) -> Bool {
+        _ = revision
+        return characters[id]?.spring?.simulation.isLocallyPaused == true
+    }
+
+    func setSpringPaused(_ paused: Bool, for id: UUID) {
+        guard let character = characters[id], let current = character.spring?.simulation.isLocallyPaused,
+              current != paused else { return }
+        character.spring?.simulation.setLocallyPaused(paused)
+        revision = UUID()
+    }
 
     // A model fingerprint can identify a source asset shared by several characters.
     func poseSubjects(matching modelFingerprint: String) -> [VRMPhotoSubject] {
@@ -822,7 +842,8 @@ final class VRMPhotoStage {
         }
         // The spring checkpoint was captured against the combined motion and manual pose.
         let checkpoint = unavailableMotion == nil ? saved.springCheckpoint : nil
-        var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint)
+        var restored = try prepareSubject(subject, paused: paused, checkpoint: checkpoint,
+                                          locallyPaused: saved.springPaused == true)
         restored.motion = motion
         restored.unavailableMotion = unavailableMotion
         restored.selectedPoseLimb = saved.selectedPoseLimb
@@ -887,12 +908,14 @@ final class VRMPhotoStage {
     }
 
     private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool,
-                                       checkpoint: VRMSpringBone.Checkpoint? = nil) throws -> DocumentAvatarRestore {
+                                       checkpoint: VRMSpringBone.Checkpoint? = nil,
+                                       locallyPaused: Bool = false) throws -> DocumentAvatarRestore {
         var subject = snapshot
         var restored = DocumentAvatarRestore(id: snapshot.id)
         if let checkpoint {
             guard let rig = subject.avatar.springRig else { throw VRMSpringBone.Failure.invalidCheckpoint }
-            let simulation = try VRMSpringBone.Simulation(rig: rig, checkpoint: checkpoint)
+            var simulation = try VRMSpringBone.Simulation(rig: rig, checkpoint: checkpoint)
+            if locallyPaused { simulation.setLocallyPaused(true) }
             let input = try subject.springInput()
             let pose = try simulation.displayedPose(input.worldMatrices)
             subject.springPose = input.skinPose(pose)
@@ -901,6 +924,7 @@ final class VRMPhotoStage {
             do {
                 var initial = SpringPlayback(simulation: VRMSpringBone.Simulation(rig: rig), input: try subject.springInput())
                 subject.springPose = try initial.sample(elapsed: 0, paused: paused, refresh: true)
+                if locallyPaused { initial.simulation.setLocallyPaused(true) }
                 restored.spring = initial
             } catch is CancellationError {
                 throw CancellationError()
@@ -938,7 +962,7 @@ final class VRMPhotoStage {
     private func updateSprings(elapsed: Double) {
         for character in characters.values {
             guard var playback = character.spring, var snapshot = character.subject,
-                  character.springError == nil else { continue }
+                  !playback.simulation.isLocallyPaused, character.springError == nil else { continue }
             do {
                 let posed = try playback.sample(elapsed: elapsed, paused: isPaused, refresh: false)
                 character.spring = playback
@@ -1084,16 +1108,63 @@ final class VRMPhotoStage {
         return true
     }
 
-    func makePosePreset(for id: UUID) throws -> VRMPosePreset {
-        guard let subject = subject(withID: id) else { throw VRMPosePreset.Failure.changedSubject }
-        return VRMPosePreset(edit: subject.edit)
+    func makePosePreset(for id: UUID, includingSpringPlayback: Bool = false) throws -> VRMPosePreset {
+        guard let character = characters[id], let subject = character.subject else {
+            throw VRMPosePreset.Failure.changedSubject
+        }
+        guard includingSpringPlayback else { return VRMPosePreset(edit: subject.edit) }
+        guard let spring = character.spring, character.springError == nil else {
+            throw VRMPosePlaybackSnapshot.Failure.incompatibleSpringRig
+        }
+        let saved = try VRMPosePlaybackSnapshot.Spring(checkpoint: spring.simulation.checkpoint,
+            authoredModelPose: spring.input.modelMatrices, authoredWorldPose: spring.input.worldMatrices)
+        let playback = try VRMPosePlaybackSnapshot(modelSHA256: subject.avatar.modelFingerprint, spring: saved)
+        return VRMPosePreset(edit: subject.edit, playback: playback)
+    }
+
+    struct PreparedPosePreset {
+        fileprivate let id: UUID
+        fileprivate let startingPoseID: UUID
+        fileprivate let edit: VRMAvatar.Edit
+        fileprivate var restoredSpring: (subject: VRMPhotoSubject, playback: SpringPlayback)?
+    }
+
+    func preparePosePreset(_ preset: VRMPosePreset, to id: UUID, includePlayback: Bool = true) throws -> PreparedPosePreset {
+        guard let character = characters[id], var subject = character.subject else { throw VRMPosePreset.Failure.changedSubject }
+        let edit = try preset.manualEdit(for: subject.avatar)
+        var prepared = PreparedPosePreset(id: id, startingPoseID: subject.poseID, edit: edit)
+        guard includePlayback, let playback = preset.playback else { return prepared }
+        guard playback.anchors.isEmpty else { throw VRMPosePlaybackSnapshot.Failure.anchorsRequireRuntime }
+        guard character.unavailableMotion == nil else { throw VRMPosePlaybackSnapshot.Failure.differentAuthoredPose }
+        subject.edit = edit
+        let input = try subject.springInput()
+        guard var simulation = try playback.prepareSpring(modelSHA256: subject.avatar.modelFingerprint,
+            rig: subject.avatar.springRig, authoredModelPose: input.modelMatrices, authoredWorldPose: input.worldMatrices) else {
+            return prepared
+        }
+        simulation.setLocallyPaused(true)
+        subject.springPose = input.skinPose(try simulation.displayedPose(input.worldMatrices))
+        prepared.restoredSpring = (subject, SpringPlayback(simulation: simulation, input: input))
+        return prepared
+    }
+
+    func applyPreparedPosePreset(_ prepared: PreparedPosePreset) throws {
+        guard let character = characters[prepared.id], let subject = character.subject,
+              subject.poseID == prepared.startingPoseID else { throw VRMPosePreset.Failure.changedSubject }
+        if let restored = prepared.restoredSpring {
+            var snapshot = restored.subject
+            snapshot.followsPhotoCamera = subject.followsPhotoCamera
+            character.spring = restored.playback
+            character.springError = nil
+            character.subject = snapshot
+            revision = UUID()
+        } else if subject.edit != prepared.edit {
+            applyEdit(to: character) { $0.edit = prepared.edit }
+        }
     }
 
     func applyPosePreset(_ preset: VRMPosePreset, to id: UUID) throws {
-        guard let character = characters[id], let subject = character.subject else { throw VRMPosePreset.Failure.changedSubject }
-        let edit = try preset.edit(for: subject.avatar)
-        guard subject.edit != edit else { return }
-        applyEdit(to: character) { $0.edit = edit }
+        try applyPreparedPosePreset(preparePosePreset(preset, to: id))
     }
 
     func loadMotion(from url: URL, for id: UUID) async throws {

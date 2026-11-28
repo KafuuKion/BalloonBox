@@ -22,6 +22,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Do not let them silently reopen and re-save a combined scene as V8 contact.
     private static let jointSealedWithSurfaceAuthoringVersion = 16
     private static let multipleAvatarsVersion = 17
+    private static let avatarSpringPauseVersion = 18
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -226,11 +227,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let motion: Motion?
         let followsPhotoCamera: Bool?
         let selectedPoseLimb: VRMLimbPose.Limb?
+        let springPaused: Bool?
 
         init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
              springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil,
-             selectedPoseLimb: VRMLimbPose.Limb? = nil) {
+             selectedPoseLimb: VRMLimbPose.Limb? = nil, springPaused: Bool? = nil) {
             self.id = id
             self.resource = resource
             self.position = position
@@ -242,13 +244,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.motion = motion
             self.followsPhotoCamera = followsPhotoCamera
             self.selectedPoseLimb = selectedPoseLimb
+            self.springPaused = springPaused
         }
 
         fileprivate var isValid: Bool {
             resource.isVRMReference && position.allFinite && rotationDegrees.allFinite &&
             angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
             lookTarget?.allFinite != false && springCheckpoint?.isValid != false && motion?.isValid != false &&
-            (springCheckpoint == nil || resource.sha256 != nil)
+            ((springCheckpoint == nil && springPaused != true) || resource.sha256 != nil)
         }
     }
 
@@ -613,7 +616,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
-                version == Self.multipleAvatarsVersion else {
+                version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -621,7 +624,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
-        if version == Self.multipleAvatarsVersion {
+        if version >= Self.multipleAvatarsVersion {
             guard !values.contains(.avatar) else { throw DocumentError.invalidContents }
             avatars = try values.decode([Avatar].self, forKey: .avatars)
             activeAvatarID = try values.decodeIfPresent(UUID.self, forKey: .activeAvatarID)
@@ -645,7 +648,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         try values.encode(isPaused, forKey: .isPaused)
         try values.encode(camera, forKey: .camera)
         try values.encodeIfPresent(photography, forKey: .photography)
-        if version == Self.multipleAvatarsVersion {
+        if version >= Self.multipleAvatarsVersion {
             try values.encode(avatars, forKey: .avatars)
             try values.encodeIfPresent(activeAvatarID, forKey: .activeAvatarID)
         } else {
@@ -674,6 +677,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if avatars.contains(where: { $0.springPaused == true }) { return avatarSpringPauseVersion }
         if avatars.count > 1 { return multipleAvatarsVersion }
         let checkpointVersion = version(for: checkpoint)
         if checkpointVersion >= sealedDoublePressVersion { return checkpointVersion }
