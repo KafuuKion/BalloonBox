@@ -123,6 +123,11 @@ struct ScreenDepth: Sendable {
 struct PhotoOcclusionSampling: Sendable {
     static let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
 
+    private static func depthNoise(at depth: Float) -> Float {
+        // Native disparity can be stored in half-float samples.
+        depth * 8 * Float(Float16.ulpOfOne)
+    }
+
     /// Records only depth jumps stronger than the measured continuation on either side.
     struct EdgeFlags: Sendable {
         let direct: [UInt8]
@@ -146,7 +151,7 @@ struct PhotoOcclusionSampling: Sendable {
                               aOuter.isFinite, aOuter > 0, bOuter.isFinite, bOuter > 0 else { continue }
                         // The camera may store half-float disparity. Require separation above its
                         // local quantization noise before following a color edge.
-                        let quantization = min(a, b) * 8 * Float(Float16.ulpOfOne)
+                        let quantization = PhotoOcclusionSampling.depthNoise(at: min(a, b))
                         let continuation = 2 * max(abs(a - aOuter), abs(b - bOuter))
                         guard abs(a - b) > max(quantization, continuation) else { continue }
                         for offset in -2...1 {
@@ -242,7 +247,9 @@ struct PhotoOcclusionSampling: Sendable {
     }
 
     func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> Guide? {
-        guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else { return nil }
+        guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else {
+            return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
+        }
         guard flags & 0x0F != 0, flags & 0xF0 != 0,
               fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
 
@@ -284,7 +291,8 @@ struct PhotoOcclusionSampling: Sendable {
         return fit.guide
     }
 
-    private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> GuideFit? {
+    private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8,
+                          allowLayerVariation: Bool = false) -> GuideFit? {
         let cell = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * mapPerPixel
         let center = SIMD2(Int(cell.x), Int(cell.y))
         let centerDepth = map.values[center.y * map.width + center.x]
@@ -312,8 +320,14 @@ struct PhotoOcclusionSampling: Sendable {
                     if let best, distance > best.distance || (distance == best.distance && separation <= best.separation) { continue }
                     let before = map.values[firstIndex - 2 * stride], after = map.values[firstIndex + 3 * stride]
                     // A third measured layer cannot be replaced by this two-surface edge.
-                    guard centerDepth >= min(before, first, second, after),
-                          centerDepth <= max(before, first, second, after) else { continue }
+                    // Keep the fit across an adjacent cell's small variation within one layer.
+                    let closest = min(before, first, second, after)
+                    let farthest = max(before, first, second, after)
+                    if centerDepth < closest || centerDepth > farthest {
+                        guard allowLayerVariation, rowOffset != 0,
+                              centerDepth >= closest - Self.depthNoise(at: closest),
+                              centerDepth <= farthest + Self.depthNoise(at: farthest) else { continue }
+                    }
                     let outputPixel = axis == 0 ? x : y
                     let leftPixel = Int((Double(coordinate - 2) + 0.5) / mapPerPixel[axis])
                     let rightPixel = Int((Double(coordinate + 3) + 0.5) / mapPerPixel[axis])
@@ -331,9 +345,12 @@ struct PhotoOcclusionSampling: Sendable {
                     let residual = plate - represented
                     // Preserve thin detail or unrelated colors that the two measured surfaces cannot explain.
                     guard simd_length_squared(SIMD3(residual.x, residual.y, residual.z)) <= contrast * 0.04 else { continue }
+                    // Use the relaxed depth match only for a supported color transition.
+                    if allowLayerVariation && (rightCoverage == 0 || rightCoverage == 1) { continue }
                     let leftIsNear = first < second
-                    let value = Guide(nearDepth: (leftIsNear ? first : second) * scale,
-                                      farDepth: (leftIsNear ? second : first) * scale,
+                    let nearDepth = centerDepth < closest ? centerDepth : min(first, second)
+                    let farDepth = centerDepth > farthest ? centerDepth : max(first, second)
+                    let value = Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
                                       nearColor: (leftIsNear ? left : right) + residual,
                                       farColor: (leftIsNear ? right : left) + residual,
                                       nearCoverage: leftIsNear ? 1 - rightCoverage : rightCoverage)
