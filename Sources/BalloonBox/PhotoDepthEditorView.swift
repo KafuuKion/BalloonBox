@@ -751,7 +751,10 @@ struct PhotoDepthEditorView: View {
                 ignoresRestOfStroke = true
                 return
             }
-            strokeActive = photography.beginDepthStroke(brush, at: start, selection: tools.selection, edge: edge)
+            let offsetAnchor = edge.preservesGradient && tools.displayMode == .occlusion
+                ? depthSamplePoint(at: event.startLocation, using: layout) : nil
+            strokeActive = photography.beginDepthStroke(brush, at: start, selection: tools.selection, edge: edge,
+                                                        offsetAnchor: offsetAnchor)
             if !strokeActive {
                 scene.sceneHistory?.end(strokeHistoryToken, changed: false)
                 strokeHistoryToken = nil
