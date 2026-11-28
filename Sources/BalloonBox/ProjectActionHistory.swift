@@ -76,6 +76,10 @@ final class ProjectActionHistory {
         self.limit = max(0, preferences?.object(forKey: Self.preferenceKey) as? Int ?? 32)
     }
 
+    func reportFileImportFailures(_ failures: [String]) {
+        if !failures.isEmpty { lastErrorMessage = failures.joined(separator: "\n\n") }
+    }
+
     private func snapshot() throws -> ProjectHistorySnapshot {
         try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
     }

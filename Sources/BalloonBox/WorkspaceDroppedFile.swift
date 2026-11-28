@@ -62,7 +62,9 @@ struct WorkspaceDroppedFile {
                 continuation.yield(.failure(error))
                 return
             }
-            let url = item as? URL ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+            let url = item as? URL
+                ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                ?? (item as? String).flatMap { URL(string: $0) }
             continuation.yield(Result {
                 guard let url else { throw PhotoCheckError("无法读取拖入的本地文件地址。") }
                 return try Self(url)

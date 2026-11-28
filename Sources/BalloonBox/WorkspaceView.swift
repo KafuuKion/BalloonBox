@@ -509,7 +509,7 @@ struct BalloonWorkspaceView: View {
                     if file.kind == .project { batch.skipDependentFiles() }
                 }
             }
-            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+            history.reportFileImportFailures(failures)
         }
     }
 
