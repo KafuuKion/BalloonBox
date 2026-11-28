@@ -18,6 +18,7 @@ private extension MouseNavigation.Chord {
 
 struct WorkspaceNavigationSettings: View {
     private let navigation: MouseNavigation
+    @AppStorage(TransformTool.combinedControlsPreference) private var combinesMoveAndRotate = false
     @State private var draft: MouseNavigation.Mapping
     @State private var saveError: String?
 
@@ -46,6 +47,10 @@ struct WorkspaceNavigationSettings: View {
 
     var body: some View {
         Form {
+            Section("物体变换") {
+                Toggle("合并移动和旋转控件", isOn: $combinesMoveAndRotate)
+                    .help("在选中物体上同时显示移动轴和旋转环")
+            }
             Section("视图导航") {
                 Picker("鼠标预设", selection: Binding(get: { navigation.preset }, set: { preset in
                     navigation.select(preset)
@@ -90,7 +95,7 @@ struct WorkspaceNavigationSettings: View {
             Section("触控板与滚轮") {
                 Text("双指滑动环绕，Shift+双指滑动平移。捏合、滚轮或按住Control或Command双指上下滑动可缩放。")
             }
-            Button("恢复默认设置") {
+            Button("恢复默认导航设置") {
                 navigation.restoreDefaults()
                 draft = navigation.custom
                 saveError = nil
@@ -99,7 +104,7 @@ struct WorkspaceNavigationSettings: View {
             .help("恢复Blender预设并重置自定义绑定")
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: navigation.preset == .custom ? 435 : 365)
+        .frame(width: 500, height: navigation.preset == .custom ? 510 : 440)
         .onAppear { draft = navigation.custom }
     }
 

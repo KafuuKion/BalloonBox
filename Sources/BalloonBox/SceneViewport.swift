@@ -11,6 +11,7 @@ struct SceneViewport: View {
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
+    @AppStorage(TransformTool.combinedControlsPreference) private var combinesMoveAndRotate = false
     @State private var framingRequest = 0
     @State private var showsFocalLength = false
     @State private var focalLengthText = ""
@@ -81,7 +82,7 @@ struct SceneViewport: View {
             Divider()
             navigationButtons([.zoomIn, .zoomOut, .frameSelected])
             Divider()
-            SettingsLink { Text("导航设置…") }
+            SettingsLink { Text("工作区设置…") }
         } label: {
             Label("视图导航", systemImage: "move.3d")
                 .labelStyle(.titleAndIcon)
@@ -104,6 +105,7 @@ struct SceneViewport: View {
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
             tool: state.transformTool,
+            combinesMoveAndRotate: combinesMoveAndRotate,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
             onObjectTransformEnded: onObjectTransformEnded
@@ -113,17 +115,19 @@ struct SceneViewport: View {
         .overlay(alignment: .bottomLeading) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    Picker("变换工具", selection: toolSelection) {
-                        ForEach(TransformTool.allCases) { tool in
-                            Label(tool.title, systemImage: tool.symbol).tag(tool)
+                    if !combinesMoveAndRotate {
+                        Picker("变换工具", selection: toolSelection) {
+                            ForEach(TransformTool.allCases) { tool in
+                                Label(tool.title, systemImage: tool.symbol).tag(tool)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 156)
+                        .padding(5)
+                        .glassEffect(.regular, in: .capsule)
+                        .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 156)
-                    .padding(5)
-                    .glassEffect(.regular, in: .capsule)
-                    .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
 
                     navigationMenu
 
@@ -188,6 +192,8 @@ struct SceneViewport: View {
 enum TransformTool: String, CaseIterable, Identifiable {
     case move, rotate
 
+    static let combinedControlsPreference = "workspace.combineMoveAndRotate"
+
     var id: Self { self }
     var title: String { self == .move ? "移动" : "旋转" }
     var symbol: String {
@@ -206,6 +212,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
     let tool: TransformTool
+    let combinesMoveAndRotate: Bool
     let framingRequest: Int
     let cameraRevision: UUID
     let navigationEnabled: Bool
@@ -218,7 +225,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatar: avatar, selection: selection,
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, tool: tool,
-                    framingRequest: framingRequest, membranes: membranes, importedMembranes: importedMembranes,
+                    combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
+                    membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
                     placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
@@ -255,6 +263,7 @@ final class WorkspaceARView: ARView {
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
     private var tool: TransformTool = .move
+    private var combinesMoveAndRotate = false
     private var framingRequest = 0
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
@@ -310,6 +319,7 @@ final class WorkspaceARView: ARView {
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
         tool: TransformTool,
+        combinesMoveAndRotate: Bool = false,
         framingRequest: Int,
         membranes: [UUID: MembraneSnapshot.Display] = [:],
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
@@ -335,6 +345,7 @@ final class WorkspaceARView: ARView {
         self.navigationEnabled = navigationEnabled
         self.onObjectTransformEnded = onObjectTransformEnded
         self.tool = tool
+        self.combinesMoveAndRotate = combinesMoveAndRotate
 
         let identifiers = Set(objects.map(\.id))
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
@@ -775,6 +786,12 @@ final class WorkspaceARView: ARView {
         return simd_reduce_max(selectedObject.size) * 0.76
     }
 
+    private var rotationHandleScale: Float { combinesMoveAndRotate ? 1.25 : 1 }
+
+    private func showsHandles(for tool: TransformTool) -> Bool {
+        combinesMoveAndRotate || self.tool == tool
+    }
+
     private func updateGizmo() {
         let enabled = selectedObject != nil
         if gizmo.isEnabled != enabled { gizmo.isEnabled = enabled }
@@ -786,10 +803,13 @@ final class WorkspaceARView: ARView {
             placement.scale = scale
             gizmo.transform = placement
         }
-        let moves = tool == .move
-        let rotates = tool == .rotate
+        let moves = showsHandles(for: .move)
+        let rotates = showsHandles(for: .rotate)
         if moveHandles.isEnabled != moves { moveHandles.isEnabled = moves }
         if rotationHandles.isEnabled != rotates { rotationHandles.isEnabled = rotates }
+        // Leave space between the arrow tips and rings when both are visible.
+        let ringScale = SIMD3<Float>(repeating: rotationHandleScale)
+        if rotationHandles.scale != ringScale { rotationHandles.scale = ringScale }
     }
 
     private func makeMoveHandles() -> Entity {
@@ -839,13 +859,14 @@ final class WorkspaceARView: ARView {
         lastPoint = point
         let hit = objectHit(at: point)
         if var handle = handle(at: point, objectHit: hit) {
-            handle.combinesTranslation = handle.tool == .rotate && event.modifierFlags.contains(.shift)
+            handle.combinesTranslation = !combinesMoveAndRotate && handle.tool == .rotate &&
+                event.modifierFlags.contains(.shift)
             pointerAction = .handle(handle)
         } else if hit?.object.isPhotographySet == true {
             pointerAction = .orbit(clearSelectionOnClick: false)
         } else if let object = hit?.object {
             let normal = camera.orientation.act([0, 0, 1])
-            if tool == .move, let grabPoint = planePoint(at: point, center: object.position, normal: normal) {
+            if showsHandles(for: .move), let grabPoint = planePoint(at: point, center: object.position, normal: normal) {
                 pointerAction = .body(object, grabPoint: grabPoint, normal: normal)
             } else {
                 pointerAction = .select
@@ -1391,46 +1412,50 @@ final class WorkspaceARView: ARView {
         let pointer = SIMD2<Float>(Float(point.x), Float(point.y))
         var closest: HandleDrag?
         var closestDistance: Float = 12
-        for axis in Axis.allCases {
+        let radius = handleRadius
+        let ringRadius = radius * rotationHandleScale
+        for tool in TransformTool.allCases where showsHandles(for: tool) {
             let segments = tool == .move ? 1 : 48
-            for index in 0..<segments {
-                let worldStart: SIMD3<Float>
-                let worldEnd: SIMD3<Float>
-                if tool == .move {
-                    worldStart = object.position + axis.direction * handleRadius * 0.34
-                    worldEnd = object.position + axis.direction * handleRadius * 1.1
-                } else {
-                    let angularStep = 2 * Float.pi / Float(segments)
-                    worldStart = object.position + axis.circlePoint(angle: Float(index) * angularStep) * handleRadius
-                    worldEnd = object.position + axis.circlePoint(angle: Float(index + 1) * angularStep) * handleRadius
-                }
+            for axis in Axis.allCases {
+                for index in 0..<segments {
+                    let worldStart: SIMD3<Float>
+                    let worldEnd: SIMD3<Float>
+                    if tool == .move {
+                        worldStart = object.position + axis.direction * radius * 0.34
+                        worldEnd = object.position + axis.direction * radius * 1.1
+                    } else {
+                        let angularStep = 2 * Float.pi / Float(segments)
+                        worldStart = object.position + axis.circlePoint(angle: Float(index) * angularStep) * ringRadius
+                        worldEnd = object.position + axis.circlePoint(angle: Float(index + 1) * angularStep) * ringRadius
+                    }
 
-                let projectedStart = project(worldStart)
-                let projectedEnd = project(worldEnd)
-                guard let projectedStart, let projectedEnd else { continue }
-                let start = SIMD2<Float>(Float(projectedStart.x), Float(projectedStart.y))
-                let delta = SIMD2<Float>(Float(projectedEnd.x), Float(projectedEnd.y)) - start
-                let length = simd_length(delta)
-                guard length > 1.5 else { continue }
-                let relative = pointer - start
-                let along = min(length, max(0, simd_dot(relative, delta / length)))
-                let separation = simd_length(relative - along * delta / length)
-                guard separation < closestDistance else { continue }
-                if let objectHit, objectHit.object.id != object.id, let ray {
-                    let worldHit = worldStart + (worldEnd - worldStart) * (along / length)
-                    // A projected handle takes input only if it is in front of the other object.
-                    guard simd_dot(worldHit - objectHit.position, ray.direction) <= 0 else { continue }
-                }
+                    let projectedStart = project(worldStart)
+                    let projectedEnd = project(worldEnd)
+                    guard let projectedStart, let projectedEnd else { continue }
+                    let start = SIMD2<Float>(Float(projectedStart.x), Float(projectedStart.y))
+                    let delta = SIMD2<Float>(Float(projectedEnd.x), Float(projectedEnd.y)) - start
+                    let length = simd_length(delta)
+                    guard length > 1.5 else { continue }
+                    let relative = pointer - start
+                    let along = min(length, max(0, simd_dot(relative, delta / length)))
+                    let separation = simd_length(relative - along * delta / length)
+                    guard separation < closestDistance else { continue }
+                    if let objectHit, objectHit.object.id != object.id, let ray {
+                        let worldHit = worldStart + (worldEnd - worldStart) * (along / length)
+                        // A projected handle takes input only if it is in front of the other object.
+                        guard simd_dot(worldHit - objectHit.position, ray.direction) <= 0 else { continue }
+                    }
 
-                closestDistance = separation
-                let units = tool == .move ? 0.76 * handleRadius : 360 / Float(segments)
-                closest = HandleDrag(object: object, axis: axis, tool: tool, direction: delta / length,
-                                     unitsPerPoint: units / length, lastRadialDirection: nil)
+                    closestDistance = separation
+                    let units = tool == .move ? 0.76 * radius : 360 / Float(segments)
+                    closest = HandleDrag(object: object, axis: axis, tool: tool, direction: delta / length,
+                                         unitsPerPoint: units / length, lastRadialDirection: nil)
+                }
             }
         }
-        if tool == .rotate, let axis = closest?.axis,
-           let ray, abs(simd_dot(ray.direction, axis.direction)) >= 0.12 {
-            closest?.lastRadialDirection = radialDirection(at: point, around: object.position, axis: axis)
+        if let handle = closest, handle.tool == .rotate,
+           let ray, abs(simd_dot(ray.direction, handle.axis.direction)) >= 0.12 {
+            closest?.lastRadialDirection = radialDirection(at: point, around: object.position, axis: handle.axis)
         }
         return closest
     }
@@ -1737,8 +1762,9 @@ extension WorkspaceARView {
         let history = try OffscreenCheck.value(state.sceneHistory, "viewport history")
         let initialHistoryCount = history.rows.count
 
-        func updateViewport(tool: TransformTool? = nil) {
-            update(state: state, objects: state.objects, selection: state.selection, tool: tool ?? state.transformTool, framingRequest: 0)
+        func updateViewport(tool: TransformTool? = nil, combinesMoveAndRotate: Bool = false) {
+            update(state: state, objects: state.objects, selection: state.selection, tool: tool ?? state.transformTool,
+                   combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: 0)
         }
 
         func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
@@ -1873,6 +1899,11 @@ extension WorkspaceARView {
 
         state.setPosition(balloon.position, for: balloon.id)
         state.setRotation(.zero, for: balloon.id)
+        updateViewport(tool: .rotate, combinesMoveAndRotate: true)
+        try await checkCombinedTransformControls(state: state, history: history, in: window)
+        updateViewport(tool: .rotate)
+        try OffscreenCheck.require(rotationHandles.isEnabled && !moveHandles.isEnabled && rotationHandles.scale == .one,
+                                   "turning off combined controls restores the previous rotation tool")
         updateViewport()
         let upperHandle = balloon.position + Axis.y.direction * handleRadius * 0.9
         let handlePoint = try OffscreenCheck.value(project(upperHandle), "project occluded handle")
@@ -1920,7 +1951,59 @@ extension WorkspaceARView {
         try OffscreenCheck.require(state.editorCamera == cameraBefore, "late drag events preserve the restored camera")
         try await history.redo()
         try OffscreenCheck.require(state.editorCamera == cameraAfter, "redo the whole orbit")
+        updateViewport(combinesMoveAndRotate: true)
         try await captureOffscreen(in: window, to: snapshotURL)
+    }
+
+    private func checkCombinedTransformControls(state: SceneState, history: ProjectActionHistory,
+                                                in window: NSWindow) async throws {
+        let original = try OffscreenCheck.value(state.selectedObject, "selected object with combined controls")
+        let cameraBefore = state.editorCamera
+        try OffscreenCheck.require(gizmo.isEnabled && moveHandles.isEnabled && rotationHandles.isEnabled,
+                                   "both groups are visible together")
+
+        let arrow = try OffscreenCheck.value(project(original.position + Axis.y.direction * handleRadius),
+                                             "project the combined Y arrow")
+        let move = try OffscreenCheck.value(handle(at: arrow, objectHit: objectHit(at: arrow)), "pick the combined Y arrow")
+        try OffscreenCheck.require(move.tool == .move && move.axis == .y, "arrow picks only the move action")
+        let destination = CGPoint(x: arrow.x + CGFloat(move.direction.x * 40), y: arrow.y + CGFloat(move.direction.y * 40))
+        try sendOffscreenMouse(.leftMouseDown, at: arrow, in: window)
+        try sendOffscreenMouse(.leftMouseDragged, at: destination, in: window)
+        try sendOffscreenMouse(.leftMouseUp, at: destination, in: window)
+        let moved = try OffscreenCheck.value(state.selectedObject, "pose after the combined Y arrow drag")
+        try OffscreenCheck.require(moved.position.y > original.position.y && moved.rotationDegrees == original.rotationDegrees &&
+                                   history.rows.last?.title == "移动物体", "arrow moves without rotating")
+        update(state: state, objects: state.objects, selection: state.selection, tool: .rotate,
+               combinesMoveAndRotate: true, framingRequest: 0)
+
+        let radius = gizmo.scale.x * rotationHandles.scale.x
+        func ringPoint(_ angle: Float) -> CGPoint? {
+            project(moved.position + Axis.y.circlePoint(angle: angle) * radius)
+        }
+        let samples = (0..<24).map { Float($0) * .pi / 12 }
+        let angle = try OffscreenCheck.value(samples.first { angle in
+            guard let point = ringPoint(angle), let pick = handle(at: point, objectHit: objectHit(at: point)) else { return false }
+            return pick.tool == .rotate && pick.axis == .y
+        }, "pick an exposed part of the combined Y ring")
+        let start = try OffscreenCheck.value(ringPoint(angle), "project the combined Y ring")
+        let end = try OffscreenCheck.value(ringPoint(angle + .pi / 6), "project the next position on the Y ring")
+        try sendOffscreenMouse(.leftMouseDown, at: start, in: window)
+        try sendOffscreenMouse(.leftMouseDragged, at: end, in: window)
+        try sendOffscreenMouse(.leftMouseUp, at: end, in: window)
+        let rotated = try OffscreenCheck.value(state.selectedObject, "pose after the combined Y ring drag")
+        try OffscreenCheck.require(rotated.position == moved.position && rotated.rotationDegrees != moved.rotationDegrees &&
+                                   state.editorCamera == cameraBefore && history.rows.last?.title == "旋转物体",
+                                   "ring rotates in place without moving the object or camera")
+        try await history.undo()
+        try OffscreenCheck.require(state.selectedObject == moved, "undo rotation independently")
+        try await history.undo()
+        try OffscreenCheck.require(state.selectedObject == original, "undo translation independently")
+        try await history.redo()
+        try await history.redo()
+        try OffscreenCheck.require(state.selectedObject == rotated, "redo both combined-control drags in order")
+        try await history.undo()
+        try await history.undo()
+        print("Combined arrows and rings: separate drags and undo/redo passed")
     }
 
     fileprivate func checkImportedModelOffscreen(
@@ -2095,7 +2178,8 @@ extension WorkspaceARView {
 
         var refreshes = 0
         func sync() {
-            update(state: state, objects: state.workspaceObjects, selection: state.selection, tool: .move, framingRequest: 0,
+            update(state: state, objects: state.workspaceObjects, selection: state.selection, tool: .move,
+                   combinesMoveAndRotate: true, framingRequest: 0,
                    onObjectTransformEnded: { refreshes += 1; photo.refresh() })
         }
         func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
@@ -2128,7 +2212,7 @@ extension WorkspaceARView {
             let start = try OffscreenCheck.value(project(initial.position + axis.direction * handleRadius * 0.9),
                                                  "project \(axis) handle")
             let handle = try OffscreenCheck.value(handle(at: start, objectHit: objectHit(at: start)), "pick \(axis) handle")
-            try OffscreenCheck.require(handle.axis == axis, "pick the requested \(axis) translation axis")
+            try OffscreenCheck.require(handle.tool == .move && handle.axis == axis, "pick the requested \(axis) translation axis")
             let offset = CGPoint(x: CGFloat(handle.direction.x * 40), y: CGFloat(handle.direction.y * 40))
             let mid = CGPoint(x: start.x + offset.x / 2, y: start.y + offset.y / 2)
             let end = CGPoint(x: start.x + offset.x, y: start.y + offset.y)
