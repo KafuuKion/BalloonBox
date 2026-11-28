@@ -468,6 +468,142 @@ enum VRMWorkspaceCheck {
         print("Alicia actor playback: \(presetBytes)-byte pose restored step \(spring.stepCount); undo, isolated edit, save and resume passed")
     }
 
+    static func checkSurfaceAnchors(project: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let scene = SceneState()
+        try await scene.open(SceneDocument.read(from: project))
+        let actors = scene.vrm.subjects
+        try OffscreenCheck.require(actors.count == 2 && actors.contains(where: { $0.avatar.version == .legacy }) &&
+                                   actors.contains(where: { $0.avatar.version == .modern }),
+                                   "real Alicia and Twist are in the same scene")
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "production undo history")
+        let tolerance: Float = 0.00002
+        let step = Float(VRMSpringBone.Simulation.step)
+        let centroid = SIMD3<Double>(repeating: 1.0 / 3.0)
+
+        func witness(_ actor: VRMPhotoSubject) throws -> VRMPhotoStage.SurfaceAnchor.SurfacePoint? {
+            for (index, part) in try actor.photoObjects().enumerated() {
+                for face in 0..<(part.mesh.indices.count / 3) {
+                    if let surface = actor.avatar.anchorSurface(part: index, triangle: face, barycentric: centroid) {
+                        return surface
+                    }
+                }
+            }
+            return nil
+        }
+
+        func point(_ scene: SceneState, _ id: UUID, _ anchor: VRMPhotoStage.SurfaceAnchor) throws -> SIMD3<Float> {
+            let actor = try OffscreenCheck.value(scene.vrm.subject(withID: id), "owner of the selected surface")
+            return try OffscreenCheck.value(actor.surfacePosition(anchor.attachment), "actual skinned triangle point")
+        }
+
+        func verify(_ scene: SceneState, _ id: UUID, _ anchor: VRMPhotoStage.SurfaceAnchor) throws -> Float {
+            let actor = try OffscreenCheck.value(scene.vrm.subject(withID: id), "owner of the selected surface")
+            let world = actor.position + actor.orientation.act(anchor.targetInModel)
+            let actual = try point(scene, id, anchor)
+            let error = simd_distance(world, actual)
+            try OffscreenCheck.require(error < tolerance, "the real surface point follows its anchor within floating-point error")
+            return error
+        }
+
+        scene.isPaused = false
+        scene.advance(by: step * 4)
+        var receipts: [(actor: VRMPhotoSubject, pin: VRMPhotoStage.SurfaceAnchor, error: Float)] = []
+        for actor in actors {
+            let current = try OffscreenCheck.value(scene.vrm.subject(withID: actor.id), "active real actor snapshot")
+            guard let surface = try witness(current) else {
+                print("No rigid spring surface found on \(actor.avatar.name)")
+                continue
+            }
+            let original = try OffscreenCheck.value(current.surfacePosition(surface), "first eligible triangle centre")
+            let pin = try scene.vrm.makeSurfaceAnchor(surface, at: original, for: actor.id)
+            let other = try OffscreenCheck.value(actors.first { $0.id != actor.id }, "other actor")
+            let otherPose = scene.vrm.subject(withID: other.id)?.poseID
+            let edit = VRMPhotoStage.SurfaceAnchor(id: pin.id, attachment: surface,
+                targetInModel: pin.targetInModel + [0.047, 0.023, -0.018], isEnabled: true)
+            func trianglePositions() throws -> [SIMD3<Float>] {
+                let subject = try OffscreenCheck.value(scene.vrm.subject(withID: actor.id), "triangle owner")
+                return try (0..<3).map { corner in
+                    var weights = SIMD3<Double>.zero
+                    weights[corner] = 1
+                    let vertex = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: surface.node, primitive: surface.primitive,
+                                                                         triangle: surface.triangle, barycentric: weights)
+                    return try OffscreenCheck.value(subject.surfacePosition(vertex), "actual skinned triangle corner")
+                }
+            }
+            try scene.editVRMAnchors([pin], for: actor.id, action: "添加人物锚点")
+            let beforeDrag = try trianglePositions()
+            try scene.editVRMAnchors([edit], for: actor.id, action: "拖动人物锚点")
+            let afterDrag = try trianglePositions()
+            let expected = current.orientation.act(edit.targetInModel - pin.targetInModel)
+            let translationError = zip(beforeDrag, afterDrag).map { simd_length($1 - $0 - expected) }.max() ?? .infinity
+            try OffscreenCheck.require(translationError < tolerance, "all three points of the held surface translate together")
+            let error = try verify(scene, actor.id, edit)
+            let moved = try point(scene, actor.id, edit)
+            try OffscreenCheck.require(simd_distance(moved, original) > 0.05 &&
+                                       scene.vrm.subject(withID: other.id)?.poseID == otherPose,
+                                       "dragging holds the selected region and leaves the other actor untouched")
+            try await history.undo()
+            _ = try verify(scene, actor.id, pin)
+            try await history.redo()
+            _ = try verify(scene, actor.id, edit)
+
+            scene.vrm.setSpringPaused(true, for: actor.id)
+            let disabled = VRMPhotoStage.SurfaceAnchor(id: pin.id, attachment: surface,
+                                                       targetInModel: edit.targetInModel, isEnabled: false)
+            try scene.editVRMAnchors([disabled], for: actor.id, action: "停用发束锚点")
+            let unpinned = try point(scene, actor.id, disabled)
+            let detached = VRMPhotoStage.SurfaceAnchor(id: pin.id, attachment: surface,
+                targetInModel: disabled.targetInModel + [0.033, -0.016, 0.025], isEnabled: false)
+            try scene.editVRMAnchors([detached], for: actor.id, action: "拖动停用的发束锚点")
+            let unmoved = try point(scene, actor.id, detached)
+            try OffscreenCheck.require(unpinned == unmoved, "moving a disabled target leaves every affected coordinate unchanged")
+            let final = VRMPhotoStage.SurfaceAnchor(id: pin.id, attachment: surface,
+                                                   targetInModel: detached.targetInModel, isEnabled: true)
+            try scene.editVRMAnchors([final], for: actor.id, action: "重新启用发束锚点")
+            let enabledError = try verify(scene, actor.id, final)
+            let anchoredStep = scene.vrm.springStepCounts[actor.id]
+            let otherStep = scene.vrm.springStepCounts[other.id] ?? 0
+            scene.advance(by: step * 4)
+            try OffscreenCheck.require(scene.vrm.springStepCounts[actor.id] == anchoredStep &&
+                                       (scene.vrm.springStepCounts[other.id] ?? 0) > otherStep,
+                                       "local pause holds the anchored actor while the other progresses")
+            scene.vrm.setSpringPaused(false, for: actor.id)
+            scene.advance(by: step * 4)
+            _ = try verify(scene, actor.id, final)
+
+            let presetURL = output.appendingPathComponent("pinned-\(actor.avatar.version.rawValue).bbpose")
+            try scene.vrm.makePosePreset(for: actor.id, includingSpringPlayback: true).write(to: presetURL)
+            try scene.editVRMAnchors([], for: actor.id, action: "移除发束锚点")
+            let preset = try VRMPosePreset.read(from: presetURL)
+            let previousPlacement = try OffscreenCheck.value(scene.vrm.subject(withID: actor.id)?.position, "actor placement")
+            let movedPlacement = previousPlacement + [0, 0.11, -0.07]
+            scene.setPosition(movedPlacement, for: actor.id)
+            try scene.applyVRMPosePreset(preset, to: actor.id)
+            try OffscreenCheck.require(scene.vrm.subject(withID: actor.id)?.position == movedPlacement,
+                                       "pose application preserves the recipient actor's changed placement")
+            _ = try verify(scene, actor.id, final)
+            try OffscreenCheck.require(scene.vrm.anchors(for: actor.id) == [final], "real pose file restores the exact anchor")
+            scene.vrm.setSpringPaused(false, for: actor.id)
+            receipts.append((actor, final, max(error, enabledError, translationError)))
+        }
+
+        let file = output.appendingPathComponent("anchored-actors.balloonbox.json")
+        try scene.makeProjectDocument(photography: photo).write(to: file)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: file))
+        for receipt in receipts {
+            try OffscreenCheck.require(reopened.vrm.anchors(for: receipt.actor.id) == [receipt.pin],
+                                       "project restores the pin under the same actor ID")
+            _ = try verify(reopened, receipt.actor.id, receipt.pin)
+            let surface = receipt.pin.attachment
+            print("\(receipt.actor.avatar.name): node \(surface.node), primitive \(surface.primitive), triangle \(surface.triangle), maximum drag error \(receipt.error) m")
+        }
+        try OffscreenCheck.require(!receipts.isEmpty, "at least one real actor supplies an eligible spring surface")
+    }
+
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
         let subject = try OffscreenCheck.value(scene.vrm.subject, "immutable current photo and editor pose")
         viewport.syncForOffscreenCheck(scene)

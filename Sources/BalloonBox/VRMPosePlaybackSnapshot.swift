@@ -11,7 +11,8 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
         case incompatibleSpringRig
         case unverifiedSpringPlacement
         case unavailableAnchor
-        case anchorsRequireRuntime
+        case unsupportedSpringSurface
+        case duplicateSpringAnchor
 
         var errorDescription: String? {
             switch self {
@@ -21,7 +22,8 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
             case .incompatibleSpringRig: "存档发束无法对应当前人物的弹簧骨链。"
             case .unverifiedSpringPlacement: "无法在当前摆位保持存档的发束形状。"
             case .unavailableAnchor: "存档中的锚点无法定位到当前人物表面。"
-            case .anchorsRequireRuntime: "此姿势含有人物锚点，当前入口无法应用这些约束。"
+            case .unsupportedSpringSurface: "请选择由同一根弹簧骨控制的表面。"
+            case .duplicateSpringAnchor: "同一根弹簧骨只能启用一个锚点。"
             }
         }
     }
@@ -35,7 +37,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
             let triangle: Int
             let barycentric: SIMD3<Double>
 
-            fileprivate var isValid: Bool {
+            var isValid: Bool {
                 node >= 0 && primitive >= 0 && triangle >= 0 &&
                     barycentric.indices.allSatisfy { (0...1).contains(barycentric[$0]) } &&
                     abs(simd_reduce_add(barycentric) - 1) <= 8 * Double.ulpOfOne
@@ -48,7 +50,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
         let targetInModel: SIMD3<Float>
         let isEnabled: Bool
 
-        fileprivate var isValid: Bool {
+        var isValid: Bool {
             attachment.isValid && targetInModel.indices.allSatisfy { targetInModel[$0].isFinite }
         }
     }
@@ -81,7 +83,7 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
         }
 
         fileprivate func prepare(rig: VRMSpringBone.Rig, modelPose: [simd_float4x4?],
-                                 worldPose: [simd_float4x4?]) throws -> VRMSpringBone.Simulation {
+                                 worldPose: [simd_float4x4?], pins: [Int: VRMSpringBone.Simulation.SurfacePin]) throws -> VRMSpringBone.Simulation {
             guard try Self.fingerprint(modelPose) == modelPoseSHA256 else { throw Failure.differentAuthoredPose }
             let needsRebase = try Self.fingerprint(worldPose) != worldPoseSHA256
             let initial = needsRebase ? VRMSpringBone.Checkpoint(
@@ -89,9 +91,10 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
                 chains: checkpoint.chains, presentedOrientations: checkpoint.presentedOrientations
             ) : checkpoint
             // The ordered chains, tails per chain and presented segment count are checked by the solver.
-            let simulation: VRMSpringBone.Simulation
+            var simulation: VRMSpringBone.Simulation
             do {
                 simulation = try .init(rig: rig, checkpoint: initial)
+                try simulation.setSurfacePins(pins, rebase: false)
                 _ = try simulation.displayedPose(worldPose)
             } catch {
                 throw Failure.incompatibleSpringRig
@@ -155,11 +158,12 @@ struct VRMPosePlaybackSnapshot: Codable, Equatable, Sendable {
     /// Prepare before changing the subject. Call with the candidate's authored matrices after applying manual edits.
     /// The caller installs the result paused for this subject and displays it with Simulation.displayedPose.
     func prepareSpring(modelSHA256: String?, rig: VRMSpringBone.Rig?,
-                       authoredModelPose: [simd_float4x4?], authoredWorldPose: [simd_float4x4?]) throws -> VRMSpringBone.Simulation? {
+                       authoredModelPose: [simd_float4x4?], authoredWorldPose: [simd_float4x4?],
+                       pins: [Int: VRMSpringBone.Simulation.SurfacePin] = [:]) throws -> VRMSpringBone.Simulation? {
         try verifyModel(modelSHA256)
         guard let spring else { return nil }
         guard let rig else { throw Failure.incompatibleSpringRig }
-        return try spring.prepare(rig: rig, modelPose: authoredModelPose, worldPose: authoredWorldPose)
+        return try spring.prepare(rig: rig, modelPose: authoredModelPose, worldPose: authoredWorldPose, pins: pins)
     }
 
     /// The caller resolves the original triangle against the active model, including disabled anchors.

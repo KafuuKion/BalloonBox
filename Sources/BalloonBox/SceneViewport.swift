@@ -1074,6 +1074,12 @@ final class WorkspaceARView: ARView {
             menu.addItem(item)
             if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject {
                 let target = SurfaceEditMenuTarget(selected: selectedAtClick, hit: hit)
+                if let subject = state.vrm.subject(withID: hit.objectID),
+                   subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                               barycentric: hit.triangle.barycentric) != nil {
+                    self.addSurfaceEditMenuItem("在此添加人物锚点", action: #selector(addVRMSurfaceAnchor(_:)),
+                                                target: target, to: menu)
+                }
                 if state.canStageImportedSurfaceForcePick(hit) {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
                                                 target: target, to: menu)
@@ -1100,6 +1106,21 @@ final class WorkspaceARView: ARView {
         item.target = self
         item.representedObject = target
         menu.addItem(item)
+    }
+
+    @objc private func addVRMSurfaceAnchor(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              state.selection == target.selected.id, let subject = state.vrm.subject(withID: target.selected.id),
+              let surface = subject.avatar.anchorSurface(part: target.hit.triangle.partIndex,
+                  triangle: target.hit.triangle.sourceFace, barycentric: target.hit.triangle.barycentric) else { return }
+        do {
+            guard let point = try subject.surfacePosition(surface) else { return }
+            let anchor = try state.vrm.makeSurfaceAnchor(surface, at: point, for: subject.id)
+            try state.editVRMAnchors(state.vrm.anchors(for: subject.id) + [anchor], for: subject.id, action: "添加人物锚点")
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
     }
 
     @objc private func useSurfaceForcePoint(_ item: NSMenuItem) {
