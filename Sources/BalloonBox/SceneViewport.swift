@@ -2219,8 +2219,12 @@ private final class WorkspaceAvatarFrames {
             if let bridge { parent.addChild(bridge.root) }
         }
         guard let snapshot, let bridge else { return }
-        bridge.root.position = snapshot.position
-        bridge.root.orientation = snapshot.orientation
+        var placement = bridge.root.transform
+        if placement.translation != snapshot.position || placement.rotation.vector != snapshot.orientation.vector {
+            placement.translation = snapshot.position
+            placement.rotation = snapshot.orientation
+            bridge.root.transform = placement
+        }
         guard requestedPose != snapshot.poseID else { return }
         requestedPose = snapshot.poseID
         queued = snapshot
