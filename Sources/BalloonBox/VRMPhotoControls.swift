@@ -226,7 +226,6 @@ struct VRMPhotoControls: View {
     private var localForceControls: some View {
         let id = subject.id
         let hasDraft = scene.vrmForceDraft?.actor == id
-        let applied = stage.localSpringForce(for: id)
         return Section("弹簧骨局部施力") {
             if let force = scene.shownVRMSpringForce(for: id) {
                 LabeledContent("方向（人物坐标）") {
@@ -242,30 +241,27 @@ struct VRMPhotoControls: View {
                     updated.magnitude = value
                     scene.vrmForceDraft = .init(actor: id, force: updated)
                 }
+                Toggle("启用施力", isOn: Binding(get: { scene.shownVRMSpringForce(for: id)?.isEnabled ?? false },
+                                               set: { enabled in
+                    performLocalForceEdit { try scene.setVRMLocalSpringForceEnabled(enabled, for: id) }
+                }))
                 if hasDraft {
                     HStack {
-                        Button("应用施力") {
-                            do {
-                                try scene.applyVRMForceDraft(for: id)
-                                localForceError = nil
-                            } catch {
-                                localForceError = error.localizedDescription
-                            }
+                        Button(force.isEnabled ? "应用施力" : "保存停用设置") {
+                            performLocalForceEdit { try scene.applyVRMForceDraft(for: id) }
                         }
                         .disabled(!force.isValid)
                         Button("取消调整") { scene.vrmForceDraft = nil }
                     }
-                } else if let applied {
-                    Toggle("启用施力", isOn: Binding(get: { stage.localSpringForce(for: id)?.isEnabled ?? false },
-                                                   set: { enabled in
-                        var edited = applied
-                        edited.enabled = enabled ? nil : false
-                        changeLocalForce(edited, action: enabled ? "启用人物局部施力" : "停用人物局部施力")
-                    }))
-                    Button("移除局部施力", role: .destructive) { changeLocalForce(nil, action: "移除人物局部施力") }
+                } else {
+                    Button("移除局部施力", role: .destructive) {
+                        performLocalForceEdit {
+                            try scene.editVRMLocalSpringForce(nil, for: id, action: "移除人物局部施力")
+                        }
+                    }
                 }
                 if stage.isSpringPaused(for: id) || !stage.penetratingAnchorIDs(for: id).isEmpty || scene.isPaused {
-                    Text("弹簧骨暂停。已应用的施力会在该人物恢复后生效。").foregroundStyle(.secondary)
+                    Text("弹簧骨暂停。启用的施力会在该人物恢复后生效。").foregroundStyle(.secondary)
                 }
             }
             Text(scene.shownVRMSpringForce(for: id) == nil
@@ -275,9 +271,9 @@ struct VRMPhotoControls: View {
         }
     }
 
-    private func changeLocalForce(_ force: VRMLocalSpringForce?, action: String) {
+    private func performLocalForceEdit(_ edit: () throws -> Void) {
         do {
-            try scene.editVRMLocalSpringForce(force, for: subject.id, action: action)
+            try edit()
             localForceError = nil
         } catch {
             localForceError = error.localizedDescription

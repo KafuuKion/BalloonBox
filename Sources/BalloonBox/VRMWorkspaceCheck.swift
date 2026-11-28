@@ -1082,13 +1082,36 @@ enum VRMWorkspaceCheck {
                                    "the portable pose stores the shown spring state without copying project force settings")
         var disabled = edited
         disabled.enabled = false
-        try scene.editVRMLocalSpringForce(disabled, for: twist.id, action: "停用人物局部施力")
+        try scene.setVRMLocalSpringForceEnabled(false, for: twist.id)
         let disabledProject = try scene.makeProjectDocument(photography: photo)
         let disabledFile = output.appendingPathComponent("actors-disabled-force.balloonbox.json")
         try disabledProject.write(to: disabledFile)
         let decoded = try SceneDocument.read(from: disabledFile)
         try OffscreenCheck.require(decoded.avatars.first { $0.id == twist.id }?.springForce == disabled,
                                    "disabled force remembers its point and settings in the same version")
+        let actionsBeforeRepick = history.rows.count
+        try scene.placeVRMLocalSpringForce(at: picked.hit)
+        let disabledDraft = try OffscreenCheck.value(scene.shownVRMSpringForce(for: twist.id), "repicked draft in the inspector")
+        try OffscreenCheck.require(!disabledDraft.isEnabled && disabledDraft.attachment == force.attachment,
+                                   "repicking identifies the new strand and shows the inherited disabled setting")
+        try scene.setVRMLocalSpringForceEnabled(true, for: twist.id)
+        let enabledDraft = try OffscreenCheck.value(scene.shownVRMSpringForce(for: twist.id), "enabled draft in the inspector")
+        try OffscreenCheck.require(enabledDraft.isEnabled && enabledDraft.attachment == disabledDraft.attachment &&
+                                   scene.vrm.localSpringForce(for: twist.id) == disabled &&
+                                   history.rows.count == actionsBeforeRepick,
+                                   "toggling an uncommitted repick leaves the applied load and history alone")
+        scene.vrmForceDraft = nil
+        try OffscreenCheck.require(scene.shownVRMSpringForce(for: twist.id) == disabled,
+                                   "cancel keeps the original strand disabled")
+        try scene.placeVRMLocalSpringForce(at: picked.hit)
+        try scene.setVRMLocalSpringForceEnabled(true, for: twist.id)
+        try scene.applyVRMForceDraft(for: twist.id)
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == enabledDraft && scene.vrmForceDraft == nil &&
+                                   history.rows.count == actionsBeforeRepick + 1,
+                                   "one apply commits both the new strand and its enabled state")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == disabled,
+                                   "one undo restores the previous strand and its disabled state")
         try await history.undo()
         try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == edited, "undo re-enables the stored force")
         try scene.editVRMLocalSpringForce(nil, for: twist.id, action: "移除人物局部施力")

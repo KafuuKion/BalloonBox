@@ -36,6 +36,19 @@ extension SceneState {
         vrmForceDraft = VRMForceDraft(actor: id, force: force)
     }
 
+    func setVRMLocalSpringForceEnabled(_ enabled: Bool, for id: UUID) throws {
+        guard selection == id, var force = shownVRMSpringForce(for: id) else {
+            throw VRMPosePreset.Failure.changedSubject
+        }
+        guard force.isEnabled != enabled else { return }
+        force.enabled = enabled ? nil : false
+        if vrmForceDraft?.actor == id {
+            vrmForceDraft = VRMForceDraft(actor: id, force: force)
+        } else {
+            try editVRMLocalSpringForce(force, for: id, action: enabled ? "启用人物局部施力" : "停用人物局部施力")
+        }
+    }
+
     func applyVRMForceDraft(for id: UUID) throws {
         guard selection == id, let draft = vrmForceDraft, draft.actor == id else {
             throw VRMPosePreset.Failure.changedSubject
