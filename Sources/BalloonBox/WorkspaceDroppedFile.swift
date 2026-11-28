@@ -113,13 +113,15 @@ struct WorkspacePoseDropPlan {
     let preferred: WorkspacePoseTarget?
     let includesPlayback: Bool
     let manualOnlyExplanation: String?
+    let unavailableMatchExplanation: String?
 
     @MainActor
     init(preset: VRMPosePreset, stage: VRMPhotoStage, selectedID: UUID?) throws {
         let source = preset.sourceModelFingerprint?.lowercased()
-        let missingSource = source.flatMap { fingerprint in
-            stage.unavailableDocumentAvatars.first { $0.resource.sha256?.lowercased() == fingerprint }
-        }
+        let missingMatches = source.map { fingerprint in
+            stage.unavailableDocumentAvatars.filter { $0.resource.sha256?.lowercased() == fingerprint }
+        } ?? []
+        let missingSource = missingMatches.first
         let subjects = stage.subjects
         guard !subjects.isEmpty else {
             if let missingSource {
@@ -137,14 +139,20 @@ struct WorkspacePoseDropPlan {
         } else {
             manualOnlyExplanation = nil
         }
-        let requiredIDs = matches.count > 1 || includesPlayback ? Set(matches.map(\.id)) : nil
+        let needsSourceChoice = !matches.isEmpty && matches.count + missingMatches.count > 1
+        unavailableMatchExplanation = if needsSourceChoice, !missingMatches.isEmpty {
+            "同源人物「\(missingMatches.map(\.resource.filename).joined(separator: "、"))」暂不可用。可先从场景层级重新关联，或选择仍可用的人物。"
+        } else {
+            nil
+        }
+        let requiredIDs = needsSourceChoice || includesPlayback ? Set(matches.map(\.id)) : nil
         let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
         let checked: [(target: WorkspacePoseTarget, edit: Result<VRMAvatar.Edit, Error>)] = subjects.enumerated().compactMap {
             index, subject in
             guard requiredIDs?.contains(subject.id) != false else { return nil }
             let name = subject.avatar.name
             var detail = "人物 \(index + 1)"
-            if nameCounts[name, default: 0] > 1 {
+            if needsSourceChoice || nameCounts[name, default: 0] > 1 {
                 let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
                     $0.formatted(.number.precision(.fractionLength(2)))
                 }
@@ -168,7 +176,7 @@ struct WorkspacePoseDropPlan {
             throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
         }
 
-        preferred = matches.count == 1 ? compatible.first { $0.id == matches[0].id } : nil
+        preferred = !needsSourceChoice && matches.count == 1 ? compatible.first { $0.id == matches[0].id } : nil
     }
 }
 
