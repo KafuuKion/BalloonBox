@@ -549,7 +549,7 @@ private struct PhotoPreviewView: View {
         panel.canCreateDirectories = true
         let options = PhotoExportOptions(format: format, hasMetadata: frame.captureMetadata != nil)
         panel.accessoryView = options
-        panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.rawValue)"
+        panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.filenameExtension)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
@@ -574,6 +574,9 @@ private struct PhotoPreviewView: View {
                             try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .png(let compression):
                             try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
+                        case .hdrPNG(let compression):
+                            try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata,
+                                                  compression: compression, hdr: true)
                         case .psd:
                             try snapshot.writePSD(to: url, includeCaptureMetadata: includeMetadata)
                         }

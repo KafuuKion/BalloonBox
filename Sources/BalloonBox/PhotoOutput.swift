@@ -30,6 +30,15 @@ enum PhotoOutput {
         return try sdrImage(master, format: .RGBA8, colorSpace: sRGB)
     }
 
+    static func hdrPNGImage(_ master: CGImage) throws -> CGImage {
+        let image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
+        guard let raster = context.createCGImage(image, from: image.extent, format: .RGBA16, colorSpace: pq),
+              raster.bitsPerComponent == 16, raster.colorSpace?.name == pq.name else {
+            throw PhotoCheckError("无法生成 16 位 BT.2100 PQ PNG 画面。")
+        }
+        return raster
+    }
+
     private static func sdrImage(_ master: CGImage, format: CIFormat, colorSpace: CGColorSpace, deferred: Bool = false) throws -> CGImage {
         let headroom = master.contentHeadroom > 0 ? master.contentHeadroom : master.calculatedContentHeadroom
         var image = CIImage(cgImage: master)
