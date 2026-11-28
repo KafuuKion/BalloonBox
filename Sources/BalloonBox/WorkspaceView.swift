@@ -95,7 +95,7 @@ struct BalloonWorkspaceView: View {
             ToolbarItem(placement: .navigation) {
                 Menu {
                     Button { state.edit("添加气球") { state.add(.balloon) } } label: {
-                        Label("气球", systemImage: SceneObject.Kind.balloon.symbol)
+                        BalloonIcon.label("气球")
                     }
                     Button { state.edit("添加球体") { state.add(.sphere) } } label: {
                         Label("球体", systemImage: SceneObject.Kind.sphere.symbol)
@@ -108,7 +108,7 @@ struct BalloonWorkspaceView: View {
                         Label("导入3D物体…", systemImage: "square.and.arrow.down")
                     }
                     Button { chooseFile(.balloon) } label: {
-                        Label("导入USDZ气球…", systemImage: SceneObject.Kind.balloon.symbol)
+                        BalloonIcon.label("导入USDZ气球…")
                     }
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
                     } label: {
@@ -447,9 +447,18 @@ private struct SceneObjectList: View {
             ForEach(state.workspaceRows) { row in
                 switch row {
                 case .object(let object):
-                    let symbol = object.isBalloon ? SceneObject.Kind.balloon.symbol : object.kind.symbol
                     HStack {
-                        Label(object.name, systemImage: object.isPhotographySet ? "theatermasks" : symbol)
+                        Label {
+                            Text(object.name)
+                        } icon: {
+                            if object.isPhotographySet {
+                                Image(systemName: "theatermasks")
+                            } else if object.isBalloon {
+                                BalloonIcon.image
+                            } else {
+                                Image(systemName: object.kind.symbol)
+                            }
+                        }
                         if state.placementPenetrationIDs.contains(object.id) {
                             Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -672,7 +681,7 @@ private struct ObjectInspector: View {
 private extension SceneObject.Kind {
     var symbol: String {
         switch self {
-        case .balloon: "balloon"
+        case .balloon: BalloonIcon.fallbackSymbol
         case .sphere: "circle"
         case .box: "cube"
         case .imported: "cube.transparent"
