@@ -241,6 +241,18 @@ enum WorkspaceNavigationCheck {
                                    WorkspaceMouseNavigation(defaults: suite).action(buttonNumber: 3, modifiers: [.shift, .option]) == .orbit,
                                    "reopen the custom middle modifier and use it on Mouse 4")
         try await checkEdit("custom Shift-Option-Mouse 4", .orbit, title: .orbit) { try mouseDrag(3, [.shift, .option]) }
+        let customCamera = scene.editorCamera
+        let customObjects = scene.workspaceObjects
+        let customCursor = history.cursor
+        try mouseDrag(0, .option, continuedFlags: [], at: spherePoint())
+        try OffscreenCheck.require(scene.editorCamera == customCamera && scene.workspaceObjects == customObjects &&
+                                   scene.selection == balloon.id && history.cursor == customCursor,
+                                   "the old Maya Option-left chord cannot select, move or orbit in the custom preset")
+        custom[.orbit] = .init(button: .left, modifiers: .option)
+        try bindings.setCustom(custom)
+        try await checkEdit("custom Option-left over an unselected object", .orbit, title: .orbit) {
+            try mouseDrag(0, .option, at: spherePoint())
+        }
         bindings.restoreDefaults()
         let restored = WorkspaceMouseNavigation(defaults: suite)
         try OffscreenCheck.require(restored.preset == .blender && restored.active == initialMap,
