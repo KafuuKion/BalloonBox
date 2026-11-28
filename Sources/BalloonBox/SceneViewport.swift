@@ -1345,9 +1345,36 @@ final class WorkspaceARView: ARView {
     }
 
     private func objectHit(at point: CGPoint) -> (object: SceneObject, position: SIMD3<Float>)? {
-        guard let collision = hitTest(point, query: .nearest).first,
-              let object = objectOwning(collision.entity) else { return nil }
-        return (object, collision.position)
+        guard let state else { return nil }
+        let staticIDs = Set(state.objects.compactMap { object -> UUID? in
+            guard entities[object.id]?.isEnabledInHierarchy == true,
+                  WorkspaceSurfacePicker.staticIndex(for: object,
+                    deformed: state.importedMembraneSurfaces[object.id] != nil) != nil else { return nil }
+            return object.id
+        })
+        guard !staticIDs.isEmpty, let ray = ray(through: point) else {
+            guard let collision = hitTest(point, query: .nearest).first,
+                  let object = objectOwning(collision.entity) else { return nil }
+            return (object, collision.position)
+        }
+
+        let origin = pose.eye
+        let direction = simd_normalize(ray.direction)
+        let forward = -simd_dot(direction, pose.orbitDirection)
+        guard forward > 0 else { return nil }
+        // Native collision shapes remain the click target for other objects.
+        // A static USDZ's hull can cover the opening in its displayed mesh.
+        let native = hitTest(point, query: .all).compactMap { collision -> (SceneObject, SIMD3<Float>, Float)? in
+            guard let object = objectOwning(collision.entity), !staticIDs.contains(object.id) else { return nil }
+            return (object, collision.position, simd_dot(collision.position - origin, direction))
+        }.min { $0.2 < $1.2 }
+        let maximum = min(native?.2 ?? .infinity, floorOcclusionDistance(eye: origin, direction: direction))
+        if let exact = WorkspaceSurfacePicker.pickStaticImports(in: state, origin: origin, direction: direction,
+                minimum: Float(PhotoCameraGeometry.nearDepth) / forward, maximum: maximum, visibleIDs: staticIDs),
+           let object = state.workspaceObject(exact.objectID) {
+            return (object, exact.point)
+        }
+        return native.map { ($0.0, $0.1) }
     }
 
     private func objectOwning(_ entity: Entity) -> SceneObject? {

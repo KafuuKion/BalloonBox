@@ -92,21 +92,23 @@ struct ImportedRigidContact: Sendable {
     }
 
     struct IndexedTriangle: Sendable {
-        // SIMD3 already reserves four lanes. Keep the placement flag here
-        // so it follows BVH partitioning without increasing triangle stride.
+        // Keep the source face ordinal and placement flag in the reserved
+        // fourth lane so both follow BVH partitioning without increasing stride.
         private var cornerStorage: SIMD4<Int>
         let bounds: Bounds
 
-        init(corners: SIMD3<Int>, bounds: Bounds) {
-            cornerStorage = SIMD4(corners.x, corners.y, corners.z, 0)
+        init(corners: SIMD3<Int>, bounds: Bounds, sourceFace: Int) {
+            cornerStorage = SIMD4(corners.x, corners.y, corners.z, sourceFace << 1)
             self.bounds = bounds
         }
 
         var corners: SIMD3<Int> { SIMD3(cornerStorage.x, cornerStorage.y, cornerStorage.z) }
 
+        var sourceFace: Int { cornerStorage.w >> 1 }
+
         var isClosedPlacementFace: Bool {
-            get { cornerStorage.w != 0 }
-            set { cornerStorage.w = newValue ? 1 : 0 }
+            get { cornerStorage.w & 1 != 0 }
+            set { cornerStorage.w = (cornerStorage.w & ~1) | (newValue ? 1 : 0) }
         }
     }
 
@@ -206,6 +208,7 @@ struct ImportedRigidContact: Sendable {
     init(meshes: [PhotoMesh]) {
         vertices.reserveCapacity(meshes.reduce(0) { $0 + $1.positions.count })
         triangles.reserveCapacity(meshes.reduce(0) { $0 + $1.indices.count / 3 })
+        var sourceFaceStart = 0
         for mesh in meshes {
             let vertexStart = vertices.count
             let faceStart = triangles.count
@@ -223,8 +226,10 @@ struct ImportedRigidContact: Sendable {
                 guard areaSquared > 0, areaSquared.isFinite else { continue }
                 let ordered = mesh.reversesWinding ? SIMD3(a, c, b) : SIMD3(a, b, c)
                 let bounds = Bounds(lower: simd_min(p, simd_min(q, r)), upper: simd_max(p, simd_max(q, r)))
-                triangles.append(IndexedTriangle(corners: ordered &+ SIMD3(repeating: vertexStart), bounds: bounds))
+                triangles.append(IndexedTriangle(corners: ordered &+ SIMD3(repeating: vertexStart), bounds: bounds,
+                                                 sourceFace: sourceFaceStart + face / 3))
             }
+            sourceFaceStart += mesh.indices.count / 3
             if faceStart < triangles.count {
                 let corners = triangles[faceStart].corners
                 samples.append(Point(vertices[corners.x]))
@@ -386,6 +391,31 @@ struct ImportedRigidContact: Sendable {
         let second = build(next..<range.upperBound)
         nodes[index] = Node(bounds: bounds, range: range, children: [first, second])
         return index
+    }
+
+    /// Visit rest-mesh faces in the forward ray segment. The ordinal addresses
+    /// the original concatenated part indices, before BVH ordering or winding correction.
+    func visitSourceFaces(from origin: Point, along direction: Point, before distance: Double,
+                          _ visit: (Int) -> Void) {
+        let padding = Point(repeating: simd_reduce_max(simd_abs(origin)).ulp * 8)
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.crossesSegment(from: origin, along: direction, before: distance, padding: padding) else {
+                continue
+            }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range {
+                    let triangle = triangles[face]
+                    if triangle.bounds.crossesSegment(from: origin, along: direction, before: distance, padding: padding) {
+                        visit(triangle.sourceFace)
+                    }
+                }
+            }
+        }
     }
 
     subscript(face: Int) -> Triangle {
