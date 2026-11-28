@@ -7,6 +7,7 @@ struct PhotoFrameDepth: Sendable {
     let metres: [Float]
     // One reference point aligns scene units, while the original sensor accuracy remains relative.
     var isRelative = false
+    var relativeDepthIsInSceneMetres = false
 
     static func preview(photo: FixedCameraPhoto, depthScale: Float?, surface: ProjectedSurface,
                         retainVirtualDepth: Bool = false) throws -> Self? {
@@ -67,6 +68,8 @@ struct PhotoFrameDepth: Sendable {
             }
         }
         guard hasSurface else { return nil }
-        return Self(width: width, height: height, metres: values, isRelative: !omitPlate && plate?.accuracy == .relative)
+        let isRelative = !omitPlate && plate?.accuracy == .relative
+        return Self(width: width, height: height, metres: values, isRelative: isRelative,
+                    relativeDepthIsInSceneMetres: isRelative && depthScale != nil)
     }
 }

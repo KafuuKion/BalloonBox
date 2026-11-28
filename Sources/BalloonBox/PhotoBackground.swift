@@ -292,7 +292,7 @@ final class PhotoBackground {
 
     var depthScale: Float? {
         if photo?.depth?.accuracy == .absolute { return 1 }
-        return registeredScale
+        return registeredScale ?? (photo?.relativeDepthIsInSceneMetres == true ? 1 : nil)
     }
 
     var compositingDepth: PhotoDepthSnapshot? {
@@ -365,7 +365,9 @@ final class PhotoBackground {
         if photo == nil { return "摄影棚" }
         if photo?.depth != nil {
             if needsDepthScale {
-                return registeredScale == nil ? "相对深度待对齐" : "已按参考点对齐相对深度"
+                if registeredScale != nil { return "已按参考点对齐相对深度" }
+                if photo?.relativeDepthIsInSceneMetres == true { return "沿用成品的深度对齐" }
+                return "相对深度待对齐"
             }
             return "使用照片深度"
         }

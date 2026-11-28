@@ -85,7 +85,8 @@ enum PhotoOutput {
         guard let encoded = context.jpegRepresentation(of: image, colorSpace: displayP3, options: options) else {
             throw PhotoCheckError("无法完成JPEG编码。")
         }
-        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height)
+        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height,
+            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true)
         let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "JPEG")
         if embedsHDR || depth != nil {
             guard let source = CGImageSourceCreateWithData(result as CFData, nil) else {
@@ -112,7 +113,8 @@ enum PhotoOutput {
         var options: [CIImageRepresentationOption: Any] = [compressionQuality: quality]
         if let depth { options[.avDepthData] = try exportDisparity(depth, matching: master) }
         let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
-        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height)
+        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height,
+            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true)
         let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "HEIC")
         try depth?.verifyHEICDisparity(in: result)
         return result
