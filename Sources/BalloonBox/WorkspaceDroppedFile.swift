@@ -32,7 +32,7 @@ struct WorkspaceDroppedFile {
             kind = .pose
         } else if name.hasSuffix(".usdz") {
             kind = .model
-        } else if name.hasSuffix(".vrm") || name.hasSuffix(".vrm.glb") {
+        } else if VRMAvatar.acceptsFilename(name) {
             kind = .vrm
         } else {
             throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")

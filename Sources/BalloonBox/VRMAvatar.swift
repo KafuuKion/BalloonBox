@@ -256,9 +256,14 @@ struct VRMAvatar: Sendable {
     private let restPose: Pose
     private let rest: [Part]
 
+    static func acceptsFilename(_ filename: String) -> Bool {
+        let name = filename.lowercased()
+        return name.hasSuffix(".vrm") || name.hasSuffix(".glb")
+    }
+
     static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) throws -> Self {
         let filename = url.lastPathComponent.lowercased()
-        guard url.isFileURL, filename.hasSuffix(".vrm") || filename.hasSuffix(".vrm.glb") else { throw LoadError.extensionRequired }
+        guard url.isFileURL, acceptsFilename(filename) else { throw LoadError.extensionRequired }
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
         if sceneResource?.requiresSecurityScope == true && !hasAccess { throw SceneDocument.DocumentError.scopeUnavailable }

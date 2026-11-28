@@ -541,8 +541,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
 
         fileprivate var isVRMReference: Bool {
-            let name = filename.lowercased()
-            return isValid && (name.hasSuffix(".vrm") || name.hasSuffix(".vrm.glb"))
+            isValid && VRMAvatar.acceptsFilename(filename)
         }
 
         fileprivate var isVRMAReference: Bool {
