@@ -4,6 +4,7 @@ import simd
 enum VRMSpringBone {
     enum Failure: LocalizedError {
         case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose, invalidCheckpoint
+        case invalidForceTarget, invalidAcceleration
 
         var errorDescription: String? {
             switch self {
@@ -13,6 +14,8 @@ enum VRMSpringBone {
             case .invalidCollider: "VRM弹簧骨引用的碰撞器或分组无效。"
             case .invalidPose: "VRM弹簧骨无法使用当前姿势矩阵。"
             case .invalidCheckpoint: "VRM发束存档与当前人物不匹配。"
+            case .invalidForceTarget: "此节点没有可施力的VRM弹簧骨段。"
+            case .invalidAcceleration: "VRM弹簧骨的外力加速度必须为有限数值。"
             }
         }
     }
@@ -44,7 +47,9 @@ enum VRMSpringBone {
         private typealias Topology = (order: [Int], parents: [Int?], indices: [Int?], ranges: [Range<Int>?])
 
         var hasColliderReferences: Bool { chains.contains { !$0.colliders.isEmpty } }
-        var segmentCount: Int { chains.reduce(0) { $0 + $1.segments.count } }
+        var segmentCount: Int { simulatedJointNodes.count }
+        /// glTF node indices of spring segment heads. Each load acts on the associated tail.
+        let simulatedJointNodes: [Int]
         fileprivate let chains: [Chain]
         fileprivate let order: [Int]
         fileprivate let nodes: [VRMDocument.Node]
@@ -66,6 +71,7 @@ enum VRMSpringBone {
             // Ancestor chain roots precede chains attached to their descendants.
             valid.sort { $0.segments[0].subtree.lowerBound < $1.segments[0].subtree.lowerBound }
             chains = valid
+            simulatedJointNodes = valid.flatMap { $0.segments.map(\.head) }
             order = topology.order
             nodes = document.nodes
             parents = topology.parents
@@ -357,6 +363,8 @@ enum VRMSpringBone {
 
         static let step = 1.0 / 120
         private(set) var stepCount = 0
+        private(set) var isLocallyPaused = false
+        private var externalAccelerations: [Int: SIMD3<Float>] = [:]
         private var remainder: Double = 0
         private var rebaseOnResume = false
         private var states: [ChainState?]
@@ -397,6 +405,20 @@ enum VRMSpringBone {
                               chains: chains, presentedOrientations: presentedOrientations)
         }
 
+        /// Set the world-space acceleration (m/s²) applied to this simulated segment's tail.
+        /// A zero vector releases the load. The live input is owned by this simulation.
+        mutating func setExternalAcceleration(_ acceleration: SIMD3<Float>, forJointNode node: Int) throws {
+            guard rig.simulatedJointNodes.contains(node) else { throw Failure.invalidForceTarget }
+            guard finite(acceleration) else { throw Failure.invalidAcceleration }
+            externalAccelerations[node] = acceleration == .zero ? nil : acceleration
+        }
+
+        /// Pause only this simulation. The next active step can rebase after paused pose edits.
+        mutating func setLocallyPaused(_ paused: Bool) {
+            isLocallyPaused = paused
+            if paused { rebaseOnResume = true }
+        }
+
         /// Draw the captured state without beginning a pause or consuming a fraction of a step.
         func displayedPose(_ pose: [simd_float4x4?]) throws -> [simd_float4x4?] {
             guard pose.count == rig.nodes.count else { throw Failure.invalidPose }
@@ -430,7 +452,10 @@ enum VRMSpringBone {
         }
 
         private mutating func updateFrame(_ pose: [simd_float4x4?], elapsed: Double, isPaused: Bool) throws -> SolvedFrame {
-            if isPaused {
+            if isLocallyPaused, let presentedOrientations {
+                return SolvedFrame(pose: try displayedPose(pose), orientations: presentedOrientations)
+            }
+            if isPaused || isLocallyPaused {
                 // Re-express two saved samples only for drawing. Commit their new frame on the first resumed step.
                 rebaseOnResume = true
                 return try solve(pose, integrating: false)
@@ -485,6 +510,9 @@ enum VRMSpringBone {
                         let previous = saved.map { point(oldSpaceToWorld, $0.tails[i].previous) } ?? neutral
                         candidate += (historical - previous) * (1 - segment.drag)
                         candidate += Float(Self.step) * (neutralAxis * segment.stiffness + segment.gravity)
+                        if let acceleration = externalAccelerations[segment.head] {
+                            candidate += Float(Self.step * Self.step) * acceleration
+                        }
                     }
                     let tail = Self.constrainedTail(candidate, pivot: pivot, length: length, fallback: neutralAxis, contacts: colliders)
                     if integrating {
@@ -514,7 +542,10 @@ enum VRMSpringBone {
 
         private static func constrainedTail(_ candidate: SIMD3<Float>, pivot: SIMD3<Float>, length: Float,
                                             fallback: SIMD3<Float>, contacts: [Contact]) -> SIMD3<Float> {
-            var tail = pivot + length * (unit(candidate - pivot) ?? fallback)
+            let offset = candidate - pivot
+            // The length constraint can project even a finite offset whose squared norm overflows Float.
+            let direction = unit(offset) ?? unit(offset / max(1, simd_reduce_max(simd_abs(offset)))) ?? fallback
+            var tail = pivot + length * direction
             guard !contacts.isEmpty else { return tail }
             // Closest points on capsules can shift after correction. Repeat for mixtures of author-defined shapes.
             for _ in 0..<8 {
