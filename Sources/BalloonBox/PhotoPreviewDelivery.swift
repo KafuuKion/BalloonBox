@@ -51,10 +51,7 @@ enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    func editingEdge(for request: PhotoBackground.RenderRequest) -> Int? {
-        // Keep the established editing canvas for both interaction modes.
-        self == .standard ? request.outputLongestEdge : 960
-    }
+    var editingLongestEdge: Int? { self == .standard ? nil : 960 }
 
     func displayNote(lens: Bool, photorealistic: Bool) -> String? {
         guard self != .standard else { return nil }
@@ -81,7 +78,7 @@ enum PhotoPreviewOutput: Sendable {
         switch self {
         case .ready(let frame): return frame
         case .render(let request):
-            let frame = try await request.render(longestEdge: request.outputLongestEdge)
+            let frame = try await request.render()
             return PhotoExportSnapshot(frame: frame)
         }
     }
@@ -94,13 +91,16 @@ final class PhotoPreviewDelivery {
         let source: UUID
         let studioCamera: UUID?
         let quality: PhotoPreviewQuality
+        let previewSize: PhotoPreviewSize?
         let background: UUID
         let avatar: UUID
         let membraneMembership: UUID
         let camera: WorkspaceCamera
         let unavailableResourceNames: [String]
 
-        @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage) {
+        @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                        previewSize: PhotoPreviewSize? = nil) {
+            self.previewSize = previewSize
             source = photography.photoSourceRevision
             studioCamera = photography.isStudio ? scene.viewCameraRevision : nil
             quality = photography.editingPreviewQuality
@@ -204,7 +204,7 @@ final class PhotoPreviewDelivery {
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
             !Task.isCancelled && scene.sceneHistory?.holdsPhotographyPreview != true &&
-                revision == Revision(scene: scene, photography: photography, vrm: vrm)
+                revision == Revision(scene: scene, photography: photography, vrm: vrm, previewSize: revision.previewSize)
         }
         guard isCurrent() else { throw CancellationError() }
         if displayed?.revision.source != revision.source {
@@ -226,13 +226,22 @@ final class PhotoPreviewDelivery {
             importedMembranes: scene.importedMembraneSurfaces)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
-        let frame = try await request.render(longestEdge: quality.editingEdge(for: request),
-                                             editingQuality: quality,
-                                             previewInputs: inputs,
+        let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
+        let frame: PhotoBackground.Frame
+        do {
+            frame = try await request.render(previewSize: size, editingQuality: quality, previewInputs: inputs,
                                              onPreviewLensInput: onLensInput)
+        } catch {
+            if isCurrent(), displayed?.revision == revision, displayed?.presentation.isDevelopingLens == true {
+                displayed = lastCompleted
+            }
+            throw error
+        }
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.
-        let output: PhotoPreviewOutput = quality == .standard ? .ready(PhotoExportSnapshot(frame: frame)) : .render(request)
+        let output: PhotoPreviewOutput = quality == .standard && size == request.nativeSize
+            ? .ready(PhotoExportSnapshot(frame: frame))
+            : .render(request)
         let completed = (revision: revision, presentation: Presentation.complete(frame, output))
         lastCompleted = completed
         displayed = completed

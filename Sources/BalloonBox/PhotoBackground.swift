@@ -75,24 +75,22 @@ final class PhotoBackground {
         fileprivate let recordedIntrinsics: PhotoIntrinsics?
         fileprivate let useProjectionScale: Bool
 
-        var nativeLongestEdge: Int { max(photo.color.width, photo.color.height) }
+        var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
 
-        var outputLongestEdge: Int? {
-            switch mode {
-            case .preview: 960
-            case .photorealistic: nil
-            }
-        }
-
-        func render(longestEdge: Int?, editingQuality: PhotoPreviewQuality = .standard,
+        func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
+                    editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
                     onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
             try Task.checkCancellation()
+            let size = previewSize ?? nativeSize.limited(to: longestEdge)
+            guard let bytes = size.renderStorageBytes else { throw PhotoCheckError("摄影分辨率无效。") }
+            // Ask the renderer's allocator before committing the explicit preview request to Swift buffers.
+            if previewSize != nil, size != nativeSize {
+                guard let allocation = malloc(bytes) else { throw PhotoCheckError("无法分配此分辨率的摄影画面，请调小预览尺寸。") }
+                free(allocation)
+            }
             let depthScale = photoDepth?.scale
-            let edge = min(nativeLongestEdge, max(1, longestEdge ?? nativeLongestEdge))
-            let ratio = Double(edge) / Double(nativeLongestEdge)
-            let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
-            let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
+            let (width, height) = (size.width, size.height)
             let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
                                                        width: width, height: height,
                                                        equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
@@ -110,7 +108,12 @@ final class PhotoBackground {
                     let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                           width: width, height: height, lighting: lighting)
                     try Task.checkCancellation()
-                    let background = try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                    // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
+                    let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
+                        try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                    } else {
+                        nil as LinearPhotoImage?
+                    }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
                     if developsLens { lensSurface = surface }
                     evidence = nil
