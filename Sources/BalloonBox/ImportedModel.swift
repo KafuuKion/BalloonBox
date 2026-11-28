@@ -19,6 +19,7 @@ struct ImportedModel: Equatable {
     struct PhotoPart {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
+        var material: PhotoMaterial? = nil
         var opaqueFaceRanges: [Range<Int>] = []
         var roundNormalHRoles: Data? = nil
     }
@@ -270,9 +271,10 @@ struct ImportedModel: Equatable {
                         let material = model.materials.indices.contains(part.materialIndex) ? model.materials[part.materialIndex] : nil
                         // RealityKit retains the constant USD display color separately from the material tint.
                         let displayColor = part.buffers.first { $0.key.name == "primvars:displayColor" }?.value
+                        let color = Self.photoColor(material, displayColor: displayColor)
                         parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices,
                                                               normals: normals, reversesWinding: determinant < 0),
-                                               color: Self.photoColor(material, displayColor: displayColor)))
+                                               color: color, material: Self.photoBlend(material, color: color)))
                     }
                 }
             }
@@ -295,6 +297,22 @@ struct ImportedModel: Equatable {
         let result = (parts, isIncomplete || parts.isEmpty)
         photoPartsCache.result = result
         return result
+    }
+
+    private static func photoBlend(_ material: (any Material)?, color: SIMD4<UInt8>) -> PhotoMaterial? {
+        guard let material = material as? PhysicallyBasedMaterial,
+              case let .transparent(opacity) = material.blending, opacity.texture == nil,
+              material.baseColor.texture == nil, (material.opacityThreshold ?? 0) <= 0 else { return nil }
+        let alpha = Float(material.baseColor.tint.alphaComponent) * opacity.scale
+        guard alpha.isFinite, alpha >= 0, alpha < 1 else { return nil }
+        let rgb = SIMD3(color.x, color.y, color.z)
+        let linear = SIMD3<Float>(
+            Float(PhotoLighting.linear(Double(rgb.x) / 255)),
+            Float(PhotoLighting.linear(Double(rgb.y) / 255)),
+            Float(PhotoLighting.linear(Double(rgb.z) / 255))
+        )
+        return PhotoMaterial(baseColorFactor: SIMD4(linear, alpha), alphaMode: .blend,
+                             doubleSided: material.faceCulling == .none)
     }
 
     private static func photoColor(_ material: (any Material)?, displayColor: AnyMeshBuffer?) -> SIMD4<UInt8> {

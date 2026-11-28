@@ -1099,11 +1099,13 @@ final class PhotoBackground {
                     if let rounded = surface?.roundPad, let roles = rounded.basis.photoRoles,
                        part.roundNormalHRoles != nil, part.opaqueFaceRanges.isEmpty {
                         return PhotoObject(mesh: rounded.displayedMesh(), position: object.position, size: .one,
-                            orientation: object.orientation, color: part.color, objectID: object.id, roundNormalHRoles: roles)
+                            orientation: object.orientation, color: part.color, objectID: object.id,
+                            material: part.material, roundNormalHRoles: roles)
                     }
                     return PhotoObject(mesh: surface?.deform(part.mesh) ?? part.mesh,
                         position: object.position, size: .one, orientation: object.orientation, color: part.color,
-                        objectID: object.id, opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
+                        objectID: object.id, material: part.material, opaqueFaceRanges: part.opaqueFaceRanges,
+                        roundNormalHRoles: part.roundNormalHRoles)
                 })
                 continue
             }
