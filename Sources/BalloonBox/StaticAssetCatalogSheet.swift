@@ -7,6 +7,7 @@ struct StaticAssetCatalogSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("balloonbox.staticAssetCatalogBookmark") private var bookmark = Data()
+    @AppStorage("balloonbox.staticAssetCatalogSelection") private var recentSelection: String?
     @State private var catalog: StaticAssetCatalog?
     @State private var selection: String?
     @State private var busy = false
@@ -36,7 +37,7 @@ struct StaticAssetCatalogSheet: View {
             }
             if let catalog {
                 HSplitView {
-                    List(selection: $selection) {
+                    List(selection: Binding(get: { selection }, set: select)) {
                         Section("默认形态") {
                             ForEach(catalog.defaults) { asset in
                                 row(asset)
@@ -120,12 +121,15 @@ struct StaticAssetCatalogSheet: View {
                 failure = Failure(error: StaticAssetCatalog.CatalogError.archiveUnavailable, retry: .catalog(nil))
             }
         }
-        .onChange(of: selection) {
-            if case .asset(let asset, _) = failure?.retry, asset.key != selection {
-                failure = nil
-            }
-        }
         .onDisappear { request?.cancel() }
+    }
+
+    private func select(_ key: String?) {
+        selection = key
+        if let key { recentSelection = key }
+        if case .asset(let asset, _) = failure?.retry, asset.key != key {
+            failure = nil
+        }
     }
 
     private func row(_ asset: StaticAssetCatalog.Asset) -> some View {
@@ -157,7 +161,7 @@ struct StaticAssetCatalogSheet: View {
                        matches.count == 1,
                        let catalog, let match = catalog.assets.first(where: { $0.key == matches.first }) {
                         Button("改选「\(match.display_name)」并导入") {
-                            selection = match.key
+                            select(match.key)
                             start { await importFile(source, for: match, in: catalog) }
                         }
                     }
@@ -185,9 +189,7 @@ struct StaticAssetCatalogSheet: View {
             let read = try await StaticAssetCatalog.open(url)
             try Task.checkCancellation()
             catalog = read
-            if !read.assets.contains(where: { $0.key == selection }) {
-                selection = read.assets.first?.key
-            }
+            selection = read.restoredSelection(current: selection, recent: recentSelection)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             bookmark = (try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess]))

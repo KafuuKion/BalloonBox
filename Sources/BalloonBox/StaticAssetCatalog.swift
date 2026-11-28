@@ -91,6 +91,14 @@ struct StaticAssetCatalog: Sendable {
     let alternatives: [Asset]
     var assets: [Asset] { defaults + alternatives }
 
+    func restoredSelection(current: String?, recent: String?) -> String? {
+        let available = assets
+        for case let key? in [current, recent] {
+            if available.contains(where: { $0.key == key }) { return key }
+        }
+        return available.first?.key
+    }
+
     static func open(_ url: URL) async throws -> Self {
         try await background {
             let scoped = url.startAccessingSecurityScopedResource()
