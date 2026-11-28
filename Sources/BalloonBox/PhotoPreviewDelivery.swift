@@ -253,11 +253,18 @@ final class PhotoPreviewDelivery {
         }
         var sampledObject = drag.initialObject
         let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
-        while isCurrent(), let object = scene.workspaceObject(drag.initialObject.id) {
-            if Self.samePose(sampledObject, object) {
-                try await Task.sleep(for: .milliseconds(16))
-                continue
-            }
+        let objectID = drag.initialObject.id
+        let token = drag.token
+        let changes = Observations<Void, Never>.untilFinished {
+            guard scene.sceneHistory?.photoObjectDrag?.token == token,
+                  scene.workspaceObject(objectID) != nil else { return .finish }
+            return .next(())
+        }
+        // Read the latest pose when ready for a frame. Changes during rendering
+        // are coalesced, and a stationary pointer does not need a timer.
+        for await _ in changes {
+            guard isCurrent(), let object = scene.workspaceObject(objectID) else { return }
+            guard !Self.samePose(sampledObject, object) else { continue }
             let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
                 avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
                 importedMembranes: scene.importedMembraneSurfaces)
