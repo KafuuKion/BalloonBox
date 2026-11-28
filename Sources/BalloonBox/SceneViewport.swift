@@ -282,6 +282,7 @@ final class WorkspaceARView: ARView {
     private var springPosePick: SceneState.VRMSpringPosePick?
     private var springTailHandle: ModelEntity?
     private var vrmForceArrow: Entity?
+    private var vrmForceDirectionHandle: ModelEntity?
     private var vrmForceArrowActive: Bool?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
@@ -950,6 +951,11 @@ final class WorkspaceARView: ARView {
             tip.position.y = 8
             arrow.addChild(shaft)
             arrow.addChild(tip)
+            let handle = ModelEntity(mesh: .generateSphere(radius: 1), materials: [])
+            handle.scale = SIMD3(repeating: 2)
+            handle.position.y = tip.position.y + 1.25
+            arrow.addChild(handle)
+            vrmForceDirectionHandle = handle
             anchor.addChild(arrow)
             vrmForceArrow = arrow
         }
@@ -1118,11 +1124,12 @@ final class WorkspaceARView: ARView {
     }
 
     private func visibleHandleDepth(_ marker: ModelEntity, at point: CGPoint, in state: SceneState) -> Float? {
-        guard marker.isEnabled, let cursorRay = ray(through: point) else { return nil }
+        guard marker.isEnabledInHierarchy, let cursorRay = ray(through: point) else { return nil }
         let direction = simd_normalize(cursorRay.direction)
-        let delta = marker.position - pose.eye
+        let delta = marker.position(relativeTo: anchor) - pose.eye
         let middle = simd_dot(delta, direction)
-        let radiusSquared = marker.scale.x * marker.scale.x
+        let radius = marker.scale(relativeTo: anchor).x
+        let radiusSquared = radius * radius
         let remainder = radiusSquared - simd_length_squared(delta - middle * direction)
         guard remainder >= 0, middle > 0 else { return nil }
         let first = middle - sqrt(remainder)
@@ -1172,24 +1179,59 @@ final class WorkspaceARView: ARView {
         }
         let target = CGPoint(x: drag.handleStart.x + point.x - drag.cursorStart.x,
                              y: drag.handleStart.y + point.y - drag.cursorStart.y)
-        guard let ray = ray(through: target) else { return }
-        let direction = simd_normalize(ray.direction)
         let frame = drag.edit.frame
-        let middle = simd_dot(frame.head - ray.origin, direction)
-        guard middle > 0 else { return }
+        guard let desired = sphericalHandleTarget(at: target, center: frame.head, start: frame.tail,
+                                                  farSide: drag.farSide) else { return }
+        try? state.vrm.updateSpringTail(drag.edit, toward: desired)
+    }
+
+    private func sphericalHandleTarget(at target: CGPoint, center: SIMD3<Float>, start: SIMD3<Float>,
+                                       farSide: Bool) -> SIMD3<Float>? {
+        guard let ray = ray(through: target) else { return nil }
+        let direction = simd_normalize(ray.direction)
+        let middle = simd_dot(center - ray.origin, direction)
+        guard middle > 0 else { return nil }
         let closest = ray.origin + middle * direction
-        let radius = simd_distance(frame.tail, frame.head)
-        let radial = closest - frame.head
+        let radius = simd_distance(start, center)
+        let radial = closest - center
         let squared = simd_length_squared(radial)
         let remainder = radius * radius - squared
-        let desired: SIMD3<Float>
         if remainder >= 0 {
             let offset = sqrt(remainder)
-            desired = closest + (drag.farSide ? offset : -offset) * direction
-        } else {
-            desired = frame.head + (radius / sqrt(squared)) * radial
+            return closest + (farSide ? offset : -offset) * direction
         }
-        try? state.vrm.updateSpringTail(drag.edit, toward: desired)
+        return center + (radius / sqrt(squared)) * radial
+    }
+
+    private func vrmForceDirectionGrab(at point: CGPoint, in state: SceneState) -> VRMForceDirectionDrag? {
+        guard let actor = state.selection, selectedObject?.id == actor, entities[actor]?.isEnabledInHierarchy == true,
+              let force = state.shownVRMSpringForce(for: actor), let arrow = vrmForceArrow,
+              let handle = vrmForceDirectionHandle, visibleHandleDepth(handle, at: point, in: state) != nil else { return nil }
+        let tip = handle.position(relativeTo: anchor)
+        guard let screen = project(tip), let centerRay = ray(through: screen) else { return nil }
+        let origin = arrow.position
+        let farSide = simd_dot(tip - origin, centerRay.direction) > 0
+        return VRMForceDirectionDrag(actor: actor, force: force, previousDraft: state.vrmForceDraft,
+                                     origin: origin, tip: tip, cursorStart: point, handleStart: screen, farSide: farSide)
+    }
+
+    private func dragVRMForceDirection(_ drag: VRMForceDirectionDrag, to point: CGPoint) {
+        guard let state, state.selection == drag.actor, let actor = state.vrm.subject(withID: drag.actor) else {
+            finishDrag()
+            return
+        }
+        if point == drag.cursorStart {
+            state.vrmForceDraft = drag.previousDraft
+            return
+        }
+        let target = CGPoint(x: drag.handleStart.x + point.x - drag.cursorStart.x,
+                             y: drag.handleStart.y + point.y - drag.cursorStart.y)
+        guard let tip = sphericalHandleTarget(at: target, center: drag.origin, start: drag.tip,
+                                              farSide: drag.farSide) else { return }
+        var force = drag.force
+        force.directionInModel = actor.orientation.inverse.act(simd_normalize(tip - drag.origin))
+        guard force.isValid else { return }
+        state.vrmForceDraft = .init(actor: drag.actor, force: force)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1205,6 +1247,8 @@ final class WorkspaceARView: ARView {
         let hit = objectHit(at: point)
         if let spring = springTailGrab(at: point, in: state) {
             pointerAction = .springTail(spring)
+        } else if let force = vrmForceDirectionGrab(at: point, in: state) {
+            pointerAction = .vrmForceDirection(force)
         } else if let anchor = vrmAnchorGrab(at: point, in: state) {
             pointerAction = .vrmAnchor(anchor)
         } else if let fixedPoint = fixedPointDrag(at: point, hit: hit) {
@@ -1241,7 +1285,7 @@ final class WorkspaceARView: ARView {
                                         holdsPhotographyPreview: editsPhotographedObject, onInterrupt: finish)
             : history?.begin(pointerAction.historyLabel, onInterrupt: finish)
         guard canEdit(with: token) else { finishDrag(); return }
-        pointerStart = (token, state.selection, object, pose, cancellable && token != nil)
+        pointerStart = (token, state.selection, object, pose, (cancellable || pointerAction.isVRMForceDirection) && token != nil)
         switch pointerAction {
         case .body, .select: state.selection = hit?.object.id
         default: break
@@ -1260,6 +1304,8 @@ final class WorkspaceARView: ARView {
         switch pointerAction {
         case .springTail(let spring):
             dragSpringTail(spring, to: point)
+        case .vrmForceDirection(let drag):
+            dragVRMForceDirection(drag, to: point)
         case .vrmAnchor(let drag):
             guard let state, state.selection == drag.actor, let actor = state.vrm.subject(withID: drag.actor) else {
                 finishDrag()
@@ -1343,6 +1389,10 @@ final class WorkspaceARView: ARView {
                 try? state?.vrm.updateSpringTail(spring.edit, toward: nil)
                 clearPointerDrag()
                 state?.sceneHistory?.end(start.token, changed: false)
+            } else if case .vrmForceDirection(let drag) = pointerAction {
+                if state?.selection == drag.actor { state?.vrmForceDraft = drag.previousDraft }
+                clearPointerDrag()
+                state?.sceneHistory?.end(start.token, changed: false)
             } else if case .vrmAnchor(let drag) = pointerAction {
                 moveVRMAnchor(drag, to: drag.anchor.targetInModel)
                 clearPointerDrag()
@@ -1378,6 +1428,7 @@ final class WorkspaceARView: ARView {
 
     private func finishDrag() {
         let start = pointerStart
+        let editsProject = pointerAction?.isVRMForceDirection != true
         let springChanged: Bool
         if case .springTail(let spring) = pointerAction {
             springChanged = state?.vrm.springTailChanged(spring.edit) == true
@@ -1394,7 +1445,8 @@ final class WorkspaceARView: ARView {
         clearPointerDrag()
         guard let start else { return }
         let object = start.object.flatMap { state?.workspaceObject($0.id) }
-        let changed = springChanged || anchorMoved || start.object != object || start.selection != state?.selection || start.camera != pose
+        let changed = editsProject && (springChanged || anchorMoved || start.object != object ||
+                                       start.selection != state?.selection || start.camera != pose)
         let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
         if committed && anchorMoved { onObjectTransformEnded?(start.token) }
         if committed, let original = start.object, let object,
@@ -2033,6 +2085,17 @@ final class WorkspaceARView: ARView {
         let farSide: Bool
     }
 
+    private struct VRMForceDirectionDrag {
+        let actor: UUID
+        let force: VRMLocalSpringForce
+        let previousDraft: SceneState.VRMForceDraft?
+        let origin: SIMD3<Float>
+        let tip: SIMD3<Float>
+        let cursorStart: CGPoint
+        let handleStart: CGPoint
+        let farSide: Bool
+    }
+
     private struct VRMAnchorDrag {
         let actor: UUID
         let anchor: VRMPhotoStage.SurfaceAnchor
@@ -2051,6 +2114,7 @@ final class WorkspaceARView: ARView {
     private enum PointerAction {
         case springTail(SpringTailDrag)
         case vrmAnchor(VRMAnchorDrag)
+        case vrmForceDirection(VRMForceDirectionDrag)
         case handle(HandleDrag)
         case body(SceneObject, grabPoint: SIMD3<Float>, normal: SIMD3<Float>)
         case fixedPoint(FixedPointDrag)
@@ -2061,12 +2125,17 @@ final class WorkspaceARView: ARView {
             switch self {
             case .handle(let handle): handle.object.id
             case .body(let object, _, _): object.id
-            case .springTail, .vrmAnchor, .fixedPoint, .select, .orbit: nil
+            case .springTail, .vrmAnchor, .vrmForceDirection, .fixedPoint, .select, .orbit: nil
             }
         }
 
         var isSpringTail: Bool {
             if case .springTail = self { return true }
+            return false
+        }
+
+        var isVRMForceDirection: Bool {
+            if case .vrmForceDirection = self { return true }
             return false
         }
 
@@ -2084,6 +2153,7 @@ final class WorkspaceARView: ARView {
             switch self {
             case .springTail: "拖动人物发束末端"
             case .vrmAnchor: "移动人物锚点"
+            case .vrmForceDirection: "预览人物施力方向"
             case .handle(let handle) where handle.combinesTranslation: "移动并旋转物体"
             case .handle(let handle) where handle.tool == .rotate: "旋转物体"
             case .handle, .body: "移动物体"
