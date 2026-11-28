@@ -102,7 +102,6 @@ enum PhotoPreviewOutput: Sendable {
 final class PhotoPreviewDelivery {
     struct Revision: Equatable {
         let source: UUID
-        let studioCamera: UUID?
         let quality: PhotoPreviewQuality
         let previewSize: PhotoPreviewSize?
         let background: UUID
@@ -115,7 +114,8 @@ final class PhotoPreviewDelivery {
                         previewSize: PhotoPreviewSize? = nil) {
             self.previewSize = previewSize
             source = photography.photoSourceRevision
-            studioCamera = photography.isStudio ? scene.viewCameraRevision : nil
+            // Observe camera changes even when they do not change the photo projection.
+            if photography.isStudio { _ = scene.viewCameraRevision }
             quality = photography.editingPreviewQuality
             background = photography.revision
             avatar = vrm.revision
