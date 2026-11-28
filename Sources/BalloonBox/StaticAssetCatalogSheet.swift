@@ -37,7 +37,7 @@ struct StaticAssetCatalogSheet: View {
             }
             if let catalog {
                 HSplitView {
-                    List(selection: Binding(get: { selection }, set: select)) {
+                    List(selection: $selection) {
                         Section("默认形态") {
                             ForEach(catalog.defaults) { asset in
                                 row(asset)
@@ -121,11 +121,11 @@ struct StaticAssetCatalogSheet: View {
                 failure = Failure(error: StaticAssetCatalog.CatalogError.archiveUnavailable, retry: .catalog(nil))
             }
         }
+        .onChange(of: selection) { _, key in recordSelection(key) }
         .onDisappear { request?.cancel() }
     }
 
-    private func select(_ key: String?) {
-        selection = key
+    private func recordSelection(_ key: String?) {
         if let key { recentSelection = key }
         if case .asset(let asset, _) = failure?.retry, asset.key != key {
             failure = nil
@@ -161,7 +161,8 @@ struct StaticAssetCatalogSheet: View {
                        matches.count == 1,
                        let catalog, let match = catalog.assets.first(where: { $0.key == matches.first }) {
                         Button("改选「\(match.display_name)」并导入") {
-                            select(match.key)
+                            selection = match.key
+                            recordSelection(match.key)
                             start { await importFile(source, for: match, in: catalog) }
                         }
                     }
