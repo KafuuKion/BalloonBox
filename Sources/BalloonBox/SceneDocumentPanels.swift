@@ -33,6 +33,9 @@ enum SceneDocumentPanels {
         if record.resource?.sha256 == nil {
             panel.prompt = "确认关联"
             panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选文件用于原对象。"
+        } else if extensionName == "gltf" {
+            panel.prompt = "重新关联"
+            panel.message = "请选择与原件一致的 glTF，保留它引用的缓冲区和图像及其相对路径。"
         } else {
             panel.prompt = "重新关联"
             panel.message = "请选择与原资源内容相同的文件。"

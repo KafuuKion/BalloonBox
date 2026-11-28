@@ -46,7 +46,7 @@ struct ImportedModel: Equatable {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedFile: "请选择一个USDZ或静态GLB文件。"
+            case .unsupportedFile: "请选择一个USDZ、静态GLB或glTF文件。"
             case .noGeometry: "此模型没有可用的可见网格。"
             }
         }
@@ -65,7 +65,7 @@ struct ImportedModel: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 
     static func acceptsFilename(_ name: String) -> Bool {
-        ["usdz", "glb"].contains((name as NSString).pathExtension.lowercased())
+        ["usdz", "glb", "gltf"].contains((name as NSString).pathExtension.lowercased())
     }
 
     @MainActor
@@ -171,7 +171,20 @@ struct ImportedModel: Equatable {
     @MainActor
     private static func loadAccessible(from url: URL, sceneResource: SceneDocument.Resource?,
                                        expectedSHA256: String?, requiresNewReference: Bool = false) async throws -> Self {
-        let digest = try? await SceneDocument.Resource.fingerprint(of: url)
+        let format = url.pathExtension.lowercased()
+        let separate: (model: StaticGLTF, sha256: String)?
+        let digest: String?
+        if format == "gltf" {
+            let worker = Task.detached(priority: .userInitiated) {
+                try StaticGLTF.loadSeparate(from: url, expectedSHA256: expectedSHA256)
+            }
+            let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            separate = loaded
+            digest = loaded.sha256
+        } else {
+            separate = nil
+            digest = try? await SceneDocument.Resource.fingerprint(of: url)
+        }
         try Task.checkCancellation()
         if let expectedSHA256 {
             guard let digest else { throw SceneDocument.DocumentError.identityUnavailable }
@@ -189,22 +202,25 @@ struct ImportedModel: Equatable {
 
         let cache = PhotoPartsCache()
         let model: Entity
-        let glb: StaticGLB?
-        if url.pathExtension.lowercased() == "glb" {
+        let staticMesh: StaticGLTF?
+        if let separate {
+            model = try separate.model.makeEntity()
+            staticMesh = separate.model
+        } else if format == "glb" {
             let worker = Task.detached(priority: .userInitiated) {
-                try StaticGLB(data: Data(contentsOf: url, options: .mappedIfSafe))
+                try StaticGLTF(glb: Data(contentsOf: url, options: .mappedIfSafe))
             }
             let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             try Task.checkCancellation()
             model = try loaded.makeEntity()
-            glb = loaded
+            staticMesh = loaded
         } else {
             model = try await Entity(contentsOf: url)
             try Task.checkCancellation()
             cache.coverage = try await ImportedOpacityTextures.read(from: url, model: model)
-            glb = nil
+            staticMesh = nil
         }
-        if let digest {
+        if separate == nil, let digest {
             // Detect a file replacement during RealityKit's asynchronous load.
             let loadedDigest = try? await SceneDocument.Resource.fingerprint(of: url)
             try Task.checkCancellation()
@@ -227,7 +243,7 @@ struct ImportedModel: Equatable {
         let proxies = componentBounds.map { box in
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
-        if let glb { cache.result = (glb.centeredPhotoParts(at: bounds.center), false) }
+        if let staticMesh { cache.result = (staticMesh.centeredPhotoParts(at: bounds.center), false) }
         let name = url.deletingPathExtension().lastPathComponent
         var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
                             sourceSHA256: digest, content: centered, photoPartsCache: cache)
@@ -399,7 +415,7 @@ struct ImportedModel: Equatable {
     }
 }
 
-private extension StaticGLB {
+private extension StaticGLTF {
     @MainActor
     func makeEntity() throws -> Entity {
         let root = Entity()
@@ -407,7 +423,7 @@ private extension StaticGLB {
         for (index, part) in parts.enumerated() {
             try Task.checkCancellation()
             let mesh = part.mesh
-            var descriptor = MeshDescriptor(name: "GLB \(index + 1)")
+            var descriptor = MeshDescriptor(name: "glTF \(index + 1)")
             descriptor.positions = MeshBuffers.Positions(mesh.positions)
             descriptor.normals = mesh.normals.map { MeshBuffers.Normals($0) }
             var indices = mesh.indices

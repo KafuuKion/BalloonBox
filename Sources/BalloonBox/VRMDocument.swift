@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import simd
 
@@ -203,7 +204,7 @@ private extension UnsafeRawBufferPointer {
     }
 }
 
-struct StaticGLB: Sendable {
+struct StaticGLTF: Sendable {
     struct Part: Sendable {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
@@ -221,9 +222,36 @@ struct StaticGLB: Sendable {
         return extensions?["VRMC_vrm"] != nil || extensions?["VRM"] != nil
     }
 
-    init(data: Data) throws {
+    init(glb data: Data) throws {
         let chunks = try GLBChunks(data)
-        let source = try JSONDecoder().decode(VRMSource.self, from: chunks.json)
+        let source = try Self.readSource(chunks.json)
+        guard source.images?.allSatisfy({ $0.uri.map { $0.hasPrefix("data:") } ?? true }) != false else {
+            throw VRMDecodeError.unsupported("GLB的外部纹理")
+        }
+        parts = try data.withUnsafeBytes { raw in
+            let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
+                ?? UnsafeRawBufferPointer(start: nil, count: 0)
+            var reader = try VRMGeometryReader(source: source, binary: binary)
+            return try Self.decodeParts(source, reader: &reader)
+        }
+    }
+
+    static func loadSeparate(from url: URL, expectedSHA256: String?) throws -> (model: Self, sha256: String) {
+        let json = try Data(contentsOf: url)
+        let source = try readSource(json)
+        let resources = try GLTFExternalResources(source: source, json: json, directory: url.deletingLastPathComponent())
+        if let expectedSHA256, resources.sha256 != expectedSHA256.lowercased() {
+            throw SceneDocument.DocumentError.identityMismatch
+        }
+        var reader = VRMGeometryReader(source: source, external: resources)
+        let parts = try withExtendedLifetime(resources) { try decodeParts(source, reader: &reader) }
+        return (Self(parts: parts), resources.sha256)
+    }
+
+    private init(parts: [Part]) { self.parts = parts }
+
+    private static func readSource(_ json: Data) throws -> VRMSource {
+        let source = try JSONDecoder().decode(VRMSource.self, from: json)
         guard source.asset.version == "2.0", source.asset.minVersion.map({ $0 <= "2.0" }) != false else {
             throw VRMDecodeError.unsupported("glTF版本")
         }
@@ -233,65 +261,144 @@ struct StaticGLB: Sendable {
         if let required = source.extensionsRequired, !required.isEmpty {
             throw VRMDecodeError.unsupported("必需的glTF扩展「\(required.joined(separator: "、"))」")
         }
-        guard source.skins?.isEmpty != false, source.animations?.isEmpty != false,
-              source.images?.allSatisfy({ $0.uri.map { $0.hasPrefix("data:") } ?? true }) != false else {
-            throw VRMDecodeError.unsupported("骨骼、动画或外部纹理")
+        guard source.skins?.isEmpty != false, source.animations?.isEmpty != false else {
+            throw VRMDecodeError.unsupported("骨骼或动画")
         }
 
+        return source
+    }
+
+    private static func decodeParts(_ source: VRMSource, reader: inout VRMGeometryReader) throws -> [Part] {
         let hierarchy = try source.hierarchy()
         let meshes = source.meshes ?? []
-        parts = try data.withUnsafeBytes { raw in
-            let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
-                ?? UnsafeRawBufferPointer(start: nil, count: 0)
-            var reader = try VRMGeometryReader(source: source, binary: binary)
-            var decoded: [Int: [VRMDocument.Primitive]] = [:]
-            var result: [Part] = []
-            var pending = hierarchy.roots.reversed().map { ($0, matrix_identity_float4x4) }
-            while let (index, parent) = pending.popLast() {
-                try Task.checkCancellation()
-                let node = hierarchy.nodes[index]
-                let transform = parent * node.local
-                pending.append(contentsOf: node.children.reversed().map { ($0, transform) })
-                guard let meshIndex = node.mesh else { continue }
-                guard meshes.indices.contains(meshIndex) else { throw VRMDecodeError.malformed("节点网格索引") }
-                guard node.skin == nil else { throw VRMDecodeError.unsupported("节点蒙皮") }
-                let primitives: [VRMDocument.Primitive]
-                if let cached = decoded[meshIndex] {
-                    primitives = cached
-                } else {
-                    primitives = try meshes[meshIndex].primitives.map { primitive in
-                        guard primitive.targets?.isEmpty != false else { throw VRMDecodeError.unsupported("网格变形目标") }
-                        return try reader.primitive(primitive)
-                    }
-                    decoded[meshIndex] = primitives
+        var decoded: [Int: [VRMDocument.Primitive]] = [:]
+        var result: [Part] = []
+        var pending = hierarchy.roots.reversed().map { ($0, matrix_identity_float4x4) }
+        while let (index, parent) = pending.popLast() {
+            try Task.checkCancellation()
+            let node = hierarchy.nodes[index]
+            let transform = parent * node.local
+            pending.append(contentsOf: node.children.reversed().map { ($0, transform) })
+            guard let meshIndex = node.mesh else { continue }
+            guard meshes.indices.contains(meshIndex) else { throw VRMDecodeError.malformed("节点网格索引") }
+            guard node.skin == nil else { throw VRMDecodeError.unsupported("节点蒙皮") }
+            let primitives: [VRMDocument.Primitive]
+            if let cached = decoded[meshIndex] {
+                primitives = cached
+            } else {
+                primitives = try meshes[meshIndex].primitives.map { primitive in
+                    guard primitive.targets?.isEmpty != false else { throw VRMDecodeError.unsupported("网格变形目标") }
+                    return try reader.primitive(primitive)
                 }
-                let (x, y, z, _) = transform.columns
-                let linear = simd_float3x3(Self.xyz(x), Self.xyz(y), Self.xyz(z))
-                let determinant = simd_determinant(linear)
-                let normalTransform = determinant.isFinite && determinant != 0 ? linear.inverse.transpose : nil
-                for primitive in primitives {
-                    try reader.charge(count: primitive.positions.count, byteStride: MemoryLayout<SIMD3<Float>>.stride * 2)
-                    let positions = primitive.positions.map { Self.xyz(transform * SIMD4($0, 1)) }
-                    guard positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
-                        throw VRMDecodeError.malformed("场景空间顶点坐标")
-                    }
-                    let normals = normalTransform.flatMap { matrix in
-                        primitive.normals?.map { matrix * $0 }
-                    }.flatMap { normals in
-                        normals.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite } ? normals : nil
-                    }
-                    let photoMesh = PhotoMesh(positions: positions, indices: primitive.indices, normals: normals,
-                                             texcoords: primitive.texcoords, vertexColors: primitive.vertexColors,
-                                             reversesWinding: determinant < 0)
-                    result.append(Part(mesh: photoMesh, color: primitive.material == nil ? [255, 255, 255, 255] : primitive.color,
-                                       material: primitive.material ?? PhotoMaterial()))
-                }
+                decoded[meshIndex] = primitives
             }
-            return result
+            let (x, y, z, _) = transform.columns
+            let linear = simd_float3x3(Self.xyz(x), Self.xyz(y), Self.xyz(z))
+            let determinant = simd_determinant(linear)
+            let normalTransform = determinant.isFinite && determinant != 0 ? linear.inverse.transpose : nil
+            for primitive in primitives {
+                try reader.charge(count: primitive.positions.count, byteStride: MemoryLayout<SIMD3<Float>>.stride * 2)
+                let positions = primitive.positions.map { Self.xyz(transform * SIMD4($0, 1)) }
+                guard positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
+                    throw VRMDecodeError.malformed("场景空间顶点坐标")
+                }
+                let normals = normalTransform.flatMap { matrix in
+                    primitive.normals?.map { matrix * $0 }
+                }.flatMap { normals in
+                    normals.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite } ? normals : nil
+                }
+                let photoMesh = PhotoMesh(positions: positions, indices: primitive.indices, normals: normals,
+                                         texcoords: primitive.texcoords, vertexColors: primitive.vertexColors,
+                                         reversesWinding: determinant < 0)
+                result.append(Part(mesh: photoMesh, color: primitive.material == nil ? [255, 255, 255, 255] : primitive.color,
+                                   material: primitive.material ?? PhotoMaterial()))
+            }
         }
+        return result
     }
 
     private static func xyz(_ value: SIMD4<Float>) -> SIMD3<Float> { [value.x, value.y, value.z] }
+}
+
+private struct GLTFExternalResources {
+    enum Failure: LocalizedError {
+        case unsupportedPath(String)
+        case unavailable(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedPath(let uri):
+                "glTF 引用了模型文件夹之外或无法识别的资源「\(uri)」。"
+            case .unavailable(let uri):
+                "无法读取 glTF 的配套资源「\(uri)」。请检查文件及其相对路径。"
+            }
+        }
+    }
+
+    let buffers: [NSData]
+    let images: [Int: Data]
+    let sha256: String
+
+    init(source: VRMSource, json: Data, directory: URL) throws {
+        let base = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let folder = base.pathComponents
+        var files: [URL: Data] = [:]
+        var digest = SHA256()
+        digest.update(data: Data("BalloonBox glTF external resources v1".utf8))
+
+        func include(_ bytes: Data) {
+            var length = UInt64(bytes.count).littleEndian
+            withUnsafeBytes(of: &length) { digest.update(bufferPointer: $0) }
+            digest.update(data: bytes)
+        }
+
+        func read(_ uri: String) throws -> Data {
+            try Task.checkCancellation()
+            guard let relative = URLComponents(string: uri), relative.scheme == nil, relative.host == nil,
+                  relative.query == nil, relative.fragment == nil, !relative.path.isEmpty,
+                  !relative.path.hasPrefix("/"), !relative.path.contains("\0") else {
+                throw Failure.unsupportedPath(uri)
+            }
+            let target = base.appendingPathComponent(relative.path).standardizedFileURL.resolvingSymlinksInPath()
+            guard target.pathComponents.starts(with: folder) else { throw Failure.unsupportedPath(uri) }
+            if let prior = files[target] { return prior }
+            guard (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  let bytes = try? Data(contentsOf: target) else { throw Failure.unavailable(uri) }
+            files[target] = bytes
+            return bytes
+        }
+
+        include(json)
+        buffers = try (source.buffers ?? []).map { definition in
+            guard let uri = definition.uri else { throw VRMDecodeError.malformed("glTF缓冲区URI") }
+            let bytes: Data
+            if uri.hasPrefix("data:") {
+                let segments = uri.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+                guard segments.count == 2, segments[0].hasSuffix(";base64"),
+                      let decoded = Data(base64Encoded: String(segments[1])) else {
+                    throw VRMDecodeError.malformed("内嵌缓冲区")
+                }
+                bytes = decoded
+            } else {
+                bytes = try read(uri)
+                include(bytes)
+            }
+            guard definition.byteLength >= 0, bytes.count >= definition.byteLength else {
+                throw VRMDecodeError.malformed("glTF缓冲区长度")
+            }
+            return bytes as NSData
+        }
+        var externalImages: [Int: Data] = [:]
+        for (index, image) in (source.images ?? []).enumerated() {
+            guard let uri = image.uri, !uri.hasPrefix("data:") else { continue }
+            guard image.bufferView == nil else { throw VRMDecodeError.malformed("纹理图像有多个来源") }
+            let bytes = try read(uri)
+            include(bytes)
+            externalImages[index] = bytes
+        }
+        images = externalImages
+        sha256 = digest.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 extension VRMAnimation {
@@ -906,12 +1013,14 @@ private struct VRMGeometryReader {
 
     let source: VRMSource
     let binary: UnsafeRawBufferPointer
+    private let external: GLTFExternalResources?
     private var expandedBytes = 0
     private var materials: [Int: PhotoMaterial] = [:]
     private var images: [Int: PhotoTextureImage] = [:]
 
     init(source: VRMSource, binary: UnsafeRawBufferPointer) throws {
         self.source = source
+        external = nil
         if let firstBuffer = source.buffers?.first, firstBuffer.uri == nil {
             let size = firstBuffer.byteLength
             guard size >= 0, size <= binary.count, binary.count - size <= 3 else {
@@ -921,6 +1030,12 @@ private struct VRMGeometryReader {
         } else {
             self.binary = binary
         }
+    }
+
+    init(source: VRMSource, external: GLTFExternalResources) {
+        self.source = source
+        self.external = external
+        binary = UnsafeRawBufferPointer(start: nil, count: 0)
     }
 
     mutating func animationTimes(_ accessor: Int) throws -> [Float] {
@@ -1184,13 +1299,19 @@ private struct VRMGeometryReader {
         }
         let definition = definitions[index]
         let data: Data
-        if let view = definition.bufferView {
+        if let image = external?.images[index] {
+            guard image.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
+                  image.starts(with: [0xff, 0xd8, 0xff]) else {
+                throw VRMDecodeError.unsupported("glTF纹理图像格式")
+            }
+            data = image
+        } else if let view = definition.bufferView {
             guard definition.uri == nil else { throw VRMDecodeError.malformed("纹理图像有多个来源") }
             guard let mimeType = definition.mimeType else { throw VRMDecodeError.malformed("纹理图像类型") }
             guard ["image/png", "image/jpeg"].contains(mimeType) else { return nil }
-            let buffer = try embeddedView(view)
+            let buffer = try bufferView(view)
             guard buffer.description.byteStride == nil else { throw VRMDecodeError.malformed("纹理图像缓冲区") }
-            data = Data(binary[buffer.start..<(buffer.start + buffer.description.byteLength)])
+            data = Data(buffer.raw[buffer.start..<(buffer.start + buffer.description.byteLength)])
         } else if let uri = definition.uri, uri.hasPrefix("data:") {
             let segments = uri.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
             guard segments.count == 2 else { throw VRMDecodeError.malformed("内嵌纹理图像") }
@@ -1274,21 +1395,28 @@ private struct VRMGeometryReader {
         return decoded
     }
 
-    private func embeddedView(_ index: Int) throws -> (description: VRMSource.BufferView, start: Int) {
+    private func bufferView(_ index: Int) throws -> (description: VRMSource.BufferView, start: Int, raw: UnsafeRawBufferPointer) {
         guard let views = source.bufferViews, views.indices.contains(index) else { throw VRMDecodeError.malformed("缓冲区视图索引") }
         let view = views[index]
         guard let buffers = source.buffers, buffers.indices.contains(view.buffer) else { throw VRMDecodeError.malformed("缓冲区索引") }
-        guard view.buffer == 0, buffers[0].uri == nil else { throw VRMDecodeError.unsupported("外部缓冲区") }
+        let raw: UnsafeRawBufferPointer
+        if let external {
+            let bytes = external.buffers[view.buffer]
+            raw = UnsafeRawBufferPointer(start: bytes.bytes, count: buffers[view.buffer].byteLength)
+        } else {
+            guard view.buffer == 0, buffers[0].uri == nil else { throw VRMDecodeError.unsupported("外部缓冲区") }
+            raw = binary
+        }
         guard view.extensions?.EXT_meshopt_compression == nil else { throw VRMDecodeError.unsupported("Meshopt压缩缓冲区") }
         let start = view.byteOffset ?? 0
-        guard start >= 0, start <= binary.count, view.byteLength > 0, view.byteLength <= binary.count - start else {
+        guard start >= 0, start <= raw.count, view.byteLength > 0, view.byteLength <= raw.count - start else {
             throw VRMDecodeError.malformed("缓冲区字节范围")
         }
-        return (view, start)
+        return (view, start, raw)
     }
 
     private func storage(_ index: Int, offset: Int, count: Int, width: Int, component: Component, packed: Bool) throws -> Storage {
-        let (view, start) = try embeddedView(index)
+        let (view, start, raw) = try bufferView(index)
         let rowBytes = width * component.size
         let stride = view.byteStride ?? rowBytes
         guard offset >= 0, offset <= view.byteLength, rowBytes <= view.byteLength - offset, stride >= rowBytes,
@@ -1296,6 +1424,6 @@ private struct VRMGeometryReader {
               view.byteStride.map({ !packed && (4...252).contains($0) && $0.isMultiple(of: 4) }) != false else {
             throw VRMDecodeError.malformed("访问器字节范围")
         }
-        return Storage(start: start + offset, stride: stride, component: component, raw: binary)
+        return Storage(start: start + offset, stride: stride, component: component, raw: raw)
     }
 }

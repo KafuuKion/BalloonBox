@@ -11,7 +11,7 @@ struct BalloonWorkspaceView: View {
 
         var contentTypes: [UTType] {
             switch self {
-            case .model: [.usdz] + [UTType(filenameExtension: "glb", conformingTo: .data)].compactMap { $0 }
+            case .model: [.usdz] + ["glb", "gltf"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             case .balloon: [.usdz]
             case .vrm, .vrmPhoto: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }

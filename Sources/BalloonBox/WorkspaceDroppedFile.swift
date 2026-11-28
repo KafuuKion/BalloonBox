@@ -30,7 +30,7 @@ struct WorkspaceDroppedFile {
             kind = .project
         } else if name.hasSuffix(".balloonbox-pose.json") {
             kind = .pose
-        } else if name.hasSuffix(".usdz") {
+        } else if name.hasSuffix(".usdz") || name.hasSuffix(".gltf") {
             kind = .model
         } else if name.hasSuffix(".glb") {
             kind = .glb
@@ -49,7 +49,7 @@ struct WorkspaceDroppedFile {
             let hasAccess = url.startAccessingSecurityScopedResource()
             defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            return try StaticGLB.containsAvatar(in: data)
+            return try StaticGLTF.containsAvatar(in: data)
         }
         let isAvatar = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()

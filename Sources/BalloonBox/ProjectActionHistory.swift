@@ -294,7 +294,7 @@ final class ProjectActionHistory {
     func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
-            if url.pathExtension.lowercased() == "glb" {
+            if ["glb", "gltf"].contains(url.pathExtension.lowercased()) {
                 history.commitDroppedModel(model, asBalloon: false)
                 return
             }
