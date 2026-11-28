@@ -64,7 +64,8 @@ extension WorkspaceCamera {
             guard depth.isFinite, depth > 0 else { return nil }
             return (point, depth)
         }
-        var nearest: Float = 0.9
+        // Zoom scales the picked surface's depth by the same ratio as distance.
+        var nearest = pivot.map { distance * (Self.clipClearance / $0.depth) } ?? 0.9
         var farthest: Float = 24
         if let target {
             let offset = target.position - focus
