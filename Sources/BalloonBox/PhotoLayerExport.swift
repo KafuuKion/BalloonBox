@@ -19,10 +19,10 @@ struct PhotoLayerExport: Sendable {
     func writePSD(to url: URL, master: CGImage, projection: PhotoIntrinsics?,
                   captureMetadata: PhotoCaptureMetadata?) throws {
         let width = sharp.width, height = sharp.height
-        let frameRect = PhotoPSD.Rect(top: 0, left: 0, bottom: height, right: width)
-        let empty = PhotoPSD.Rect(top: height, left: width, bottom: 0, right: 0)
+        let frameRect = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
+        let empty = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
         let developed = hasLens ? try CameraLensFrame.readLinear(master) : nil
-        var rects = [PhotoPSD.Rect](repeating: empty, count: subjects.count + 1)
+        var rects = [PhotoPixelBounds](repeating: empty, count: subjects.count + 1)
         var lensRect = empty
         var needsLensReplacement = false
         var hasAlpha = false
@@ -66,7 +66,7 @@ struct PhotoLayerExport: Sendable {
             let bounds = rects[index]
             if index == subjects.count, bounds.isEmpty { continue }
             let owner = Int32(index)
-            let crop = bounds.isEmpty ? PhotoPSD.Rect(top: 0, left: 0, bottom: 1, right: 1) : bounds
+            let crop = bounds.isEmpty ? PhotoPixelBounds(top: 0, left: 0, bottom: 1, right: 1) : bounds
             layers.append(.init(name: names[index], bounds: crop, hidden: needsLensReplacement, coverage: .mask) { x, y in
                 let pixel = y * width + x
                 if capture.pixels.owners[pixel] == owner {
@@ -123,7 +123,7 @@ struct PhotoLayerExport: Sendable {
         guard let xmp = CGImageMetadataCreateXMPData(metadata, nil) else {
             throw PhotoCheckError("无法编码PSD摄影元数据。")
         }
-        let exif = try captureMetadata.map(Self.exifData)
+        let exif = try captureMetadata.map { try Self.exifData($0, width: width, height: height) }
         try PhotoPSD.write(to: url, width: width, height: height, layers: layers, hasAlpha: hasAlpha,
                            merged: { x, y in
             let i = y * width + x
@@ -143,7 +143,7 @@ struct PhotoLayerExport: Sendable {
 
     /// ImageIO packs the sanitized capture fields as an Exif TIFF IFD. The
     /// JPEG carrier is discarded. PSD resource 1058 carries its TIFF bytes.
-    private static func exifData(_ capture: PhotoCaptureMetadata) throws -> Data {
+    private static func exifData(_ capture: PhotoCaptureMetadata, width: Int, height: Int) throws -> Data {
         let error = PhotoCheckError("无法编码PSD的背景拍摄信息。")
         let data = NSMutableData()
         let space = CGColorSpaceCreateDeviceRGB()
@@ -163,10 +163,75 @@ struct PhotoLayerExport: Sendable {
             guard bodyLength >= 2, end <= bytes.count else { throw error }
             if bytes[start + 1] == 0xe1, prefix + 6 <= end,
                bytes[prefix..<(prefix + 6)].elementsEqual([69, 120, 105, 102, 0, 0]) {
-                return Data(bytes[(prefix + 6)..<end])
+                return try correctExifDimensions(Data(bytes[(prefix + 6)..<end]), width: width, height: height)
             }
             start = end
         }
         throw error
+    }
+
+    /// ImageIO derives dimension and color tags from the temporary JPEG.
+    /// Replace those metadata fields with the exported raster's attributes.
+    private static func correctExifDimensions(_ source: Data, width: Int, height: Int) throws -> Data {
+        let error = PhotoCheckError("PSD拍摄信息中的TIFF目录无效。")
+        var data = source
+        guard data.count >= 8 else { throw error }
+        let little = data[0] == 73 && data[1] == 73
+        guard little || (data[0] == 77 && data[1] == 77) else { throw error }
+
+        func integer(at position: Int, bytes: Int) -> Int {
+            (0..<bytes).reduce(0) { value, byte in
+                let shift = 8 * (little ? byte : bytes - 1 - byte)
+                return value | (Int(data[position + byte]) << shift)
+            }
+        }
+
+        func store(_ value: Int, at position: Int, bytes: Int) {
+            for byte in 0..<bytes {
+                let shift = 8 * (little ? byte : bytes - 1 - byte)
+                data[position + byte] = UInt8(truncatingIfNeeded: value >> shift)
+            }
+        }
+
+        func entries(at offset: Int) throws -> Range<Int> {
+            guard offset >= 8, offset <= data.count - 2 else { throw error }
+            let first = offset + 2
+            let last = first + 12 * integer(at: offset, bytes: 2)
+            guard last <= data.count - 4 else { throw error }
+            return first..<last
+        }
+
+        func replaceValue(in entry: Int, with value: Int) {
+            let fieldType = integer(at: entry + 2, bytes: 2)
+            guard integer(at: entry + 4, bytes: 4) == 1 else { return }
+            if fieldType == 3 { store(value, at: entry + 8, bytes: 2) }
+            if fieldType == 4 { store(value, at: entry + 8, bytes: 4) }
+        }
+
+        guard integer(at: 2, bytes: 2) == 42 else { throw error }
+        let primary = try entries(at: integer(at: 4, bytes: 4))
+        var exifOffset: Int?
+        for entry in stride(from: primary.lowerBound, to: primary.upperBound, by: 12) {
+            switch integer(at: entry, bytes: 2) {
+            case 0x0100: replaceValue(in: entry, with: width)
+            case 0x0101: replaceValue(in: entry, with: height)
+            case 0x0112: replaceValue(in: entry, with: 1)
+            case 0x8769: exifOffset = integer(at: entry + 8, bytes: 4)
+            default: break
+            }
+        }
+        store(0, at: primary.upperBound, bytes: 4) // No JPEG carrier thumbnail.
+        if let exifOffset {
+            let exif = try entries(at: exifOffset)
+            for entry in stride(from: exif.lowerBound, to: exif.upperBound, by: 12) {
+                switch integer(at: entry, bytes: 2) {
+                case 0xa001: replaceValue(in: entry, with: 0xffff) // The embedded ICC defines the color space.
+                case 0xa002: replaceValue(in: entry, with: width)
+                case 0xa003: replaceValue(in: entry, with: height)
+                default: break
+                }
+            }
+        }
+        return data
     }
 }

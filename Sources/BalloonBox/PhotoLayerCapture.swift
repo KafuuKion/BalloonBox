@@ -1,6 +1,23 @@
 import Foundation
 import Synchronization
 
+/// Half-open bounds in the common top-left camera raster.
+struct PhotoPixelBounds {
+    var top: Int
+    var left: Int
+    var bottom: Int
+    var right: Int
+
+    var isEmpty: Bool { top >= bottom || left >= right }
+
+    mutating func include(x: Int, y: Int) {
+        top = min(top, y)
+        left = min(left, x)
+        bottom = max(bottom, y + 1)
+        right = max(right, x + 1)
+    }
+}
+
 struct PhotoLayerSubject: Sendable {
     let id: UUID
     let name: String

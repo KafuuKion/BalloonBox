@@ -6,29 +6,9 @@ import zlib
 /// PSD v1, RGB float32. Pixel data and masks use the same document coordinate
 /// system. Encode channels in scan-line order without staging the file in RAM.
 enum PhotoPSD {
-    struct Rect {
-        var top: Int
-        var left: Int
-        var bottom: Int
-        var right: Int
-
-        var isEmpty: Bool { top >= bottom || left >= right }
-
-        mutating func include(x: Int, y: Int) {
-            top = min(top, y)
-            left = min(left, x)
-            bottom = max(bottom, y + 1)
-            right = max(right, x + 1)
-        }
-
-        func write(to data: inout Data) {
-            for edge in [top, left, bottom, right] { data.psdInteger(Int32(edge)) }
-        }
-    }
-
     struct Layer {
         let name: String
-        let bounds: Rect
+        let bounds: PhotoPixelBounds
         var hidden = false
         var coverage: Coverage = .opaque
         let pixel: (Int, Int) -> SIMD4<Float>
@@ -40,7 +20,7 @@ enum PhotoPSD {
                 switch self {
                 case .opaque: [0, 1, 2]
                 case .transparency: [0, 1, 2, -1]
-                case .mask: [0, 1, 2, -2]
+                case .mask: [0, 1, 2, -1, -2]
                 }
             }
         }
@@ -109,7 +89,8 @@ enum PhotoPSD {
             for (channel, lengthPosition) in zip(layer.coverage.channels, lengthPositions) {
                 let start = try output.offset()
                 try output.write(contentsOf: zipCode)
-                try zipRows(to: output, channels: [channel], bounds: layer.bounds, pixel: layer.pixel)
+                try zipRows(to: output, channels: [channel], bounds: layer.bounds,
+                            binarySupport: layer.coverage == .mask, pixel: layer.pixel)
                 let end = try checkedOffset(output)
                 try patchLength(end - start, at: lengthPosition, output: output, end: end)
             }
@@ -124,7 +105,7 @@ enum PhotoPSD {
         try patchLength(endOfSection - sectionStart - 4, at: sectionStart, output: output, end: endOfSection)
 
         try output.write(contentsOf: zipCode)
-        let frame = Rect(top: 0, left: 0, bottom: height, right: width)
+        let frame = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
         try zipRows(to: output, channels: hasAlpha ? [0, 1, 2, -1] : [0, 1, 2], bounds: frame, pixel: merged)
         _ = try checkedOffset(output)
         try output.close()
@@ -185,8 +166,8 @@ enum PhotoPSD {
         try output.seek(toOffset: end)
     }
 
-    private static func zipRows(to file: FileHandle, channels: [Int16], bounds: Rect,
-                                pixel: (Int, Int) -> SIMD4<Float>) throws {
+    private static func zipRows(to file: FileHandle, channels: [Int16], bounds: PhotoPixelBounds,
+                                binarySupport: Bool = false, pixel: (Int, Int) -> SIMD4<Float>) throws {
         var stream = z_stream()
         guard deflateInit_(&stream, Z_BEST_SPEED, zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
             throw PhotoCheckError("无法启动PSD通道压缩。")
@@ -219,7 +200,11 @@ enum PhotoPSD {
             for y in bounds.top..<bounds.bottom {
                 try Task.checkCancellation()
                 for x in bounds.left..<bounds.right {
-                    row[x - bounds.left] = pixel(x, y)[component].bitPattern.bigEndian
+                    let sample = pixel(x, y)[component]
+                    // Pixels with no captured color stay transparent if the user disables
+                    // the mask. Fractional coverage lives only in the editable -2 channel.
+                    let value: Float = binarySupport && channel == -1 ? (sample > 0 ? 1 : 0) : sample
+                    row[x - bounds.left] = value.bitPattern.bigEndian
                 }
                 try row.withUnsafeMutableBytes { bytes in
                     stream.next_in = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
@@ -257,5 +242,11 @@ private extension Data {
         psdInteger(UInt32(value.count))
         append(value)
         if !value.count.isMultiple(of: 2) { append(0) }
+    }
+}
+
+private extension PhotoPixelBounds {
+    func write(to data: inout Data) {
+        for edge in [top, left, bottom, right] { data.psdInteger(Int32(edge)) }
     }
 }

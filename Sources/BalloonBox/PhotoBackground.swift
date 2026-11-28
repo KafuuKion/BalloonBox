@@ -103,7 +103,12 @@ final class PhotoBackground {
             }
             let depthScale = photoDepth?.scale
             let (width, height) = (size.width, size.height)
-            if captureLayers { try PhotoPSD.checkCanvas(width: width, height: height) }
+            if captureLayers {
+                try PhotoPSD.checkCanvas(width: width, height: height)
+                guard incompleteModels.isEmpty else {
+                    throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
+                }
+            }
             let intrinsics = projectionIntrinsics(for: size)
             let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
             let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
