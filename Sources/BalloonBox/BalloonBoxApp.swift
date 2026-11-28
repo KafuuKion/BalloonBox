@@ -46,6 +46,13 @@ struct BalloonBoxEntry {
                 default:
                     throw OffscreenCheck(step: "expected write or read")
                 }
+            case "--offscreen-oblique-side-project":
+                guard arguments.count == 7 else {
+                    throw OffscreenCheck(step: "expected original V20, real route, actor evidence, output and write/read")
+                }
+                try await ObliquePairedWallNativeCheck.verifySideProject(input: URL(fileURLWithPath: arguments[2]),
+                    routeFile: URL(fileURLWithPath: arguments[3]), actorReference: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), phase: arguments[6])
             case "--offscreen-oblique-paired-wall-experiment":
                 let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
                 guard arguments.count == 6 || continueToRelease else {

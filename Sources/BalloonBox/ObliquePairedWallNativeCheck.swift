@@ -484,6 +484,161 @@ enum ObliquePairedWallNativeCheck {
         }
     }
 
+    private struct SideRouteInput: Decodable {
+        struct Motion: Decodable {
+            let name: String
+            let startM: [Double]
+            let endM: [Double]
+        }
+        let measuredMotions: [Motion]
+    }
+
+    private struct SideContinuation: Codable {
+        let writerPID: Int32
+        let balloon: UUID
+        let inner: UUID
+        let outer: UUID
+        let next: F
+        let first: StepEvidence
+        let savedActors: ActorEvidence
+        let firstActors: ActorEvidence
+        let inputProjectSHA256: String
+        let savedProjectSHA256: String
+        let scrapeWarning: String
+        let scrapePlacementIDs: [UUID]
+    }
+
+    static func verifySideProject(input: URL, routeFile: URL, actorReference: URL,
+                                  output: URL, phase: String) async throws {
+        let source = try SceneDocument.read(from: input)
+        let originalActors = try JSONDecoder().decode(ProjectReference.self, from: Data(contentsOf: actorReference))
+        let actors = try OffscreenCheck.value(originalActors.actors, "real saved actor checkpoint and mesh provenance")
+        let entry = try OffscreenCheck.value(source.checkpoint?.importedDoublePresses?.first,
+                                             "original V20 trial checkpoint")
+        let archived = try OffscreenCheck.value(entry.state.obliqueWall, "original C wall record")
+        let balloon = entry.objectID
+        let inner = archived.toolIDs[0], outer = archived.toolIDs[1]
+        let tools = [inner, outer]
+        let photo = PhotoBackground()
+        let savedURL = output.appendingPathComponent("retreated-and-held-C.balloonbox.json")
+        let proofURL = output.appendingPathComponent("side-project-writer.json")
+        let inputSHA = try await SceneDocument.Resource.fingerprint(of: input)
+
+        if phase == "read" {
+            let reference = try JSONDecoder().decode(SideContinuation.self, from: Data(contentsOf: proofURL))
+            let savedSHA = try await SceneDocument.Resource.fingerprint(of: savedURL)
+            try OffscreenCheck.require(reference.writerPID != ProcessInfo.processInfo.processIdentifier &&
+                reference.inputProjectSHA256 == inputSHA && reference.savedProjectSHA256 == savedSHA &&
+                reference.balloon == balloon && reference.inner == inner && reference.outer == outer,
+                "same saved project and two separate native processes")
+            let saved = try SceneDocument.read(from: savedURL)
+            let scene = SceneState()
+            try await scene.open(saved)
+            photo.applyDocumentPhotography(.none, workspaceCamera: scene.editorCamera,
+                                           configuration: saved.checkpoint?.photoConfiguration)
+            let roundTrip = try heldDocument(scene, balloon: balloon, photo: photo)
+            try OffscreenCheck.require(saved.version == 20 && scene.isPaused &&
+                roundTrip.objects == saved.objects && roundTrip.avatars == saved.avatars &&
+                roundTrip.checkpoint == saved.checkpoint && photo.usesPhotoLighting,
+                "cold project preserves held solver, assets, studio and both real avatars")
+            try verifyRestoredActors(scene, expected: reference.savedActors)
+            scene.isPaused = false
+            _ = try moveAbsolute(scene, balloon: balloon, outer: outer, to: reference.next, label: "cold first reloaded C motion")
+            let coldFirst = try StepEvidence(scene, balloon: balloon, tools: tools)
+            try OffscreenCheck.require(coldFirst == reference.first, "same first supported step as uninterrupted writer")
+            try verifyRestoredActors(scene, expected: reference.firstActors)
+            let result: [String: Any] = [
+                "version": saved.version, "writerPID": reference.writerPID,
+                "readerPID": ProcessInfo.processInfo.processIdentifier, "savedProjectSHA256": savedSHA,
+                "coldCheckpointMatches": true, "nextStepMatches": true, "nextStepEdits": coldFirst.edits.count,
+                "aliciaFrozenStep": reference.firstActors.heldAliciaSteps,
+                "aliciaMeshSHA256": reference.firstActors.aliciaMeshSHA256,
+                "twistSavedStep": reference.savedActors.heldTwistSteps,
+                "twistColdNextStep": reference.firstActors.heldTwistSteps,
+                "scrapeWarning": reference.scrapeWarning,
+                "scrapePlacementIDs": reference.scrapePlacementIDs.map(\.uuidString)
+            ]
+            try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .prettyPrinted])
+                .write(to: output.appendingPathComponent("side-project-reader.json"), options: .atomic)
+            return
+        }
+
+        try OffscreenCheck.require(phase == "write" && source.version == 20 &&
+            archived.state.edits.count == 48 && archived.state.witnesses.allSatisfy { $0 != nil } &&
+            archived.state.sharedExteriorWitness == nil, "exact original C with independently supported sides")
+        let route = try JSONDecoder().decode(SideRouteInput.self, from: Data(contentsOf: routeFile))
+        let release = try OffscreenCheck.value(route.measuredMotions.first { $0.name == "exact rejected mixed-axis withdrawal" },
+                                              "earlier lower-level verified exact release path")
+        let scrape = try OffscreenCheck.value(route.measuredMotions.first { $0.name.hasPrefix("diagonal scrape") },
+                                             "actual geometric scrape in the same fixture")
+        let scene = SceneState()
+        try await scene.open(source)
+        photo.applyDocumentPhotography(.none, workspaceCamera: scene.editorCamera,
+                                       configuration: source.checkpoint?.photoConfiguration)
+        try verifyRestoredActors(scene, expected: actors)
+        let baseline = try StepEvidence(scene, balloon: balloon, tools: tools)
+        let initialOuter = baseline.objectPoses[2]
+        let fixed = Array(baseline.objectPoses.prefix(2))
+        func world(_ point: [Double]) -> F { F(P(fixed[0]) + vec(point)) }
+        let preLift = world(release.startM), end = world(release.endM)
+        try OffscreenCheck.require(scene.isPaused && scene.placementPenetrationIDs.isEmpty &&
+            baseline.edits == archived.state.edits && preLift.x != end.x && preLift.z < end.z,
+            "original archive ready for a genuinely mixed-axis withdrawal")
+        scene.isPaused = false
+        let pressed = try moveAbsolute(scene, balloon: balloon, outer: outer, to: preLift, label: "original reverse while loaded")
+        try OffscreenCheck.require(pressed.collisionPositions.count == 48 &&
+            pressed.finiteFaceContacts[outer] != nil, "reverse starts withdrawal with contact and visible deformation")
+        let clear = try moveAbsolute(scene, balloon: balloon, outer: outer, to: end, label: "original rejected side withdrawal")
+        try OffscreenCheck.require(clear.collisionPositions.isEmpty && clear.finiteFaceContacts.isEmpty &&
+            scene.importedMembraneSurfaces[balloon] == nil && scene.workspaceObject(inner)?.position == fixed[1] &&
+            scene.workspaceObject(balloon)?.position == fixed[0], "the real SceneState publishes rest and keeps the inner tool still")
+        try verifyContinuedActors(scene, expected: actors)
+        scene.isPaused = true
+        _ = try requiresSaveRefusal(scene)
+        scene.isPaused = false
+        _ = try moveAbsolute(scene, balloon: balloon, outer: outer, to: initialOuter, label: "re-engage original C support")
+        scene.isPaused = true
+        let reloaded = try StepEvidence(scene, balloon: balloon, tools: tools)
+        try OffscreenCheck.require(reloaded.objectPoses == baseline.objectPoses && reloaded.edits == baseline.edits &&
+            reloaded.witnesses == baseline.witnesses && reloaded.shared == baseline.shared,
+            "original positions, supported wall and witnesses are recovered before saving")
+        let saved = try heldDocument(scene, balloon: balloon, photo: photo)
+        try saved.write(to: savedURL)
+        let savedSHA = try await SceneDocument.Resource.fingerprint(of: savedURL)
+        let savedActors = try actorObservation(scene, alicia: actors.alicia, twist: actors.twist, initialTwistSteps: actors.initialTwistSteps)
+        scene.isPaused = false
+        _ = try moveAbsolute(scene, balloon: balloon, outer: outer, to: preLift, label: "uninterrupted first reloaded C motion")
+        let first = try StepEvidence(scene, balloon: balloon, tools: tools)
+        try OffscreenCheck.require(first.edits.count == 48 && first.witnesses.last.flatMap { $0 } != nil,
+                                   "the re-saved project's next step remains visibly supported")
+        let firstActors = try actorObservation(scene, alicia: actors.alicia, twist: actors.twist, initialTwistSteps: actors.initialTwistSteps)
+
+        let invalid = SceneState()
+        try await invalid.open(source)
+        invalid.isPaused = false
+        let start = try OffscreenCheck.value(invalid.workspaceObject(outer)?.position, "real exterior tool")
+        let bad = world(scrape.endM)
+        try OffscreenCheck.require(invalid.transformRigidly(translation: P(bad) - P(start), axis: [0, 1, 0],
+            radians: 0, for: outer) == 1, "real scrape request delivered")
+        invalid.advance(by: 1.0/120.0)
+        let blocked = try OffscreenCheck.value(invalid.doublePressPrototype(for: balloon), "original rejected solver")
+        let issue = try OffscreenCheck.value(blocked.pairedWallIssue, "actual product issue for the scrape")
+        let blockingCounts = invalid.vrm.springStepCounts
+        invalid.advance(by: 0.1)
+        try OffscreenCheck.require(issue == .unresolvedGeometry && invalid.isPaused &&
+            blocked.obliqueHistory?.lastAccepted == baseline.lastAccepted &&
+            blocked.surface?.edits.count == 48 && invalid.importedMembraneSurfaces[balloon]?.edits.count == 48 &&
+            invalid.vrm.springStepCounts == blockingCounts && invalid.vrm.isSpringPaused(for: actors.alicia) &&
+            !invalid.vrm.isSpringPaused(for: actors.twist), "scrape pauses and retains the last solver, published film and both local actor states")
+        let proof = SideContinuation(writerPID: ProcessInfo.processInfo.processIdentifier, balloon: balloon, inner: inner,
+            outer: outer, next: preLift, first: first, savedActors: savedActors, firstActors: firstActors,
+            inputProjectSHA256: inputSHA, savedProjectSHA256: savedSHA, scrapeWarning: issue.message,
+            scrapePlacementIDs: invalid.placementPenetrationIDs.sorted { $0.uuidString < $1.uuidString })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        try encoder.encode(proof).write(to: proofURL, options: .atomic)
+    }
+
     private static func installActors(_ input: ActorInputs, in scene: SceneState, photo: PhotoBackground) async throws -> ActorEvidence {
         let source = try SceneDocument.read(from: input.project)
         let alicia = try OffscreenCheck.value(source.avatars.first { $0.springPaused == true }, "real frozen actor")
