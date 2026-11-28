@@ -256,11 +256,14 @@ struct ProjectedSurface: Sendable {
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
+    let owners: [UUID?]
 
-    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
+    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:],
+         owners: [UUID?] = []) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
+        self.owners = owners
     }
 
     // Older offscreen fixtures describe their virtual surfaces with sRGB8 swatches.
@@ -274,22 +277,25 @@ struct ProjectedSurface: Sendable {
 }
 
 func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
-                      background: LinearPhotoImage?) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
+                      background: LinearPhotoImage?, layerCapture: PhotoLayerCapture? = nil) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     if let depthScale, !depthScale.isFinite || depthScale <= 0 {
         throw PhotoCheckError("无法使用当前的照片深度比例。")
     }
     let aligned = depthScale != nil && photo.depth != nil
     let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
-                                     alignedDepthSurface: aligned ? surface : nil)
+                                     alignedDepthSurface: aligned ? surface : nil, layerCapture: layerCapture)
     if aligned { return result }
     return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
 }
 
 private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
-                             background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil
+                             background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil,
+                             layerCapture: PhotoLayerCapture? = nil
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
+    let plate = layerCapture != nil ? color : nil
+    var layerPixels = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }
     guard surfaces.allSatisfy({ $0.color.width == width && $0.color.height == height && $0.cameraDepth.count == width * height }) else {
         throw PhotoCheckError("Projected surfaces must use the fixed photo frame")
     }
@@ -319,6 +325,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 hasDepth = hasDepth || visible.isFinite
             }
             var destination = color[pixel]
+            var opaqueOwner: UUID?
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
@@ -326,10 +333,14 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 if objectColor.w == 1, objectDepth > 0, objectDepth < nearest {
                     destination = objectColor
                     nearest = objectDepth
+                    if layerCapture != nil { opaqueOwner = surface.owners[pixel] }
                 }
             }
             guard !layers.isEmpty else {
                 color[pixel] = destination
+                if let owner = opaqueOwner, let index = layerCapture?.indices[owner] {
+                    layerPixels?.owners[pixel] = index
+                }
                 continue
             }
             let fragments = layers
@@ -341,6 +352,20 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                     if leftID != rightID { return leftID < rightID }
                     return $0.surfaceIndex < $1.surfaceIndex
                 }
+            if let layerCapture {
+                var remaining: Float = 1
+                var contributions: [PhotoLayerContribution] = []
+                for fragment in fragments.reversed() {
+                    guard let owner = fragment.objectID, let index = layerCapture.indices[owner] else { continue }
+                    let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
+                    contributions.add(owner: index, source * remaining)
+                    remaining *= 1 - source.w
+                }
+                if let owner = opaqueOwner, let index = layerCapture.indices[owner] {
+                    contributions.add(owner: index, destination * remaining)
+                }
+                layerPixels?.record(pixel, contributions: contributions)
+            }
             for fragment in fragments {
                 let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
                 destination = source + destination * (1 - source.w)
@@ -350,6 +375,11 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     }
     let depth = hasDepth ? PhotoFrameDepth(width: width, height: height, metres: visibleDepth,
                                            isRelative: photo.depth?.accuracy == .relative) : nil
+    if let layerCapture, let layerPixels, let plate, let surface = surfaces.first {
+        let registeredDepth = try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface,
+                                                           retainVirtualDepth: true)
+        layerCapture.result.withLock { $0 = .init(pixels: layerPixels, background: plate, depth: registeredDepth) }
+    }
     return (color, depth)
 }
 

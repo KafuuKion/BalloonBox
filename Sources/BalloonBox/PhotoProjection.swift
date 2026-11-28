@@ -222,7 +222,7 @@ struct ProjectedFragment: Sendable {
 
 func projectPhotoObjects(
     _ objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int,
-    lighting: PhotoLighting? = nil
+    lighting: PhotoLighting? = nil, captureOwners: Bool = false
 ) throws -> ProjectedSurface {
     let frame = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
     let nearDepth = PhotoCameraGeometry.nearDepth
@@ -230,6 +230,7 @@ func projectPhotoObjects(
     let light = shading?.direction ?? simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
     var color = LinearPhotoImage(width: width, height: height)
     var cameraDepth = [Float](repeating: .infinity, count: width * height)
+    var owners: [UUID?] = captureOwners ? .init(repeating: nil, count: width * height) : []
 
     func edge(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ p: SIMD2<Double>) -> Double {
         let direction = b - a
@@ -263,7 +264,7 @@ func projectPhotoObjects(
         return SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3<Float>(lit)), 1)
     }
 
-    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, paint: () -> PreviewPaint) {
+    func rasterize(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, owner: UUID?, paint: () -> PreviewPaint) {
         let pa = frame.project(a)
         let pb = frame.project(b)
         let pc = frame.project(c)
@@ -304,14 +305,15 @@ func projectPhotoObjects(
                     (depth == cameraDepth[pixel] && precedes(faceColor, color[pixel])) {
                     cameraDepth[pixel] = depth
                     color[pixel] = faceColor
+                    if captureOwners { owners[pixel] = owner }
                 }
             }
         }
     }
 
-    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, paint: () -> PreviewPaint) {
+    func rasterizeClipped(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, owner: UUID?, paint: () -> PreviewPaint) {
         if min(a.z, b.z, c.z) >= nearDepth {
-            rasterize(a, b, c, paint: paint)
+            rasterize(a, b, c, owner: owner, paint: paint)
             return
         }
         guard max(a.z, b.z, c.z) >= nearDepth else { return }
@@ -345,7 +347,7 @@ func projectPhotoObjects(
         }
         for i in 1..<(polygon.count - 1) {
             let first = polygon[0], second = polygon[i], third = polygon[i + 1]
-            rasterize(first.point, second.point, third.point) {
+            rasterize(first.point, second.point, third.point, owner: owner) {
                 switch appearance {
                 case .flat: appearance
                 case .corners: .corners((first.color, second.color, third.color))
@@ -436,6 +438,7 @@ func projectPhotoObjects(
                         (depth == cameraDepth[pixel] && precedes(opaque, color[pixel])) {
                         cameraDepth[pixel] = depth
                         color[pixel] = opaque
+                        if captureOwners { owners[pixel] = object.objectID }
                     }
                 case .blend:
                     let fragment = ProjectedFragment(depth: depth, color: linearSRGB,
@@ -551,7 +554,7 @@ func projectPhotoObjects(
             guard object.color.w == .max else { continue }
             // Keep both sides visible in the geometric preview.
             let facingNormal = (simd_dot(normal, a) <= 0 ? normal : -normal) / length
-            rasterizeClipped(a, b, c) {
+            rasterizeClipped(a, b, c, owner: object.objectID) {
                 // Respect the normal on each native index, without averaging
                 // coincident vertices across imported hard edges.
                 if let sourceNormals {
@@ -573,5 +576,5 @@ func projectPhotoObjects(
         }
     }
 
-    return ProjectedSurface(color: color, cameraDepth: cameraDepth, fragments: fragments)
+    return ProjectedSurface(color: color, cameraDepth: cameraDepth, fragments: fragments, owners: owners)
 }

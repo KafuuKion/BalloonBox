@@ -33,6 +33,7 @@ final class PhotoBackground {
         // The photographed surface used for this frame's occlusion, frozen with the color result.
         let photoDepth: PhotoDepthSnapshot?
         var cameraGeometry: PhotoCameraGeometry? = nil
+        var layerExport: PhotoLayerExport? = nil
 
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
@@ -59,6 +60,7 @@ final class PhotoBackground {
         fileprivate let photoDepth: PhotoDepthSnapshot?
         fileprivate let photoObjects: [PhotoObject]
         fileprivate let incompleteModels: [String]
+        fileprivate let layerSubjects: [PhotoLayerSubject]
         fileprivate let camera: WorkspaceCamera
         fileprivate let avatars: [VRMPhotoSubject]
         fileprivate let mode: RenderMode
@@ -80,7 +82,7 @@ final class PhotoBackground {
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
-                    onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
+                    onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false) async throws -> Frame {
             try Task.checkCancellation()
             let size = previewSize ?? nativeSize.limited(to: longestEdge)
             guard let bytes = size.renderStorageBytes else { throw PhotoCheckError("摄影分辨率无效。") }
@@ -91,6 +93,7 @@ final class PhotoBackground {
             }
             let depthScale = photoDepth?.scale
             let (width, height) = (size.width, size.height)
+            if captureLayers { try PhotoPSD.checkCanvas(width: width, height: height) }
             let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
                                                        width: width, height: height,
                                                        equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
@@ -99,6 +102,7 @@ final class PhotoBackground {
             let developsLens = lens.isEnabled && editingQuality != .fast
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -106,7 +110,8 @@ final class PhotoBackground {
                 switch mode {
                 case .preview:
                     let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                          width: width, height: height, lighting: lighting)
+                                                          width: width, height: height, lighting: lighting,
+                                                          captureOwners: captureLayers)
                     try Task.checkCancellation()
                     // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
                     let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
@@ -114,7 +119,8 @@ final class PhotoBackground {
                     } else {
                         nil as LinearPhotoImage?
                     }
-                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
+                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background,
+                                                          layerCapture: layerCapture)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
@@ -122,10 +128,16 @@ final class PhotoBackground {
                         renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
-                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene
+                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
+                        layerCapture: layerCapture
                     )
                 }
                 try Task.checkCancellation()
+                let layerExport = layerCapture.flatMap { capture in
+                    capture.result.withLock { $0 }.map {
+                        PhotoLayerExport(subjects: capture.subjects, capture: $0, sharp: image, hasLens: developsLens)
+                    }
+                }
                 var linear = try image.cgImage()
                 if developsLens {
                     if case .preview = mode, let onPreviewLensInput {
@@ -157,7 +169,7 @@ final class PhotoBackground {
                 return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
-                             cameraGeometry: cameraGeometry)
+                             cameraGeometry: cameraGeometry, layerExport: layerExport)
             }
             return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
@@ -924,8 +936,12 @@ final class PhotoBackground {
         let recordedIntrinsics = Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection)
         // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
         let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
+        var subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
+        for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
+            subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))
+        }
         return RenderRequest(photo: photo, photoDepth: photoDepth,
-                             photoObjects: photoObjects, incompleteModels: incompleteModels,
+                             photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,
                              camera: camera, avatars: avatars, mode: mode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
                              keyLightArea: keyLightArea, membraneShadows: usesMembraneShadows,

@@ -18,7 +18,8 @@ struct PhotoCompositionMetadata: Sendable {
         let center: SIMD2<Float>?
     }
 
-    static func make(projection: PhotoIntrinsics?, width: Int, height: Int) throws -> CGImageMetadata {
+    static func make(projection: PhotoIntrinsics?, width: Int, height: Int,
+                     psdDepth: PhotoLayerExport.DepthEncoding? = nil) throws -> CGImageMetadata {
         let record = Record(version: 1, width: width, height: height, focal: projection?.focal,
                             center: projection?.center)
         let encoder = JSONEncoder()
@@ -28,6 +29,12 @@ struct PhotoCompositionMetadata: Sendable {
         guard CGImageMetadataRegisterNamespaceForPrefix(metadata, namespace as CFString, prefix as CFString, nil),
               CGImageMetadataSetValueWithPath(metadata, nil, "\(prefix):\(name)" as CFString, json as CFString) else {
             throw PhotoCheckError("无法记录成品照片的取景。")
+        }
+        if let psdDepth {
+            let value = String(decoding: try encoder.encode(psdDepth), as: UTF8.self)
+            guard CGImageMetadataSetValueWithPath(metadata, nil, "\(prefix):DepthLayer" as CFString, value as CFString) else {
+                throw PhotoCheckError("无法记录PSD的深度编码。")
+            }
         }
         return metadata
     }

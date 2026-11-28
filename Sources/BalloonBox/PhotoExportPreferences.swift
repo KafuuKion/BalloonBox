@@ -3,13 +3,14 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum PhotoExportFormat: String, CaseIterable {
-    case heic, jpeg, png
+    case heic, jpeg, png, psd
 
     func label(hasDepth: Bool?) -> String {
         switch self {
         case .heic: hasDepth.map { $0 ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）" } ?? "HDR HEIC"
         case .jpeg: hasDepth == true ? "JPEG（含深度）" : "JPEG"
         case .png: "SDR PNG"
+        case .psd: "32位分图层 PSD（含深度）"
         }
     }
 
@@ -18,6 +19,7 @@ enum PhotoExportFormat: String, CaseIterable {
         case .heic: .heic
         case .jpeg: .jpeg
         case .png: .png
+        case .psd: .photoshop
         }
     }
 
@@ -25,7 +27,7 @@ enum PhotoExportFormat: String, CaseIterable {
         switch self {
         case .heic: 97
         case .jpeg: 90
-        case .png: nil
+        case .png, .psd: nil
         }
     }
 }
@@ -101,6 +103,7 @@ final class PhotoExportOptions: NSStackView {
         case heic(quality: Double)
         case jpeg(quality: Double)
         case png(compression: PhotoPNGCompression)
+        case psd
     }
 
     private let format: PhotoExportFormat
@@ -117,6 +120,7 @@ final class PhotoExportOptions: NSStackView {
         case .heic: .heic(quality: Double(qualitySlider.integerValue) / 100)
         case .jpeg: .jpeg(quality: Double(qualitySlider.integerValue) / 100)
         case .png: .png(compression: pngCompression)
+        case .psd: .psd
         }
     }
 
@@ -141,7 +145,7 @@ final class PhotoExportOptions: NSStackView {
             qualityValue.alignment = .right
             qualityValue.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
             addArrangedSubview(row([NSTextField(labelWithString: "画质"), qualitySlider, qualityValue]))
-        } else {
+        } else if format == .png {
             for compression in PhotoPNGCompression.allCases {
                 pngCompressionMenu.addItem(withTitle: compression.label)
                 pngCompressionMenu.lastItem?.tag = compression.rawValue

@@ -779,10 +779,54 @@ private struct PhotoRayTracer: Sendable {
         return split(incident, normal: opposing, ratio: ratio)
     }
 
+    struct LayerHit {
+        let owner: UUID
+        let color: SIMD4<Double>
+    }
+
+    struct LayerSample {
+        var blends: [LayerHit] = []
+        var terminal: UUID?
+        var hasReceiverShadow = false
+
+        func accumulate(color: SIMD4<Double>, plate: SIMD4<Double>, capture: PhotoLayerCapture,
+                        sampleCount: Double, into contributions: inout [PhotoLayerContribution]) {
+            var remaining = 1.0
+            var residual = color
+            for blend in blends {
+                guard let owner = capture.indices[blend.owner] else { continue }
+                let coverage = remaining * blend.color.w
+                let value = SIMD4(blend.color.x, blend.color.y, blend.color.z, 1) * coverage
+                residual -= value
+                remaining -= coverage
+                contributions.add(owner: owner, Self.p3(value / sampleCount))
+            }
+            guard let owner = terminal.flatMap({ capture.indices[$0] })
+                    ?? (hasReceiverShadow && plate.w == 1 ? capture.shadow : nil) else { return }
+
+            // At a refractive interface the downstream rays are inseparable
+            // from the material that produced them. Bake that radiance into
+            // the interface's owning object. A transparent plate keeps its
+            // unchanged transmittance wherever the solved sample permits it.
+            let coverage = plate.w == 1 ? remaining
+                : min(remaining, max(0, (residual.w - remaining * plate.w) / (1 - plate.w)))
+            guard coverage > 0 else { return }
+            residual -= plate * (remaining - coverage)
+            residual.w = coverage
+            contributions.add(owner: owner, Self.p3(residual / sampleCount))
+        }
+
+        private static func p3(_ value: SIMD4<Double>) -> SIMD4<Float> {
+            let rgb = SIMD3(Float(value.x), Float(value.y), Float(value.z))
+            return SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), Float(value.w))
+        }
+    }
+
     // All shading and spectral approximations here use extended linear sRGB, including negative
     // coordinates for photo colors outside sRGB. The framebuffer is extended linear Display P3.
     func trace(_ sample: SIMD2<Double>, background: SIMD4<Double>, depth: Double,
-               capture: Bool = false, captureDepth: Bool = false) -> (SIMD4<Double>, PhotoRayEvidence?, Float) {
+               capture: Bool = false, captureDepth: Bool = false,
+               layers: inout LayerSample?) -> (SIMD4<Double>, PhotoRayEvidence?, Float) {
         let direction = camera.direction(for: sample)
         let depthComponent = simd_dot(direction, camera.forward)
         var next: Path? = Path(ray: Ray(origin: camera.eye, direction: direction),
@@ -841,6 +885,7 @@ private struct PhotoRayTracer: Sendable {
                     if primary, path.interfaces == 0, let shadow = photoShadow(at: sample, along: direction, depth: depth) {
                         lightChange += path.weight * SIMD4(shadow.linearMultiplier - 1, 0) * base
                         if capture { receiverShadow = shadow }
+                        layers?.hasReceiverShadow = true
                     }
                     // An off-camera studio light is visible only if no actual object stopped this first specular ray.
                     if !path.maximum.isFinite, path.interfaces == 1, path.firstReflection == 0, let previous = path.previous,
@@ -871,7 +916,13 @@ private struct PhotoRayTracer: Sendable {
                                                         weights: hit.intersection.barycentric, normals: surface.normals,
                                                         facing: opposing, keyTransmission: shadow?.transmission ?? .one) {
                             let alpha = Double(sampled.w)
-                            if alpha > 0 { recordVisibleSurface(at: point, interfaces: path.interfaces) }
+                            if alpha > 0 {
+                                recordVisibleSurface(at: point, interfaces: path.interfaces)
+                                if layers != nil, path.interfaces == 0, let owner = surface.owner {
+                                    if alpha == 1 { layers?.terminal = owner }
+                                    else { layers?.blends.append(LayerHit(owner: owner, color: SIMD4<Double>(sampled))) }
+                                }
+                            }
                             if alpha == 1, path.weight == 1, path.interfaces == 0, !capture {
                                 return (SIMD4<Double>(sampled), nil, firstSurfaceDepth)
                             }
@@ -901,6 +952,7 @@ private struct PhotoRayTracer: Sendable {
                         ? surfaceShadow(at: point, facing: opposing, hit: hit, incoming: ray, sample: sample) : nil
                     recordVisibleSurface(at: point, interfaces: path.interfaces)
                     let pixel = shade(surface.color, facing: opposing, keyTransmission: shadow?.transmission ?? .one)
+                    if path.interfaces == 0 { layers?.terminal = surface.owner }
                     if path.interfaces == 0 && path.weight == 1 && !capture { return (pixel, nil, firstSurfaceDepth) }
                     if path.weight >= Self.minimumBranchWeight {
                         lightChange += SIMD4(path.throughput, path.weight) * (pixel - base)
@@ -920,6 +972,7 @@ private struct PhotoRayTracer: Sendable {
                 }
 
                 recordVisibleSurface(at: point, interfaces: path.interfaces)
+                if path.interfaces == 0 { layers?.terminal = surface.owner }
                 if let role = surface.hRole(for: triangle.sourceFace) {
                     let roundoff = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
                     if role != .innerControl {
@@ -1027,6 +1080,8 @@ private struct PhotoRayRows: Sendable {
     let pixels: LinearPhotoImage
     let virtualDepth: [Float]
     let rays: [Int: PhotoRayEvidence]
+    let layers: PhotoLayerPixels?
+    let plateCorrections: [Int: SIMD4<Float>]
 }
 
 func renderPhotoTransmission(
@@ -1034,7 +1089,7 @@ func renderPhotoTransmission(
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
     captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard,
-    sceneCache: PhotoRaySceneCache? = nil
+    sceneCache: PhotoRaySceneCache? = nil, layerCapture: PhotoLayerCapture? = nil
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
@@ -1068,6 +1123,9 @@ func renderPhotoTransmission(
                     : LinearPhotoImage(width: width, height: end - first)
                 var virtualDepth = captureDepth ? [Float](repeating: .infinity, count: width * (end - first)) : []
                 var rays: [Int: PhotoRayEvidence] = [:]
+                var layers = layerCapture.map { _ in PhotoLayerPixels(count: width * (end - first)) }
+                var plateCorrections: [Int: SIMD4<Float>] = [:]
+                var contributions: [PhotoLayerContribution] = []
                 for y in first..<end {
                     try Task.checkCancellation()
                     for x in columns {
@@ -1084,9 +1142,16 @@ func renderPhotoTransmission(
                         }
                         var sum = SIMD4<Double>.zero
                         var nearest = Float.infinity
+                        let local = index - first * width
+                        contributions.removeAll(keepingCapacity: true)
                         for offset in offsets {
+                            var sampleLayers: PhotoRayTracer.LayerSample? = layerCapture == nil ? nil : .init()
                             let (color, _, surfaceDepth) = tracer.trace(point + offset, background: base, depth: depth,
-                                                                        captureDepth: captureDepth)
+                                                                        captureDepth: captureDepth, layers: &sampleLayers)
+                            if let layerCapture, let sampleLayers {
+                                sampleLayers.accumulate(color: color, plate: base, capture: layerCapture,
+                                                        sampleCount: Double(offsets.count), into: &contributions)
+                            }
                             sum += color
                             nearest = min(nearest, surfaceDepth)
                         }
@@ -1098,18 +1163,38 @@ func renderPhotoTransmission(
                             let rgb = SIMD3(Float(average.x), Float(average.y), Float(average.z))
                             pixels[index - first * width] = SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), Float(average.w))
                         }
+                        if layerCapture != nil {
+                            layers?.record(local, contributions: contributions)
+                            if plate.w < 1 {
+                                let covered = contributions.reduce(SIMD4<Float>.zero) { $0 + $1.value }
+                                let remaining = 1 - covered.w
+                                if remaining > 0 {
+                                    let solved = (pixels[local] - covered) / remaining
+                                    // Receiver tint on a translucent photo must stay on the plate
+                                    // to leave its alpha untouched.
+                                    if solved != plate { plateCorrections[index] = solved }
+                                }
+                            }
+                        }
                         if captureEvidence {
-                            rays[index] = tracer.trace(point + SIMD2(repeating: 0.5), background: base, depth: depth, capture: true).1
+                            var noLayers: PhotoRayTracer.LayerSample?
+                            rays[index] = tracer.trace(point + SIMD2(repeating: 0.5), background: base, depth: depth,
+                                                       capture: true, layers: &noLayers).1
                         }
                     }
                 }
-                return PhotoRayRows(first: first, pixels: pixels, virtualDepth: virtualDepth, rays: rays)
+                return PhotoRayRows(first: first, pixels: pixels, virtualDepth: virtualDepth, rays: rays,
+                                    layers: layers, plateCorrections: plateCorrections)
             }
         }
         var result = copiesPlate ? background : LinearPhotoImage(width: width, height: height)
         var virtualDepth = captureDepth ? [Float](repeating: .infinity, count: width * height) : []
         var rays: [Int: PhotoRayEvidence] = [:]
+        var layers = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }
+        var layeredPlate = layerCapture == nil ? nil : background
         for try await rows in group {
+            if let rowLayers = rows.layers { layers?.copy(rowLayers, at: rows.first * width) }
+            for (index, color) in rows.plateCorrections { layeredPlate?[index] = color }
             result.copyRows(from: rows.pixels, at: rows.first)
             if captureDepth {
                 let start = rows.first * width
@@ -1119,6 +1204,12 @@ func renderPhotoTransmission(
         }
         let depth = captureDepth ? try PhotoFrameDepth.composited(photo: photo, depthScale: depthScale, width: width,
                                                                    height: height, virtualDepth: virtualDepth) : nil
+        if let layerCapture, let layers, let layeredPlate {
+            let registeredDepth = try PhotoFrameDepth.composited(photo: photo, depthScale: depthScale,
+                                                                width: width, height: height, virtualDepth: virtualDepth,
+                                                                retainVirtualDepth: true)
+            layerCapture.result.withLock { $0 = .init(pixels: layers, background: layeredPlate, depth: registeredDepth) }
+        }
         return (result, captureEvidence ? PhotoTransmissionEvidence(width: width, height: height, rays: rays) : nil, depth)
     }
 }
