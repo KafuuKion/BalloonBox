@@ -106,6 +106,7 @@ struct SceneViewport: View {
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
             localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
+            springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
             framingRequest: framingRequest,
@@ -214,6 +215,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
     let localSpringForce: VRMLocalSpringForce?
+    let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
     let combinesMoveAndRotate: Bool
     let framingRequest: Int
@@ -230,7 +232,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         view.update(state: state, objects: objects, avatars: avatars, selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce, tool: tool,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce,
+                    springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
                     membranes: membranes, importedMembranes: importedMembranes,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
@@ -267,6 +270,7 @@ final class WorkspaceARView: ARView {
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
     private var localSpringForce: VRMLocalSpringForce?
+    private var springPosePick: SceneState.VRMSpringPosePick?
     private var vrmForceArrow: Entity?
     private var vrmForceArrowActive: Bool?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
@@ -328,6 +332,7 @@ final class WorkspaceARView: ARView {
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
         localSpringForce: VRMLocalSpringForce? = nil,
+        springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
         combinesMoveAndRotate: Bool = false,
         framingRequest: Int,
@@ -370,7 +375,8 @@ final class WorkspaceARView: ARView {
         for avatar in avatars {
             let id = avatar.id
             let frames = avatarFrames[id] ?? WorkspaceAvatarFrames { [weak self] in
-                guard let self, self.selectedObject?.id == id, self.localSpringForce != nil else { return }
+                guard let self, self.selectedObject?.id == id,
+                      self.localSpringForce != nil || self.springPosePick != nil else { return }
                 self.updateSurfaceMarkers()
             }
             avatarFrames[avatar.id] = frames
@@ -401,6 +407,7 @@ final class WorkspaceARView: ARView {
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
         self.localSpringForce = localSpringForce
+        self.springPosePick = springPosePick
         updateGizmo()
         updateSurfaceMarkers()
 
@@ -735,8 +742,15 @@ final class WorkspaceARView: ARView {
             return
         }
         if object.kind == .vrm {
-            surfaceMarkers[.sculpt]?.isEnabled = false
-            if let localSpringForce, let actor = state?.vrm.subject(withID: object.id),
+            let actor = state?.vrm.subject(withID: object.id)
+            if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
+               let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
+                let normal = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
+                updateSurfaceMarker(.sculpt, point: (point.position, normal), object: object)
+            } else {
+                surfaceMarkers[.sculpt]?.isEnabled = false
+            }
+            if let localSpringForce, let actor,
                let part = actor.avatar.sourcePart(for: localSpringForce.attachment),
                let point = avatarFrames[object.id]?.markerPoint(at: localSpringForce.attachment, part: part) {
                 // Hair can be double-sided. Keep the small depth offset on the viewed side.
@@ -1151,6 +1165,11 @@ final class WorkspaceARView: ARView {
                                                                barycentric: hit.triangle.barycentric) {
                     self.addSurfaceEditMenuItem("在此添加人物锚点", action: #selector(addVRMSurfaceAnchor(_:)),
                                                 target: target, to: menu)
+                    if let joint = subject.avatar.springAnchorBinding(surface),
+                       state.vrm.springSwingAngles(for: joint.node, actor: subject.id) != nil {
+                        self.addSurfaceEditMenuItem("微调此处姿势", action: #selector(selectVRMSpringPose(_:)),
+                                                    target: target, to: menu)
+                    }
                     if state.vrm.hasSpringPlayback(for: subject.id), subject.avatar.localForceTargets(for: surface) != nil {
                         let title = state.vrm.localSpringForce(for: subject.id) == nil
                             ? "在此选取人物施力点" : "重新选取人物施力点"
@@ -1207,6 +1226,13 @@ final class WorkspaceARView: ARView {
         } catch {
             if let window { NSAlert(error: error).beginSheetModal(for: window) }
         }
+    }
+
+    @objc private func selectVRMSpringPose(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              entities[target.hit.objectID]?.isEnabledInHierarchy == true else { return }
+        try? state.selectVRMSpringPose(at: target.hit)
     }
 
     @objc private func placeVRMLocalSpringForce(_ item: NSMenuItem) {
@@ -1805,7 +1831,7 @@ extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
                selection: state.selection, localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
-               tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
+               springPosePick: state.selectedVRMSpringPosePick, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
                placementPenetrationIDs: state.penetrationHighlightIDs)

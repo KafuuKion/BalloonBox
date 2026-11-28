@@ -113,6 +113,18 @@ final class SceneState {
         var force: VRMLocalSpringForce
     }
 
+    struct VRMSpringPosePick: Equatable {
+        let actor: UUID
+        let node: Int
+        let surface: VRMPhotoStage.SurfaceAnchor.SurfacePoint
+    }
+
+    var vrmSpringPosePick: VRMSpringPosePick?
+    var selectedVRMSpringPosePick: VRMSpringPosePick? {
+        guard let pick = vrmSpringPosePick, selection == pick.actor,
+              vrm.isSpringPaused(for: pick.actor) else { return nil }
+        return pick
+    }
     var vrmForceDraft: VRMForceDraft?
     private(set) var pendingSurfaceForcePick: SurfaceForcePick?
     private(set) var pendingSurfaceSculptPick: SurfaceSculptPick?
@@ -126,6 +138,7 @@ final class SceneState {
                 if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
                 vrmForceDraft = nil
+                vrmSpringPosePick = nil
                 pendingSurfaceSculptPick = nil
             }
         }
@@ -1895,6 +1908,7 @@ extension SceneState {
         openedDocumentRevision = UUID()
         let selectedAvatarID = document.selectedID.flatMap { id in document.avatars.first { $0.id == id }?.id }
         vrmForceDraft = nil
+        vrmSpringPosePick = nil
         vrm.applyDocumentAvatars(avatars, activeID: selectedAvatarID ?? document.activeAvatarID, paused: paused)
         selection = document.selectedID.flatMap { id in
             restored.contains(where: { $0.id == id }) || vrm.subject(withID: id) != nil ? id : nil

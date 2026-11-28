@@ -45,6 +45,20 @@ extension SceneState {
         vrmForceDraft?.actor == id ? vrmForceDraft?.force : vrm.localSpringForce(for: id)
     }
 
+    func selectVRMSpringPose(at hit: WorkspaceSurfacePicker.Hit) throws {
+        let id = hit.objectID
+        guard selection == id, let subject = vrm.subject(withID: id),
+              let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                                        barycentric: hit.triangle.barycentric),
+              let joint = subject.avatar.springAnchorBinding(surface) else {
+            throw VRMSpringBone.Failure.invalidForceTarget
+        }
+        guard vrm.springSwingAngles(for: joint.node, actor: id) != nil else {
+            throw VRMSpringBone.Failure.springPoseRequiresPause
+        }
+        vrmSpringPosePick = VRMSpringPosePick(actor: id, node: joint.node, surface: surface)
+    }
+
     @discardableResult
     func edit<Result>(_ label: String, _ action: () throws -> Result) rethrows -> Result? {
         guard let sceneHistory else { return try action() }

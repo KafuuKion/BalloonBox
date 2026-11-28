@@ -1099,6 +1099,132 @@ enum VRMWorkspaceCheck {
         print("Reposition, direction and strength, undo/redo, project next step, independent pause/contact, and pose separation passed.")
     }
 
+    static func checkPausedSpringPosing(project: URL, output: URL, checkNative: Bool) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let scene = SceneState()
+        try await scene.open(SceneDocument.read(from: project))
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "workspace history")
+        let actors = scene.vrm.subjects
+        let twist = try OffscreenCheck.value(actors.first { $0.avatar.version == .modern }, "Twist original")
+        let alicia = try OffscreenCheck.value(actors.first { $0.avatar.version == .legacy }, "Alicia original")
+        scene.selection = twist.id
+        scene.isPaused = false
+        let step = Float(VRMSpringBone.Simulation.step)
+        scene.advance(by: step * 6)
+        scene.vrm.setSpringPaused(true, for: twist.id)
+
+        func current(_ scene: SceneState) throws -> VRMPhotoSubject {
+            try OffscreenCheck.value(scene.vrm.subject(withID: twist.id), "Twist in the workspace")
+        }
+
+        let subject = try current(scene)
+        let probe = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: 2, primitive: 0, triangle: 331,
+                                                            barycentric: SIMD3(repeating: 1.0 / 3))
+        let center = try OffscreenCheck.value(subject.surfacePosition(probe), "real source hair surface")
+        let viewport: WorkspaceARView?
+        if checkNative {
+            guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
+            let app = NSApplication.shared
+            try OffscreenCheck.require(app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibited),
+                                       "work without a visible window")
+            let native = WorkspaceARView(frame: NSRect(x: 0, y: 0, width: 540, height: 360))
+            _ = try await sample(native, scene: scene)
+            viewport = native
+        } else {
+            viewport = nil
+        }
+        let parts = try subject.photoObjects()
+        var picked: WorkspaceSurfacePicker.Hit?
+        for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
+            let origin = center + 0.7 * axis
+            let hit: WorkspaceSurfacePicker.Hit?
+            if let viewport {
+                hit = await viewport.pickDisplayedSurface(in: scene, origin: origin, direction: -axis)
+            } else {
+                hit = await WorkspaceSurfacePicker.pick(in: scene, origin: origin, direction: -axis)
+            }
+            guard let hit, hit.objectID == twist.id, hit.triangle.partIndex == parts.count - 1,
+                  subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                               barycentric: hit.triangle.barycentric) != nil else { continue }
+            picked = hit
+            break
+        }
+        let hit = try OffscreenCheck.value(picked, "visible hair wins the same workspace ray")
+        try scene.selectVRMSpringPose(at: hit)
+        let selection = try OffscreenCheck.value(scene.selectedVRMSpringPosePick, "surface resolves to a real spring bone")
+        let contacts = try subject.authorContacts(on: selection.surface)
+        let upperLimit = contacts.map { max($0.start.y, $0.end.y) + $0.radius }.max() ?? 0
+        let target = SIMD3<Float>(0, upperLimit + 0.13, 0)
+        let held = VRMPhotoStage.SurfaceAnchor(id: UUID(), attachment: selection.surface, targetInModel: target, isEnabled: true)
+        try scene.editVRMAnchors([held], for: twist.id, action: "固定发束末端")
+
+        func segment() throws -> (head: SIMD3<Float>, tail: SIMD3<Float>) {
+            try OffscreenCheck.value(scene.vrm.displayedSpringSegment(for: selection.node, actor: twist.id), "real displayed spring segment")
+        }
+        let beforeMeshes = try current(scene).photoObjects().map { $0.mesh.positions }
+        let beforeBone = try segment()
+        let beforePose = simd_distance(beforeBone.head, beforeBone.tail)
+        let beforeSteps = scene.vrm.springStepCounts
+        let beforeAngles = try OffscreenCheck.value(scene.vrm.springSwingAngles(for: selection.node, actor: twist.id), "current swing control")
+        let token = try OffscreenCheck.value(history.begin("微调人物弹簧骨姿势", holdsPhotographyPreview: true), "one slider gesture")
+        var angles = beforeAngles
+        angles.y += beforeAngles.y < 45 ? 8 : -8
+        try scene.vrm.setSpringSwing(angles, for: selection.node, actor: twist.id)
+        angles.y += beforeAngles.y < 45 ? 11 : -11
+        try scene.vrm.setSpringSwing(angles, for: selection.node, actor: twist.id)
+        try OffscreenCheck.require(history.end(token), "one undoable swing gesture")
+        let edited = try current(scene)
+        let afterMeshes = try edited.photoObjects().map { $0.mesh.positions }
+        let afterBone = try segment()
+        let lengthError = abs(beforePose - simd_distance(afterBone.head, afterBone.tail))
+        let beforeHair = try OffscreenCheck.value(beforeMeshes.last, "Twist hair mesh")
+        let afterHair = try OffscreenCheck.value(afterMeshes.last, "posed Twist hair mesh")
+        let drift = maximumDistance(beforeHair, afterHair)
+        let pinPoint = try OffscreenCheck.value(edited.surfacePosition(selection.surface), "active displayed anchor")
+        let pinError = simd_distance(pinPoint, edited.position + edited.orientation.act(target))
+        try OffscreenCheck.require(lengthError < 0.000002 && drift > 0.001 && pinError < 0.00002 &&
+                                   beforeMeshes.dropLast() == afterMeshes.dropLast() &&
+                                   scene.vrm.springStepCounts == beforeSteps && scene.vrm.localSpringForce(for: twist.id) == nil,
+                                   "direct paused swing moves only hair, preserves segment length and keeps the anchor fixed")
+        scene.advance(by: step * 4)
+        try OffscreenCheck.require(scene.vrm.springStepCounts[twist.id] == beforeSteps[twist.id] &&
+            (scene.vrm.springStepCounts[alicia.id] ?? 0) > (beforeSteps[alicia.id] ?? 0),
+            "Alicia continues while Twist keeps the edited frame")
+
+        try await history.undo()
+        let undone = try current(scene).photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(undone == beforeMeshes, "undo restores the exact pre-gesture mesh")
+        try await history.redo()
+        let redone = try current(scene).photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(redone == afterMeshes, "redo restores the exact posed mesh")
+        let poseFile = output.appendingPathComponent("Twist-paused-swing.bbpose")
+        try scene.vrm.makePosePreset(for: twist.id, includingSpringPlayback: true).write(to: poseFile)
+        try scene.vrm.setSpringSwing(beforeAngles, for: selection.node, actor: twist.id)
+        try scene.applyVRMPosePreset(VRMPosePreset.read(from: poseFile), to: twist.id)
+        let reapplied = try current(scene).photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(reapplied == afterMeshes, "standalone pose reapplies the actual posed hair")
+        let file = output.appendingPathComponent("paused-swing-project.balloonbox.json")
+        try scene.makeProjectDocument(photography: photo).write(to: file)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: file))
+        let restored = try current(reopened).photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(restored == afterMeshes && reopened.vrm.isSpringPaused(for: twist.id) &&
+                                   reopened.vrm.anchors(for: twist.id) == [held], "reopen restores the local pause, mesh and anchor")
+
+        scene.vrm.setSpringPaused(false, for: twist.id)
+        reopened.isPaused = false
+        reopened.vrm.setSpringPaused(false, for: twist.id)
+        scene.advance(by: step)
+        reopened.advance(by: step)
+        let continued = try current(scene).photoObjects().map { $0.mesh.positions }
+        let continuedAfterReopen = try current(reopened).photoObjects().map { $0.mesh.positions }
+        try OffscreenCheck.require(continued == continuedAfterReopen, "the next step continues exactly after re-open")
+        print("Twist live spring node \(selection.node): hair changed \(drift * 1_000) mm; bone-length error \(lengthError) m; anchor error \(pinError) m.")
+        print("Alicia continued. One slider gesture, exact undo/redo, pose application, project re-open and resumed step passed.")
+    }
+
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
         let subject = try OffscreenCheck.value(scene.vrm.subject, "immutable current photo and editor pose")
         viewport.syncForOffscreenCheck(scene)

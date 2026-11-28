@@ -4,7 +4,7 @@ import simd
 enum VRMSpringBone {
     enum Failure: LocalizedError {
         case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose, invalidCheckpoint
-        case invalidForceTarget, invalidAcceleration, overlappingSurfacePins
+        case invalidForceTarget, invalidAcceleration, overlappingSurfacePins, springPoseRequiresPause, nonRigidSpringPose
 
         var errorDescription: String? {
             switch self {
@@ -17,6 +17,8 @@ enum VRMSpringBone {
             case .invalidForceTarget: "请选择可施力的VRM弹簧骨表面。"
             case .invalidAcceleration: "请输入非零方向和有限的非负加速度。"
             case .overlappingSurfacePins: "此锚点会与同一束弹簧骨上已启用的锚点重叠。"
+            case .springPoseRequiresPause: "请先暂停此人物的弹簧骨，再调整发束或配饰姿势。"
+            case .nonRigidSpringPose: "该骨段的原有缩放会改变骨长，请尝试另一方向。"
             }
         }
     }
@@ -578,8 +580,85 @@ enum VRMSpringBone {
             if paused { rebaseOnResume = true }
         }
 
+        func displayedSegment(for node: Int, authored: [simd_float4x4?]) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
+            guard let segment = rig.chains.lazy.flatMap(\.segments).first(where: { $0.head == node }) else { return nil }
+            let posed = try displayedPose(authored)
+            let head = try transform(posed[node])
+            return (position(head), point(head, segment.tailInHead))
+        }
+
+        func swingAngles(for node: Int) -> SIMD2<Float>? {
+            guard let basis = swingBasis(for: node), let stored = presentedOrientations?[basis.index] else { return nil }
+            let direction = simd_quatf(vector: stored).act(basis.forward)
+            let radians = SIMD2(atan2(simd_dot(direction, basis.right), simd_dot(direction, basis.forward)),
+                                asin(min(1, max(-1, simd_dot(direction, basis.up)))))
+            return radians * (180 / .pi)
+        }
+
+        private func swingBasis(for node: Int)
+            -> (index: Int, forward: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>)? {
+            for (index, segment) in rig.chains.flatMap(\.segments).enumerated() where segment.head == node {
+                guard let forward = unit(segment.tailInHead) else { return nil }
+                let seed: SIMD3<Float> = abs(forward.y) < 0.9 ? [0, 1, 0] : [0, 0, 1]
+                let right = simd_normalize(simd_cross(seed, forward))
+                return (index, forward, right, simd_cross(forward, right))
+            }
+            return nil
+        }
+
+        mutating func setPausedSwing(_ angles: SIMD2<Float>, for node: Int,
+                                     authored: [simd_float4x4?]) throws {
+            guard isLocallyPaused else { throw Failure.springPoseRequiresPause }
+            guard (-180...180).contains(angles.x), (-90...90).contains(angles.y),
+                  let basis = swingBasis(for: node), let subtree = rig.springSubtree(node),
+                  var orientations = presentedOrientations else { throw Failure.invalidPose }
+            let before = try displayedPose(authored, applyMixedPins: false)
+            let radians = angles * (.pi / 180)
+            let forward = cos(radians.x) * basis.forward + sin(radians.x) * basis.right
+            let direction = simd_normalize(cos(radians.y) * forward + sin(radians.y) * basis.up)
+            orientations[basis.index] = simd_quatf(from: basis.forward, to: direction).vector
+            presentedOrientations = orientations
+
+            // Store the changed tail and its descendants at rest in the same
+            // checkpoint space. A resumed step starts with no injected velocity.
+            let posed = try displayedPose(authored, applyMixedPins: false)
+            for segment in rig.chains.lazy.flatMap(\.segments) where subtree.contains(segment.subtree.lowerBound) {
+                let old = try transform(before[segment.head])
+                let new = try transform(posed[segment.head])
+                let oldLength = simd_distance(position(old), point(old, segment.tailInHead))
+                let newLength = simd_distance(position(new), point(new, segment.tailInHead))
+                let scale = max(oldLength, simd_reduce_max(simd_abs(position(old))), simd_reduce_max(simd_abs(position(new))))
+                guard abs(oldLength - newLength) <= 32 * scale.ulp else { throw Failure.nonRigidSpringPose }
+            }
+            for (index, chain) in rig.chains.enumerated() {
+                guard let saved = states[index], chain.segments.contains(where: { subtree.contains($0.subtree.lowerBound) }) else { continue }
+                let worldFromSpace = try chain.center.map { try transform(authored[$0]) } ?? matrix_identity_float4x4
+                let root = worldFromSpace.inverse * (try transform(authored[chain.segments[0].head]))
+                let oldSpaceToWorld = same(root, saved.authoredRoot)
+                    ? worldFromSpace : worldFromSpace * root * saved.authoredRoot.inverse
+                let spaceFromWorld = oldSpaceToWorld.inverse
+                var tails = saved.tails
+                for (i, segment) in chain.segments.enumerated() where subtree.contains(segment.subtree.lowerBound) {
+                    var tail = point(try transform(posed[segment.head]), segment.tailInHead)
+                    // A rigid pin's own tail is recorded before its kinematic shift.
+                    if let pin = surfacePins[segment.head], case .joint(let sample) = pin.binding {
+                        let held = try transform(posed[segment.head])
+                        var without = self
+                        without.surfacePins[segment.head] = nil
+                        let unshifted = try without.displayedPose(authored, applyMixedPins: false)
+                        let originalHead = try transform(unshifted[segment.head])
+                        tail -= point(held, sample) - point(originalHead, sample)
+                    }
+                    let recorded = point(spaceFromWorld, tail)
+                    tails[i] = Checkpoint.Tail(previous: recorded, current: recorded)
+                }
+                states[index] = ChainState(authoredRoot: saved.authoredRoot, tails: tails)
+            }
+            rebaseOnResume = true
+        }
+
         /// Draw the captured state without beginning a pause or consuming a fraction of a step.
-        func displayedPose(_ pose: [simd_float4x4?]) throws -> [simd_float4x4?] {
+        func displayedPose(_ pose: [simd_float4x4?], applyMixedPins: Bool = true) throws -> [simd_float4x4?] {
             guard pose.count == rig.nodes.count else { throw Failure.invalidPose }
             guard let presentedOrientations else {
                 var preview = self
@@ -596,7 +675,7 @@ enum VRMSpringBone {
                     index += 1
                 }
             }
-            try applyBlendedPins(to: &displayed)
+            if applyMixedPins { try applyBlendedPins(to: &displayed) }
             return displayed
         }
 

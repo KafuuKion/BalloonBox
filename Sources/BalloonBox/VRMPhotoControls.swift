@@ -19,6 +19,7 @@ struct VRMPhotoControls: View {
     @State private var savesSpringPlayback = false
     @State private var anchorError: String?
     @State private var localForceError: String?
+    @State private var swingError: String?
     private static var presentingFilePanel = false
     private static let poseExtension = "bbpose"
     private static let poseType = UTType(exportedAs: "local.balloonbox.pose", conformingTo: .data)
@@ -31,6 +32,7 @@ struct VRMPhotoControls: View {
         self.camera = camera
         self.includesPlacement = includesPlacement
         self.showsPhotoCameraFollow = showsPhotoCameraFollow
+        _savesSpringPlayback = State(initialValue: stage.isSpringPaused(for: subject.id))
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -129,7 +131,10 @@ struct VRMPhotoControls: View {
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
             }
-            if hasSpringPlayback { localForceControls.disabled(scene.selection != subject.id) }
+            if hasSpringPlayback {
+                if stage.isSpringPaused(for: subject.id) { springPoseControls.disabled(scene.selection != subject.id) }
+                localForceControls.disabled(scene.selection != subject.id)
+            }
             if !stage.anchors(for: subject.id).isEmpty {
                 surfaceAnchorControls
             }
@@ -176,6 +181,45 @@ struct VRMPhotoControls: View {
         }
         .formStyle(.grouped)
         .frame(width: 360)
+    }
+
+    private var springPoseControls: some View {
+        Section("暂停摆姿") {
+            if let pick = scene.vrmSpringPosePick, pick.actor == subject.id {
+                springSwingControl(pick: pick, axis: 0, title: "偏转（度）", range: -180...180)
+                springSwingControl(pick: pick, axis: 1, title: "俯仰（度）", range: -90...90)
+                if let swingError { Text(swingError).foregroundStyle(.secondary) }
+                Button("取消选点") { scene.vrmSpringPosePick = nil }
+                Text("保存时勾选「包含发束状态」可保留本次摆姿。").foregroundStyle(.secondary)
+            } else {
+                Text("在视口右键点选发束或配饰，选择「微调此处姿势」。").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func springSwingControl(pick: SceneState.VRMSpringPosePick, axis: Int, title: LocalizedStringKey,
+                                    range: ClosedRange<Double>) -> some View {
+        let value = Binding<Double>(get: {
+            Double(stage.springSwingAngles(for: pick.node, actor: pick.actor)?[axis] ?? 0)
+        }, set: { degrees in
+            guard scene.vrmSpringPosePick == pick,
+                  var angles = stage.springSwingAngles(for: pick.node, actor: pick.actor) else { return }
+            angles[axis] = Float(degrees)
+            do {
+                try stage.setSpringSwing(angles, for: pick.node, actor: pick.actor)
+                savesSpringPlayback = true
+                swingError = nil
+            } catch {
+                swingError = error.localizedDescription
+            }
+        })
+        return LabeledContent(title) {
+            HStack {
+                WorkspaceHistorySlider(scene: scene, value: value, range: range, title: title,
+                                       action: "微调人物弹簧骨姿势", holdsPhotographyPreview: true)
+                Text(value.wrappedValue, format: .number.precision(.fractionLength(1))).monospacedDigit()
+            }
+        }.id(pick.node)
     }
 
     private var localForceControls: some View {

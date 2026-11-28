@@ -999,6 +999,32 @@ final class VRMPhotoStage {
         revision = UUID()
     }
 
+    func displayedSpringSegment(for node: Int, actor id: UUID) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
+        guard let playback = characters[id]?.spring else { return nil }
+        return try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices)
+    }
+
+    func springSwingAngles(for node: Int, actor id: UUID) -> SIMD2<Float>? {
+        _ = revision
+        guard let solver = characters[id]?.spring?.simulation, solver.isLocallyPaused else { return nil }
+        return solver.swingAngles(for: node)
+    }
+
+    func setSpringSwing(_ angles: SIMD2<Float>, for node: Int, actor id: UUID) throws {
+        guard let character = characters[id], var subject = character.subject, var playback = character.spring else {
+            throw VRMSpringBone.Failure.invalidForceTarget
+        }
+        guard playback.simulation.swingAngles(for: node) != angles else { return }
+        try playback.simulation.setPausedSwing(angles, for: node, authored: playback.input.worldMatrices)
+        subject.springPose = try playback.displayedPose()
+        let penetrations = try subject.avatar.penetratingAnchors(character.anchors, skinPose: subject.springPose)
+        character.unavailableMotion?.checkpoint = nil
+        character.spring = playback
+        character.subject = subject
+        character.penetratingAnchorIDs = penetrations
+        revision = UUID()
+    }
+
     func localSpringForce(for id: UUID) -> VRMLocalSpringForce? { characters[id]?.localForce }
 
     struct PreparedLocalForce {
