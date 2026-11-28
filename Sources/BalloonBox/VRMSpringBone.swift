@@ -4,7 +4,7 @@ import simd
 enum VRMSpringBone {
     enum Failure: LocalizedError {
         case invalidContainer, unsupportedVersion, invalidChain, invalidCollider, invalidPose, invalidCheckpoint
-        case invalidForceTarget, invalidAcceleration
+        case invalidForceTarget, invalidAcceleration, overlappingSurfacePins
 
         var errorDescription: String? {
             switch self {
@@ -16,6 +16,7 @@ enum VRMSpringBone {
             case .invalidCheckpoint: "VRM发束存档与当前人物不匹配。"
             case .invalidForceTarget: "此节点没有可施力的VRM弹簧骨段。"
             case .invalidAcceleration: "VRM弹簧骨的外力加速度必须为有限数值。"
+            case .overlappingSurfacePins: "此锚点会与同一束弹簧骨上已启用的锚点重叠。"
             }
         }
     }
@@ -54,6 +55,7 @@ enum VRMSpringBone {
         fileprivate let order: [Int]
         fileprivate let nodes: [VRMDocument.Node]
         private let parents: [Int?]
+        private let nodeSlots: [Int?]
 
         init(file: Data, document: VRMDocument) throws {
             let topology = Self.topology(document)
@@ -75,6 +77,25 @@ enum VRMSpringBone {
             order = topology.order
             nodes = document.nodes
             parents = topology.parents
+            nodeSlots = topology.indices
+        }
+
+        fileprivate func springSubtree(_ head: Int) -> Range<Int>? {
+            chains.lazy.compactMap { $0.segments.first(where: { $0.head == head })?.subtree }.first
+        }
+
+        // Bound the translation to one strand. A shared ancestor that would collect
+        // a second spring branch does not qualify.
+        func commonStrandHead(for joints: [Int]) -> Int? {
+            let slots = joints.compactMap { nodeSlots.indices.contains($0) ? nodeSlots[$0] : nil }
+            guard slots.count == joints.count, !slots.isEmpty else { return nil }
+            let segments = chains.flatMap(\.segments)
+            guard let owner = segments.filter({ segment in slots.allSatisfy(segment.subtree.contains) })
+                .max(by: { $0.subtree.lowerBound < $1.subtree.lowerBound }) else { return nil }
+            let relevant = segments.filter { owner.subtree.contains($0.subtree.lowerBound) }
+            guard let tip = relevant.max(by: { $0.subtree.lowerBound < $1.subtree.lowerBound }),
+                  relevant.allSatisfy({ $0.subtree.contains(tip.subtree.lowerBound) }) else { return nil }
+            return owner.head
         }
 
         private static func modernChains(_ raw: Source.Extension?, topology: Topology,
@@ -339,7 +360,22 @@ enum VRMSpringBone {
 
     struct Simulation: Sendable {
         struct SurfacePin: Equatable, Sendable {
-            let pointInJoint: SIMD3<Float>
+            struct Contribution: Equatable, Sendable {
+                let node: Int
+                let weightedPoint: SIMD4<Float>
+            }
+
+            enum Binding: Equatable, Sendable {
+                case joint(SIMD3<Float>)
+                case blended([Contribution])
+
+                var isBlended: Bool {
+                    if case .blended = self { return true }
+                    return false
+                }
+            }
+
+            let binding: Binding
             let target: SIMD3<Float>
         }
 
@@ -420,9 +456,26 @@ enum VRMSpringBone {
         }
 
         mutating func setSurfacePins(_ pins: [Int: SurfacePin], rebase: Bool) throws {
-            guard pins.allSatisfy({ rig.simulatedJointNodes.contains($0.key) && finite($0.value.pointInJoint) &&
-                                     finite($0.value.target) }) else { throw Failure.invalidPose }
-            if rebase && surfacePins != pins { rebaseOnResume = true }
+            for (head, pin) in pins {
+                guard let subtree = rig.springSubtree(head), finite(pin.target) else { throw Failure.invalidPose }
+                switch pin.binding {
+                case .joint(let point):
+                    guard finite(point) else { throw Failure.invalidPose }
+                case .blended(let contributions):
+                    guard rig.commonStrandHead(for: contributions.map(\.node)) == head,
+                          contributions.allSatisfy({ value in
+                              value.weightedPoint.indices.allSatisfy { value.weightedPoint[$0].isFinite }
+                          }) else { throw Failure.invalidPose }
+                    for other in pins.keys where other != head {
+                        guard rig.springSubtree(other)?.overlaps(subtree) == false else {
+                            throw Failure.overlappingSurfacePins
+                        }
+                    }
+                }
+            }
+            if rebase && surfacePins.filter({ !$0.value.binding.isBlended }) != pins.filter({ !$0.value.binding.isBlended }) {
+                rebaseOnResume = true
+            }
             surfacePins = pins
         }
 
@@ -450,6 +503,7 @@ enum VRMSpringBone {
                     index += 1
                 }
             }
+            try applyBlendedPins(to: &displayed)
             return displayed
         }
 
@@ -507,7 +561,7 @@ enum VRMSpringBone {
                     let neutral = point(head, segment.tailInHead)
                     let length = simd_length(neutral - pivot)
                     guard let neutralAxis = unit(neutral - pivot) else { throw Failure.invalidPose }
-                    if surfacePins[segment.head] != nil, let prior = presentedOrientations?[orientations.count] {
+                    if surfacePins[segment.head]?.binding.isBlended == false, let prior = presentedOrientations?[orientations.count] {
                         let orientation = simd_quatf(vector: prior)
                         // Keep the held joint's orientation and reset its free tail velocity while pinned.
                         let tail = point(spaceFromWorld, point(head, orientation.act(segment.tailInHead)))
@@ -552,6 +606,7 @@ enum VRMSpringBone {
                 }
                 if integrating { states[index] = ChainState(authoredRoot: root, tails: updated) }
             }
+            try applyBlendedPins(to: &pose)
             return SolvedFrame(pose: pose, orientations: orientations)
         }
 
@@ -565,14 +620,31 @@ enum VRMSpringBone {
             }
         }
 
-        // Move the held bone and its descendants by one rigid translation.
-        // The other joints still use their authored length and collision constraints.
         private func applySurfacePin(to segment: Rig.Segment, pose: inout [simd_float4x4?]) throws {
-            guard let pin = surfacePins[segment.head] else { return }
+            guard let pin = surfacePins[segment.head], case .joint(let sample) = pin.binding else { return }
             let joint = try transform(pose[segment.head])
-            let offset = pin.target - point(joint, pin.pointInJoint)
+            try translateSubtree(segment.subtree, by: pin.target - point(joint, sample), pose: &pose)
+        }
+
+        // Evaluate the same blended point as skinning after its strand has bent.
+        // All contributing joints receive one translation, including at a paused edit.
+        private func applyBlendedPins(to pose: inout [simd_float4x4?]) throws {
+            for (head, pin) in surfacePins {
+                guard case .blended(let samples) = pin.binding, let subtree = rig.springSubtree(head) else { continue }
+                var sum = SIMD4<Float>.zero
+                for sample in samples {
+                    sum += try transform(pose[sample.node]) * sample.weightedPoint
+                }
+                guard sum.w.isFinite, sum.w > 0 else { throw Failure.invalidPose }
+                let position = SIMD3(sum.x, sum.y, sum.z) / sum.w
+                try translateSubtree(subtree, by: pin.target - position, pose: &pose)
+            }
+        }
+
+        private func translateSubtree(_ subtree: Range<Int>, by offset: SIMD3<Float>,
+                                      pose: inout [simd_float4x4?]) throws {
             guard finite(offset) else { throw Failure.invalidPose }
-            for slot in segment.subtree {
+            for slot in subtree {
                 let node = rig.order[slot]
                 guard var matrix = pose[node] else { throw Failure.invalidPose }
                 matrix.columns.3 += SIMD4(offset, 0)
