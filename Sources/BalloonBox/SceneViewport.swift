@@ -101,7 +101,7 @@ struct SceneViewport: View {
             membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
             enabledImportedMembranes: state.enabledImportedMembranes,
-            placementPenetrationIDs: state.placementPenetrationIDs,
+            placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
             tool: state.transformTool,
@@ -1682,7 +1682,7 @@ extension WorkspaceARView {
                selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
-               placementPenetrationIDs: state.placementPenetrationIDs)
+               placementPenetrationIDs: state.penetrationHighlightIDs)
     }
 
     @MainActor

@@ -203,6 +203,10 @@ struct VRMPhotoControls: View {
                     Button("移除锚点", role: .destructive) {
                         changeAnchors(stage.anchors(for: subject.id).filter { $0.id != anchor.id }, action: "移除人物锚点")
                     }
+                    if stage.penetratingAnchorIDs(for: subject.id).contains(anchor.id) {
+                        Label("锚点穿入人物碰撞体", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
                 } label: {
                     Toggle("启用锚点", isOn: Binding(
                         get: { currentAnchor(anchor.id)?.isEnabled ?? false },

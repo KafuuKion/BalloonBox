@@ -667,7 +667,10 @@ enum VRMWorkspaceCheck {
         scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
         let history = try OffscreenCheck.value(scene.sceneHistory, "anchor edit history")
         let original = try stage.makeSurfaceAnchor(surface, at: point(scene, surface), for: actor.id)
-        let offset: SIMD3<Float> = [0.037, 0.022, -0.017]
+        // Choose the ordinary drag above the author's collider group, independently of the UI warning.
+        let authoredContacts = try actor.authorContacts(on: surface)
+        let upperLimit = authoredContacts.map { max($0.start.y, $0.end.y) + $0.radius }.max() ?? original.targetInModel.y
+        let offset = SIMD3<Float>(0.037, max(0.022, upperLimit + 0.035 - original.targetInModel.y), -0.017)
         let moved = VRMPhotoStage.SurfaceAnchor(id: original.id, attachment: surface,
                                                targetInModel: original.targetInModel + offset, isEnabled: true)
         let otherPose = neighbor.poseID
@@ -677,8 +680,9 @@ enum VRMWorkspaceCheck {
         let target = actor.position + actor.orientation.act(moved.targetInModel)
         let selectedPoint = try point(scene, surface)
         let heldError = simd_distance(target, selectedPoint)
-        try OffscreenCheck.require(heldError < tolerance && stage.subject(withID: neighbor.id)?.poseID == otherPose,
-                                   "the real mixed point hits the target and the other actor stays exact")
+        try OffscreenCheck.require(heldError < tolerance && stage.subject(withID: neighbor.id)?.poseID == otherPose &&
+                                   scene.penetrationHighlightIDs.isEmpty,
+                                   "the clear mixed point hits the target and the other actor stays exact")
         for corner in 0..<3 {
             var weights = SIMD3<Double>.zero
             weights[corner] = 1
@@ -734,6 +738,145 @@ enum VRMWorkspaceCheck {
         try OffscreenCheck.require(afterReopen == posePoint && reopened.vrm.anchors(for: actor.id) == [moved],
                                    "the saved project restores the same triangle and actor-owned anchor")
         print("Twist Hair visible pick: node \(surface.node), primitive \(surface.primitive), triangle \(surface.triangle), bones \(influences.map(\.node)); error \(heldError) m; \(unchangedHair)/\(oldHair.count) Hair vertices unchanged")
+    }
+
+    static func checkAnchorContact(project: URL, output: URL, checkNativeOutline: Bool) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let scene = SceneState()
+        try await scene.open(SceneDocument.read(from: project))
+        let photo = PhotoBackground()
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "undoable anchor edits")
+        let actors = scene.vrm.subjects
+        let twist = try OffscreenCheck.value(actors.first { $0.avatar.version == .modern }, "real Twist")
+        let alicia = try OffscreenCheck.value(actors.first { $0.avatar.version == .legacy }, "real Alicia")
+        let balloon = try OffscreenCheck.value(scene.objects.first, "existing balloon in the dual-actor scene")
+        scene.setFixed(false, for: balloon.id)
+        let hair = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: 2, primitive: 0, triangle: 331,
+                                                          barycentric: SIMD3(repeating: 1.0 / 3))
+        let binding = try OffscreenCheck.value(twist.avatar.springAnchorBinding(hair), "real blended hair surface")
+        try OffscreenCheck.require(binding.binding.isBlended, "two source bones")
+        let contacts = try twist.authorContacts(on: hair)
+        let head = try OffscreenCheck.value(contacts.first { $0.node == 25 && $0.start == $0.end }, "Twist's author Head sphere")
+        let chest = try OffscreenCheck.value(contacts.first { $0.node == 23 && $0.start != $0.end }, "author UpperChest capsule")
+        let point = try OffscreenCheck.value(twist.surfacePosition(hair), "actual posed hair triangle")
+        let anchor = try scene.vrm.makeSurfaceAnchor(hair, at: point, for: twist.id)
+
+        func move(_ target: SIMD3<Float>, enabled: Bool = true) throws {
+            let moved = VRMPhotoStage.SurfaceAnchor(id: anchor.id, attachment: hair, targetInModel: target, isEnabled: enabled)
+            try scene.editVRMAnchors([moved], for: twist.id, action: enabled ? "移动人物锚点" : "停用人物锚点")
+        }
+
+        func posedTriangle(in workspace: SceneState) throws -> [SIMD3<Float>] {
+            let actor = try OffscreenCheck.value(workspace.vrm.subject(withID: twist.id), "actual actor on screen")
+            return try (0..<3).map { corner in
+                var barycentric = SIMD3<Double>.zero
+                barycentric[corner] = 1
+                let surface = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: hair.node, primitive: hair.primitive,
+                                                                     triangle: hair.triangle, barycentric: barycentric)
+                let worldPoint = try OffscreenCheck.value(actor.surfacePosition(surface), "actual skinned corner")
+                return actor.orientation.inverse.act(worldPoint - actor.position)
+            }
+        }
+
+        let upperLimit = contacts.map { max($0.start.y, $0.end.y) + $0.radius }.max() ?? head.start.y
+        let outside = SIMD3(head.start.x, upperLimit + 0.035, head.start.z)
+        try move(outside)
+        let safePose = try posedTriangle(in: scene)
+        try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs.isEmpty, "clear paused drag has no warning")
+        try move(head.start)
+        let insidePose = try posedTriangle(in: scene)
+        let depth = head.penetration(of: insidePose)
+        let affected = scene.vrm.penetratingAnchorIDs(for: twist.id)
+        let currentTwist = try OffscreenCheck.value(scene.vrm.subject(withID: twist.id), "Twist after the move")
+        let unchangedContacts = try currentTwist.authorContacts(on: hair) == contacts
+        try OffscreenCheck.require(depth > head.radius / 2 && unchangedContacts && scene.isPaused &&
+                                   affected == [anchor.id] && scene.penetrationHighlightIDs == [twist.id] &&
+                                   scene.placementPenetrationIDs.isEmpty,
+                                   "the real triangle enters an unchanged sphere, and only its owner is highlighted")
+        if checkNativeOutline {
+            let actualOutlines = try WorkspaceARView.placementHighlightIDsForOffscreenCheck(scene: scene)
+            try OffscreenCheck.require(actualOutlines == [twist.id], "the native viewport outlines the affected actor only")
+        }
+
+        try await history.undo()
+        let undonePose = try posedTriangle(in: scene)
+        try OffscreenCheck.require(undonePose == safePose && scene.penetrationHighlightIDs.isEmpty,
+                                   "one undo restores the prior anchor and its clear pose")
+        try await history.redo()
+        let redonePose = try posedTriangle(in: scene)
+        try OffscreenCheck.require(redonePose == insidePose && scene.penetrationHighlightIDs == [twist.id],
+                                   "redo restores the authored overlap and the nonmodal warning")
+
+        let projectFile = output.appendingPathComponent("held-author-contact.balloonbox.json")
+        try scene.makeProjectDocument(photography: photo).write(to: projectFile)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: projectFile))
+        let reopenedPose = try posedTriangle(in: reopened)
+        try OffscreenCheck.require(reopenedPose == insidePose && reopened.penetrationHighlightIDs == [twist.id] &&
+                                   reopened.vrm.anchors(for: twist.id) == scene.vrm.anchors(for: twist.id),
+                                   "reopen recomputes the same warning without altering the stored target")
+        let beforeSteps = scene.vrm.springStepCounts
+        let balloonPosition = scene.workspaceObject(balloon.id)?.position
+        scene.edit("继续物理") { scene.isPaused = false }
+        let step = Float(VRMSpringBone.Simulation.step)
+        scene.advance(by: step * 6)
+        let runningPose = try posedTriangle(in: scene)
+        try OffscreenCheck.require(!scene.isPaused && runningPose == insidePose &&
+                                   scene.vrm.springStepCounts[twist.id] == beforeSteps[twist.id] &&
+                                   (scene.vrm.springStepCounts[alicia.id] ?? 0) > (beforeSteps[alicia.id] ?? 0) &&
+                                   scene.workspaceObject(balloon.id)?.position != balloonPosition,
+                                   "global resume advances Alicia and the balloon while Twist holds the exact edited frame")
+
+        try move(head.start, enabled: false)
+        let releasedPose = try posedTriangle(in: scene)
+        try OffscreenCheck.require(scene.penetrationHighlightIDs.isEmpty && releasedPose != insidePose,
+                                   "disabling the anchor releases its target and clears the warning")
+        scene.advance(by: step * 4)
+        let releasedTwist = scene.vrm.springStepCounts[twist.id] ?? 0
+        try OffscreenCheck.require(releasedTwist > (beforeSteps[twist.id] ?? 0), "the released actor resumes")
+        try move(head.start)
+        try OffscreenCheck.require(scene.penetrationHighlightIDs == [twist.id], "reenabling the same target recomputes the warning")
+        let held = try posedTriangle(in: scene)
+        let normal = simd_normalize(simd_cross(held[1] - held[0], held[2] - held[0]))
+        let tangent = held.map { $0 + head.radius * normal }
+        try OffscreenCheck.require(head.penetration(of: tangent) == 0, "the original sphere and actual pinned triangle may touch without penetrating")
+
+        try move((chest.start + chest.end) / 2)
+        let capsulePose = try posedTriangle(in: scene)
+        let capsuleDepth = chest.penetration(of: capsulePose)
+        try OffscreenCheck.require(capsuleDepth > chest.radius / 2 && scene.penetrationHighlightIDs == [twist.id],
+                                   "the same actual triangle also detects the author's capsule")
+        try move(outside)
+        scene.advance(by: step * 4)
+        try OffscreenCheck.require(scene.penetrationHighlightIDs.isEmpty && (scene.vrm.springStepCounts[twist.id] ?? 0) > releasedTwist,
+                                   "dragging out of the author's collider removes the warning and the actor advances")
+        let legacy = try OffscreenCheck.value(scene.vrm.subject(withID: alicia.id), "Alicia after the neighboring edit")
+        let skirt = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: 3, primitive: 0, triangle: 617,
+                                                           barycentric: SIMD3(repeating: 1.0 / 3))
+        let skirtPoint = try OffscreenCheck.value(legacy.surfacePosition(skirt), "Alicia's real skirt triangle")
+        let legacyContacts = try legacy.authorContacts(on: skirt)
+        let legacySphere = try OffscreenCheck.value(legacyContacts.first { $0.start == $0.end && $0.radius > 0 },
+                                                    "the skirt's original VRM 0.x collision group")
+        let legacyPin = try scene.vrm.makeSurfaceAnchor(skirt, at: skirtPoint, for: alicia.id)
+        let movedSkirt = VRMPhotoStage.SurfaceAnchor(id: legacyPin.id, attachment: skirt,
+                                                    targetInModel: legacySphere.start, isEnabled: true)
+        try scene.editVRMAnchors([movedSkirt], for: alicia.id, action: "拖动 Alicia 裙摆锚点")
+        let pinnedLegacy = try OffscreenCheck.value(scene.vrm.subject(withID: alicia.id), "Alicia with one active anchor")
+        let actualSkirt = try OffscreenCheck.value(pinnedLegacy.surfacePosition(skirt), "actual pinned skirt point")
+        let legacyWorldCenter = legacy.position + legacy.orientation.act(legacySphere.start)
+        let legacyDepth = legacySphere.radius - simd_distance(actualSkirt, legacyWorldCenter)
+        let unchangedLegacy = try pinnedLegacy.authorContacts(on: skirt) == legacyContacts
+        let legacySteps = scene.vrm.springStepCounts
+        scene.advance(by: step * 4)
+        try OffscreenCheck.require(legacyDepth > legacySphere.radius / 2 && unchangedLegacy &&
+                                   scene.penetrationHighlightIDs == [alicia.id] &&
+                                   scene.vrm.springStepCounts[alicia.id] == legacySteps[alicia.id] &&
+                                   (scene.vrm.springStepCounts[twist.id] ?? 0) > (legacySteps[twist.id] ?? 0),
+                                   "legacy author spheres hold only the overlapping skirt actor")
+        print("Twist actual hair triangle 331: author sphere overlap \(depth) m; author capsule overlap \(capsuleDepth) m")
+        print("Alicia actual skirt triangle 617: author sphere node \(legacySphere.node) overlap \(legacyDepth) m")
+        print("Each overlapping actor held independently. Global resume, native outline option, undo, redo, tangent, release and re-open passed.")
     }
 
     private static func sample(_ viewport: WorkspaceARView, scene: SceneState) async throws -> MatchedPose {
