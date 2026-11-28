@@ -67,6 +67,14 @@ private struct PhotoPreviewView: View {
     @Binding var showsObjectEditor: Bool
     @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
+    @Environment(\.displayScale) private var displayScale
+    @State private var customPreview: (source: UUID, size: PhotoPreviewSize)?
+    @State private var initialStudioPreview: (source: UUID, size: PhotoPreviewSize)?
+    @State private var windowPreviewSize: PhotoPreviewSize?
+    @State private var showsPreviewSize = false
+    @State private var previewWidth = ""
+    @State private var previewHeight = ""
+    @State private var pendingPreviewSize: PhotoPreviewSize?
     @State private var delivery = PhotoPreviewDelivery()
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
@@ -106,12 +114,17 @@ private struct PhotoPreviewView: View {
     }
 
     private var renderRevision: PhotoPreviewDelivery.Revision {
-        .init(scene: scene, photography: photography, vrm: vrm)
+        let source = photography.photoSourceRevision
+        let manual = customPreview?.source == source ? customPreview?.size : nil
+        let studio = photography.isStudio && photography.editingPreviewQuality == .standard &&
+            initialStudioPreview?.source == source ? initialStudioPreview?.size : nil
+        return .init(scene: scene, photography: photography, vrm: vrm, previewSize: manual ?? studio)
     }
 
     var body: some View {
         previewContent
             .onChange(of: photography.photoSourceRevision, initial: true) {
+                showsPreviewSize = false
                 receiverDraft = nil
                 groundShadowDraft = nil
                 referenceMetres = photography.alignedReferenceMetres
@@ -147,6 +160,7 @@ private struct PhotoPreviewView: View {
     @ViewBuilder
     private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
+            let sourceSize = PhotoPreviewSize(photo.color)
             let revision = renderRevision
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             let visible = delivery.visible(for: revision, preferCompleted: editing)
@@ -161,7 +175,9 @@ private struct PhotoPreviewView: View {
             }
             let snapshot = WorkspaceProjectPreview.Photograph(image: image, source: source)
             VStack(spacing: 0) {
-                photoFrame(image, poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
+                photoFrame(image, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
+                           photographDepth: visible?.photographDepth)
+                    .id(revision.source)
                     .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
                     .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
                 Divider()
@@ -249,14 +265,16 @@ private struct PhotoPreviewView: View {
                         .pickerStyle(.menu)
                         .fixedSize()
                         .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
+                        if !editing {
+                            let displayedSize = frame.map { PhotoPreviewSize($0.image) } ?? revision.previewSize
+                                ?? sourceSize.limited(to: revision.quality.editingLongestEdge)
+                            previewSizeControl(displayed: displayedSize, source: sourceSize)
+                        }
                         if editing {
                             Text("编辑完成后更新摄影画面").foregroundStyle(.secondary)
-                        } else if let frame {
-                            Text("\(frame.image.width)×\(frame.image.height)")
-                                .foregroundStyle(.secondary)
-                        } else if rendering && delivery.isDevelopingLens(for: revision) {
+                        } else if frame == nil && rendering && delivery.isDevelopingLens(for: revision) {
                             ProgressView("正在计算景深…").controlSize(.small)
-                        } else if rendering {
+                        } else if frame == nil && rendering {
                             ProgressView("正在生成\(photography.renderMode.label)…")
                                 .controlSize(.small)
                         }
@@ -350,6 +368,9 @@ private struct PhotoPreviewView: View {
             // A held limb or slider keeps one task identity across input samples.
             .task(id: editing ? nil : revision) {
                 guard !Task.isCancelled else { return }
+                if photography.isStudio && revision.quality == .standard && revision.previewSize == nil {
+                    return // Establish the default from the first laid-out studio image.
+                }
                 if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
                     rendering = false
                     return
@@ -397,6 +418,71 @@ private struct PhotoPreviewView: View {
                 if photography.isPhotorealistic { requestOutputSize() } else { photography.refresh() }
             }
         }
+    }
+
+    private func previewSizeControl(displayed: PhotoPreviewSize, source: PhotoPreviewSize) -> some View {
+        Button {
+            previewWidth = String(displayed.width)
+            previewHeight = String(displayed.height)
+            pendingPreviewSize = displayed
+            showsPreviewSize = true
+        } label: {
+            Label("\(displayed.width)×\(displayed.height)", systemImage: "arrow.up.left.and.arrow.down.right")
+        }
+        .accessibilityLabel("预览分辨率：\(displayed.width)×\(displayed.height) 像素")
+        .popover(isPresented: $showsPreviewSize) {
+            let windowSize = windowPreviewSize
+            VStack(alignment: .leading, spacing: 10) {
+                Text("预览分辨率").font(.headline)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("宽（像素）")
+                        TextField("宽（像素）", text: Binding(get: { previewWidth }, set: { text in
+                            previewWidth = text
+                            pendingPreviewSize = Int(text).flatMap { source.resized(width: $0) }
+                            if let pendingPreviewSize { previewHeight = String(pendingPreviewSize.height) }
+                        }))
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("高（像素）")
+                        TextField("高（像素）", text: Binding(get: { previewHeight }, set: { text in
+                            previewHeight = text
+                            pendingPreviewSize = Int(text).flatMap { source.resized(height: $0) }
+                            if let pendingPreviewSize { previewWidth = String(pendingPreviewSize.width) }
+                        }))
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { applyManualPreviewSize() }
+                Text("宽高随原画幅联动。保存照片时使用原画幅的完整像素。")
+                    .foregroundStyle(.secondary)
+                if let windowPreviewSize {
+                    Text("当前预览区域：\(windowPreviewSize.width)×\(windowPreviewSize.height) 像素")
+                        .monospacedDigit()
+                }
+                HStack {
+                    Button("恢复默认") { applyPreviewSize(nil) }
+                    Button("应用窗口尺寸") { if let windowSize { applyPreviewSize(windowSize) } }
+                        .disabled(windowSize == nil)
+                    Button("应用") { applyManualPreviewSize() }
+                        .disabled(pendingPreviewSize?.renderStorageBytes == nil)
+                }
+            }
+            .padding(12)
+            .frame(width: 360)
+        }
+    }
+
+    private func applyManualPreviewSize() {
+        guard let pendingPreviewSize, pendingPreviewSize.renderStorageBytes != nil else { return }
+        applyPreviewSize(pendingPreviewSize)
+    }
+
+    private func applyPreviewSize(_ size: PhotoPreviewSize?) {
+        customPreview = size.map { (photography.photoSourceRevision, $0) }
+        outputSizeRevision = nil
+        showsPreviewSize = false
+        photography.refresh()
     }
 
     private func requestOutputSize() {
@@ -488,12 +574,12 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func photoFrame(_ image: CGImage, poseCamera: PhotoCameraGeometry?,
+    private func photoFrame(_ image: CGImage, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
                             photographDepth: PhotoDepthSnapshot?) -> some View {
-        GeometryReader { geometry in
-            let ratio = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
-            let width = CGFloat(image.width) * ratio
-            let height = CGFloat(image.height) * ratio
+        let screenScale = displayScale
+        return GeometryReader { geometry in
+            let fitted = sourceSize.fitted(in: geometry.size)
+            let (width, height) = (fitted.width, fitted.height)
             let photo = ZStack(alignment: .topLeading) {
                 Image(decorative: image, scale: 1)
                     .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
@@ -542,6 +628,15 @@ private struct PhotoPreviewView: View {
                 }
             }
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
+        .onGeometryChange(for: PhotoPreviewSize?.self) { proxy in
+            sourceSize.windowPixels(in: proxy.size, displayScale: screenScale)
+        } action: { size in
+            windowPreviewSize = size
+            let source = photography.photoSourceRevision
+            if photography.isStudio, initialStudioPreview?.source != source, let size {
+                initialStudioPreview = (source, size)
+            }
         }
         .background(.black)
         .accessibilityLabel(isEditingReceiver ? "局部接收面选区" :

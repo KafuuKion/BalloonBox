@@ -2653,7 +2653,11 @@ extension WorkspaceARView {
                    combinesMoveAndRotate: true, framingRequest: 0,
                    onObjectTransformEnded: { refreshes += 1; photo.refresh() })
         }
-        func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
+        // This check measures drag and photography delivery at a small, explicit preview size.
+        let editingSize = photo.previewPhoto.map { PhotoPreviewSize($0.color).limited(to: 960) }
+        func revision() -> PhotoPreviewDelivery.Revision {
+            .init(scene: state, photography: photo, vrm: state.vrm, previewSize: editingSize)
+        }
         func frame(_ revision: PhotoPreviewDelivery.Revision) async throws -> PhotoBackground.Frame {
             try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: revision)
             return try OffscreenCheck.value(delivery.finished(for: revision), "complete photo")

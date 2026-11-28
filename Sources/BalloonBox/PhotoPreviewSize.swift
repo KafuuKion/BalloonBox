@@ -1,0 +1,57 @@
+import CoreGraphics
+
+/// Pixel dimensions of the photography canvas. Viewport geometry is measured separately in points.
+struct PhotoPreviewSize: Hashable, Sendable {
+    let width: Int
+    let height: Int
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
+    init(_ image: CGImage) {
+        self.init(width: image.width, height: image.height)
+    }
+
+    var longestEdge: Int { max(width, height) }
+
+    func limited(to longestEdge: Int?) -> Self {
+        guard let longestEdge, longestEdge < self.longestEdge else { return self }
+        let edge = max(1, longestEdge)
+        return (width >= height ? resized(width: edge) : resized(height: edge)) ?? self
+    }
+
+    // The largest contiguous per-pixel representation in the render pipeline is RGBA Float.
+    var renderStorageBytes: Int? {
+        guard width > 0, height > 0 else { return nil }
+        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (bytes, byteOverflow) = pixels.multipliedReportingOverflow(by: MemoryLayout<SIMD4<Float>>.stride)
+        return pixelOverflow || byteOverflow ? nil : bytes
+    }
+
+    func resized(width: Int) -> Self? {
+        guard width > 0, let height = Int(exactly: (Double(width) * Double(self.height) / Double(self.width)).rounded())
+        else { return nil }
+        return Self(width: width, height: max(1, height))
+    }
+
+    func resized(height: Int) -> Self? {
+        guard height > 0, let width = Int(exactly: (Double(height) * Double(self.width) / Double(self.height)).rounded())
+        else { return nil }
+        return Self(width: max(1, width), height: height)
+    }
+
+    func fitted(in available: CGSize) -> CGSize {
+        let ratio = min(available.width / CGFloat(width), available.height / CGFloat(height))
+        return CGSize(width: CGFloat(width) * ratio, height: CGFloat(height) * ratio)
+    }
+
+    func windowPixels(in available: CGSize, displayScale: CGFloat) -> Self? {
+        let drawn = fitted(in: available)
+        guard let pixelWidth = Int(exactly: (drawn.width * displayScale).rounded(.down)),
+              let pixelHeight = Int(exactly: (drawn.height * displayScale).rounded(.down)),
+              pixelWidth > 0, pixelHeight > 0 else { return nil }
+        return Self(width: pixelWidth, height: pixelHeight)
+    }
+}
