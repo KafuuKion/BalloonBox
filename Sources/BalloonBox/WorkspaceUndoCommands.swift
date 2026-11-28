@@ -24,7 +24,7 @@ enum WorkspaceUndoCommand: String {
         let action = Selector(rawValue + ":")
         let navigatingDuringImport = history?.isLoadingImport == true
         if window is NSPanel || window.sheetParent != nil || window !== keyWindow ||
-            (!navigatingDuringImport && isTextEditingResponder(responder)) {
+            (!navigatingDuringImport && WorkspaceKeyboardFocus.isTextEditing(responder)) {
             // A native editor keeps its shortcut even when its local history is empty.
             return responder.tryToPerform(action, with: nil)
         }
@@ -41,8 +41,22 @@ enum WorkspaceUndoCommand: String {
             return true
         } catch { return false }
     }
+}
 
-    private func isTextEditingResponder(_ responder: NSResponder) -> Bool {
+@MainActor
+enum WorkspaceSceneDeleteCommand {
+    @discardableResult
+    static func perform(in window: NSWindow?, event: NSEvent?, scene: SceneState) -> Bool {
+        guard let window, !(window is NSPanel), window.sheetParent == nil, window.attachedSheet == nil,
+              let responder = window.firstResponder, !WorkspaceKeyboardFocus.isTextEditing(responder),
+              event?.isARepeat != true, let history = scene.sceneHistory else { return false }
+        return history.removeSceneObjects(scene.listSelectionIDs)
+    }
+}
+
+@MainActor
+private enum WorkspaceKeyboardFocus {
+    static func isTextEditing(_ responder: NSResponder) -> Bool {
         if responder is NSText { return true }
         if let field = responder as? NSTextField {
             return field.isEditable || field.isSelectable

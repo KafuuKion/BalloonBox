@@ -244,19 +244,21 @@ final class ProjectActionHistory {
         removeSceneObjects([id])
     }
 
-    func removeSceneObjects(_ ids: Set<UUID>) {
+    @discardableResult
+    func removeSceneObjects(_ ids: Set<UUID>) -> Bool {
         let removable = ids.filter { scene.removableObjectName($0) != nil }
-        guard !removable.isEmpty else { return }
+        guard !removable.isEmpty else { return false }
         let title: String
         if removable.count == 1, let id = removable.first, let name = scene.removableObjectName(id) {
             title = "从场景移除「\(name)」"
         } else {
             title = "从场景移除 \(removable.count) 项"
         }
-        perform(title) {
+        return perform(title) {
             scene.removeObjectsFromScene(removable)
             for id in removable { photography.setMembraneMaterial(nil, for: id) }
-        }
+            return true
+        } ?? false
     }
 
     func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {

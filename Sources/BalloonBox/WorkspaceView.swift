@@ -861,8 +861,7 @@ private struct SceneObjectList: View {
             }
         }
         .onDeleteCommand {
-            guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true else { return }
-            state.sceneHistory?.removeSceneObjects(state.listSelectionIDs)
+            WorkspaceSceneDeleteCommand.perform(in: NSApp.keyWindow, event: NSApp.currentEvent, scene: state)
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
