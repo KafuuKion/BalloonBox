@@ -264,12 +264,20 @@ struct PhotoOcclusionSampling: Sendable {
             let before = center &- step, after = center &+ step
             guard before.x >= 0, before.y >= 0, after.x < color.width, after.y < color.height,
                   let previous = fitGuide(x: before.x, y: before.y, color: color, flags: self.flags(x: before.x, y: before.y)),
-                  previous.axis == axis, previous.guide.nearDepth == fit.guide.nearDepth,
-                  previous.guide.farDepth > fit.guide.farDepth,
                   let next = fitGuide(x: after.x, y: after.y, color: color, flags: self.flags(x: after.x, y: after.y)),
-                  next.axis == previous.axis, next.sourceIndex == previous.sourceIndex,
+                  next.axis == previous.axis,
                   0 < previous.guide.nearCoverage, previous.guide.nearCoverage < 1,
                   0 < next.guide.nearCoverage, next.guide.nearCoverage < 1 else { continue }
+            let farDepth: Float
+            if previous.axis == axis, next.sourceIndex == previous.sourceIndex,
+               previous.guide.nearDepth == fit.guide.nearDepth, previous.guide.farDepth > fit.guide.farDepth {
+                farDepth = previous.guide.farDepth
+            } else if previous.axis != axis,
+                      let measured = tangentFarDepth(at: fit.guide, before: previous.guide, after: next.guide) {
+                farDepth = measured
+            } else {
+                continue
+            }
             let a = color[before.y * color.width + before.x], b = color[after.y * color.width + after.x]
             let difference = b - a
             let direction = SIMD3(difference.x, difference.y, difference.z)
@@ -286,10 +294,25 @@ struct PhotoOcclusionSampling: Sendable {
             let near = simd_mix(previous.guide.nearColor, next.guide.nearColor, weight)
             let far = simd_mix(previous.guide.farColor, next.guide.farColor, weight)
             let adjustment = plate - simd_mix(far, near, SIMD4(repeating: coverage))
-            return Guide(nearDepth: previous.guide.nearDepth, farDepth: previous.guide.farDepth,
+            return Guide(nearDepth: previous.guide.nearDepth, farDepth: farDepth,
                          nearColor: near + adjustment, farColor: far + adjustment, nearCoverage: coverage)
         }
         return fit.guide
+    }
+
+    private func tangentFarDepth(at current: Guide, before: Guide, after: Guide) -> Float? {
+        let near = before.nearDepth
+        guard near == after.nearDepth else { return nil }
+        let far = min(before.farDepth, after.farDepth)
+        let farther = max(before.farDepth, after.farDepth)
+        let separation = far - near
+        guard separation > 2 * (farther - far) else { return nil }
+        // Adjacent guides along the contour recover a pair only when the current fit
+        // splits a single measured surface. A third layer remains its own limit.
+        let splitsNear = current.nearDepth <= near && near <= current.farDepth &&
+            2 * max(near - current.nearDepth, current.farDepth - near) < separation
+        let splitsFar = near < current.nearDepth && current.nearDepth <= far && farther <= current.farDepth
+        return splitsNear || splitsFar ? far : nil
     }
 
     /// When color cannot locate an edge, integrate a resolved two-surface contour
