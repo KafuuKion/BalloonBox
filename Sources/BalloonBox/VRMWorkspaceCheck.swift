@@ -879,7 +879,7 @@ enum VRMWorkspaceCheck {
         print("Each overlapping actor held independently. Global resume, native outline option, undo, redo, tangent, release and re-open passed.")
     }
 
-    static func checkActorLocalForce(project: URL, output: URL) async throws {
+    static func checkActorLocalForce(project: URL, output: URL, checkNative: Bool = false) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let input = try SceneDocument.read(from: project)
         let scene = SceneState()
@@ -900,7 +900,7 @@ enum VRMWorkspaceCheck {
             try OffscreenCheck.value(workspace.vrm.subject(withID: id), "source actor in the scene")
         }
 
-        func forceHit(avoiding excluded: Set<Int>) async throws -> WorkspaceSurfacePicker.Hit {
+        func forceHit(avoiding excluded: Set<Int>) async throws -> (hit: WorkspaceSurfacePicker.Hit, viewAxis: SIMD3<Float>) {
             let subject = try actor(in: scene, id: twist.id)
             let parts = try subject.photoObjects()
             var tries = 0
@@ -917,7 +917,7 @@ enum VRMWorkspaceCheck {
                            let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex,
                                triangle: hit.triangle.sourceFace, barycentric: hit.triangle.barycentric),
                            let actual = subject.avatar.localForceTargets(for: surface), excluded.isDisjoint(with: actual.keys) {
-                            return hit
+                            return (hit, axis)
                         }
                         if tries == 64 { throw OffscreenCheck(step: "select another visible author hair strand with the workspace ray") }
                     }
@@ -928,12 +928,68 @@ enum VRMWorkspaceCheck {
 
         let before = try actor(in: scene, id: twist.id).photoObjects()
         let picked = try await forceHit(avoiding: [])
-        try scene.placeVRMLocalSpringForce(at: picked)
-        var force = try OffscreenCheck.value(scene.vrm.localSpringForce(for: twist.id), "the normal viewport action chooses a load")
+        if checkNative {
+            guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
+            let app = NSApplication.shared
+            try OffscreenCheck.require(app.activationPolicy() == .prohibited || app.setActivationPolicy(.prohibited),
+                                       "native workspace stays offscreen")
+            let viewport = WorkspaceARView(frame: NSRect(x: 0, y: 0, width: 540, height: 360))
+            let direction = -picked.viewAxis
+            let origin = picked.hit.point + 0.7 * picked.viewAxis
+            let yaw = atan2(picked.viewAxis.x, picked.viewAxis.z)
+            scene.setViewCamera(WorkspaceCamera(focus: picked.hit.point, yaw: yaw, tilt: 0, distance: 0.7))
+            _ = try await sample(viewport, scene: scene)
+            let visible = await viewport.pickDisplayedSurface(in: scene, origin: origin, direction: direction)
+            try OffscreenCheck.require(visible?.objectID == twist.id, "the ray selects the actual visible actor")
+            let native = try OffscreenCheck.value(viewport.offscreenEntity(twist.id), "native Twist root")
+            native.isEnabled = false
+            let hidden = await viewport.pickDisplayedSurface(in: scene, origin: origin, direction: direction)
+            try OffscreenCheck.require(hidden?.objectID != twist.id, "a hidden actor is excluded from depth selection")
+            native.isEnabled = true
+            let blocker = scene.add(.box)
+            scene.setPosition(origin + 0.45 * direction, for: blocker)
+            scene.selection = twist.id
+            viewport.syncForOffscreenCheck(scene)
+            let occluder = await viewport.pickDisplayedSurface(in: scene, origin: origin, direction: direction)
+            try OffscreenCheck.require(occluder?.objectID == blocker, "the foreground object receives the same ray")
+            do {
+                let actual = try OffscreenCheck.value(occluder, "foreground object")
+                try scene.placeVRMLocalSpringForce(at: actual)
+                throw OffscreenCheck(step: "rejected wrong owner for applying local force")
+            } catch VRMSpringBone.Failure.invalidForceTarget {}
+            try OffscreenCheck.require(scene.vrmForceDraft == nil && scene.vrm.localSpringForce(for: twist.id) == nil,
+                                       "the foreground click writes no draft or load to Twist")
+            scene.removeObjectFromScene(blocker)
+            viewport.syncForOffscreenCheck(scene)
+            let visiblePick = try OffscreenCheck.value(visible, "visible native source surface")
+            try scene.placeVRMLocalSpringForce(at: visiblePick)
+            viewport.syncForOffscreenCheck(scene)
+            let arrow = try OffscreenCheck.value(viewport.offscreenForceArrow, "native draft force arrow on the posed hair")
+            try OffscreenCheck.require(simd_dot(arrow.orientation.act([0, 1, 0]), twist.orientation.act([1, 0, 0])) > 0.999,
+                                       "displayed arrow follows actor-local force direction")
+            scene.selection = alicia.id
+            viewport.syncForOffscreenCheck(scene)
+            try OffscreenCheck.require(viewport.offscreenForceArrow == nil && scene.vrmForceDraft == nil,
+                                       "selecting the other actor clears the draft and arrow")
+            scene.selection = twist.id
+            scene.setViewCamera(input.camera.value)
+            print("Native viewport: Twist selected, hidden Twist excluded, foreground box receives ray, draft arrow aligned.")
+        }
+        let priorActions = history.rows.count
+        try scene.placeVRMLocalSpringForce(at: picked.hit)
+        var force = try OffscreenCheck.value(scene.vrmForceDraft?.force, "the normal viewport action stages a load")
         let originalNodes = try OffscreenCheck.value(twist.avatar.localForceTargets(for: force.attachment), "author skin weights")
         force.directionInModel = [1, 0, 0]
         force.magnitude = 55
-        try scene.editVRMLocalSpringForce(force, for: twist.id, action: "调整人物施力力度")
+        scene.vrmForceDraft = .init(actor: twist.id, force: force)
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == nil && history.rows.count == priorActions,
+                                   "selection and parameter edits append no action and do not write a load")
+        try scene.applyVRMForceDraft(for: twist.id)
+        try OffscreenCheck.require(history.rows.count == priorActions + 1, "apply records one joint action")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == nil && scene.vrmForceDraft == nil,
+                                   "one undo removes the whole force")
+        try await history.redo()
         let still = try actor(in: scene, id: twist.id)
         let marker = try OffscreenCheck.value(still.localForceMarker(at: force.attachment), "surface marker")
         let actual = try OffscreenCheck.value(still.surfacePosition(force.attachment), "actual skinned pick point")
@@ -960,7 +1016,10 @@ enum VRMWorkspaceCheck {
                                    "real hair moves while the face, clothes and other actor stay exact")
 
         let movedHit = try await forceHit(avoiding: Set(originalNodes.keys))
-        try scene.placeVRMLocalSpringForce(at: movedHit)
+        try scene.placeVRMLocalSpringForce(at: movedHit.hit)
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == force,
+                                   "repicking leaves the applied force on its original strand until apply")
+        try scene.applyVRMForceDraft(for: twist.id)
         let moved = try OffscreenCheck.value(scene.vrm.localSpringForce(for: twist.id), "repicked force location")
         try OffscreenCheck.require(moved.attachment != force.attachment && moved.directionInModel == force.directionInModel &&
                                    moved.magnitude == force.magnitude,
@@ -1021,6 +1080,17 @@ enum VRMWorkspaceCheck {
         try scene.applyVRMPosePreset(preset, to: twist.id)
         try OffscreenCheck.require(!poseJSON.contains("springForce") && scene.vrm.localSpringForce(for: twist.id) == edited,
                                    "the portable pose stores the shown spring state without copying project force settings")
+        var disabled = edited
+        disabled.enabled = false
+        try scene.editVRMLocalSpringForce(disabled, for: twist.id, action: "停用人物局部施力")
+        let disabledProject = try scene.makeProjectDocument(photography: photo)
+        let disabledFile = output.appendingPathComponent("actors-disabled-force.balloonbox.json")
+        try disabledProject.write(to: disabledFile)
+        let decoded = try SceneDocument.read(from: disabledFile)
+        try OffscreenCheck.require(decoded.avatars.first { $0.id == twist.id }?.springForce == disabled,
+                                   "disabled force remembers its point and settings in the same version")
+        try await history.undo()
+        try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == edited, "undo re-enables the stored force")
         try scene.editVRMLocalSpringForce(nil, for: twist.id, action: "移除人物局部施力")
         try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == nil, "remove clears the force")
         try await history.undo()

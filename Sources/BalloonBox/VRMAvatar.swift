@@ -8,6 +8,9 @@ struct VRMLocalSpringForce: Codable, Equatable, Sendable {
     let attachment: VRMPosePlaybackSnapshot.Anchor.SurfacePoint
     var directionInModel: SIMD3<Float> = [1, 0, 0]
     var magnitude: Float = 25
+    var enabled: Bool?
+
+    var isEnabled: Bool { enabled != false }
 
     var isValid: Bool {
         attachment.isValid && unitDirection != nil && magnitude.isFinite && magnitude >= 0
@@ -810,7 +813,7 @@ final class VRMPhotoStage {
                     throw VRMSpringBone.Failure.invalidForceTarget
                 }
                 next = targets
-                acceleration = subject.orientation.act(direction * force.magnitude)
+                if force.isEnabled { acceleration = subject.orientation.act(direction * force.magnitude) }
             }
             for old in forceNodes where next[old] == nil {
                 try simulation.setExternalAcceleration(.zero, forJointNode: old)

@@ -108,6 +108,12 @@ final class SceneState {
     private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] = [:]
     private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
     private(set) var importedSurfaceForceRevision = UUID()
+    struct VRMForceDraft {
+        let actor: UUID
+        var force: VRMLocalSpringForce
+    }
+
+    var vrmForceDraft: VRMForceDraft?
     private(set) var pendingSurfaceForcePick: SurfaceForcePick?
     private(set) var pendingSurfaceSculptPick: SurfaceSculptPick?
     private(set) var importedSurfaceSculptRevision = UUID()
@@ -119,6 +125,7 @@ final class SceneState {
             if oldValue != selection {
                 if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
+                vrmForceDraft = nil
                 pendingSurfaceSculptPick = nil
             }
         }
@@ -1615,6 +1622,7 @@ extension SceneState {
     }
 
     func restoreHistory(_ state: HistoryState, camera: WorkspaceCamera) {
+        vrmForceDraft = nil
         // Enter the same paused boundary used to reopen a physical checkpoint. The
         // ordinary pause setter intentionally resets timing and collision sweeps.
         paused = true
@@ -1886,6 +1894,7 @@ extension SceneState {
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
         let selectedAvatarID = document.selectedID.flatMap { id in document.avatars.first { $0.id == id }?.id }
+        vrmForceDraft = nil
         vrm.applyDocumentAvatars(avatars, activeID: selectedAvatarID ?? document.activeAvatarID, paused: paused)
         selection = document.selectedID.flatMap { id in
             restored.contains(where: { $0.id == id }) || vrm.subject(withID: id) != nil ? id : nil

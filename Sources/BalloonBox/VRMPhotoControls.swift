@@ -129,7 +129,7 @@ struct VRMPhotoControls: View {
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
             }
-            if hasSpringPlayback { localForceControls }
+            if hasSpringPlayback { localForceControls.disabled(scene.selection != subject.id) }
             if !stage.anchors(for: subject.id).isEmpty {
                 surfaceAnchorControls
             }
@@ -180,29 +180,52 @@ struct VRMPhotoControls: View {
 
     private var localForceControls: some View {
         let id = subject.id
+        let hasDraft = scene.vrmForceDraft?.actor == id
+        let applied = stage.localSpringForce(for: id)
         return Section("弹簧骨局部施力") {
-            if let force = stage.localSpringForce(for: id) {
+            if let force = scene.shownVRMSpringForce(for: id) {
                 LabeledContent("方向（人物坐标）") {
-                    axisFields(value: { (stage.localSpringForce(for: id) ?? force).directionInModel[$0] },
+                    axisFields(value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
                                set: { axis, value in
-                        guard var updated = stage.localSpringForce(for: id) else { return }
+                        guard var updated = scene.shownVRMSpringForce(for: id) else { return }
                         updated.directionInModel[axis] = value
-                        changeLocalForce(updated, action: "调整人物施力方向")
+                        scene.vrmForceDraft = .init(actor: id, force: updated)
                     })
                 }
                 ObjectCoordinateField(name: "力度（m/s²）", value: force.magnitude) { value in
-                    guard var updated = stage.localSpringForce(for: id) else { return }
+                    guard var updated = scene.shownVRMSpringForce(for: id) else { return }
                     updated.magnitude = value
-                    changeLocalForce(updated, action: "调整人物施力力度")
+                    scene.vrmForceDraft = .init(actor: id, force: updated)
                 }
-                Button("移除局部施力", role: .destructive) { changeLocalForce(nil, action: "移除人物局部施力") }
+                if hasDraft {
+                    HStack {
+                        Button("应用施力") {
+                            do {
+                                try scene.applyVRMForceDraft(for: id)
+                                localForceError = nil
+                            } catch {
+                                localForceError = error.localizedDescription
+                            }
+                        }
+                        .disabled(!force.isValid)
+                        Button("取消调整") { scene.vrmForceDraft = nil }
+                    }
+                } else if let applied {
+                    Toggle("启用施力", isOn: Binding(get: { stage.localSpringForce(for: id)?.isEnabled ?? false },
+                                                   set: { enabled in
+                        var edited = applied
+                        edited.enabled = enabled ? nil : false
+                        changeLocalForce(edited, action: enabled ? "启用人物局部施力" : "停用人物局部施力")
+                    }))
+                    Button("移除局部施力", role: .destructive) { changeLocalForce(nil, action: "移除人物局部施力") }
+                }
                 if stage.isSpringPaused(for: id) || !stage.penetratingAnchorIDs(for: id).isEmpty || scene.isPaused {
-                    Text("此人物的弹簧骨暂停，继续后施力生效。").foregroundStyle(.secondary)
+                    Text("弹簧骨暂停。已应用的施力会在该人物恢复后生效。").foregroundStyle(.secondary)
                 }
             }
-            Text(stage.localSpringForce(for: id) == nil
-                 ? "在视口右键点选支持的发束或配饰表面，设置施力点。"
-                 : "在视口右键点选另一处，移动施力点。").foregroundStyle(.secondary)
+            Text(scene.shownVRMSpringForce(for: id) == nil
+                 ? "在视口右键点选支持的发束或配饰，再应用施力。"
+                 : "右键点选另一处可更改施力点。").foregroundStyle(.secondary)
             if let localForceError { Text(localForceError).foregroundStyle(.secondary) }
         }
     }

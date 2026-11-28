@@ -23,13 +23,26 @@ extension SceneState {
                                                         barycentric: hit.triangle.barycentric) else {
             throw VRMSpringBone.Failure.invalidForceTarget
         }
-        let current = vrm.localSpringForce(for: id)
+        let current = vrmForceDraft?.actor == id ? vrmForceDraft?.force : vrm.localSpringForce(for: id)
         var force = VRMLocalSpringForce(attachment: surface)
         if let current {
             force.directionInModel = current.directionInModel
             force.magnitude = current.magnitude
+            force.enabled = current.enabled
         }
-        try editVRMLocalSpringForce(force, for: id, action: current == nil ? "添加人物局部施力" : "移动人物施力点")
+        vrmForceDraft = VRMForceDraft(actor: id, force: force)
+    }
+
+    func applyVRMForceDraft(for id: UUID) throws {
+        guard selection == id, let draft = vrmForceDraft, draft.actor == id else {
+            throw VRMPosePreset.Failure.changedSubject
+        }
+        try editVRMLocalSpringForce(draft.force, for: id, action: "应用人物局部施力")
+        if vrm.localSpringForce(for: id) == draft.force { vrmForceDraft = nil }
+    }
+
+    func shownVRMSpringForce(for id: UUID) -> VRMLocalSpringForce? {
+        vrmForceDraft?.actor == id ? vrmForceDraft?.force : vrm.localSpringForce(for: id)
     }
 
     @discardableResult
