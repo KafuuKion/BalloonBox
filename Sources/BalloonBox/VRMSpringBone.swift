@@ -37,6 +37,13 @@ enum VRMSpringBone {
             let start: SIMD3<Float>
             let end: SIMD3<Float>
             let radius: Float
+
+            func contact(in pose: [simd_float4x4?], extraRadius: Float = 0) throws -> Contact {
+                let matrix = try transform(pose[node])
+                let expanded = radius + extraRadius
+                guard expanded.isFinite else { throw Failure.invalidCollider }
+                return Contact(node: node, start: point(matrix, start), end: point(matrix, end), radius: expanded)
+            }
         }
 
         fileprivate struct Chain: Sendable {
@@ -78,6 +85,11 @@ enum VRMSpringBone {
             nodes = document.nodes
             parents = topology.parents
             nodeSlots = topology.indices
+        }
+
+        func contacts(for head: Int, pose: [simd_float4x4?]) throws -> [Contact] {
+            guard let chain = chains.first(where: { chain in chain.segments.contains { $0.head == head } }) else { return [] }
+            return try chain.colliders.map { try $0.contact(in: pose) }
         }
 
         fileprivate func springSubtree(_ head: Int) -> Range<Int>? {
@@ -358,6 +370,91 @@ enum VRMSpringBone {
         }
     }
 
+    struct Contact: Equatable, Sendable {
+        let node: Int
+        let start: SIMD3<Float>
+        let end: SIMD3<Float>
+        let radius: Float
+
+        func nearest(to point: SIMD3<Float>) -> SIMD3<Float> {
+            let axis = end - start
+            let squared = simd_length_squared(axis)
+            guard squared > 0 else { return start }
+            return start + axis * min(1, max(0, simd_dot(point - start, axis) / squared))
+        }
+
+        func penetration(of triangle: [SIMD3<Float>]) -> Float {
+            guard triangle.count == 3, radius > 0 else { return 0 }
+            let low = simd_min(triangle[0], simd_min(triangle[1], triangle[2]))
+            let high = simd_max(triangle[0], simd_max(triangle[1], triangle[2]))
+            let capsuleLow = simd_min(start, end) - SIMD3<Float>(repeating: radius)
+            let capsuleHigh = simd_max(start, end) + SIMD3<Float>(repeating: radius)
+            guard (0..<3).allSatisfy({ low[$0] <= capsuleHigh[$0] && high[$0] >= capsuleLow[$0] }) else { return 0 }
+
+            let a = SIMD3<Double>(triangle[0])
+            let b = SIMD3<Double>(triangle[1])
+            let c = SIMD3<Double>(triangle[2])
+            let p = SIMD3<Double>(start)
+            let q = SIMD3<Double>(end)
+            let normal = simd_cross(b - a, c - a)
+            let normalSquared = simd_length_squared(normal)
+            func inside(_ point: SIMD3<Double>) -> Bool {
+                simd_dot(simd_cross(b - a, point - a), normal) >= 0 &&
+                    simd_dot(simd_cross(c - b, point - b), normal) >= 0 &&
+                    simd_dot(simd_cross(a - c, point - c), normal) >= 0
+            }
+
+            var distanceSquared = Double.infinity
+            if normalSquared > 0 {
+                let pHeight = simd_dot(p - a, normal)
+                let qHeight = simd_dot(q - a, normal)
+                if pHeight != qHeight {
+                    let t = pHeight / (pHeight - qHeight)
+                    if (0...1).contains(t), inside(p + t * (q - p)) { return radius }
+                }
+                if inside(p - (pHeight / normalSquared) * normal) {
+                    distanceSquared = pHeight * pHeight / normalSquared
+                }
+                if inside(q - (qHeight / normalSquared) * normal) {
+                    distanceSquared = min(distanceSquared, qHeight * qHeight / normalSquared)
+                }
+            }
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                distanceSquared = min(distanceSquared, Self.segmentDistanceSquared(p, q, from, to))
+            }
+            let depth = Double(radius) - sqrt(distanceSquared)
+            let scale = max(radius, simd_reduce_max(simd_abs(low)), simd_reduce_max(simd_abs(high)))
+            return depth > Double(16 * scale.ulp) ? Float(depth) : 0
+        }
+
+        private static func segmentDistanceSquared(_ a: SIMD3<Double>, _ b: SIMD3<Double>,
+                                                   _ c: SIMD3<Double>, _ d: SIMD3<Double>) -> Double {
+            func distance(_ point: SIMD3<Double>, to start: SIMD3<Double>, _ end: SIMD3<Double>) -> Double {
+                let axis = end - start
+                let square = simd_length_squared(axis)
+                guard square > 0 else { return simd_length_squared(point - start) }
+                let t = min(1, max(0, simd_dot(point - start, axis) / square))
+                return simd_length_squared(point - (start + t * axis))
+            }
+            let boundary = min(distance(a, to: c, d), distance(b, to: c, d),
+                               distance(c, to: a, b), distance(d, to: a, b))
+            let u = b - a
+            let v = d - c
+            let offset = a - c
+            let uu = simd_dot(u, u)
+            let vv = simd_dot(v, v)
+            let uv = simd_dot(u, v)
+            let determinant = uu * vv - uv * uv
+            guard determinant > 0 else { return boundary }
+            let alongU = simd_dot(u, offset)
+            let alongV = simd_dot(v, offset)
+            let s = (uv * alongV - vv * alongU) / determinant
+            let t = (uu * alongV - uv * alongU) / determinant
+            guard (0...1).contains(s), (0...1).contains(t) else { return boundary }
+            return min(boundary, simd_length_squared(offset + s * u - t * v))
+        }
+    }
+
     struct Simulation: Sendable {
         struct SurfacePin: Equatable, Sendable {
             struct Contribution: Equatable, Sendable {
@@ -377,19 +474,6 @@ enum VRMSpringBone {
 
             let binding: Binding
             let target: SIMD3<Float>
-        }
-
-        private struct Contact {
-            let start: SIMD3<Float>
-            let end: SIMD3<Float>
-            let radius: Float
-
-            func nearest(to point: SIMD3<Float>) -> SIMD3<Float> {
-                let axis = end - start
-                let squared = simd_length_squared(axis)
-                guard squared > 0 else { return start }
-                return start + axis * min(1, max(0, simd_dot(point - start, axis) / squared))
-            }
         }
 
         private struct ChainState: Sendable {
@@ -571,12 +655,7 @@ enum VRMSpringBone {
                         try applySurfacePin(to: segment, pose: &pose)
                         continue
                     }
-                    let colliders = try chain.colliders.map { collider -> Contact in
-                        let matrix = try transform(pose[collider.node])
-                        let radius = collider.radius + segment.hitRadius
-                        guard radius.isFinite else { throw Failure.invalidCollider }
-                        return Contact(start: point(matrix, collider.start), end: point(matrix, collider.end), radius: radius)
-                    }
+                    let colliders = try chain.colliders.map { try $0.contact(in: pose, extraRadius: segment.hitRadius) }
                     let historical = saved.map { point(oldSpaceToWorld, $0.tails[i].current) } ?? neutral
                     // After a paused manual edit, start integration at the same feasible contact shown by the viewport.
                     var current = historical

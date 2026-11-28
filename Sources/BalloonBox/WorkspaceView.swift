@@ -86,14 +86,25 @@ struct BalloonWorkspaceView: View {
         }
         .overlay(alignment: .top) {
             let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
-            if !missing.isEmpty {
-                Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
-                    .font(.callout)
-                    .padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                    .padding(8)
-                    .allowsHitTesting(false)
+            let affectedIDs = vrm.anchorPenetrationActorIDs
+            let affected = affectedIDs.isEmpty ? [] : vrm.subjects.filter { affectedIDs.contains($0.id) }
+            VStack(spacing: 4) {
+                if !missing.isEmpty {
+                    Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
+                        .font(.callout)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
+                if !affected.isEmpty {
+                    let names = affected.map { $0.avatar.name }.joined(separator: "、")
+                    Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
             }
+            .padding(8)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
             if let message = state.sceneHistory?.lastErrorMessage {
@@ -697,11 +708,11 @@ private struct SceneObjectList: View {
                                 Image(systemName: object.kind.symbol)
                             }
                         }
-                        if state.placementPenetrationIDs.contains(object.id) {
+                        if state.penetrationHighlightIDs.contains(object.id) {
                             Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                                .accessibilityLabel("与其他物体穿入")
+                                .accessibilityLabel(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
                         }
                     }
                     .accessibilityElement(children: .combine)
