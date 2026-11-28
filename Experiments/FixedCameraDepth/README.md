@@ -99,7 +99,7 @@ real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
 
 「HDR渲染」默认开启。在摄影画面关闭HDR时，以Display P3显示SDR映射，切换时沿用当前合成帧。照片估光与手调主光使用同一份宽色域数据。关闭后也可编辑，保存和重开恢复原片、深度对齐、开关以及已应用的灯光设置。未记录HDR字段的旧场景使用开启状态。
 
-导出时固定点击时的帧。「HDR HEIC」从合成后的浮点主画面生成10位BT.2100 PQ文件；「SDR PNG」从同一帧生成8位sRGB副本。原HEIC的增益图随源文件保留。选择源文件或其别名作为输出位置时，应用会提示另选文件名。[Apple关于编辑后HDR与增益图的说明](https://developer.apple.com/videos/play/wwdc2024/10177/)
+导出时固定点击时的帧。「HDR HEIC」从合成后的浮点主画面生成10位BT.2100 PQ文件；「SDR PNG」从同一帧生成8位sRGB副本；「HDR PNG（16 位 PQ）」保存采用 BT.2100 PQ 的颜色。两种 PNG 共享快速、均衡和最小文件三档无损压缩。HDR PNG 需在支持该格式的查看器中打开。本机 ImageIO 已读回其高光；iPhone 照片的导入和呈现待验。原HEIC的增益图随源文件保留。选择源文件或其别名作为输出位置时，应用会提示另选文件名。[Apple关于编辑后HDR与增益图的说明](https://developer.apple.com/videos/play/wwdc2024/10177/)
 
 用上节D84的原始iPhone 15 HEIC，在可访问系统影像服务的签名应用中复跑。第一个进程校验两种摄影、编辑、存档和重开。第二个进程以原画幅写出重开后的写实静帧，第三个进程独立解码该文件。
 

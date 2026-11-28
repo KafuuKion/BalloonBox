@@ -40,7 +40,7 @@ struct PhotoExportSnapshot: Sendable {
     }
 
     func writePNG(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
-                  compression: PhotoPNGCompression = .balanced) throws {
+                  compression: PhotoPNGCompression = .balanced, hdr: Bool = false) throws {
         try write(to: url) {
             let nativePNG = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
             defer { try? FileManager.default.removeItem(at: nativePNG) }
@@ -49,11 +49,12 @@ struct PhotoExportSnapshot: Sendable {
             }
             let properties = includeCaptureMetadata ? captureMetadata?.imageProperties : nil
             let metadata = try PhotoCompositionMetadata.make(projection: projection, width: image.width, height: image.height)
-            CGImageDestinationAddImageAndMetadata(destination, try PhotoOutput.sdrPNGImage(image), metadata,
+            let raster = try hdr ? PhotoOutput.hdrPNGImage(image) : PhotoOutput.sdrPNGImage(image)
+            CGImageDestinationAddImageAndMetadata(destination, raster, metadata,
                                                   properties as CFDictionary?)
             guard CGImageDestinationFinalize(destination) else { throw PhotoCheckError("无法完成PNG编码。") }
             let encoded = try Data(contentsOf: nativePNG, options: .alwaysMapped)
-            return try compression.recompress(encoded)
+            return try compression.recompress(encoded, requiringHDRSignal: hdr)
         }
     }
 

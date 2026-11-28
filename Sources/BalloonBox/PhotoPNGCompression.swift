@@ -15,7 +15,7 @@ enum PhotoPNGCompression: Int, CaseIterable, Sendable {
     }
 
     /// Recompress ImageIO's filtered scanlines. Non-IDAT chunks are copied verbatim.
-    func recompress(_ png: Data) throws -> Data {
+    func recompress(_ png: Data, requiringHDRSignal: Bool = false) throws -> Data {
         let signature: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10]
         let idat: UInt32 = 0x49444154
         let iend: UInt32 = 0x49454E44
@@ -27,6 +27,7 @@ enum PhotoPNGCompression: Int, CaseIterable, Sendable {
             var copyingImageData = false
             var finishedImageData = false
             var foundEnd = false
+            var hasHDRSignal = false
             func appendImageData(_ payload: UnsafeBufferPointer<UInt8>) {
                 result.appendPNGChunk(type: idat, payload: payload)
             }
@@ -37,6 +38,10 @@ enum PhotoPNGCompression: Int, CaseIterable, Sendable {
                 let type = bytes.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self).bigEndian
                 guard length <= bytes.count - offset - 12 else { throw Self.encodingError }
                 let end = offset + 12 + length
+                // PNG cICP: BT.2020 primaries, PQ transfer, RGB matrix and full range.
+                if requiringHDRSignal && type == 0x63494350 && length == 4 {
+                    hasHDRSignal = bytes[(offset + 8)..<(end - 4)].elementsEqual([9, 16, 0, 1])
+                }
                 if type == idat {
                     guard !finishedImageData else { throw Self.encodingError }
                     let payload = UnsafeRawBufferPointer(rebasing: bytes[(offset + 8)..<(end - 4)])
@@ -57,6 +62,9 @@ enum PhotoPNGCompression: Int, CaseIterable, Sendable {
                 }
             }
             guard foundEnd, finishedImageData, offset == bytes.count else { throw Self.encodingError }
+            if requiringHDRSignal && !hasHDRSignal {
+                throw PhotoCheckError("编码后的 HDR PNG 缺少 BT.2100 PQ 色彩标记。")
+            }
         }
         return result
     }
