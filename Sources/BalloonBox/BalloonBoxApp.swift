@@ -7,6 +7,35 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            case "--offscreen-paired-wall-experiment":
+                guard arguments.count == 6, ["write","read"].contains(arguments[5]) else {
+                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录、私有输出目录和 write 或 read。")
+                }
+                try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
+                    phase: arguments[5])
+            case "--offscreen-oblique-wall-project":
+                guard arguments.count == 7, ["write","read"].contains(arguments[6]) else {
+                    throw OffscreenCheck(step:"expected original Donut, fixtures, original slide, private output and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                if arguments[6] == "write" {
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true)
+                } else {
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output)
+                }
+            case "--offscreen-oblique-paired-wall-experiment":
+                let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
+                guard arguments.count == 6 || continueToRelease else {
+                    throw PhotoCheckError("需要原 Donut USDZ、原斜入夹具目录、真滑移轨迹目录及私有输出目录，可加 --unpaired-and-release。")
+                }
+                try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), slideFolder: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), continueToRelease: continueToRelease)
+            #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
             case "--offscreen-prop-rod-check":
