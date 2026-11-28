@@ -83,13 +83,13 @@ struct PhotoObjectLayerRenderer: Sendable {
         let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: size.width, height: size.height)
         let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
                                          center: SIMD2<Float>(geometry.center / geometry.dimensions))
-        let capture = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: result.depth)
+        let capture = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: result.depth, sources: result.sources)
         let export = PhotoLayerExport(subjects: subjects, capture: capture, sharp: result.color, hasLens: false)
         try export.writePSD(to: url, projection: projection, crop: crop)
     }
 
     private func composite(_ ids: Set<UUID>, includesDepth: Bool, indices: [UUID: Int32]? = nil) throws
-        -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?, pixels: PhotoLayerPixels?) {
+        -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?, pixels: PhotoLayerPixels?, sources: PhotoLayerSources?) {
         let (width, height) = (size.width, size.height)
         let (selected, others) = objects.reduce(into: (selected: [PhotoObject](), others: [PhotoObject]())) { groups, object in
             if let id = object.objectID, ids.contains(id) { groups.selected.append(object) }
@@ -155,7 +155,7 @@ struct PhotoObjectLayerRenderer: Sendable {
         }
 
         return (result, bounds.isEmpty ? nil : bounds,
-                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels)
+                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels, foreground.layerSources)
     }
 
     private func edgePixel(x: Int, y: Int, center: Float, opaqueDepth: Float, fragments: [ProjectedFragment]?,

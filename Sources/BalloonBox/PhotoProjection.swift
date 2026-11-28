@@ -233,12 +233,114 @@ func projectPhotoObjects(
     lighting: PhotoLighting? = nil, ownersByID: [UUID: Int32]? = nil
 ) throws -> ProjectedSurface {
     let frame = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
+    let canvas = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
+    let raster = try rasterizePhotoObjects(objects, frame: frame, region: canvas, lighting: lighting, ownersByID: ownersByID)
+    let sources = ownersByID.map { owners in
+        projectedLayerSources(objects, frame: frame, lighting: lighting, bounds: raster.layerBounds, owners: owners)
+    }
+    return ProjectedSurface(color: raster.color, cameraDepth: raster.depth, fragments: raster.fragments,
+                            owners: raster.owners, layerSources: sources)
+}
+
+private struct PhotoProjectionRaster {
+    struct OpaqueSample {
+        var depth = Float.infinity
+        var color = SIMD4<Float16>.zero
+    }
+
+    var color: LinearPhotoImage
+    var depth: [Float]
+    var owners: [Int32]
+    var fragments: [Int: [ProjectedFragment]] = [:]
+    var layerBounds: [Int32: PhotoPixelBounds] = [:]
+    var sparseOpaque: PhotoSourceRaster<OpaqueSample>?
+    let region: PhotoPixelBounds
+
+    init(region: PhotoPixelBounds, width: Int, height: Int, recordOwners: Bool, sparse: Bool) {
+        self.region = region
+        color = LinearPhotoImage(width: sparse ? 0 : width, height: sparse ? 0 : height)
+        depth = .init(repeating: .infinity, count: sparse ? 0 : width * height)
+        owners = recordOwners ? .init(repeating: PhotoLayerPixels.plate, count: width * height) : []
+        sparseOpaque = sparse ? PhotoSourceRaster(width: region.width, empty: OpaqueSample()) : nil
+    }
+
+    func opaque(_ pixel: Int, x: Int, y: Int) -> OpaqueSample {
+        if let sparseOpaque {
+            return sparseOpaque[x - region.left, y - region.top]
+        }
+        return OpaqueSample(depth: depth[pixel], color: SIMD4<Float16>(color[pixel]))
+    }
+
+    func opaqueDepth(_ pixel: Int, x: Int, y: Int) -> Float {
+        sparseOpaque?[x - region.left, y - region.top].depth ?? depth[pixel]
+    }
+
+    mutating func writeOpaque(_ pixel: Int, x: Int, y: Int, value: SIMD4<Float>, at z: Float, owner: Int32) {
+        if sparseOpaque != nil {
+            let limit = SIMD4<Float>(repeating: Float(Float16.greatestFiniteMagnitude))
+            let packed = SIMD4<Float16>(simd_clamp(value, -limit, limit))
+            sparseOpaque?[x - region.left, y - region.top] = OpaqueSample(depth: z, color: packed)
+        } else {
+            depth[pixel] = z
+            color[pixel] = value
+            if !owners.isEmpty { owners[pixel] = owner }
+        }
+    }
+}
+
+private func projectedLayerSources(_ objects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                                   bounds: [Int32: PhotoPixelBounds], owners: [UUID: Int32]) -> PhotoLayerSources {
+    var regions: [UUID: PhotoPixelBounds] = [:]
+    for (subject, owner) in owners { regions[subject] = bounds[owner] }
+    var meshes: [UUID: [PhotoObject]] = [:]
+    for object in objects {
+        if let subject = object.objectID, regions[subject] != nil { meshes[subject, default: []].append(object) }
+    }
+    return PhotoLayerSources(bounds: regions) { [meshes] subject, region, needsSource, emit in
+        guard let parts = meshes[subject] else { return }
+        let raster = try withoutActuallyEscaping(needsSource) {
+            try rasterizePhotoObjects(parts, frame: frame, region: region, lighting: lighting, needsSource: $0)
+        }
+        let width = Int(frame.dimensions.x)
+        for y in region.top..<region.bottom {
+            try Task.checkCancellation()
+            for x in region.left..<region.right {
+                let pixel = y * width + x
+                let opaque = raster.opaque(pixel, x: x, y: y)
+                var value = SIMD4<Float>(opaque.color)
+                if let fragments = raster.fragments[pixel] {
+                    for fragment in fragments.filter({ $0.depth > 0 && $0.depth < opaque.depth }).sorted(by: ProjectedFragment.fartherFirst) {
+                        let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
+                        value = source + value * (1 - source.w)
+                    }
+                }
+                if value.w > 0 { emit(x, y, value) }
+            }
+        }
+    }
+}
+
+private func rasterizePhotoObjects(
+    _ objects: [PhotoObject], frame: PhotoCameraGeometry, region: PhotoPixelBounds, lighting: PhotoLighting?,
+    ownersByID: [UUID: Int32]? = nil, needsSource: ((Int, Int) -> Bool)? = nil
+) throws -> PhotoProjectionRaster {
+    let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
     let nearDepth = PhotoCameraGeometry.nearDepth
     let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
     let light = shading?.direction ?? simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
-    var color = LinearPhotoImage(width: width, height: height)
-    var cameraDepth = [Float](repeating: .infinity, count: width * height)
-    var owners: [Int32] = ownersByID == nil ? [] : .init(repeating: PhotoLayerPixels.plate, count: width * height)
+    var raster = PhotoProjectionRaster(region: region, width: width, height: height,
+                                       recordOwners: ownersByID != nil, sparse: needsSource != nil)
+
+    func pixelBounds(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, owner: Int32) -> PhotoPixelBounds? {
+        let left = max(Double(region.left), ceil(min(a.x, b.x, c.x) - 0.5))
+        let right = min(Double(region.right - 1), floor(max(a.x, b.x, c.x) - 0.5))
+        let top = max(Double(region.top), ceil(min(a.y, b.y, c.y) - 0.5))
+        let bottom = min(Double(region.bottom - 1), floor(max(a.y, b.y, c.y) - 0.5))
+        guard left <= right, top <= bottom else { return nil }
+        let bounds = PhotoPixelBounds(top: Int(top), left: Int(left), bottom: Int(bottom) + 1, right: Int(right) + 1)
+        if owner >= 0 { raster.layerBounds[owner] = raster.layerBounds[owner].map { $0.union(bounds) } ?? bounds }
+        return bounds
+    }
 
     func edge(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ p: SIMD2<Double>) -> Double {
         let direction = b - a
@@ -279,26 +381,24 @@ func projectPhotoObjects(
         let area = edge(pa, pb, pc)
         guard area.isFinite, area != 0 else { return }
 
-        let minX = max(0, ceil(min(pa.x, pb.x, pc.x) - 0.5))
-        let maxX = min(Double(width - 1), floor(max(pa.x, pb.x, pc.x) - 0.5))
-        let minY = max(0, ceil(min(pa.y, pb.y, pc.y) - 0.5))
-        let maxY = min(Double(height - 1), floor(max(pa.y, pb.y, pc.y) - 0.5))
-        guard minX <= maxX, minY <= maxY else { return }
+        guard let bounds = pixelBounds(pa, pb, pc, owner: owner) else { return }
 
         // Offscreen and subpixel triangles need no lighting evaluation.
         let appearance = paint()
         let reciprocalZ = SIMD3<Double>(1 / a.z, 1 / b.z, 1 / c.z)
-        for y in Int(minY)...Int(maxY) {
-            for x in Int(minX)...Int(maxX) {
+        for y in bounds.top..<bounds.bottom {
+            for x in bounds.left..<bounds.right {
                 let sample = SIMD2<Double>(Double(x) + 0.5, Double(y) + 0.5)
                 let weights = SIMD3<Double>(edge(pb, pc, sample), edge(pc, pa, sample), edge(pa, pb, sample)) / area
                 guard simd_reduce_min(weights) >= 0 else { continue }
+                if let needsSource, !needsSource(x, y) { continue }
                 // Screen-space weights interpolate reciprocal Z under perspective projection.
                 let reciprocalDepth = simd_dot(weights, reciprocalZ)
                 let depth = Float(1 / reciprocalDepth)
                 guard depth.isFinite, depth > 0 else { continue }
                 let pixel = y * width + x
-                guard depth <= cameraDepth[pixel] else { continue }
+                let priorDepth = raster.opaqueDepth(pixel, x: x, y: y)
+                guard depth <= priorDepth else { continue }
                 let faceColor: SIMD4<Float>
                 switch appearance {
                 case .flat(let value):
@@ -309,11 +409,9 @@ func projectPhotoObjects(
                     lit.w = 1
                     faceColor = lit
                 }
-                if depth < cameraDepth[pixel] ||
-                    (depth == cameraDepth[pixel] && precedes(faceColor, color[pixel])) {
-                    cameraDepth[pixel] = depth
-                    color[pixel] = faceColor
-                    if ownersByID != nil { owners[pixel] = owner }
+                if depth < priorDepth || (depth == priorDepth &&
+                    precedes(faceColor, SIMD4<Float>(raster.opaque(pixel, x: x, y: y).color))) {
+                    raster.writeOpaque(pixel, x: x, y: y, value: faceColor, at: depth, owner: owner)
                 }
             }
         }
@@ -379,11 +477,7 @@ func projectPhotoObjects(
         let pa = frame.project(a), pb = frame.project(b), pc = frame.project(c)
         let area = edge(pa, pb, pc)
         guard area.isFinite, area != 0 else { return }
-        let minX = max(0, ceil(min(pa.x, pb.x, pc.x) - 0.5))
-        let maxX = min(Double(width - 1), floor(max(pa.x, pb.x, pc.x) - 0.5))
-        let minY = max(0, ceil(min(pa.y, pb.y, pc.y) - 0.5))
-        let maxY = min(Double(height - 1), floor(max(pa.y, pb.y, pc.y) - 0.5))
-        guard minX <= maxX, minY <= maxY else { return }
+        guard let bounds = pixelBounds(pa, pb, pc, owner: owner) else { return }
 
         let reciprocalZ = SIMD3<Double>(1 / a.z, 1 / b.z, 1 / c.z)
         let areaSign = area > 0 ? 1.0 : -1.0
@@ -398,11 +492,12 @@ func projectPhotoObjects(
             if directed < 0 { return false }
             return areaSign > 0 ? topLeft(start, end) : topLeft(end, start)
         }
-        for y in Int(minY)...Int(maxY) {
-            for x in Int(minX)...Int(maxX) {
+        for y in bounds.top..<bounds.bottom {
+            for x in bounds.left..<bounds.right {
                 let sample = SIMD2<Double>(Double(x) + 0.5, Double(y) + 0.5)
                 let e0 = edge(pb, pc, sample), e1 = edge(pc, pa, sample), e2 = edge(pa, pb, sample)
                 guard accepts(e0, pb, pc), accepts(e1, pc, pa), accepts(e2, pa, pb) else { continue }
+                if let needsSource, !needsSource(x, y) { continue }
                 let screenWeights = SIMD3<Double>(e0, e1, e2) / area
                 let reciprocalDepth = simd_dot(screenWeights, reciprocalZ)
                 guard reciprocalDepth.isFinite, reciprocalDepth > 0 else { continue }
@@ -442,11 +537,10 @@ func projectPhotoObjects(
                 switch material.alphaMode {
                 case .opaque, .mask:
                     let opaque = LinearPhotoImage.fromLinearSRGBA(linearSRGB)
-                    if depth < cameraDepth[pixel] ||
-                        (depth == cameraDepth[pixel] && precedes(opaque, color[pixel])) {
-                        cameraDepth[pixel] = depth
-                        color[pixel] = opaque
-                        if ownersByID != nil { owners[pixel] = owner }
+                    let priorDepth = raster.opaqueDepth(pixel, x: x, y: y)
+                    if depth < priorDepth || (depth == priorDepth &&
+                        precedes(opaque, SIMD4<Float>(raster.opaque(pixel, x: x, y: y).color))) {
+                        raster.writeOpaque(pixel, x: x, y: y, value: opaque, at: depth, owner: owner)
                     }
                 case .blend:
                     let fragment = ProjectedFragment(depth: depth, color: linearSRGB,
@@ -585,5 +679,6 @@ func projectPhotoObjects(
         }
     }
 
-    return ProjectedSurface(color: color, cameraDepth: cameraDepth, fragments: fragments, owners: owners)
+    raster.fragments = fragments
+    return raster
 }

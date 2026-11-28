@@ -467,13 +467,15 @@ struct ProjectedSurface: Sendable {
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
     let owners: [Int32]
+    let layerSources: PhotoLayerSources?
 
     init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:],
-         owners: [Int32] = []) {
+         owners: [Int32] = [], layerSources: PhotoLayerSources? = nil) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
         self.owners = owners
+        self.layerSources = layerSources
     }
 
     // Older offscreen fixtures describe their virtual surfaces with sRGB8 swatches.
@@ -591,7 +593,9 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     if let layerCapture, let layerPixels, let plate, let surface = surfaces.first {
         let registered = try depth ?? PhotoFrameDepth.preview(photo: photo, depthScale: depthScale,
                                                               surface: surface, retainVirtualDepth: true)
-        layerCapture.result.withLock { $0 = .init(pixels: layerPixels, background: plate, depth: registered) }
+        layerCapture.result.withLock {
+            $0 = .init(pixels: layerPixels, background: plate, depth: registered, sources: surface.layerSources)
+        }
     }
     return (color, depth)
 }

@@ -95,18 +95,15 @@ struct PhotoLayerExport: Sendable {
             if let subject, let recovery = capture.sources, let sourceBounds, !sourceBounds.isEmpty {
                 layer.prepareMask = {
                     // Resolve one projected rectangle at a time. Full visible coverage
-                    // already has its source color and requires no additional rays.
+                    // already has its source color.
                     let region = sourceBounds.relative(to: source)
-                    var isolated = PhotoLayerSources.Raster(width: region.width)
-                    for y in region.top..<region.bottom {
-                        try Task.checkCancellation()
-                        for x in region.left..<region.right {
-                            let visibleAlpha = visiblePixel(x: x, y: y).w
-                            guard visibleAlpha < 1 else { continue }
-                            let intrinsic = recovery.pixel(subject, x + source.left, y + source.top)
-                            if Float(Float16(intrinsic.w)) > visibleAlpha {
-                                isolated[x - region.left, y - region.top] = intrinsic
-                            }
+                    var isolated = PhotoSourceRaster(width: region.width, empty: SIMD4<Float16>.zero)
+                    try recovery.visit(subject, sourceBounds, { x, y in
+                        visiblePixel(x: x - source.left, y: y - source.top).w < 1
+                    }) { x, y, intrinsic in
+                        let sample = SIMD4<Float16>(intrinsic)
+                        if Float(sample.w) > visiblePixel(x: x - source.left, y: y - source.top).w {
+                            isolated[x - sourceBounds.left, y - sourceBounds.top] = sample
                         }
                     }
                     return { x, y in
@@ -114,7 +111,7 @@ struct PhotoLayerExport: Sendable {
                         guard visible.w < 1, (region.top..<region.bottom).contains(y), (region.left..<region.right).contains(x) else {
                             return .init(source: visible, mask: visible.w > 0 ? 1 : 0)
                         }
-                        let intrinsic = isolated[x - region.left, y - region.top]
+                        let intrinsic = SIMD4<Float>(isolated[x - region.left, y - region.top])
                         var raw = visible.w > 0 ? visible : Self.straight(intrinsic)
                         // Frozen visible contributions take precedence when optical
                         // effects or subpixel coverage exceeds the isolated sample.

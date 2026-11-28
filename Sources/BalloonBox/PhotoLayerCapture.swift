@@ -44,34 +44,35 @@ struct PhotoLayerSubject: Sendable {
 /// Premultiplied source from the same camera with external holdouts removed.
 struct PhotoLayerSources: Sendable {
     let bounds: [UUID: PhotoPixelBounds]
-    let pixel: @Sendable (UUID, Int, Int) -> SIMD4<Float>
+    let visit: @Sendable (UUID, PhotoPixelBounds, (Int, Int) -> Bool, (Int, Int, SIMD4<Float>) -> Void) throws -> Void
+}
 
-    /// Allocate storage only for tiles with extra source coverage.
-    struct Raster {
-        private static let tileSize = 32
-        private let columns: Int
-        private var tiles: [Int: [SIMD4<Float16>]] = [:]
+/// Per-layer scratch for the regions that contain uncaptured source pixels.
+struct PhotoSourceRaster<Pixel> {
+    private let side = 32
+    private let columns: Int
+    private let empty: Pixel
+    private var tiles: [Int: [Pixel]] = [:]
 
-        init(width: Int) {
-            columns = (width + Self.tileSize - 1) / Self.tileSize
+    init(width: Int, empty: Pixel) {
+        self.empty = empty
+        columns = (width + side - 1) / side
+    }
+
+    subscript(x: Int, y: Int) -> Pixel {
+        get {
+            let (key, offset) = location(x: x, y: y)
+            return tiles[key]?[offset] ?? empty
         }
-
-        subscript(x: Int, y: Int) -> SIMD4<Float> {
-            get {
-                let (key, offset) = location(x: x, y: y)
-                return SIMD4<Float>(tiles[key]?[offset] ?? .zero)
-            }
-            set {
-                guard newValue.w > 0 else { return }
-                let (key, offset) = location(x: x, y: y)
-                tiles[key, default: .init(repeating: .zero, count: Self.tileSize * Self.tileSize)][offset] = SIMD4<Float16>(newValue)
-            }
+        set {
+            let (key, offset) = location(x: x, y: y)
+            let empty = self.empty, count = side * side
+            tiles[key, default: .init(repeating: empty, count: count)][offset] = newValue
         }
+    }
 
-        private func location(x: Int, y: Int) -> (Int, Int) {
-            let side = Self.tileSize
-            return (y / side * columns + x / side, y % side * side + x % side)
-        }
+    private func location(x: Int, y: Int) -> (Int, Int) {
+        (y / side * columns + x / side, y % side * side + x % side)
     }
 }
 

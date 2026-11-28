@@ -92,7 +92,8 @@ struct WorkspaceObjectExport: Sendable {
             panel = folder
         }
         panel.canCreateDirectories = true
-        panel.message = "沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
+        panel.message = format == .psd ? "只写入所选物体。关闭图层蒙版可显露导出画幅内被遮住的像素。"
+            : "沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
         let response: NSApplication.ModalResponse
         if let window {
             response = await panel.beginSheetModal(for: window)

@@ -1293,16 +1293,21 @@ func renderPhotoTransmission(
                 width: width, height: height, virtualDepth: virtualDepth,
                 resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows), retainVirtualDepth: true)
             let bounds = try scene.editableSourceBounds(in: geometry)
-            let sources = PhotoLayerSources(bounds: bounds) { subject, x, y in
-                let point = SIMD2(Double(x), Double(y))
-                var sum = SIMD4<Double>.zero
+            let sources = PhotoLayerSources(bounds: bounds) { subject, region, needsSource, emit in
                 var noLayers: PhotoRayTracer.LayerSample?
-                for offset in offsets {
-                    sum += tracer.trace(point + offset, background: .zero, depth: .infinity,
-                                        layers: &noLayers, subject: subject).0
+                for y in region.top..<region.bottom {
+                    try Task.checkCancellation()
+                    for x in region.left..<region.right where needsSource(x, y) {
+                        let point = SIMD2(Double(x), Double(y))
+                        var sum = SIMD4<Double>.zero
+                        for offset in offsets {
+                            sum += tracer.trace(point + offset, background: .zero, depth: .infinity,
+                                                layers: &noLayers, subject: subject).0
+                        }
+                        let average = SIMD4<Float>(sum / Double(offsets.count))
+                        emit(x, y, SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3(average.x, average.y, average.z)), average.w))
+                    }
                 }
-                let average = SIMD4<Float>(sum / Double(offsets.count))
-                return SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3(average.x, average.y, average.z)), average.w)
             }
             layerCapture.result.withLock {
                 $0 = .init(pixels: layers, background: layeredPlate, depth: registered, sources: sources)
