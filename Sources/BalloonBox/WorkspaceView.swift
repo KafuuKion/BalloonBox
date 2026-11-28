@@ -20,6 +20,7 @@ struct BalloonWorkspaceView: View {
     private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
     @State private var photoPickerVisible = false
+    @State private var staticAssetCatalogVisible = false
     @State private var importKind: ImportKind = .model
     @State private var importError: String?
     @State private var sceneFileBusy = false
@@ -110,6 +111,7 @@ struct BalloonWorkspaceView: View {
                     Button { chooseFile(.balloon) } label: {
                         BalloonIcon.label("导入USDZ气球…")
                     }
+                    Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
                     } label: {
                     Label("添加对象", systemImage: "plus")
@@ -255,6 +257,13 @@ struct BalloonWorkspaceView: View {
             Button("好", role: .cancel) { importError = nil }
         } message: {
             Text(importError ?? "")
+        }
+        .sheet(isPresented: $staticAssetCatalogVisible) {
+            StaticAssetCatalogSheet { url in
+                state.sceneHistory?.startModelImport("从本机资产目录导入", from: url, asBalloon: true) { error in
+                    importError = error.localizedDescription
+                }
+            }
         }
         .alert("场景文件", isPresented: Binding(
             get: { sceneFileMessage != nil },
