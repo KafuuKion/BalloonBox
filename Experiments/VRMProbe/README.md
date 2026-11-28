@@ -2,7 +2,7 @@
 
 ## 产品摄影预览
 
-「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。每次导入将人物按源尺寸放到现有场景物体右侧并选中。可以在层级、视口或摄影的「人物设置」切换人物。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
 在仓库根目录生成两版同源人形夹具，并用签名应用复跑。可额外传入[固定机位深度实验](../FixedCameraDepth/README.md)生成的`depth.heic`，使用能访问系统HEIF解码服务的本机运行权限。
 
@@ -25,7 +25,7 @@ VRM 1.0发束接入文件自带的球形和胶囊碰撞器。0.x发束和配饰�
 
 摄影画面的「拖动摆姿」可分别移动手腕、脚踝并调整屈膝方向，摆姿随项目保存。[手腕操作](ArmPosing.md) · [腕腿联验](LegPosing.md#签名应用无窗口复跑)
 
-选中VRM，在「人物设置」的「姿势文件」点「保存姿势…」，将当前骨骼局部旋转和手调表情强度保存为`.balloonbox-pose.json`。在同一或另一场景选中具备对应骨骼和表情的人物，再点「应用姿势…」。应用会替换当前的手调骨骼与表情，摆位、朝向、场景视线目标、机位、照片和灯光沿用目标场景设置。[VRoid摄影姿势保存与加载参考](https://vroid.pixiv.help/hc/en-us/articles/13040108436761-How-to-Save-and-Load-Poses)
+选中VRM，在「人物设置」的「姿势文件」点「保存姿势…」，将当前骨骼局部旋转和手调表情强度保存为`.bbpose`。在同一或另一场景选中具备对应骨骼和表情的人物，再点「应用姿势…」。该入口也接受已有的`.balloonbox-pose.json`或以`.json`结尾的旧姿势文件。应用会替换当前的手调骨骼与表情，摆位、朝向、场景视线目标、机位、照片和灯光沿用目标场景设置。[VRoid摄影姿势保存与加载参考](https://vroid.pixiv.help/hc/en-us/articles/13040108436761-How-to-Save-and-Load-Poses)
 
 2026-11-26签名应用用两个独立导入的官方Twist无窗口复验。193字节的文件保存了两处骨骼旋转和一项表情。目标场景在暂停时修改第二套姿势，静帧改变1,480个像素。应用原姿势后，24,951个顶点回到同一摆位下的手调对照，384×288的PNG逐字节一致。目标场景的摆位、朝向、视线、两个机位、照片和手调灯光保持一致，发束步数仍为0。含目标人物缺失通道的姿势在应用前被拒绝。
 
@@ -136,6 +136,8 @@ python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fi
 "$app/Contents/MacOS/BalloonBox" --offscreen-vrm-workspace-check \
   "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
 ```
+
+在复跑命令的输出目录后添加 [Alicia Solid作者原件](SpringBone.md#alicia-solid作者原件)的路径，可继续用真实VRM 0.x和1.0核对同场显示、单独点选、独立手动姿势、导入与移除的撤回／重做、同模型重复加载，以及存档前后同机位画面。复跑生成两人同场的预览和写实PNG，以及可重开的单人物和多人物项目。
 
 ## 真实角色基础材质
 

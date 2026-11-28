@@ -98,7 +98,7 @@ struct SceneViewport: View {
         RealityViewportRepresentable(
             state: state,
             objects: state.workspaceObjects,
-            avatar: state.vrm.subject,
+            avatars: state.vrm.subjects,
             membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
             enabledImportedMembranes: state.enabledImportedMembranes,
@@ -205,7 +205,7 @@ enum TransformTool: String, CaseIterable, Identifiable {
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     let objects: [SceneObject]
-    let avatar: VRMPhotoSubject?
+    let avatars: [VRMPhotoSubject]
     let membranes: [UUID: MembraneSnapshot.Display]
     let importedMembranes: [UUID: ImportedMembraneSurface]
     let enabledImportedMembranes: Set<UUID>
@@ -227,7 +227,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, avatar: avatar, selection: selection,
+        view.update(state: state, objects: objects, avatars: avatars, selection: selection,
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
                     membranes: membranes, importedMembranes: importedMembranes,
@@ -258,7 +258,7 @@ final class WorkspaceARView: ARView {
     private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
-    private let avatarFrames = WorkspaceAvatarFrames()
+    private var avatarFrames: [UUID: WorkspaceAvatarFrames] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
     private weak var state: SceneState?
@@ -319,7 +319,7 @@ final class WorkspaceARView: ARView {
     fileprivate func update(
         state: SceneState,
         objects: [SceneObject],
-        avatar: VRMPhotoSubject? = nil,
+        avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
         tool: TransformTool,
@@ -357,8 +357,16 @@ final class WorkspaceARView: ARView {
             membraneVisuals.removeValue(forKey: id)
             importedMembraneVisuals.removeValue(forKey: id)
         }
-        avatarFrames.submit(avatar, to: objectRoot)
-        if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
+        let avatarIDs = Set(avatars.map(\.id))
+        for id in avatarFrames.keys.filter({ !avatarIDs.contains($0) }) {
+            avatarFrames.removeValue(forKey: id)?.submit(nil, to: objectRoot)
+        }
+        for avatar in avatars {
+            let frames = avatarFrames[avatar.id] ?? WorkspaceAvatarFrames()
+            avatarFrames[avatar.id] = frames
+            frames.submit(avatar, to: objectRoot)
+            if let bridge = frames.bridge { entities[avatar.id] = bridge.root }
+        }
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
@@ -1653,7 +1661,7 @@ private final class WorkspaceAvatarFrames {
 
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
-        update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
+        update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
                selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
@@ -1673,9 +1681,13 @@ extension WorkspaceARView {
         })
     }
 
-    var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }
-    var offscreenAvatarPoseID: UUID? { avatarFrames.appliedPose }
-    var offscreenAvatarError: String? { avatarFrames.error }
+    private var activeAvatarFrames: WorkspaceAvatarFrames? {
+        state?.vrm.activeID.flatMap { avatarFrames[$0] }
+    }
+
+    var offscreenAvatar: VRMWorkspaceEntity? { activeAvatarFrames?.bridge }
+    var offscreenAvatarPoseID: UUID? { activeAvatarFrames?.appliedPose }
+    var offscreenAvatarError: String? { activeAvatarFrames?.error }
     func offscreenEntity(_ id: UUID) -> Entity? { entities[id] }
 
     func offscreenPick(origin: SIMD3<Float>, direction: SIMD3<Float>) -> UUID? {

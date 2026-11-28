@@ -25,11 +25,13 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
+    @State private var fileDrop = WorkspaceFileDrop()
+    @State private var fileDropTargeted = false
     @State private var embedProjectPhoto = false
     @State private var compressProjectFile = false
 
     private var editingBusy: Bool {
-        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true
+        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
     }
 
     private var workspaceCommandsBusy: Bool {
@@ -39,9 +41,11 @@ struct BalloonWorkspaceView: View {
     var body: some View {
         WorkspacePanels(
             actions: panelActions,
-            sceneList: SceneObjectList(state: state) { record in
+            sceneList: SceneObjectList(state: state, relink: { record in
                 Task { await relinkResource(record) }
-            },
+            }, relinkAvatar: { record in
+                Task { await relinkAvatar(record) }
+            }),
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
                                         navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
@@ -50,6 +54,16 @@ struct BalloonWorkspaceView: View {
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
+        .background(WorkspaceDropWindow(drop: fileDrop))
+        .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
+        .overlay {
+            if fileDropTargeted && !editingBusy && !filePickerVisible {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(5)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .top) {
             let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
             if !missing.isEmpty {
@@ -70,11 +84,15 @@ struct BalloonWorkspaceView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) { droppedUSDZChoices }
         .onAppear {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
         }
-        .onDisappear { state.sceneHistory?.cancelPendingImport() }
+        .onDisappear {
+            fileDrop.task?.cancel()
+            state.sceneHistory?.cancelPendingImport()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let history = state.sceneHistory {
@@ -181,18 +199,18 @@ struct BalloonWorkspaceView: View {
                     if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             state.edit("移除照片背景") {
-                                let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
+                                let continueScene = photography.showsPreview && (state.hasPhotographySet || !vrm.subjects.isEmpty)
                                 photography.remove()
                                 if continueScene { photography.presentScene(camera: state.editorCamera) }
                             }
                         }
                     }
-                    if let missing = vrm.unavailableDocumentAvatar, missing.resource.sha256 != nil {
-                        Button("重新关联VRM人物原件…", systemImage: "link") {
+                    ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
+                        Button("重新关联「\(missing.resource.filename)」…", systemImage: "link") {
                             Task { await relinkAvatar(missing) }
                         }
                     }
-                    if let avatarID = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id {
+                    if let avatarID = vrm.activeID {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             state.sceneHistory?.removeSceneObject(avatarID)
                         }
@@ -342,9 +360,7 @@ struct BalloonWorkspaceView: View {
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
-            guard let selection = await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
-                    canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
-                    embedPhoto: embedProjectPhoto, compressed: compressProjectFile) else { return }
+            guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
@@ -358,6 +374,12 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private func chooseProjectSave(for document: SceneDocument, embedPhoto: Bool) async -> SceneDocumentPanels.SaveSelection? {
+        await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
+            canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
+            embedPhoto: embedPhoto, compressed: compressProjectFile, window: fileDrop.window)
+    }
+
     private func openScene() async {
         guard !editingBusy else { return }
         sceneFileBusy = true
@@ -368,24 +390,189 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            let project = try await Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }.value
-            let document = project.document
-            try await state.asyncEdit("打开项目") {
-                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
-                                                                                      embeddedOriginal: project.originalPhoto)
-                try await state.open(document)
-                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
-                                                     configuration: document.checkpoint?.photoConfiguration)
-                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
-                state.isPaused = true
-            }
-            embedProjectPhoto = photography.embeddedOriginal != nil
-            compressProjectFile = project.isCompressed
+            let project = try await WorkspaceFileDrop.readProject(from: url)
+            try await applySceneProject(project, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
             sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
         }
+    }
+
+    @discardableResult
+    private func applySceneProject(_ project: SceneProjectFile, action: String) async throws -> Bool {
+        let document = project.document
+        let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
+                                                                               embeddedOriginal: project.originalPhoto)
+        if project.originalPhoto != nil, case .unavailable = background {
+            throw PhotoCheckError("内嵌背景原图无法读取，也未找到经校验的外部原图。")
+        }
+        try Task.checkCancellation()
+        let applied = try await state.asyncEdit(action) {
+            try await state.open(document)
+            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                 configuration: document.checkpoint?.photoConfiguration)
+            if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+            state.isPaused = true
+            return true
+        } ?? false
+        if applied {
+            embedProjectPhoto = photography.embeddedOriginal != nil
+            compressProjectFile = project.isCompressed
+        }
+        return applied
+    }
+
+    private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        guard !editingBusy, !filePickerVisible, let history = state.sceneHistory,
+              !providers.isEmpty else { return false }
+        let loads = providers.map(WorkspaceDroppedFile.receive)
+        fileDrop.task = Task { @MainActor in
+            defer { fileDrop.task = nil }
+            var files: [WorkspaceDroppedFile] = []
+            var failures: [String] = []
+            for load in loads {
+                for await result in load {
+                    switch result {
+                    case .success(let file): files.append(file)
+                    case .failure(let error): failures.append(error.localizedDescription)
+                    }
+                }
+            }
+
+            let ordered = files.enumerated().sorted { left, right in
+                let lhs = left.element.kind.batchOrder
+                let rhs = right.element.kind.batchOrder
+                return lhs == rhs ? left.offset < right.offset : lhs < rhs
+            }
+            for (_, file) in ordered {
+                guard !Task.isCancelled else { return }
+                let reportFailure: (Error) -> Void = { error in
+                    failures.append("「\(file.url.lastPathComponent)」\n\(error.localizedDescription)")
+                }
+                do {
+                    switch file.kind {
+                    case .project:
+                        guard try await replaceDroppedProject(file.url, history: history) else {
+                            // The remaining files may belong to the project the user declined to open.
+                            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+                            return
+                        }
+                    case .model:
+                        let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
+                            fileDrop.modelsNeedingRole.append($0)
+                        }, onError: reportFailure)
+                        await loading?.value
+                    case .vrm:
+                        let loading = history.startVRMImport(from: file.url, showPhotography: false,
+                                                             preservePhotography: true, onError: reportFailure)
+                        await loading?.value
+                    case .pose:
+                        try await replaceDroppedPose(file.url)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    reportFailure(error)
+                    if file.kind == .project { break }
+                }
+            }
+            if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
+        }
+        return true
+    }
+
+    private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory) async throws -> Bool {
+        let project = try await WorkspaceFileDrop.readProject(from: url)
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let canKeepInHistory = history.limit > 0
+        let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
+        let message = canKeepInHistory
+            ? "保存副本可保留当前项目的未保存编辑。直接替换后，可用 ⌘Z 回到当前项目。"
+            : "当前操作历史已关闭。请先将当前项目保存为新副本。"
+        let response = await fileDrop.ask("用「\(url.lastPathComponent)」替换当前项目？",
+                                          message: message, buttons: buttons)
+        if response == .alertFirstButtonReturn {
+            let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+            let embeddedOriginal = photography.embeddedOriginal
+            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
+            guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
+            else { return false }
+            try Task.checkCancellation()
+            try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
+                                                     preview: preview)
+        } else if response != .alertSecondButtonReturn || !canKeepInHistory {
+            return false
+        }
+        try Task.checkCancellation()
+        return try await applySceneProject(project, action: "替换当前项目")
+    }
+
+    private func replaceDroppedPose(_ url: URL) async throws {
+        let preset = try VRMPosePreset.read(from: url)
+        let plan = try WorkspacePoseDropPlan(preset: preset, stage: vrm, selectedID: state.selection)
+
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let target: WorkspacePoseTarget
+        if let preferred = plan.preferred {
+            let response = await fileDrop.ask("替换「\(preferred.name)」的当前姿势？",
+                                              message: "将应用「\(url.lastPathComponent)」。替换后可用 ⌘Z 撤回。",
+                                              buttons: ["替换姿势", "取消"])
+            guard response == .alertFirstButtonReturn else { return }
+            target = preferred
+        } else {
+            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 460, height: 26), pullsDown: false)
+            picker.addItem(withTitle: "选择人物…")
+            for candidate in plan.compatible { picker.addItem(withTitle: candidate.choiceTitle) }
+            let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
+                                              message: "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。",
+                                              buttons: ["替换姿势", "取消"], picker: picker)
+            guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
+            target = plan.compatible[picker.indexOfSelectedItem - 1]
+        }
+        try Task.checkCancellation()
+        try state.applyVRMPosePreset(preset, to: target.id)
+    }
+
+    @ViewBuilder
+    private var droppedUSDZChoices: some View {
+        if let model = fileDrop.modelsNeedingRole.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("选择「\(model.name)」的导入方式")
+                    .font(.callout)
+                HStack {
+                    Button("作为3D物体") { finishDroppedUSDZ(asBalloon: false) }
+                    Button("作为气球") { finishDroppedUSDZ(asBalloon: true) }
+                    Button("取消") { finishDroppedUSDZ(asBalloon: nil) }
+                }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(12)
+            .disabled(editingBusy || filePickerVisible)
+        }
+    }
+
+    private func finishDroppedUSDZ(asBalloon: Bool?) {
+        guard !editingBusy, !filePickerVisible, let model = fileDrop.modelsNeedingRole.first else { return }
+        if let asBalloon {
+            guard let history = state.sceneHistory else { return }
+            history.commitDroppedModel(model, asBalloon: asBalloon)
+            guard history.lastErrorMessage == nil else { return }
+        }
+        fileDrop.modelsNeedingRole.removeFirst()
     }
 
     private func relinkPhoto(_ record: SceneDocument.Photography) async {
@@ -411,7 +598,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkAvatar(_ record: SceneDocument.Avatar) async {
-        guard !editingBusy, !filePickerVisible, vrm.unavailableDocumentAvatar == record else { return }
+        guard !editingBusy, !filePickerVisible, vrm.unavailableAvatar(withID: record.id) == record else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -456,6 +643,7 @@ struct BalloonWorkspaceView: View {
 private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
+    let relinkAvatar: (SceneDocument.Avatar) -> Void
 
     var body: some View {
         List(selection: Binding(get: { state.selection }, set: { selected in
@@ -489,20 +677,11 @@ private struct SceneObjectList: View {
                     .tag(object.id)
                     .contextMenu { removeButton(object.id) }
                 case .unavailable(let record):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(record.name, systemImage: "exclamationmark.triangle")
-                            .lineLimit(1)
-                            .help(record.name)
-                        HStack {
-                            Text("资源未找到").foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Button("重新关联…") { relink(record) }
-                                .buttonStyle(.link)
-                        }
-                        .font(.caption)
+                    unavailableRow(record.name, id: record.id, canRelink: true) { relink(record) }
+                case .unavailableAvatar(let record):
+                    unavailableRow(record.resource.filename, id: record.id, canRelink: record.resource.sha256 != nil) {
+                        relinkAvatar(record)
                     }
-                    .selectionDisabled()
-                    .contextMenu { removeButton(record.id) }
                 }
             }
         }
@@ -521,6 +700,24 @@ private struct SceneObjectList: View {
         }
         .accessibilityLabel("场景对象")
         .frame(idealWidth: 180)
+    }
+
+    private func unavailableRow(_ name: String, id: UUID, canRelink: Bool, relink: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(name, systemImage: "exclamationmark.triangle")
+                .lineLimit(1)
+                .help(name)
+            HStack {
+                Text("资源未找到").foregroundStyle(.secondary)
+                if canRelink {
+                    Spacer(minLength: 4)
+                    Button("重新关联…", action: relink).buttonStyle(.link)
+                }
+            }
+            .font(.caption)
+        }
+        .selectionDisabled()
+        .contextMenu { removeButton(id) }
     }
 
     private func removeButton(_ id: UUID) -> some View {
@@ -652,7 +849,7 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     coordinates(for: object, rotation: true)
                 }
-                if object.kind == .vrm, let subject = state.vrm.subject {
+                if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {

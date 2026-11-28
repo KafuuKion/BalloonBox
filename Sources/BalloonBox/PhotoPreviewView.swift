@@ -149,9 +149,10 @@ private struct PhotoPreviewView: View {
     }
 
     private func renderDepthOcclusion() async throws -> CGImage {
-        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
-            vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces).displayImage
+        let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
+            workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+        return try await request.render(longestEdge: 576).displayImage
     }
 
     @ViewBuilder
@@ -216,8 +217,24 @@ private struct PhotoPreviewView: View {
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
-                                    VRMPhotoControls(scene: scene, stage: vrm, subject: subject, showsPhotoCameraFollow: true)
-                                        .id(subject.id)
+                                    VStack {
+                                        if vrm.subjects.count > 1 {
+                                            Picker("人物", selection: Binding(get: { vrm.activeID }, set: { id in
+                                                guard let id, vrm.activeID != id else { return }
+                                                scene.edit("选择人物") { scene.selection = id }
+                                            })) {
+                                                ForEach(vrm.subjects, id: \.id) { character in
+                                                    let namesakes = vrm.subjects.filter { $0.avatar.name == character.avatar.name }
+                                                    let index = namesakes.firstIndex { $0.id == character.id } ?? 0
+                                                    let name = character.avatar.name
+                                                    Text(namesakes.count > 1 ? "\(name) · \(index + 1)" : name).tag(Optional(character.id))
+                                                }
+                                            }
+                                            .padding([.top, .horizontal])
+                                        }
+                                        VRMPhotoControls(scene: scene, stage: vrm, subject: subject, showsPhotoCameraFollow: true)
+                                            .id(subject.id)
+                                    }
                                 }
                         }
                         poseLimbPicker
@@ -352,7 +369,7 @@ private struct PhotoPreviewView: View {
                         let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
                         try await delivery.render(scene: scene, photography: photography, vrm: vrm,
                                                   revision: revision, useOutputSize: fullSize)
-                        if fullSize || still || (sample.springStep == nil && !scene.hasActiveMembranes) { break }
+                        if fullSize || still || (!sample.hasSpringPlayback && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         // Draft controls update locally. Resume with the newest simulation sample on release.

@@ -7,6 +7,8 @@ import simd
 struct ImportedModel: Equatable {
     static let localMembraneSourceSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
 
+    // Exact static USDZ carrier from Docs/Heart-Normal-2-Static-USDZ.md.
+    private static let heartNormalStaticSourceSHA256 = "0630bc3eb36967ec4b4d719177d44dae5972a68db6ce1783ee39f1ca87647a91"
     private static let roundPOpenSourceSHA256 = "2613a7c0cd087e09f5f7c85eeb18eb94c51bcb67e53bb79821312b8b54a3fc4e"
     private static let roundPOpenIndicesSHA256 = "ff1cf1aea7946f5b0036fa66a8ab0cf9d6ff4cd6c6bfed980e846ba56e42af87"
 
@@ -80,6 +82,21 @@ struct ImportedModel: Equatable {
         guard !geometry.isIncomplete, geometry.parts.count == 1,
               let part = geometry.parts.first, part.roundNormalHRoles != nil else { return nil }
         return part.mesh
+    }
+
+    // A neutral window drop uses exact source identity. USDZ itself carries no scene role.
+    var isKnownBalloonAsset: Bool {
+        switch sourceSHA256 {
+        case Self.localMembraneSourceSHA256, Self.roundPOpenSourceSHA256, RoundNormalH.carrierSHA256,
+             Self.heartNormalStaticSourceSHA256:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func hasSameSource(as other: Self) -> Bool {
+        sourceSHA256 != nil && sourceSHA256 == other.sourceSHA256
     }
 
     var isExactRoundNormalCarrier: Bool {

@@ -3,8 +3,17 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum SceneDocumentPanels {
-    private static let projectType = UTType(exportedAs: "local.balloonbox.project", conformingTo: .data)
-    private static let compressedProjectType = UTType(exportedAs: "local.balloonbox.project-gzip", conformingTo: .data)
+    private enum Format: String, CaseIterable {
+        case project = "bbproj"
+        case gzip = "bbprojgz"
+
+        var contentType: UTType {
+            let identifier = self == .gzip ? "local.balloonbox.project-gzip" : "local.balloonbox.project"
+            return UTType(exportedAs: identifier, conformingTo: .data)
+        }
+
+        var suffix: String { "." + rawValue }
+    }
 
     struct SaveSelection {
         let url: URL
@@ -13,13 +22,12 @@ enum SceneDocumentPanels {
     }
 
     static func chooseOpen() async -> URL? {
-        let panel = openPanel(title: "打开项目", type: projectType)
-        panel.allowedContentTypes = [projectType, compressedProjectType, .json]
-        return await selectedURL(from: panel)
+        let types = Format.allCases.map(\.contentType) + [.json]
+        return await selectedURL(from: openPanel(title: "打开项目", types: types))
     }
 
     static func chooseResource(for record: SceneDocument.Object) async -> URL? {
-        let panel = openPanel(title: "重新关联「\(record.name)」", type: .usdz)
+        let panel = openPanel(title: "重新关联「\(record.name)」", types: [.usdz])
         if record.resource?.sha256 == nil {
             panel.prompt = "确认关联"
             panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选USDZ用于原对象。"
@@ -31,21 +39,22 @@ enum SceneDocumentPanels {
     }
 
     static func chooseAvatarResource(for record: SceneDocument.Avatar) async -> URL? {
-        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", type: .data)
-        panel.allowedContentTypes = ["vrm", "glb"].compactMap { UTType(filenameExtension: $0) }
+        let types = ["vrm", "glb"].compactMap { UTType(filenameExtension: $0) }
+        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", types: types)
         panel.prompt = "重新关联"
         panel.message = "请选择与原件内容相同的VRM文件。已有位置、姿势和动作不会重置。"
         return await selectedURL(from: panel)
     }
 
     static func choosePhotoResource(for record: SceneDocument.Photography) async -> URL? {
-        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", type: .image)
+        let panel = openPanel(title: "重新关联「\(record.resource.filename)」", types: [.image])
         panel.prompt = "重新关联"
         panel.message = "请选择原照片或内容相同的副本。现有取景、深度修正和估光不会重置。"
         return await selectedURL(from: panel)
     }
 
-    static func chooseSave(hasPhoto: Bool, canEmbedPhoto: Bool, embedPhoto: Bool, compressed: Bool) async -> SaveSelection? {
+    static func chooseSave(hasPhoto: Bool, canEmbedPhoto: Bool, embedPhoto: Bool, compressed: Bool,
+                           window: NSWindow? = nil) async -> SaveSelection? {
         let panel = NSSavePanel()
         panel.title = "保存项目"
         panel.allowsOtherFileTypes = false
@@ -54,7 +63,7 @@ enum SceneDocumentPanels {
         panel.nameFieldStringValue = "未命名"
         let options = SaveAccessory(panel: panel, hasPhoto: hasPhoto, canEmbedPhoto: canEmbedPhoto,
                                     embedPhoto: embedPhoto, compressed: compressed)
-        guard let url = await selectedURL(from: panel) else { return nil }
+        guard let url = await selectedURL(from: panel, window: window) else { return nil }
         return SaveSelection(url: url, embedPhoto: options.embedPhoto.isEnabled && options.embedPhoto.state == .on,
                              compressed: options.compress.state == .on)
     }
@@ -89,27 +98,27 @@ enum SceneDocumentPanels {
         @objc private func updateFormat() {
             guard let panel else { return }
             let name = panel.nameFieldStringValue
-            let basename = [".bbprojgz", ".bbproj"].first { name.lowercased().hasSuffix($0) }
+            let basename = Format.allCases.map(\.suffix).first { name.lowercased().hasSuffix($0) }
                 .map { String(name.dropLast($0.count)) } ?? name
-            let compressed = compress.state == .on
-            panel.allowedContentTypes = [compressed ? compressedProjectType : projectType]
-            panel.nameFieldStringValue = basename + (compressed ? ".bbprojgz" : ".bbproj")
+            let format: Format = compress.state == .on ? .gzip : .project
+            panel.allowedContentTypes = [format.contentType]
+            panel.nameFieldStringValue = basename.isEmpty ? "" : basename + format.suffix
         }
     }
 
-    private static func openPanel(title: String, type: UTType) -> NSOpenPanel {
+    private static func openPanel(title: String, types: [UTType]) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = title
-        panel.allowedContentTypes = [type]
+        panel.allowedContentTypes = types
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         return panel
     }
 
-    private static func selectedURL(from panel: NSSavePanel) async -> URL? {
+    private static func selectedURL(from panel: NSSavePanel, window: NSWindow? = nil) async -> URL? {
         let response: NSApplication.ModalResponse
-        if let window = NSApp?.keyWindow {
+        if let window = window ?? NSApp?.keyWindow {
             response = await panel.beginSheetModal(for: window)
         } else {
             response = await panel.begin()

@@ -240,12 +240,39 @@ final class ProjectActionHistory {
     }
 
     @discardableResult
-    func startVRMImport(from url: URL, showPhotography: Bool, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+    func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
+                                 onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+        startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
+            if model.isKnownBalloonAsset {
+                history.commitDroppedModel(model, asBalloon: true)
+                return
+            }
+            let roles = Set(history.scene.objects.compactMap { object -> Bool? in
+                guard case .imported(let placed) = object.kind, model.hasSameSource(as: placed) else { return nil }
+                return object.importedAsBalloon
+            })
+            if roles.count == 1, let role = roles.first {
+                history.commitDroppedModel(model, asBalloon: role)
+            } else {
+                onAmbiguous(model)
+            }
+        }, onError: onError)
+    }
+
+    func commitDroppedModel(_ model: ImportedModel, asBalloon: Bool) {
+        perform(asBalloon ? "导入USDZ气球" : "导入3D物体") {
+            scene.placeImportedModel(model, asBalloon: asBalloon)
+        }
+    }
+
+    @discardableResult
+    func startVRMImport(from url: URL, showPhotography: Bool, preservePhotography: Bool = false,
+                        onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await VRMPhotoStage.prepareImport(from: url) }, commit: { history, avatar in
             try history.perform("导入VRM人物") {
                 try history.scene.placeImportedVRM(avatar)
                 if showPhotography { history.photography.presentVRM(camera: history.scene.editorCamera) }
-                else { history.photography.showsPreview = false }
+                else if !preservePhotography { history.photography.showsPreview = false }
             }
         }, onError: onError)
     }
