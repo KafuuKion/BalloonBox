@@ -569,7 +569,7 @@ final class SceneState {
                       let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
                 return (object.id, MembranePose(object), shape, isBox)
             } : []
-        var affected = checksRigidProps ? PropRigidDynamics.fixedPropPenetrations(in: objects) : []
+        var affected = checksRigidProps ? PropRigidDynamics.propPenetrations(in: objects) : []
         for balloon in previewBalloons {
             for prop in props where !prop.isBox {
                 let center = prop.pose.local(MembranePoint(balloon.position))

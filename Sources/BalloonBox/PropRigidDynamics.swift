@@ -192,25 +192,28 @@ enum PropRigidDynamics {
 
     /// Use the same finite colliders and depth tolerance as the rigid step.
     /// In a paused placement both bodies stay put until the user clears the pair.
-    static func fixedPropPenetrations(in objects: [SceneObject]) -> Set<UUID> {
-        let props = objects.filter { !$0.isBalloon && $0.supportsFixing }
-        let obstacles = props.compactMap { object -> (UUID, Body)? in
-            guard object.fixed, let body = Body(object, isManipulated: false, isCompliant: false) else { return nil }
+    static func propPenetrations(in objects: [SceneObject]) -> Set<UUID> {
+        let props = objects.compactMap { object -> (id: UUID, body: Body)? in
+            guard !object.isBalloon, object.supportsFixing,
+                  let body = Body(object, isManipulated: false, isCompliant: false) else { return nil }
             return (object.id, body)
         }
         var affected: Set<UUID> = []
-        for object in props where !object.fixed {
-            guard let body = Body(object, isManipulated: false, isCompliant: false) else { continue }
-            for (id, obstacle) in obstacles {
-                guard let hit = contact(body, obstacle) else { continue }
+        for index in props.indices where props[index].body.isMovableProp {
+            let (id, body) = props[index]
+            for other in props.indices {
+                let (obstacleID, obstacle) = props[other]
+                // The rigid step visits each pair of free props only once.
+                guard !obstacle.isMovableProp || other > index,
+                      let hit = contact(body, obstacle) else { continue }
                 // The solver publishes positions as Float. A settled contact
                 // can round just beyond its solved depth at the stored pose.
                 let centres = simd_max(simd_abs(body.position), simd_abs(obstacle.position))
                 let positionResolution = Double(Float(simd_reduce_max(centres)).ulp)
                 let tolerance = min(body.contactTolerance, obstacle.contactTolerance) + positionResolution
                 guard hit.depth > tolerance else { continue }
-                affected.insert(object.id)
                 affected.insert(id)
+                affected.insert(obstacleID)
             }
         }
         return affected
