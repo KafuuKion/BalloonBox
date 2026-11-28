@@ -52,9 +52,26 @@ struct SceneProjectFile: Sendable {
                 }
                 return (try? ProjectAttachmentArchive.open(at: url))?.originalPhoto
             }
+            if originalPhoto != nil, let resource = document.photography?.resource {
+                try await verifyExternalPhotoBeforeRemovingAttachment(resource)
+            }
             try ProjectAttachmentArchive.write(scene: scene, photo: nil, preview: preview, compressed: compressed, to: url)
             return nil
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func verifyExternalPhotoBeforeRemovingAttachment(_ resource: SceneDocument.Resource) async throws {
+        do {
+            let source = try resource.resolve()
+            let scoped = source.startAccessingSecurityScopedResource()
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+            guard !resource.requiresSecurityScope || scoped else { throw SceneDocument.DocumentError.scopeUnavailable }
+            let digest = try await SceneDocument.Resource.fingerprint(of: source)
+            guard digest == resource.sha256?.lowercased() else { throw SceneDocument.DocumentError.identityMismatch }
+        } catch {
+            try Task.checkCancellation()
+            throw PhotoCheckError("外部背景原图不可用或内容已改变。请保留「内嵌背景原图」，或恢复外部原图后再保存。")
+        }
     }
 }
