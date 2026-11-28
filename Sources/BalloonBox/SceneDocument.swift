@@ -150,16 +150,18 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let keyLightArea: PhotoKeyLightArea?
             let groundDirection: SIMD2<Double>?
             let keyExposure: Double?
+            let fillGain: Double?
 
             init(enabled: Bool, source: SIMD2<Double>, keyColor: SIMD3<Double>, fillColor: SIMD3<Double>,
                  fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil,
-                 keyExposure: Double? = nil) {
+                 keyExposure: Double? = nil, fillGain: Double? = nil) {
                 self.enabled = enabled
                 self.source = source
                 self.keyColor = keyColor
                 self.fillColor = fillColor
                 self.fillFraction = fillFraction
                 self.keyExposure = keyExposure
+                self.fillGain = fillGain
                 self.keyLightArea = keyLightArea
                 self.groundDirection = groundDirection
             }
@@ -168,7 +170,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 let range = 0.0...1.0
                 return source.indices.allSatisfy { range.contains(source[$0]) } &&
                     PhotoLighting.validTint(keyColor) && PhotoLighting.validTint(fillColor) &&
-                    PhotoLighting.validExposure(keyExposure ?? 1) &&
+                    PhotoLighting.validExposure(keyExposure ?? 1) && PhotoLighting.validExposure(fillGain ?? 1) &&
                     range.contains(fillFraction) && keyLightArea?.isValid != false &&
                     groundDirection.map { PhotoLighting.unitGroundDirection($0) != nil } != false
             }

@@ -464,14 +464,16 @@ final class PhotoBackground {
             return SceneDocument.Photography.Lighting(enabled: usesPhotoLighting, source: settings.source,
                 keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction,
                 keyLightArea: area, groundDirection: settings.groundDirection,
-                keyExposure: settings.keyExposure == 1 ? nil : settings.keyExposure)
+                keyExposure: settings.keyExposure == 1 ? nil : settings.keyExposure,
+                fillGain: settings.fillGain == 1 ? nil : settings.fillGain)
         }
     }
 
     private func applyLighting(_ lighting: SceneDocument.Photography.Lighting) {
         photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
                                       fillColor: lighting.fillColor, fillFraction: lighting.fillFraction,
-                                      groundDirection: lighting.groundDirection, keyExposure: lighting.keyExposure ?? 1)
+                                      groundDirection: lighting.groundDirection, keyExposure: lighting.keyExposure ?? 1,
+                                      fillGain: lighting.fillGain ?? 1)
         keyLightArea = lighting.keyLightArea ?? PhotoKeyLightArea()
         usesPhotoLighting = lighting.enabled
     }

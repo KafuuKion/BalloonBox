@@ -13,6 +13,8 @@ struct PhotoLighting: Equatable, Sendable {
 
     // Relative illuminance of the estimated key, with SDR diffuse white at one.
     var keyExposure: Double = 1
+    // Multiplier on the existing fill, independent of the key and fill balance.
+    var fillGain: Double = 1
 
     private static let luminance = SIMD3<Double>(0.2126, 0.7152, 0.0722)
 
@@ -25,12 +27,13 @@ struct PhotoLighting: Equatable, Sendable {
     func clamped() -> Self? {
         guard source.indices.allSatisfy({ source[$0].isFinite }),
               Self.validTint(keyColor), Self.validTint(fillColor),
-              Self.validExposure(keyExposure),
+              Self.validExposure(keyExposure), Self.validExposure(fillGain),
               fillFraction.isFinite,
               groundDirection.map({ Self.unitGroundDirection($0) != nil }) != false else { return nil }
         return Self(source: simd_clamp(source, .zero, .init(repeating: 1)),
                     keyColor: keyColor, fillColor: fillColor,
-                    fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection, keyExposure: keyExposure)
+                    fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection,
+                    keyExposure: keyExposure, fillGain: fillGain)
     }
 
     // Wide-gamut picker colors can have negative or super-white extended sRGB coordinates.
@@ -185,7 +188,7 @@ struct PhotoLighting: Equatable, Sendable {
                 worldDirection = world
             }
             key = Self.tint(settings.keyColor, amount: 0.52) * ((1 - settings.fillFraction) * settings.keyExposure)
-            fill = Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction
+            fill = Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction * settings.fillGain
         }
 
         private static func tint(_ color: SIMD3<Double>, amount: Double) -> SIMD3<Double> {
