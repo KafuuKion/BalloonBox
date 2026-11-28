@@ -172,6 +172,17 @@ struct PhotoLensControls: View {
                     numberField(.focalLength)
                     numberField(.sensorWidth)
                     numberField(.sensorHeight)
+                    if photography.hasProjectionBlurScale(workspaceCamera: scene.editorCamera) {
+                        Toggle("用镜头与传感器计算虚化", isOn: Binding(
+                            get: { draft.usesLensDimensionsForBlur == true },
+                            set: { draft.usesLensDimensionsForBlur = $0 ? true : nil }
+                        ))
+                        .help("启用后，虚化按这里设置的焦距与传感器尺寸计算，取景与深度对齐沿用相机标定。")
+                        if draft.usesLensDimensionsForBlur != true {
+                            Text("当前虚化使用取景的像素比例。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if context != .studio {
                         Text("这些参数用于计算虚化。原片中已有的虚化会保留。")
                             .foregroundStyle(.secondary)
