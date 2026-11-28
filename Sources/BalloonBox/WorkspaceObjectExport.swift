@@ -29,7 +29,7 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
         switch self {
         case .png:
             let layer = try renderer.render(Set(objects.map(\.id)))
-            let image = try PhotoOutput.sdrPNGImage(layer.framed(framing))
+            let image = try layer.pngImage(framing: framing)
             guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, contentType.identifier as CFString, 1, nil)
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
             CGImageDestinationAddImage(encoder, image, nil)

@@ -7,10 +7,28 @@ struct PhotoObjectLayer: Sendable {
     let visibleBounds: CGRect?
     let visibleDepth: PhotoFrameDepth?
 
-    func framed(_ framing: ObjectExportFraming) throws -> CGImage {
-        guard framing == .tight else { return image }
+    func pngImage(framing: ObjectExportFraming) throws -> CGImage {
+        guard framing == .tight else { return try PhotoOutput.sdrPNGImage(image) }
         guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
-        guard let cropped = image.cropping(to: visibleBounds) else {
+
+        // Render only the float-alpha bounds, then trim any margins that vanish in 8-bit alpha.
+        let sdr = try PhotoOutput.sdrPNGImage(crop(image, to: visibleBounds))
+        let raster = try RGBAImage(sdr)
+        var bounds = PhotoPixelBounds(top: raster.height, left: raster.width, bottom: 0, right: 0)
+        for y in 0..<raster.height {
+            try Task.checkCancellation()
+            let row = y * raster.width * 4
+            for x in 0..<raster.width where raster.bytes[row + x * 4 + 3] != 0 {
+                bounds.include(x: x, y: y)
+            }
+        }
+        guard !bounds.isEmpty else { throw PhotoObjectLayerError.noVisiblePixels }
+        if bounds.width == raster.width && bounds.height == raster.height { return sdr }
+        return try crop(sdr, to: CGRect(x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height))
+    }
+
+    private func crop(_ source: CGImage, to rectangle: CGRect) throws -> CGImage {
+        guard let cropped = source.cropping(to: rectangle) else {
             throw PhotoCheckError("无法按可见像素裁切导出图像。")
         }
         return cropped
