@@ -35,6 +35,43 @@ struct PairedWallThickness {
         let worstGapInFootprintM: Double
         let edits: Int
     }
+    struct VertexState: Codable, Equatable, Sendable {
+        let vertex: Int
+        let axialPosition: Float
+        let shift: Double
+        let speed: Double
+
+        var isValid: Bool {
+            vertex >= 0 && axialPosition.isFinite && shift.isFinite && shift > 0 && speed.isFinite
+        }
+    }
+
+    var checkpoint: [VertexState] {
+        positions.keys.sorted().map {
+            .init(vertex: $0, axialPosition: positions[$0]!.z, shift: shifts[$0]!, speed: speeds[$0]!)
+        }
+    }
+
+    mutating func restore(_ entries: [VertexState]) throws {
+        var restored: [Int:F] = [:]
+        var archivedShifts: [Int:Double] = [:], archivedSpeeds: [Int:Double] = [:]
+        for e in entries {
+            guard e.isValid, mesh.positions.indices.contains(e.vertex), restored[e.vertex] == nil,
+                  let side = bySide.firstIndex(where: { $0[e.vertex] != nil }) else { throw Invalid.missingSource }
+            let original = mesh.positions[e.vertex]
+            let sign:Double = side == 0 ? 1 : -1
+            let projected = Float(Double(original.z) + sign * e.shift)
+            guard projected.bitPattern == e.axialPosition.bitPattern, projected != original.z else { throw Invalid.nonfinite }
+            restored[e.vertex] = F(original.x, original.y, e.axialPosition)
+            archivedShifts[e.vertex] = e.shift
+            archivedSpeeds[e.vertex] = e.speed
+        }
+        _ = try certify(restored)
+        positions = restored
+        shifts = archivedShifts
+        speeds = archivedSpeeds
+    }
+
     let mesh: PhotoMesh
     let footprint: Rect
     let core: Rect
@@ -230,7 +267,11 @@ struct PairedWallThickness {
                 var z=Float(rest+sign*shift)
                 // Float stores the real mesh. Protect the exact half-space,
                 // not a sample-sized physics tolerance.
-                if w==1, sign*(Double(z)-raw)<0 { z=face }
+                if w==1, sign*(Double(z)-raw)<0 {
+                    z=face
+                    shift=sign*(Double(face)-rest)
+                    speed=0
+                }
                 guard z.isFinite else {throw Invalid.nonfinite}
                 if v.z != z {
                     trial[id]=F(v.x,v.y,z)

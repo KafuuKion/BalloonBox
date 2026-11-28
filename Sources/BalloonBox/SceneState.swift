@@ -382,7 +382,12 @@ final class SceneState {
         let missing = unavailableImportedDoublePresses.filter { $0.value.presses.contains { $0.toolID == removed } }
         for (balloonID, press) in missing {
             unavailableImportedDoublePresses.removeValue(forKey: balloonID)
-            unavailableImportedMembranes[balloonID] = remainingPress(press)
+            if press.pairedWall != nil, case .imported(let model)? = workspaceObject(balloonID)?.kind,
+               let membrane = Self.restoreImportedMembrane(remainingPress(press), model: model) {
+                importedMembranes[balloonID] = membrane
+            } else {
+                unavailableImportedMembranes[balloonID] = remainingPress(press)
+            }
         }
         return !live.isEmpty || !missing.isEmpty
     }
@@ -771,6 +776,7 @@ final class SceneState {
         // The two designated tools belong to a fixed-pad experiment. Ordinary props
         // can still be unfixed, including in a project that contains the experiment.
         guard fixed || (!importedDoublePresses.values.contains(where: { $0.toolIDs.contains(id) }) &&
+            unavailableImportedDoublePresses[id]?.pairedWall == nil &&
             !unavailableImportedDoublePresses.values.contains(where: { state in
                 state.presses.contains { $0.toolID == id }
             })) else { return }
@@ -1739,9 +1745,6 @@ extension SceneState {
     func makeDocument(photography: SceneDocument.Photography? = nil, includingCheckpoint: Bool = false,
                       photoConfiguration: SceneDocument.PhotoConfiguration? = nil,
                       panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
-        guard !importedDoublePresses.values.contains(where: \.usesPairedWallExperiment) else {
-            throw PhotoCheckError("同片双壁试验暂不落盘。请先撤开两件压具，结束试验后保存。")
-        }
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
@@ -1796,7 +1799,7 @@ extension SceneState {
         var doublePresses: [SceneDocument.Checkpoint.ImportedDoublePress] = []
         for record in records {
             if let saved = importedDoublePresses[record.id]?.checkpoint ?? unavailableImportedDoublePresses[record.id],
-               saved.chamber != nil || saved.jointOpen != nil {
+               saved.chamber != nil || saved.jointOpen != nil || saved.pairedWall != nil {
                 doublePresses.append(.init(objectID: record.id, state: saved))
             } else if let saved = importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id] {
                 imported.append(.init(objectID: record.id, state: saved))
@@ -1884,7 +1887,7 @@ extension SceneState {
                 guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
                 restoredImportedMembranes[record.id] = membrane
             }
-            if let saved = doublePressStates[record.id] {
+            if let saved = doublePressStates[record.id], saved.pairedWall == nil {
                 guard case .imported(let model) = kind,
                       let (rest, prototype) = try Self.restoreImportedDoublePress(saved, model: model) else {
                     missing.append(record)
@@ -1926,13 +1929,25 @@ extension SceneState {
             }
         }
 
+        // Unlike the earlier V9/V10 checkpoint, V17's wall state needs both
+        // original tool meshes. Bind the whole trial after all three imports;
+        // retain the saved bytes if any exact resource is not yet present.
+        var pendingPaired = doublePressStates.filter { $0.value.pairedWall != nil }
+        for (id, state) in pendingPaired {
+            if let (rest, prototype) = try Self.restorePairedTrial(state, balloonID: id, objects: restored) {
+                restoredImportedMembranes[id] = rest
+                restoredDoublePresses[id] = prototype
+                pendingPaired.removeValue(forKey: id)
+            }
+        }
         try Task.checkCancellation()
         objects = restored
         unavailableResources = missing
         let missingIDs = Set(missing.map(\.id))
         unavailableBodies = bodies.filter { missingIDs.contains($0.key) }
         unavailableImportedMembranes = importedStates.filter { missingIDs.contains($0.key) }
-        unavailableImportedDoublePresses = doublePressStates.filter { missingIDs.contains($0.key) }
+        unavailableImportedDoublePresses = doublePressStates.filter { $0.value.pairedWall == nil && missingIDs.contains($0.key) }
+        unavailableImportedDoublePresses.merge(pendingPaired) { _, paired in paired }
         unavailableImportedSurfaceForces = surfaceForceStates.filter { missingIDs.contains($0.key) }
         unavailableImportedSurfaceSculpts = sculptStates.filter { missingIDs.contains($0.key) }
         unavailableImportedMembraneProps = importedProps.intersection(missingIDs)
@@ -2012,6 +2027,31 @@ extension SceneState {
         return (ImportedLocalMembrane(mesh: mesh, indexedBy: index), prototype)
     }
 
+    private static func restorePairedTrial(_ saved: ImportedDoublePressMembrane.Checkpoint, balloonID: UUID,
+                                           objects: [SceneObject]) throws
+        -> (ImportedLocalMembrane, ImportedDoublePressMembrane)? {
+        let toolIDs = saved.presses.map(\.toolID)
+        let selected = toolIDs.compactMap { id in objects.first { $0.id == id } }
+        guard let balloon = objects.first(where: { $0.id == balloonID }), selected.count == toolIDs.count else { return nil }
+        guard balloon.fixed, case .imported(let model) = balloon.kind, let mesh = model.localMembraneMesh,
+              let index = model.rigidContact, let chamber = DonutAirChamber(mesh: mesh, collectPairedSource: true) else {
+            throw SceneDocument.DocumentError.invalidContents
+        }
+        var tools: [UUID: ImportedRigidContact] = [:]
+        for object in selected {
+            guard object.fixed, !object.isBalloon, case .imported(let prop) = object.kind,
+                  let tool = prop.rigidContact else { throw SceneDocument.DocumentError.invalidContents }
+            tools[object.id] = tool
+        }
+        do {
+            let trial = try ImportedDoublePressMembrane(restoringPaired: saved, mesh: mesh, index: index,
+                                                        chamber: chamber, tools: tools)
+            return (ImportedLocalMembrane(mesh: mesh, indexedBy: index), trial)
+        } catch {
+            throw SceneDocument.DocumentError.invalidContents
+        }
+    }
+
     private static func missingPhysicsResources(_ missing: [SceneDocument.Object], in checkpoint: SceneDocument.Checkpoint,
                                                 records: [SceneDocument.Object]) -> Set<UUID> {
         let bodyIDs = Set(checkpoint.bodies.map(\.objectID))
@@ -2064,6 +2104,18 @@ extension SceneState {
         if model.rigidContact == nil && (unavailableImportedMembraneProps.contains(id) || (record.kind == .usdProp && !record.fixed)) {
             throw SceneDocument.DocumentError.invalidContents
         }
+        // Validate complete paired relinks before mutating either object or
+        // state. An incomplete set stays frozen and may be saved again.
+        let body = unavailableBodies[id]
+        let object = restoredObject(record, kind: .imported(model), size: model.size, body: body)
+        let available = objects + [object]
+        var relinkedPaired: [UUID: (ImportedLocalMembrane, ImportedDoublePressMembrane)] = [:]
+        for (balloonID, saved) in unavailableImportedDoublePresses where saved.pairedWall != nil &&
+            (balloonID == id || saved.presses.contains { $0.toolID == id }) {
+            if let trial = try Self.restorePairedTrial(saved, balloonID: balloonID, objects: available) {
+                relinkedPaired[balloonID] = trial
+            }
+        }
         // Bind the exact force before changing any of the missing resource's live state.
         let relinkedForce: ImportedSurfaceForce?
         if let saved = unavailableImportedSurfaceForces[id] {
@@ -2095,7 +2147,7 @@ extension SceneState {
             membraneGeometryRevision = UUID()
         }
 
-        if let saved = unavailableImportedDoublePresses[id] {
+        if let saved = unavailableImportedDoublePresses[id], saved.pairedWall == nil {
             guard let (rest, prototype) = try Self.restoreImportedDoublePress(saved, model: model) else {
                 throw SceneDocument.DocumentError.invalidContents
             }
@@ -2114,10 +2166,17 @@ extension SceneState {
             importedSurfaceForceRevision = UUID()
         }
 
-        let body = unavailableBodies.removeValue(forKey: id)
+        unavailableBodies.removeValue(forKey: id)
         let previousPlatformPose = membranePlatformPoses[id]
-        let object = restoredObject(record, kind: .imported(model), size: model.size, body: body)
-        objects = inDocumentOrder(objects + [object], id: \.id)
+        objects = inDocumentOrder(available, id: \.id)
+        for (balloonID, (rest, trial)) in relinkedPaired {
+            importedMembranes[balloonID] = rest
+            importedDoublePresses[balloonID] = trial
+            importedMembraneSurfaces[balloonID] = trial.surface
+            unavailableImportedDoublePresses.removeValue(forKey: balloonID)
+            membraneMembershipRevision = UUID()
+            membraneGeometryRevision = UUID()
+        }
         if let relinkedSculpt {
             importedSurfaceSculpts[id] = relinkedSculpt
             unavailableImportedSurfaceSculpts.removeValue(forKey: id)
@@ -2134,6 +2193,7 @@ extension SceneState {
         unavailableResources.remove(at: missingIndex)
         unavailableImportedMembraneProps.remove(id)
         requiredPhysicsResources.remove(id)
+        if !relinkedPaired.isEmpty { refreshPlacementPenetrations() }
     }
 
     private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>,

@@ -21,6 +21,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Readers of V11–V15 can ignore the later optional jointSealed field.
     // Do not let them silently reopen and re-save a combined scene as V8 contact.
     private static let jointSealedWithSurfaceAuthoringVersion = 16
+    // Older readers may ignore an unknown optional field. Version 17 keeps
+    // paired positions and velocities from being silently re-saved as V9.
+    private static let pairedWallCheckpointVersion = 17
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -371,6 +374,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
             let imported = importedMembranes ?? []
             let doublePresses = importedDoublePresses ?? []
+            let toolBindings = Dictionary(grouping: doublePresses.flatMap { $0.state.presses.map(\.toolID) }, by: { $0 })
             let requiredProps = importedMembraneProps ?? []
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
@@ -415,8 +419,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
                 doublePresses.allSatisfy { entry in
                     eligibleImports.contains(entry.objectID) && entry.state.isValid &&
-                        (entry.state.chamber != nil || entry.state.jointOpen != nil) &&
-                        entry.state.presses.allSatisfy { verifiedFixedProps.contains($0.toolID) }
+                        (entry.state.pairedWall == nil || !sculptIDs.contains(entry.objectID)) &&
+                        (entry.state.chamber != nil || entry.state.jointOpen != nil || entry.state.pairedWall != nil) &&
+                        entry.state.presses.allSatisfy {
+                            verifiedFixedProps.contains($0.toolID) &&
+                                (entry.state.pairedWall == nil || toolBindings[$0.toolID]?.count == 1)
+                        }
                 } &&
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
                     entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?
@@ -543,6 +551,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedDoublePresses?.contains(where: { $0.state.pairedWall != nil }) == true {
+            return pairedWallCheckpointVersion
+        }
         let authoring = surfaceAuthoringVersion(for: checkpoint)
         if let presses = checkpoint.importedDoublePresses,
            presses.contains(where: { $0.state.jointSealed != nil }) {
@@ -596,7 +607,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
         guard (Self.layoutVersion...Self.jointSealedSupportVersion).contains(version) ||
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
-                version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion else {
+                version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
+                version == Self.pairedWallCheckpointVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

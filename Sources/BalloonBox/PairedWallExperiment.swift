@@ -1,6 +1,6 @@
 import simd
 
-/// Deliberately opt-in, runtime-only, fixed-centre open-chamber experiment.
+/// Deliberately opt-in, fixed-centre open-chamber experiment.
 /// Its currently proven axial placement is not the general import policy.
 struct PairedWallExperiment {
     typealias Geometry = ImportedDoublePressMembrane.ToolContact.Geometry
@@ -9,12 +9,32 @@ struct PairedWallExperiment {
     typealias V2 = SIMD2<Double>
     typealias Rect = PairedWallThickness.Rect
 
-    enum Rejection: String, Error {
-        case notReady = "请固定气球和两件压具，保持气室开放且膜未加载，在暂停时开始试验。"
-        case unsupportedPose = "此双壁实验尚不能处理当前夹具形状或朝向。"
-        case unpairedSource = "此处没有可验证的同片内外壁。"
-        case toolOutsideAssignedSide = "夹具未保持在此双壁实验原指定的内外侧。"
-        case unresolvedGeometry = "此步未能保持内外壁正距且避开夹具，保留上一步形变。"
+    enum Rejection: String, Error, Codable, Sendable {
+        case notReady, unsupportedPose, unpairedSource, toolOutsideAssignedSide, unresolvedGeometry
+
+        var message: String {
+            switch self {
+            case .notReady: "请固定气球和两件压具，保持气室开放且膜未加载，在暂停时开始试验。"
+            case .unsupportedPose: "此双壁实验尚不能处理当前夹具形状或朝向。"
+            case .unpairedSource: "此处没有可验证的同片内外壁。"
+            case .toolOutsideAssignedSide: "夹具未保持在此双壁实验原指定的内外侧。"
+            case .unresolvedGeometry: "此步未能保持内外壁正距且避开夹具，保留上一步形变。"
+            }
+        }
+    }
+
+    struct Checkpoint: Codable, Equatable, Sendable {
+        // Both arrays are [gas-chamber tool, exterior tool] in model coordinates.
+        let admission: [ImportedDoublePressMembrane.ToolContact.Pose]
+        let lastAccepted: [ImportedDoublePressMembrane.ToolContact.Pose]
+        let vertices: [PairedWallThickness.VertexState]
+        let issue: Rejection?
+
+        var isValid: Bool {
+            admission.count == 2 && lastAccepted.count == 2 &&
+                (admission+lastAccepted).allSatisfy(\.isValid) &&
+                vertices.allSatisfy(\.isValid) && Set(vertices.map(\.vertex)).count == vertices.count
+        }
     }
 
     private struct Pad {
@@ -38,6 +58,29 @@ struct PairedWallExperiment {
     private let sourceSupportAnchors: [P]
     private let rearChamberLimit: Double
     private let meshes: [[P]]
+    private let admission: [ImportedDoublePressMembrane.ToolContact.Pose]
+    private(set) var lastAccepted: [ImportedDoublePressMembrane.ToolContact.Pose]
+
+    private static func pose(_ geometry: Geometry) -> ImportedDoublePressMembrane.ToolContact.Pose {
+        .init(origin: geometry.origin, orientation: geometry.orientation.vector)
+    }
+
+    func checkpoint(issue: Rejection?) -> Checkpoint {
+        .init(admission: admission, lastAccepted: lastAccepted, vertices: wall.checkpoint, issue: issue)
+    }
+
+    mutating func restore(_ saved: Checkpoint, meshes: [ImportedRigidContact], shell: ImportedRigidContact)
+        throws -> [ImportedRigidContact.SurfaceContact?] {
+        guard saved.isValid, admission == saved.admission, meshes.count == 2 else { throw Rejection.unpairedSource }
+        var restored = wall
+        try restored.restore(saved.vertices)
+        let geo = zip(saved.lastAccepted, meshes).map { .init(mesh: $1, origin: $0.origin, orientation: $0.rotation) as Geometry }
+        let pads = try matchPads(geo)
+        let supports = try certifySupport(pads, shell: shell, positions: restored.positions)
+        wall = restored
+        lastAccepted = saved.lastAccepted
+        return supports
+    }
 
     init(chamber: DonutAirChamber, mesh: PhotoMesh, shell: ImportedRigidContact, geometry: [Geometry]) throws {
         guard chamber.matchesGeometry(mesh), geometry.count == 2,
@@ -98,31 +141,45 @@ struct PairedWallExperiment {
         sourceSupportAnchors = bounds.map { P(sample.x,sample.y,($0.0+$0.1)/2) }
         meshes = geometry.map(Self.authoredCorners)
         rearChamberLimit = rear
+        let initial = geometry.map(Self.pose)
+        admission = initial
+        lastAccepted = initial
         wall = prepared
     }
 
     mutating func advance(geometry: [Geometry], shell: ImportedRigidContact, seconds: Double)
         throws -> [ImportedRigidContact.SurfaceContact?] {
+        let pads = try matchPads(geometry)
+        var next=wall
+        do {
+            _=try next.step(innerPlane:pads[0].high.z,outerPlane:pads[1].low.z,seconds:seconds,releaseRate:30)
+        } catch { throw Rejection.unresolvedGeometry }
+        let supports = try certifySupport(pads, shell: shell, positions: next.positions)
+        wall = next
+        lastAccepted = geometry.map(Self.pose)
+        return supports
+    }
+
+    private func matchPads(_ geometry: [Geometry]) throws -> [Pad] {
         guard geometry.count==2,
               let inner=Pad(geometry[0]),let outer=Pad(geometry[1]),
               [inner,outer].allSatisfy({ $0.footprint.lo==wall.footprint.lo && $0.footprint.hi==wall.footprint.hi }),
               geometry.map(Self.authoredCorners)==meshes else { throw Rejection.unsupportedPose }
         guard inner.low.z>rearChamberLimit, inner.high.z<outer.low.z else {throw Rejection.toolOutsideAssignedSide}
-        var next=wall
-        do {
-            _=try next.step(innerPlane:inner.high.z,outerPlane:outer.low.z,seconds:seconds,releaseRate:30)
-        } catch { throw Rejection.unresolvedGeometry }
-        guard geometry.allSatisfy({ g in
-            !shell.hasPlacementPenetration(with:g.mesh,obstacleOrigin:g.origin,obstacleRotation:g.orientation,positions:next.positions)
+        return [inner,outer]
+    }
+
+    private func certifySupport(_ pads: [Pad], shell: ImportedRigidContact, positions: [Int:F])
+        throws -> [ImportedRigidContact.SurfaceContact?] {
+        guard pads.allSatisfy({ p in
+            let g=p.geometry
+            return !shell.hasPlacementPenetration(with:g.mesh,obstacleOrigin:g.origin,obstacleRotation:g.orientation,positions:positions)
         }) else {throw Rejection.unresolvedGeometry}
-        let size=wall.footprint.hi-wall.footprint.lo
-        let radius=simd_length(size)
-        let supports=[inner,outer].enumerated().map { i,pad in
-            pad.finite.tangentSupport(index:shell,mesh:wall.mesh,positions:next.positions,
+        let radius=simd_length(wall.footprint.hi-wall.footprint.lo)
+        return pads.enumerated().map { i,pad in
+            pad.finite.tangentSupport(index:shell,mesh:wall.mesh,positions:positions,
                   loaded:.init(anchor:sourceSupportAnchors[i],axis:i==0 ? [0,0,1]:[0,0,-1],radius:radius))
         }
-        wall=next
-        return supports
     }
 
     private static func authoredCorners(_ g: Geometry) -> [P] {
