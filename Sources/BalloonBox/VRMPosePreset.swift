@@ -35,6 +35,11 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
         expressions = edit.expressions.filter { $0.value != 0 }
     }
 
+    func recordingSource(subjectID: UUID, modelSHA256: String) -> Self {
+        Self(edit: VRMAvatar.Edit(angles: angles, expressions: expressions),
+             sourceSubjectID: subjectID, modelSHA256: modelSHA256)
+    }
+
     static func read(from url: URL) throws -> Self {
         guard url.isFileURL else { throw Failure.invalidFile }
         let scoped = url.startAccessingSecurityScopedResource()

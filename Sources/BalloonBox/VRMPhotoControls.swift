@@ -232,7 +232,8 @@ struct VRMPhotoControls: View {
     private func savePose() {
         let id = subject.id
         performFileAction(failureTitle: "无法保存姿势") { window in
-            let preset = try stage.makePosePreset(for: id)
+            guard let source = stage.subject(withID: id) else { throw VRMPosePreset.Failure.changedSubject }
+            let preset = try stage.makePosePreset(for: id).recordingSource(subjectID: id, modelSHA256: source.avatar.modelFingerprint)
             let panel = NSSavePanel()
             panel.title = "保存姿势"
             panel.allowedContentTypes = [Self.poseType]

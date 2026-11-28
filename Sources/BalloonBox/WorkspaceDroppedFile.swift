@@ -60,6 +60,7 @@ struct WorkspacePoseTarget: Identifiable {
     let id: UUID
     let name: String
     let modelSHA256: String?
+    let choiceTitle: String
 
     static func preferred(in targets: [Self], for preset: VRMPosePreset) -> Self? {
         let hash = preset.modelSHA256?.lowercased()
@@ -69,6 +70,47 @@ struct WorkspacePoseTarget: Identifiable {
             return source
         }
         return sameModel.count == 1 ? sameModel.first : nil
+    }
+}
+
+struct WorkspacePoseDropPlan {
+    let compatible: [WorkspacePoseTarget]
+    let preferred: WorkspacePoseTarget?
+
+    init(preset: VRMPosePreset, subjects: [VRMPhotoSubject], selectedID: UUID?) throws {
+        guard !subjects.isEmpty else {
+            throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
+        }
+
+        let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
+        let checked = subjects.enumerated().map { index, subject in
+            let name = subject.avatar.name
+            var detail = "人物 \(index + 1)"
+            if nameCounts[name, default: 0] > 1 {
+                let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
+                    $0.formatted(.number.precision(.fractionLength(2)))
+                }
+                detail += " · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
+            }
+            if selectedID == subject.id { detail += " · 当前选中" }
+            let target = WorkspacePoseTarget(id: subject.id, name: name, modelSHA256: subject.avatar.modelFingerprint,
+                                             choiceTitle: "\(name)（\(detail)）")
+            return (target: target, edit: Result { try preset.edit(for: subject.avatar) })
+        }
+
+        compatible = checked.compactMap { candidate in
+            if case .success = candidate.edit { return candidate.target }
+            return nil
+        }
+        guard !compatible.isEmpty else {
+            if checked.count == 1, let only = checked.first { _ = try only.edit.get() }
+            throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
+        }
+
+        // Resolve identity across the whole registry before filtering for compatibility.
+        // An ambiguous identity still requires a choice even if some candidates cannot use the pose.
+        let match = WorkspacePoseTarget.preferred(in: checked.map(\.target), for: preset)
+        preferred = compatible.first { $0.id == match?.id }
     }
 }
 

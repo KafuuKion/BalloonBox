@@ -435,7 +435,9 @@ struct BalloonWorkspaceView: View {
                         }, onError: reportFailure)
                         await loading?.value
                     case .vrm:
-                        try await addDroppedVRM(file.url, history: history, onError: reportFailure)
+                        let loading = history.startVRMImport(from: file.url, showPhotography: false,
+                                                             preservePhotography: true, onError: reportFailure)
+                        await loading?.value
                     case .pose:
                         try await replaceDroppedPose(file.url)
                     }
@@ -479,29 +481,9 @@ struct BalloonWorkspaceView: View {
         return try await applySceneDocument(document, action: "替换当前项目")
     }
 
-    private func addDroppedVRM(_ url: URL, history: ProjectActionHistory,
-                               onError: @escaping (Error) -> Void) async throws {
-        // Until the scene registry supports multiple subjects, the existing import replaces its one stage.
-        guard vrm.subject == nil, vrm.unavailableDocumentAvatar == nil else {
-            throw PhotoCheckError("当前场景已有 VRM 人物。此版本的拖放无法添加第二个人物。")
-        }
-        let loading = history.startVRMImport(from: url, showPhotography: false, preservePhotography: true, onError: onError)
-        await loading?.value
-    }
-
-    private func droppedPoseTargets() -> [WorkspacePoseTarget] {
-        guard let subject = vrm.subject else { return [] }
-        let hash = (try? vrm.makeDocumentAvatar())?.resource.sha256
-        return [WorkspacePoseTarget(id: subject.id, name: subject.avatar.name, modelSHA256: hash)]
-    }
-
     private func replaceDroppedPose(_ url: URL) async throws {
         let preset = try VRMPosePreset.read(from: url)
-        let available = droppedPoseTargets()
-        guard !available.isEmpty else {
-            throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
-        }
-        if let subject = vrm.subject { _ = try preset.edit(for: subject.avatar) }
+        let plan = try WorkspacePoseDropPlan(preset: preset, subjects: vrm.subjects, selectedID: state.selection)
 
         sceneFileBusy = true
         state.beginDocumentOperation()
@@ -511,23 +493,21 @@ struct BalloonWorkspaceView: View {
         }
 
         let target: WorkspacePoseTarget
-        if let preferred = WorkspacePoseTarget.preferred(in: available, for: preset) {
+        if let preferred = plan.preferred {
             let response = await fileDrop.ask("替换「\(preferred.name)」的当前姿势？",
                                               message: "将应用「\(url.lastPathComponent)」。替换后可用 ⌘Z 撤回。",
                                               buttons: ["替换姿势", "取消"])
             guard response == .alertFirstButtonReturn else { return }
             target = preferred
         } else {
-            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 290, height: 26), pullsDown: false)
+            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 460, height: 26), pullsDown: false)
             picker.addItem(withTitle: "选择人物…")
-            for (index, candidate) in available.enumerated() {
-                picker.addItem(withTitle: "\(candidate.name)（场景人物 \(index + 1)）")
-            }
+            for candidate in plan.compatible { picker.addItem(withTitle: candidate.choiceTitle) }
             let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
                                               message: "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。",
                                               buttons: ["替换姿势", "取消"], picker: picker)
             guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
-            target = available[picker.indexOfSelectedItem - 1]
+            target = plan.compatible[picker.indexOfSelectedItem - 1]
         }
         try Task.checkCancellation()
         try state.edit("替换「\(target.name)」的姿势") { try vrm.applyPosePreset(preset, to: target.id) }
