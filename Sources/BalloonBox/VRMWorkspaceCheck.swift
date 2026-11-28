@@ -879,6 +879,34 @@ enum VRMWorkspaceCheck {
         print("Each overlapping actor held independently. Global resume, native outline option, undo, redo, tangent, release and re-open passed.")
     }
 
+    private static func forceHit(in scene: SceneState, actorID: UUID, avoiding excluded: Set<Int>) async throws
+        -> (hit: WorkspaceSurfacePicker.Hit, viewAxis: SIMD3<Float>) {
+        let subject = try OffscreenCheck.value(scene.vrm.subject(withID: actorID), "source actor in the scene")
+        let centroid = SIMD3<Double>(repeating: 1.0 / 3.0)
+        let parts = try subject.photoObjects()
+        var tries = 0
+        for (part, geometry) in parts.enumerated().reversed() {
+            for face in 0..<(geometry.mesh.indices.count / 3) {
+                guard let sample = subject.avatar.anchorSurface(part: part, triangle: face, barycentric: centroid),
+                      let targets = subject.avatar.localForceTargets(for: sample), excluded.isDisjoint(with: targets.keys),
+                      let point = try subject.surfacePosition(sample) else { continue }
+                for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
+                    tries += 1
+                    if let hit = await WorkspaceSurfacePicker.pick(in: scene, origin: point + 0.7 * axis, direction: -axis,
+                                                                  minimumDistance: 0.03, maximumDistance: 0.75),
+                       hit.objectID == actorID, hit.triangle.partIndex == parts.count - 1,
+                       let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex,
+                           triangle: hit.triangle.sourceFace, barycentric: hit.triangle.barycentric),
+                       let actual = subject.avatar.localForceTargets(for: surface), excluded.isDisjoint(with: actual.keys) {
+                        return (hit, axis)
+                    }
+                    if tries == 64 { throw OffscreenCheck(step: "select another visible author hair strand with the workspace ray") }
+                }
+            }
+        }
+        throw OffscreenCheck(step: "select a real force surface")
+    }
+
     static func checkActorLocalForce(project: URL, output: URL, checkNative: Bool = false) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let input = try SceneDocument.read(from: project)
@@ -900,34 +928,8 @@ enum VRMWorkspaceCheck {
             try OffscreenCheck.value(workspace.vrm.subject(withID: id), "source actor in the scene")
         }
 
-        func forceHit(avoiding excluded: Set<Int>) async throws -> (hit: WorkspaceSurfacePicker.Hit, viewAxis: SIMD3<Float>) {
-            let subject = try actor(in: scene, id: twist.id)
-            let parts = try subject.photoObjects()
-            var tries = 0
-            for (part, geometry) in parts.enumerated().reversed() {
-                for face in 0..<(geometry.mesh.indices.count / 3) {
-                    guard let sample = subject.avatar.anchorSurface(part: part, triangle: face, barycentric: centroid),
-                          let targets = subject.avatar.localForceTargets(for: sample), excluded.isDisjoint(with: targets.keys),
-                          let point = try subject.surfacePosition(sample) else { continue }
-                    for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
-                        tries += 1
-                        if let hit = await WorkspaceSurfacePicker.pick(in: scene, origin: point + 0.7 * axis, direction: -axis,
-                                                                      minimumDistance: 0.03, maximumDistance: 0.75),
-                           hit.objectID == twist.id, hit.triangle.partIndex == parts.count - 1,
-                           let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex,
-                               triangle: hit.triangle.sourceFace, barycentric: hit.triangle.barycentric),
-                           let actual = subject.avatar.localForceTargets(for: surface), excluded.isDisjoint(with: actual.keys) {
-                            return (hit, axis)
-                        }
-                        if tries == 64 { throw OffscreenCheck(step: "select another visible author hair strand with the workspace ray") }
-                    }
-                }
-            }
-            throw OffscreenCheck(step: "select a real force surface")
-        }
-
         let before = try actor(in: scene, id: twist.id).photoObjects()
-        let picked = try await forceHit(avoiding: [])
+        let picked = try await forceHit(in: scene, actorID: twist.id, avoiding: [])
         if checkNative {
             guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
             let app = NSApplication.shared
@@ -1015,7 +1017,7 @@ enum VRMWorkspaceCheck {
                                    other?.springCheckpoint == referenceOther?.springCheckpoint,
                                    "real hair moves while the face, clothes and other actor stay exact")
 
-        let movedHit = try await forceHit(avoiding: Set(originalNodes.keys))
+        let movedHit = try await forceHit(in: scene, actorID: twist.id, avoiding: Set(originalNodes.keys))
         try scene.placeVRMLocalSpringForce(at: movedHit.hit)
         try OffscreenCheck.require(scene.vrm.localSpringForce(for: twist.id) == force,
                                    "repicking leaves the applied force on its original strand until apply")
