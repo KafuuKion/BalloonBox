@@ -772,6 +772,8 @@ private struct PhotoRayTracer: Sendable {
                                            facing: view, keyTransmission: keyTransmission)
             sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
         }
+        let emission = material.emittedRadiance(at: attributes)
+        sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + emission, sampled.w)
         if let matcap = material.toon?.matcap {
             let radiance = matcap.radiance(normal: view, towardsEye: camera.viewPoint(camera.eye - point))
             sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + radiance, sampled.w)

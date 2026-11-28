@@ -534,13 +534,12 @@ private func rasterizePhotoObjects(
                 let normal = simd_normalize(localNormal)
                 let illumination = Float(simd_dot(normal, light))
                 let brightness: Float = shading == nil ? 0.58 + 0.42 * max(0, illumination) : 1
-                guard let sampled = material.sample(attributes: PhotoMaterial.Attributes(
-                    mesh: object.mesh, indices: triangle, weights: weights
-                ), illumination: illumination, brightness: brightness),
+                let attributes = PhotoMaterial.Attributes(mesh: object.mesh, indices: triangle, weights: weights)
+                guard let sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness),
                       sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
                 let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
                 let lit = shading?.linearColor(albedo, facing: normal) ?? albedo
-                var linearRGB = SIMD3<Float>(lit)
+                var linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
                 if let matcap = material.toon?.matcap {
                     let offset = (sample - frame.center) / frame.focal
                     let towardsEye = SIMD3(-offset.x, offset.y, -1)

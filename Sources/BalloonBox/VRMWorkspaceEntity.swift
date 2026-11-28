@@ -78,11 +78,19 @@ final class VRMWorkspaceEntity {
     private var nativeUVRemaps: [[Int: Int]] = []
     private enum TextureUse: Hashable {
         case color, opacity
+        case emission(factor: SIMD3<Float>)
         case cutout(factor: Float, cutoff: Float)
 
         var isCutout: Bool {
             if case .cutout = self { return true }
             return false
+        }
+
+        var semantic: TextureResource.Semantic {
+            switch self {
+            case .color, .emission: .color
+            case .opacity, .cutout: .raw
+            }
         }
     }
     private struct TextureKey: Hashable {
@@ -223,7 +231,7 @@ final class VRMWorkspaceEntity {
             }
             let range = vertices.count..<(vertices.count + positions.count)
             var uvRemap: [Int: Int] = [:]
-            if let sourceSet = (part.material?.baseColorTexture ?? part.material?.workspaceEmission?.texture)?.texCoord,
+            if let sourceSet = (part.material?.baseColorTexture ?? part.material?.emission?.texture)?.texCoord,
                !(0...7).contains(sourceSet), source.texcoords[sourceSet] != nil {
                 // RealityKit exposes UV0 through UV7. Each uploaded primitive
                 // owns distinct vertices, so a higher source set can be mapped
@@ -400,17 +408,20 @@ final class VRMWorkspaceEntity {
                 components: [CGFloat(factor.x), CGFloat(factor.y), CGFloat(factor.z), 1])!)!
         }
         material.baseColor = .init(tint: baseTint, texture: texture)
-        if let emission = source.workspaceEmission {
-            let sourceUV = emission.texture?.texCoord
-            let nativeUV = sourceUV.map { remap[$0] ?? $0 }
-            if sourceUV == nil || (sourceUV.map(uvSets.contains) == true &&
-                                   nativeUV.map { (0...7).contains($0) } == true) {
-                let emissionTexture = try emission.texture.map { try nativeTexture($0, usage: .color, nativeUVIndex: nativeUV) }
+        if let emission = source.emission {
+            if let map = emission.texture {
+                let nativeUV = remap[map.texCoord] ?? map.texCoord
+                if uvSets.contains(map.texCoord), (0...7).contains(nativeUV) {
+                    let texture = try nativeTexture(map, usage: .emission(factor: emission.factor), nativeUVIndex: nativeUV)
+                    material.emissiveColor = .init(texture: texture)
+                    material.emissiveIntensity = 1
+                }
+            } else {
                 let factor = emission.factor
                 let components: [CGFloat] = [CGFloat(factor.x), CGFloat(factor.y), CGFloat(factor.z), 1]
                 guard let color = CGColor(colorSpace: colorSpace, components: components),
                       let tint = NSColor(cgColor: color) else { throw Failure.invalidGeometry }
-                material.emissiveColor = .init(color: tint, texture: emissionTexture)
+                material.emissiveColor = .init(color: tint)
                 material.emissiveIntensity = 1
             }
         }
@@ -446,10 +457,11 @@ final class VRMWorkspaceEntity {
         } else {
             let image = switch usage {
             case .color: try source.image.colorImage()
+            case .emission(let factor): try source.image.emissionImage(factor: factor)
             case .opacity: try source.image.opacityImage()
             case .cutout(let factor, let cutoff): try source.image.opacityImage(cutout: (factor, cutoff))
             }
-            let created = try TextureResource(image: image, withName: nil, options: .init(semantic: usage == .color ? .color : .raw))
+            let created = try TextureResource(image: image, withName: nil, options: .init(semantic: usage.semantic))
             textureResources[key] = created
             resource = created
         }

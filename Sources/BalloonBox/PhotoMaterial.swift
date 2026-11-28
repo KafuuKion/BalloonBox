@@ -88,21 +88,54 @@ final class PhotoTextureImage: Sendable, Equatable {
         return image
     }
 
+    func emissionImage(factor: SIMD3<Float>) throws -> CGImage {
+        if factor == .one { return try colorImage() }
+        let encoded = PhotoMaterial.linearBytes.map { linear in
+            SIMD3<UInt8>((0..<3).map {
+                UInt8((255 * PhotoLighting.srgb(Double(linear * factor[$0]))).rounded())
+            })
+        }
+        let row = width * 4
+        var colors = Data(count: row * height)
+        colors.withUnsafeMutableBytes { data in
+            let bytes = data.bindMemory(to: UInt8.self)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let rgb = straightRGB(at: y * stride + x * 4)
+                    let offset = y * row + x * 4
+                    bytes[offset] = encoded[Int(rgb.x)].x
+                    bytes[offset + 1] = encoded[Int(rgb.y)].y
+                    bytes[offset + 2] = encoded[Int(rgb.z)].z
+                }
+            }
+        }
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let provider = CGDataProvider(data: colors as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: row, space: space, bitmapInfo: CGBitmapInfo(rawValue: info),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw PhotoCheckError("无法创建VRM的自发光纹理。")
+        }
+        return image
+    }
+
     static func == (lhs: PhotoTextureImage, rhs: PhotoTextureImage) -> Bool { lhs === rhs }
 
     fileprivate func texel(x: Int, y: Int) -> SIMD4<Float> {
         let i = y * stride + x * 4
+        let rgb = straightRGB(at: i)
+        return [PhotoMaterial.linearBytes[Int(rgb.x)], PhotoMaterial.linearBytes[Int(rgb.y)],
+                PhotoMaterial.linearBytes[Int(rgb.z)], Float(rgba[i + 3]) / 255]
+    }
+
+    private func straightRGB(at i: Int) -> SIMD3<UInt8> {
         let alpha = rgba[i + 3]
         let rgb = SIMD3(rgba[i], rgba[i + 1], rgba[i + 2])
-        let straight: SIMD3<UInt8>
         if premultiplied && alpha > 0 && alpha < 255 {
             let decoded = simd_min(.init(repeating: 255), SIMD3<Float>(rgb) * (255 / Float(alpha)))
-            straight = SIMD3<UInt8>(decoded.rounded(.toNearestOrAwayFromZero))
-        } else {
-            straight = rgb
+            return SIMD3<UInt8>(decoded.rounded(.toNearestOrAwayFromZero))
         }
-        return [PhotoMaterial.linearBytes[Int(straight.x)], PhotoMaterial.linearBytes[Int(straight.y)],
-                PhotoMaterial.linearBytes[Int(straight.z)], Float(alpha) / 255]
+        return rgb
     }
 }
 
@@ -211,7 +244,7 @@ struct PhotoMaterial: Equatable, Sendable {
     var alphaCutoff: Float = 0.5
     var doubleSided = false
     var toon: Toon? = nil
-    var workspaceEmission: Emission? = nil
+    var emission: Emission? = nil
 
     var textureCoordinateSets: [Int] { [baseColorTexture?.texCoord, toon?.shadeTexture?.texCoord].compactMap { $0 } }
 
@@ -248,6 +281,14 @@ struct PhotoMaterial: Equatable, Sendable {
         let shifted = illumination + toon.shift
         let amount = feather > 0 ? min(1, max(0, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1 : 0)
         return SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity)
+    }
+
+    func emittedRadiance(at attributes: Attributes) -> SIMD3<Float> {
+        guard let emission else { return .zero }
+        guard let texture = emission.texture else { return emission.factor }
+        guard let uv = attributes.uv(texture.texCoord) else { return .zero }
+        let pixel = texture.sample(uv)
+        return emission.factor * SIMD3(pixel.x, pixel.y, pixel.z)
     }
 
     private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {
