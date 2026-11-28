@@ -2531,12 +2531,14 @@ extension SceneState {
                      refined: restored.frame, coarseBase: restored.coarseBase)
     }
 
-    func open(_ document: SceneDocument) async throws {
+    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false) async throws {
         try document.validate()
         let checkpoint = document.checkpoint
         let roundHeldPads = checkpoint?.roundHeldPads ?? []
         let paused = checkpoint != nil || document.isPaused
         let avatars = try await VRMPhotoStage.prepareDocumentAvatars(document.avatars, paused: paused)
+        let workspaceSubjects = prepareWorkspaceAvatars ? VRMPhotoStage.restoredWorkspaceSubjects(avatars) : []
+        async let initialWorkspaceFrames: Void = VRMPhotoSubject.prepareInitialWorkspaceFrames(workspaceSubjects)
         let bodies = Dictionary(uniqueKeysWithValues: (checkpoint?.bodies ?? []).map { ($0.objectID, $0) })
         let membraneStates = Dictionary(uniqueKeysWithValues: (checkpoint?.membranes ?? []).map { ($0.objectID, $0.state) })
         let importedStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedMembranes ?? []).map { ($0.objectID, $0.state) })
@@ -2671,6 +2673,7 @@ extension SceneState {
             restoredPads[balloon.id] = try await Self.restoreRoundHeldPad(state, balloon: balloon, tool: tool,
                                                                         anchor: restoredSurfaceAnchors[balloon.id])
         }
+        await initialWorkspaceFrames
         try Task.checkCancellation()
         objects = restored
         unavailableResources = missing

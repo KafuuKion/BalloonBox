@@ -507,8 +507,10 @@ struct BalloonWorkspaceView: View {
             throw PhotoCheckError("内嵌背景原图无法读取，也未找到经校验的外部原图。")
         }
         try Task.checkCancellation()
+        let opensPhotoPreview = document.checkpoint?.photoConfiguration?.showsPreview
+            ?? document.photography?.showsPreview ?? false
         let applied = try await state.asyncEdit(action) {
-            try await state.open(document)
+            try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview)
             photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
                                                  configuration: document.checkpoint?.photoConfiguration)
             if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }

@@ -670,8 +670,14 @@ struct VRMAvatar: Sendable {
 }
 
 struct VRMPhotoSubject: Sendable {
+    struct WorkspaceFrame: Sendable {
+        let mesh: VRMWorkspaceEntity.PreparedFrame
+        let parts: [PhotoObject]
+    }
+
     private final class Geometry: Sendable {
         let parts = Mutex<[PhotoObject]?>(nil)
+        let initialWorkspaceFrame = Mutex<WorkspaceFrame?>(nil)
         let photography = Mutex<(eye: SIMD3<Float>, parts: [PhotoObject])?>(nil)
     }
 
@@ -736,6 +742,28 @@ struct VRMPhotoSubject: Sendable {
             sum + Float(surface.barycentric[corner]) * part.mesh.positions[Int(part.mesh.indices[first + corner])]
         }
         return part.position + part.orientation.act(point * part.size)
+    }
+
+    func prepareWorkspaceFrame() throws -> WorkspaceFrame {
+        let parts = try photoObjects()
+        return WorkspaceFrame(mesh: try VRMWorkspaceEntity.prepare(parts: parts), parts: parts)
+    }
+
+    static func prepareInitialWorkspaceFrames(_ subjects: [Self]) async {
+        for subject in subjects {
+            guard !Task.isCancelled else { return }
+            if let frame = try? subject.prepareWorkspaceFrame() {
+                subject.geometry.initialWorkspaceFrame.withLock { $0 = frame }
+            }
+        }
+    }
+
+    func takeInitialWorkspaceFrame() -> WorkspaceFrame? {
+        geometry.initialWorkspaceFrame.withLock { frame in
+            let prepared = frame
+            frame = nil
+            return prepared
+        }
     }
 
     func photoObjects(photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
@@ -1259,6 +1287,10 @@ final class VRMPhotoStage {
             restored.append(try await prepareDocumentAvatar(avatar, paused: paused))
         }
         return restored
+    }
+
+    static func restoredWorkspaceSubjects(_ restored: [DocumentAvatarRestore]) -> [VRMPhotoSubject] {
+        restored.compactMap(\.subject)
     }
 
     func historyState() -> HistoryState {

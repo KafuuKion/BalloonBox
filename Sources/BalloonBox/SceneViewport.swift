@@ -2227,8 +2227,17 @@ private final class WorkspaceAvatarFrames {
         }
         guard requestedPose != snapshot.poseID else { return }
         requestedPose = snapshot.poseID
-        queued = snapshot
         error = nil
+        if let initial = snapshot.takeInitialWorkspaceFrame() {
+            do {
+                try display(initial, poseID: snapshot.poseID, on: bridge)
+                queued = nil
+                return
+            } catch {
+                // Retry through the existing asynchronous renderer if the initial native apply fails.
+            }
+        }
+        queued = snapshot
         if work == nil {
             let id = snapshot.id
             work = Task { [weak self] in await self?.prepareFrames(for: id) }
@@ -2259,22 +2268,13 @@ private final class WorkspaceAvatarFrames {
         defer { if bridge?.id == id { work = nil } }
         while let snapshot = queued, snapshot.id == id {
             queued = nil
-            let worker = Task.detached(priority: .userInitiated) {
-                let parts = try snapshot.photoObjects()
-                return (try VRMWorkspaceEntity.prepare(parts: parts), parts)
-            }
+            let worker = Task.detached(priority: .userInitiated) { try snapshot.prepareWorkspaceFrame() }
             do {
-                let (frame, parts) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let frame = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard let bridge, bridge.id == id else { return }
-                // New edits can arrive during skinning. Keep their root placement while showing the latest completed mesh.
-                let placement = bridge.root.transform
-                try bridge.apply(frame)
-                bridge.root.transform = placement
-                appliedPose = snapshot.poseID
-                displayedParts = parts
-                error = nil
-                onDisplayed()
+                if appliedPose == requestedPose && appliedPose != snapshot.poseID { continue }
+                try display(frame, poseID: snapshot.poseID, on: bridge)
             } catch is CancellationError {
                 return
             } catch {
@@ -2282,6 +2282,17 @@ private final class WorkspaceAvatarFrames {
                 if requestedPose == snapshot.poseID { self.error = error.localizedDescription }
             }
         }
+    }
+
+    private func display(_ frame: VRMPhotoSubject.WorkspaceFrame, poseID: UUID, on bridge: VRMWorkspaceEntity) throws {
+        // Keep any placement changes made while skinning was in flight.
+        let placement = bridge.root.transform
+        try bridge.apply(frame.mesh)
+        bridge.root.transform = placement
+        appliedPose = poseID
+        displayedParts = frame.parts
+        error = nil
+        onDisplayed()
     }
 }
 
