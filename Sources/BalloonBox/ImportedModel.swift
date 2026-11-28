@@ -268,9 +268,11 @@ struct ImportedModel: Equatable {
                             normals = nil
                         }
                         let material = model.materials.indices.contains(part.materialIndex) ? model.materials[part.materialIndex] : nil
+                        // RealityKit retains the constant USD display color separately from the material tint.
+                        let displayColor = part.buffers.first { $0.key.name == "primvars:displayColor" }?.value
                         parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices,
                                                               normals: normals, reversesWinding: determinant < 0),
-                                               color: Self.photoColor(material)))
+                                               color: Self.photoColor(material, displayColor: displayColor)))
                     }
                 }
             }
@@ -295,7 +297,7 @@ struct ImportedModel: Equatable {
         return result
     }
 
-    private static func photoColor(_ material: (any Material)?) -> SIMD4<UInt8> {
+    private static func photoColor(_ material: (any Material)?, displayColor: AnyMeshBuffer?) -> SIMD4<UInt8> {
         let tint: NSColor? = switch material {
         case let material as PhysicallyBasedMaterial: material.baseColor.tint
         case let material as SimpleMaterial: material.color.tint
@@ -303,11 +305,21 @@ struct ImportedModel: Equatable {
         default: nil
         }
         guard let color = tint?.usingColorSpace(.sRGB) else { return [168, 174, 185, 255] }
-        func channel(_ value: CGFloat) -> UInt8 {
-            guard value.isFinite else { return 0 }
+        let uniformColor: SIMD3<Float>?
+        if let displayColor, displayColor.count == 1,
+           let value = displayColor.get(SIMD3<Float>.self)?.elements.first, value.indices.allSatisfy({ value[$0].isFinite }) {
+            uniformColor = value
+        } else {
+            uniformColor = nil
+        }
+        func channel(_ tint: CGFloat, _ multiplier: Float?) -> UInt8 {
+            guard tint.isFinite else { return 0 }
+            let srgb = Double(tint)
+            let value = multiplier.map { PhotoLighting.srgb(PhotoLighting.linear(srgb) * Double($0)) } ?? srgb
             return UInt8((min(1, max(0, value)) * 255).rounded())
         }
-        return [channel(color.redComponent), channel(color.greenComponent), channel(color.blueComponent), 255]
+        return [channel(color.redComponent, uniformColor?.x), channel(color.greenComponent, uniformColor?.y),
+                channel(color.blueComponent, uniformColor?.z), 255]
     }
 
     @MainActor
