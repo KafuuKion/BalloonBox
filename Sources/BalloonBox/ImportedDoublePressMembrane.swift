@@ -326,12 +326,39 @@ struct ImportedDoublePressMembrane {
     }
 
     #if BALLOONBOX_PAIRED_WALL_QA
-    mutating func prepareObliqueWallExperiment(chamber: DonutAirChamber, geometries: [UUID: ToolContact.Geometry]) throws {
+    struct ObliqueCheckpoint: Codable, Equatable, Sendable {
+        let toolIDs: [UUID]
+        let state: ObliquePairedWallRuntime.Checkpoint
+    }
+
+    func makeObliqueCheckpoint() throws -> ObliqueCheckpoint {
+        guard let obliqueWall, let display=surface, display.edits.count==collisionPositions.count,
+              display.edits.allSatisfy({ collisionPositions[$0.index]==$0.position })
+        else { throw ObliquePairedWallRuntime.CheckpointError.unsupportedState }
+        return .init(toolIDs:toolIDs,state:try obliqueWall.checkpoint(collisionPositions:collisionPositions,
+                                                                        issue:pairedWallIssue))
+    }
+
+    init(restoringOblique record: ObliqueCheckpoint, mesh: PhotoMesh, index: ImportedRigidContact,
+         chamber: DonutAirChamber, tools: [UUID: ImportedRigidContact],
+         sourceHashes: ObliquePairedWallRuntime.SourceHashes) throws {
+        let ids=record.toolIDs
+        guard ids.count==2, Set(ids).count==2, let inner=tools[ids[0]], let exterior=tools[ids[1]]
+        else { throw ObliquePairedWallRuntime.CheckpointError.missingSourceIdentity }
+        let candidate=try ObliquePairedWallRuntime(restoring:record.state,chamber:chamber,mesh:mesh,shell:index,
+                                                  toolMeshes:[inner,exterior],sourceHashes:sourceHashes)
+        self.init(toolIDs:ids,mesh:mesh,index:index,jointOpenSupport:true)
+        publishOblique(candidate,tools:candidate.acceptedTools())
+    }
+
+    mutating func prepareObliqueWallExperiment(chamber: DonutAirChamber, geometries: [UUID: ToolContact.Geometry],
+                                                sourceHashes: ObliquePairedWallRuntime.SourceHashes? = nil) throws {
         guard usesOpenPadSupport, pairedWall == nil, obliqueWall == nil,
               presses.values.allSatisfy({ $0.checkpoint == .rest })
         else { throw PairedWallExperiment.Rejection.notReady }
         do {
-            obliqueWall = try .init(chamber: chamber, mesh: mesh, shell: index, tools: toolIDs.compactMap { geometries[$0] })
+            obliqueWall = try .init(chamber:chamber,mesh:mesh,shell:index,tools:toolIDs.compactMap { geometries[$0] },
+                                    sourceHashes:sourceHashes)
         } catch ObliquePairedWallConstraint.Failure.unsupportedCap {
             throw PairedWallExperiment.Rejection.unsupportedPose
         } catch ObliquePairedWallConstraint.Failure.unreachablePose {
@@ -351,32 +378,7 @@ struct ImportedDoublePressMembrane {
                 !index.hasPlacementPenetration(with: tool.mesh, obstacleOrigin: tool.origin,
                     obstacleRotation: tool.orientation, positions: offsets)
             }) else { throw ObliquePairedWallConstraint.Failure.crossedShell }
-            var hit: [UUID: ImportedRigidContact.SurfaceContact] = [:]
-            var input: [UUID: ToolContact] = [:]
-            let radius = result?.supportRadius ?? 0
-            for (i, witness) in (result?.witness ?? []).enumerated() {
-                guard let w = witness else { continue }
-                let id = toolIDs[i]
-                let contact = ImportedRigidContact.SurfaceContact(
-                    contact: .init(normal: w.normal, depth: 0, point: w.point), restPoint: w.restPoint,
-                    vertexIndices: w.vertices, usesDeformedTriangle: true, supportPoint: w.point, supportAxis: w.normal)
-                hit[id] = contact
-                input[id] = .init(witness: contact, supportRadius: radius, geometry: tools[i])
-            }
-            let edits = offsets.keys.sorted().map {
-                ImportedMembraneSurface.VertexEdit(index: $0, position: offsets[$0]!, normal: nil)
-            }
-            let rest = result?.witness.compactMap { $0?.restPoint }.first ?? .zero
-            let amplitude = offsets.reduce(0.0) {
-                max($0, abs(Double($1.value.z) - Double(mesh.positions[$1.key].z)))
-            }
-            let surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: rest, amplitude: amplitude,
-                supportRadius: radius, edits: edits)
-            obliqueWall = candidate
-            pairedWallIssue = nil
-            contacts = input
-            finiteFaceContacts = hit
-            publish(.init(surface: surface, collisionPositions: offsets, sharedOpenSupportVertexCount: 0))
+            publishOblique(candidate,tools:tools)
         } catch {
             // Keep the exact prior accepted pose/wall. The SceneState
             // placement classifier, not a failed solve, decides highlighting.
@@ -391,6 +393,37 @@ struct ImportedDoublePressMembrane {
                 pairedWallIssue = .unresolvedGeometry
             }
         }
+    }
+
+    private mutating func publishOblique(_ candidate: ObliquePairedWallRuntime, tools: [ToolContact.Geometry]) {
+        let result=candidate.step
+        let offsets=result?.positions ?? [:]
+        var hit: [UUID: ImportedRigidContact.SurfaceContact] = [:]
+        var input: [UUID: ToolContact] = [:]
+        let radius = result?.supportRadius ?? 0
+        for (i, witness) in (result?.witness ?? []).enumerated() {
+            guard let w = witness else { continue }
+            let id = toolIDs[i]
+            let contact = ImportedRigidContact.SurfaceContact(
+                contact: .init(normal: w.normal, depth: 0, point: w.point), restPoint: w.restPoint,
+                vertexIndices: w.vertices, usesDeformedTriangle: true, supportPoint: w.point, supportAxis: w.normal)
+            hit[id] = contact
+            input[id] = .init(witness: contact, supportRadius: radius, geometry: tools[i])
+        }
+        let edits = offsets.keys.sorted().map {
+            ImportedMembraneSurface.VertexEdit(index: $0, position: offsets[$0]!, normal: nil)
+        }
+        let rest = result?.witness.compactMap { $0?.restPoint }.first ?? .zero
+        let amplitude = offsets.reduce(0.0) {
+            max($0, abs(Double($1.value.z) - Double(mesh.positions[$1.key].z)))
+        }
+        let surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: rest, amplitude: amplitude,
+            supportRadius: radius, edits: edits)
+        obliqueWall = candidate
+        pairedWallIssue = nil
+        contacts = input
+        finiteFaceContacts = hit
+        publish(.init(surface: surface, collisionPositions: offsets, sharedOpenSupportVertexCount: 0))
     }
     #endif
 

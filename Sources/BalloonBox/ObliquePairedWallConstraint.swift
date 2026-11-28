@@ -15,7 +15,7 @@ struct ObliquePairedWallConstraint {
         case unloadedContinuationUnavailable
     }
 
-    struct Witness {
+    struct Witness: Codable, Equatable, Sendable {
         let sourceFace: Int
         let toolFace: Int
         let normal: P
@@ -25,7 +25,7 @@ struct ObliquePairedWallConstraint {
         let rejectedFreeNormalMotionM: Double
         let wallGapM: Double
     }
-    struct Step {
+    struct Step: Equatable {
         let positions: [Int:F]
         let witness: [Witness?]
         let sharedExteriorWitness: Witness?

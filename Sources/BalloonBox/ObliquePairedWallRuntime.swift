@@ -1,8 +1,11 @@
 #if BALLOONBOX_PAIRED_WALL_QA
+import CryptoKit
+import Foundation
 import simd
 
 /// Keeps only accepted poses and the last certified local patch. There is
-/// deliberately no predicted route, file carrier, or user-visible arming UI.
+/// deliberately no predicted route or user-visible arming UI. The core
+/// checkpoint is separate from the SceneDocument wire format.
 struct ObliquePairedWallRuntime {
     typealias Constraint = ObliquePairedWallConstraint
     typealias Geometry = Constraint.Geometry
@@ -12,7 +15,41 @@ struct ObliquePairedWallRuntime {
         let admission: [Pose]
         let lastAccepted: Pose
         let positions: [Int:Constraint.F]
+        let chartOrigins: [P]
         let issue: PairedWallExperiment.Rejection?
+    }
+
+    struct SourceHashes: Codable, Equatable, Sendable {
+        let balloon: String
+        let chamberTool: String
+        let exteriorTool: String
+
+        var isValid: Bool {
+            [balloon,chamberTool,exteriorTool].allSatisfy { hash in
+                hash.utf8.count == 64 && hash.utf8.allSatisfy {
+                    (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
+                }
+            }
+        }
+    }
+
+    struct Checkpoint: Codable, Equatable, Sendable {
+        // A QA core record only, never admitted as a V17 document.
+        let schema: Int
+        let sources: SourceHashes
+        let geometrySHA256: String
+        let admission: [Pose]
+        let lastAccepted: Pose
+        let chartOrigins: [P]
+        let edits: [ImportedDoublePressMembrane.Checkpoint.JointOpen.Correction]
+        let witnesses: [Constraint.Witness?]
+        let sharedExteriorWitness: Constraint.Witness?
+        let positiveFilmGapM: Double
+        let supportRadius: Double
+    }
+
+    enum CheckpointError: Error, Equatable {
+        case missingSourceIdentity, unsupportedState, sourceMismatch, invalidRecord, invalidGeometry
     }
 
     private let chamber: DonutAirChamber
@@ -21,12 +58,19 @@ struct ObliquePairedWallRuntime {
     private let original: [Geometry]
     private let admission: [Pose]
     private var activeChart: Constraint
+    private var chartOrigins: [P] = []
     private var lastAccepted: Pose
+    private let sourceHashes: SourceHashes?
+    private let geometrySHA256: String?
     private(set) var step: Constraint.Step?
 
-    init(chamber: DonutAirChamber, mesh: PhotoMesh, shell: ImportedRigidContact, tools: [Geometry]) throws {
+    init(chamber: DonutAirChamber, mesh: PhotoMesh, shell: ImportedRigidContact, tools: [Geometry],
+         sourceHashes: SourceHashes? = nil) throws {
         guard tools.count==2 else {throw Constraint.Failure.unreachablePose}
         self.chamber=chamber; self.mesh=mesh; self.shell=shell; original=tools
+        if let sourceHashes, !sourceHashes.isValid { throw CheckpointError.missingSourceIdentity }
+        self.sourceHashes=sourceHashes
+        geometrySHA256=sourceHashes.map { _ in Self.geometryDigest(mesh:mesh, shell:shell, tools:tools.map(\.mesh)) }
         admission=tools.map(Self.pose)
         lastAccepted=admission[1]
         // Actual initial placement is checked with unmodified rigid triangles.
@@ -36,7 +80,8 @@ struct ObliquePairedWallRuntime {
     }
 
     func history(issue: PairedWallExperiment.Rejection?) -> History {
-        .init(admission:admission,lastAccepted:lastAccepted,positions:step?.positions ?? [:],issue:issue)
+        .init(admission:admission,lastAccepted:lastAccepted,positions:step?.positions ?? [:],
+              chartOrigins:chartOrigins,issue:issue)
     }
 
     mutating func advance(to tools:[Geometry]) throws {
@@ -63,12 +108,13 @@ struct ObliquePairedWallRuntime {
             }
         }
         var candidate=activeChart
+        var candidateOrigins=chartOrigins
         if !candidate.containsContactChart(exterior:pose.origin) {
             // Bound only the genuine new cap and retained accepted cap; the
             // earlier approach is never used as a fictitious contact patch.
-            let neighborhood=loaded ? [lastAccepted.origin,pose.origin]:[pose.origin]
+            candidateOrigins=loaded ? [lastAccepted.origin,pose.origin]:[pose.origin]
             candidate=try .init(chamber:chamber,mesh:mesh,shell:shell,
-                inner:original[0],outer:original[1],contactNeighborhood:neighborhood)
+                inner:original[0],outer:original[1],contactNeighborhood:candidateOrigins)
         }
         let accepted=try candidate.step(exterior:pose.origin)
         if loaded && accepted.positions.isEmpty {
@@ -80,8 +126,98 @@ struct ObliquePairedWallRuntime {
             try candidate.verifyUnloaded(exterior: pose.origin)
         }
         activeChart=candidate
+        chartOrigins=candidateOrigins
         step=accepted
         lastAccepted=pose
+    }
+
+
+    func checkpoint(collisionPositions: [Int:Constraint.F], issue: PairedWallExperiment.Rejection?) throws -> Checkpoint {
+        guard let sourceHashes, let geometrySHA256 else { throw CheckpointError.missingSourceIdentity }
+        // The first format supports certified, currently published contact.
+        // A rejected step or a never-solved/rest trial supplies no held record.
+        guard issue==nil, let step, !step.positions.isEmpty, step.positions==collisionPositions,
+              step.witness.contains(where: { $0 != nil }) else { throw CheckpointError.unsupportedState }
+        let edits=step.positions.sorted { $0.key < $1.key }.map {
+            ImportedDoublePressMembrane.Checkpoint.JointOpen.Correction(vertex:$0.key,position:$0.value)
+        }
+        return .init(schema:1,sources:sourceHashes,geometrySHA256:geometrySHA256,admission:admission,
+            lastAccepted:lastAccepted,chartOrigins:chartOrigins,edits:edits,witnesses:step.witness,
+            sharedExteriorWitness:step.sharedExteriorWitness,positiveFilmGapM:step.positiveFilmGapM,
+            supportRadius:step.supportRadius)
+    }
+
+    init(restoring saved: Checkpoint, chamber: DonutAirChamber, mesh: PhotoMesh,
+         shell: ImportedRigidContact, toolMeshes: [ImportedRigidContact], sourceHashes: SourceHashes) throws {
+        guard saved.schema==1, saved.admission.count==2, toolMeshes.count==2,
+              saved.admission.allSatisfy(\.isValid), saved.lastAccepted.isValid,
+              saved.lastAccepted.orientation==saved.admission[1].orientation,
+              saved.chartOrigins.count<=2,
+              saved.chartOrigins.allSatisfy({ point in point.indices.allSatisfy { point[$0].isFinite } }),
+              !saved.edits.isEmpty, saved.edits.count<=mesh.positions.count,
+              saved.edits.allSatisfy({ $0.isValid && $0.vertex<mesh.positions.count }),
+              zip(saved.edits,saved.edits.dropFirst()).allSatisfy({ $0.vertex<$1.vertex }),
+              saved.witnesses.count==2, saved.witnesses.contains(where: { $0 != nil }),
+              saved.positiveFilmGapM.isFinite, saved.positiveFilmGapM>0,
+              saved.supportRadius.isFinite, saved.supportRadius>0 else { throw CheckpointError.invalidRecord }
+        guard saved.sources==sourceHashes else { throw CheckpointError.sourceMismatch }
+        let tools=zip(toolMeshes,saved.admission).map { mesh,pose in
+            Geometry(mesh:mesh,origin:pose.origin,orientation:pose.rotation)
+        }
+        try self.init(chamber:chamber,mesh:mesh,shell:shell,tools:tools,sourceHashes:sourceHashes)
+        guard geometrySHA256==saved.geometrySHA256 else { throw CheckpointError.sourceMismatch }
+        let restoredChart=try Constraint(chamber:chamber,mesh:mesh,shell:shell,inner:tools[0],outer:tools[1],
+                                         contactNeighborhood:saved.chartOrigins)
+        let decoded=Constraint.Step(positions:Dictionary(uniqueKeysWithValues:saved.edits.map { ($0.vertex,$0.position) }),
+            witness:saved.witnesses,sharedExteriorWitness:saved.sharedExteriorWitness,
+            positiveFilmGapM:saved.positiveFilmGapM,supportRadius:saved.supportRadius)
+        // Validate a fresh solution against the archive. Install the decoded
+        // positions and witnesses, never a different re-solved appearance.
+        let proof=try restoredChart.step(exterior:saved.lastAccepted.origin)
+        guard proof==decoded else { throw CheckpointError.invalidGeometry }
+        activeChart=restoredChart
+        chartOrigins=saved.chartOrigins
+        lastAccepted=saved.lastAccepted
+        step=decoded
+    }
+
+    func acceptedTools() -> [Geometry] {
+        [original[0],.init(mesh:original[1].mesh,origin:lastAccepted.origin,orientation:lastAccepted.rotation)]
+    }
+
+    private static func geometryDigest(mesh: PhotoMesh, shell: ImportedRigidContact,
+                                       tools: [ImportedRigidContact]) -> String {
+        var digest=SHA256()
+        digest.update(data:Data("BalloonBox.ObliqueWall.geometry.v1".utf8))
+        // Stable little-endian scalar data. No padding or asset bytes are saved.
+        var block:[UInt64]=[]
+        block.reserveCapacity(8192)
+        func append(_ bits: UInt64) {
+            block.append(bits.littleEndian)
+            if block.count==8192 {
+                block.withUnsafeBytes { digest.update(bufferPointer:$0) }
+                block.removeAll(keepingCapacity:true)
+            }
+        }
+        append(UInt64(mesh.positions.count))
+        append(UInt64(mesh.indices.count))
+        append(mesh.reversesWinding ? 1 : 0)
+        for p in mesh.positions {
+            append(UInt64(p.x.bitPattern)); append(UInt64(p.y.bitPattern)); append(UInt64(p.z.bitPattern))
+        }
+        for index in mesh.indices { append(UInt64(index)) }
+        for solid in [shell]+tools {
+            append(UInt64(solid.triangles.count))
+            for i in solid.triangles.indices {
+                append(solid.triangles[i].isClosedPlacementFace ? 1 : 0)
+                let t=solid[i]
+                for p in [t.a,t.b,t.c] {
+                    append(p.x.bitPattern); append(p.y.bitPattern); append(p.z.bitPattern)
+                }
+            }
+        }
+        block.withUnsafeBytes { digest.update(bufferPointer:$0) }
+        return digest.finalize().map { String(format:"%02x",$0) }.joined()
     }
 
     private static func pose(_ g:Geometry) -> Pose { .init(origin:g.origin,orientation:g.orientation.vector) }
