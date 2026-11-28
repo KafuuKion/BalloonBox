@@ -94,8 +94,22 @@ struct PhotoObjectLayerRenderer: Sendable {
         switch framing {
         case .canvas: crop = nil
         case .tight:
-            guard let bounds = result.bounds else { throw PhotoObjectLayerError.noVisiblePixels }
-            crop = bounds
+            if let bounds = result.bounds {
+                crop = bounds
+            } else {
+                // A hidden object can still have editable source pixels under its mask.
+                var bounds = PhotoPixelBounds(top: size.height, left: size.width, bottom: 0, right: 0)
+                if let sources = result.sources {
+                    for subject in subjects {
+                        guard let region = sources.bounds[subject.id], !region.isEmpty else { continue }
+                        try sources.visit(subject.id, region, { _, _ in true }) { x, y, pixel in
+                            if pixel.w > 0 { bounds.include(x: x, y: y) }
+                        }
+                    }
+                }
+                guard !bounds.isEmpty else { throw PhotoObjectLayerError.noVisiblePixels }
+                crop = bounds
+            }
         }
         guard let pixels = result.pixels else { throw PhotoCheckError("无法获取所选物体的PSD图层。") }
         let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: size.width, height: size.height)
