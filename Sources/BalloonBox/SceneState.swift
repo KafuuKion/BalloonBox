@@ -15,7 +15,7 @@ struct SceneObject: Identifiable, Equatable {
             case .balloon: "气球"
             case .sphere: "球体"
             case .box: "方块"
-            case .imported: "USDZ物体"
+            case .imported: "3D物体"
             case .vrm: "VRM人物"
             }
         }
@@ -2412,7 +2412,7 @@ extension SceneState {
             case .imported(let model):
                 kind = object.importedAsBalloon ? .usdBalloon : .usdProp
                 guard let reference = model.sceneResource else {
-                    throw PhotoCheckError("无法保存「\(object.name)」的原文件引用，请重新导入该USDZ。")
+                    throw PhotoCheckError("无法保存「\(object.name)」的原文件引用，请重新导入该模型。")
                 }
                 resource = reference
             case .vrm:
@@ -2815,7 +2815,7 @@ extension SceneState {
         let importedProps = checkpoint.requiredImportedPropIDs
         let enabledAnchorIDs = Set((checkpoint.importedSurfaceAnchors ?? []).filter(\.state.isEnabled).map(\.objectID))
         let hasFreeProp = records.contains { !$0.fixed && !$0.kind.isBalloon }
-        // Free bodies test all USDZ props. Membranes also use props with saved finite collision surfaces.
+        // Free bodies test all imported props. Membranes also use props with saved finite collision surfaces.
         return Set(missing.lazy.filter { object in
             bodyIDs.contains(object.id) || importedIDs.contains(object.id) || importedProps.contains(object.id) ||
                 enabledAnchorIDs.contains(object.id) ||

@@ -69,7 +69,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         fileprivate var isValid: Bool {
             position.allFinite && rotationDegrees.allFinite && size.allFinite &&
             size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
-            (kind.isImported ? resource?.isUSDZReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
+            (kind.isImported ? resource?.isStaticModelReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
             (!isPhotographySet || kind == .usdProp)
         }
     }
@@ -541,8 +541,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
             return !filename.isEmpty && filename == (filename as NSString).lastPathComponent && !bookmark.isEmpty && validDigest
         }
 
-        fileprivate var isUSDZReference: Bool {
-            isValid && (filename as NSString).pathExtension.lowercased() == "usdz"
+        fileprivate var isStaticModelReference: Bool {
+            isValid && ImportedModel.acceptsFilename(filename)
         }
 
         fileprivate var isVRMReference: Bool {

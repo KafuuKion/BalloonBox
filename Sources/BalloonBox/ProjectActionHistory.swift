@@ -294,6 +294,10 @@ final class ProjectActionHistory {
     func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
+            if url.pathExtension.lowercased() == "glb" {
+                history.commitDroppedModel(model, asBalloon: false)
+                return
+            }
             if model.isKnownBalloonAsset {
                 history.commitDroppedModel(model, asBalloon: true)
                 return

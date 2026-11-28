@@ -27,13 +27,15 @@ enum SceneDocumentPanels {
     }
 
     static func chooseResource(for record: SceneDocument.Object) async -> URL? {
-        let panel = openPanel(title: "重新关联「\(record.name)」", types: [.usdz])
+        let extensionName = record.resource.map { ($0.filename as NSString).pathExtension.lowercased() } ?? "usdz"
+        let type = UTType(filenameExtension: extensionName, conformingTo: .data) ?? .usdz
+        let panel = openPanel(title: "重新关联「\(record.name)」", types: [type])
         if record.resource?.sha256 == nil {
             panel.prompt = "确认关联"
-            panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选USDZ用于原对象。"
+            panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选文件用于原对象。"
         } else {
             panel.prompt = "重新关联"
-            panel.message = "请选择与原资源内容相同的USDZ。"
+            panel.message = "请选择与原资源内容相同的文件。"
         }
         return await selectedURL(from: panel)
     }

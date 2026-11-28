@@ -387,7 +387,7 @@ final class VRMWorkspaceEntity {
         return material
     }
 
-    private func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int]) throws -> any Material {
+    func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int]) throws -> any Material {
         var material = PhysicallyBasedMaterial()
         let usableBaseTexture = source.baseColorTexture.flatMap { uvSets.contains($0.texCoord) ? $0 : nil }
         let nativeUV = usableBaseTexture.map { remap[$0.texCoord] ?? $0.texCoord }

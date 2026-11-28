@@ -155,9 +155,9 @@ private enum VRMDecodeError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .malformed(let part): "VRM文件中的\(part)无效。"
-        case .unsupported(let part): "当前摄影预览暂不支持VRM的\(part)。"
-        case .expansionTooLarge: "此VRM解码后的数据过大，无法生成预览。"
+        case .malformed(let part): "模型文件中的\(part)无效。"
+        case .unsupported(let part): "当前预览不支持模型的\(part)。"
+        case .expansionTooLarge: "此模型解码后的数据过大，无法生成预览。"
         }
     }
 }
@@ -201,6 +201,97 @@ private extension UnsafeRawBufferPointer {
     func u32(_ byteOffset: Int) -> UInt32 {
         UInt32(littleEndian: loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self))
     }
+}
+
+struct StaticGLB: Sendable {
+    struct Part: Sendable {
+        let mesh: PhotoMesh
+        let color: SIMD4<UInt8>
+        let material: PhotoMaterial
+    }
+
+    let parts: [Part]
+
+    static func containsAvatar(in data: Data) throws -> Bool {
+        let chunks = try GLBChunks(data)
+        guard let root = try JSONSerialization.jsonObject(with: chunks.json) as? [String: Any] else {
+            throw VRMDecodeError.malformed("模型描述")
+        }
+        let extensions = root["extensions"] as? [String: Any]
+        return extensions?["VRMC_vrm"] != nil || extensions?["VRM"] != nil
+    }
+
+    init(data: Data) throws {
+        let chunks = try GLBChunks(data)
+        let source = try JSONDecoder().decode(VRMSource.self, from: chunks.json)
+        guard source.asset.version == "2.0", source.asset.minVersion.map({ $0 <= "2.0" }) != false else {
+            throw VRMDecodeError.unsupported("glTF版本")
+        }
+        guard source.extensions?.VRMC_vrm == nil, source.extensions?.VRM == nil else {
+            throw VRMDecodeError.unsupported("VRM人物。请使用「导入VRM人物」")
+        }
+        if let required = source.extensionsRequired, !required.isEmpty {
+            throw VRMDecodeError.unsupported("必需的glTF扩展「\(required.joined(separator: "、"))」")
+        }
+        guard source.skins?.isEmpty != false, source.animations?.isEmpty != false,
+              source.images?.allSatisfy({ $0.uri.map { $0.hasPrefix("data:") } ?? true }) != false else {
+            throw VRMDecodeError.unsupported("骨骼、动画或外部纹理")
+        }
+
+        let hierarchy = try source.hierarchy()
+        let meshes = source.meshes ?? []
+        parts = try data.withUnsafeBytes { raw in
+            let binary = chunks.binary.map { UnsafeRawBufferPointer(rebasing: raw[$0]) }
+                ?? UnsafeRawBufferPointer(start: nil, count: 0)
+            var reader = try VRMGeometryReader(source: source, binary: binary)
+            var decoded: [Int: [VRMDocument.Primitive]] = [:]
+            var result: [Part] = []
+            var pending = hierarchy.roots.reversed().map { ($0, matrix_identity_float4x4) }
+            while let (index, parent) = pending.popLast() {
+                try Task.checkCancellation()
+                let node = hierarchy.nodes[index]
+                let transform = parent * node.local
+                pending.append(contentsOf: node.children.reversed().map { ($0, transform) })
+                guard let meshIndex = node.mesh else { continue }
+                guard meshes.indices.contains(meshIndex) else { throw VRMDecodeError.malformed("节点网格索引") }
+                guard node.skin == nil else { throw VRMDecodeError.unsupported("节点蒙皮") }
+                let primitives: [VRMDocument.Primitive]
+                if let cached = decoded[meshIndex] {
+                    primitives = cached
+                } else {
+                    primitives = try meshes[meshIndex].primitives.map { primitive in
+                        guard primitive.targets?.isEmpty != false else { throw VRMDecodeError.unsupported("网格变形目标") }
+                        return try reader.primitive(primitive)
+                    }
+                    decoded[meshIndex] = primitives
+                }
+                let (x, y, z, _) = transform.columns
+                let linear = simd_float3x3(Self.xyz(x), Self.xyz(y), Self.xyz(z))
+                let determinant = simd_determinant(linear)
+                let normalTransform = determinant.isFinite && determinant != 0 ? linear.inverse.transpose : nil
+                for primitive in primitives {
+                    try reader.charge(count: primitive.positions.count, byteStride: MemoryLayout<SIMD3<Float>>.stride * 2)
+                    let positions = primitive.positions.map { Self.xyz(transform * SIMD4($0, 1)) }
+                    guard positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
+                        throw VRMDecodeError.malformed("场景空间顶点坐标")
+                    }
+                    let normals = normalTransform.flatMap { matrix in
+                        primitive.normals?.map { matrix * $0 }
+                    }.flatMap { normals in
+                        normals.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite } ? normals : nil
+                    }
+                    let photoMesh = PhotoMesh(positions: positions, indices: primitive.indices, normals: normals,
+                                             texcoords: primitive.texcoords, vertexColors: primitive.vertexColors,
+                                             reversesWinding: determinant < 0)
+                    result.append(Part(mesh: photoMesh, color: primitive.material == nil ? [255, 255, 255, 255] : primitive.color,
+                                       material: primitive.material ?? PhotoMaterial()))
+                }
+            }
+            return result
+        }
+    }
+
+    private static func xyz(_ value: SIMD4<Float>) -> SIMD3<Float> { [value.x, value.y, value.z] }
 }
 
 extension VRMAnimation {
@@ -628,6 +719,9 @@ private struct VRMSource: Decodable {
     let images: [TextureImage]?
     let samplers: [Sampler]?
     let extensions: Extensions?
+    struct AnimationMarker: Decodable {}
+    let animations: [AnimationMarker]?
+    let extensionsRequired: [String]?
 
     func hierarchy() throws -> (nodes: [VRMDocument.Node], roots: [Int], parents: [Int?]) {
         var parents = Array<Int?>(repeating: nil, count: nodes.count)
@@ -1126,7 +1220,7 @@ private struct VRMGeometryReader {
         return SIMD4(srgb(Double(factor.x)), srgb(Double(factor.y)), srgb(Double(factor.z)), 255)
     }
 
-    private mutating func charge(count: Int, byteStride: Int) throws {
+    mutating func charge(count: Int, byteStride: Int) throws {
         // Bound the combined geometry and texture allocations, including sparse
         // accessors whose declared counts need no dense input bytes.
         let maximum = 512 * 1024 * 1024

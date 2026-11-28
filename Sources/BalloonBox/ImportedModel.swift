@@ -46,8 +46,8 @@ struct ImportedModel: Equatable {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedFile: "请选择一个USDZ文件。"
-            case .noGeometry: "此USDZ文件没有可用的可见网格。"
+            case .unsupportedFile: "请选择一个USDZ或静态GLB文件。"
+            case .noGeometry: "此模型没有可用的可见网格。"
             }
         }
     }
@@ -63,6 +63,10 @@ struct ImportedModel: Equatable {
     private let photoPartsCache: PhotoPartsCache
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    static func acceptsFilename(_ name: String) -> Bool {
+        ["usdz", "glb"].contains((name as NSString).pathExtension.lowercased())
+    }
 
     @MainActor
     var localMembraneMesh: PhotoMesh? {
@@ -145,7 +149,7 @@ struct ImportedModel: Equatable {
 
     @MainActor
     static func load(from url: URL, sceneResource: SceneDocument.Resource? = nil) async throws -> Self {
-        guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw LoadError.unsupportedFile }
+        guard url.isFileURL, acceptsFilename(url.lastPathComponent) else { throw LoadError.unsupportedFile }
         let hasSecurityAccess = url.startAccessingSecurityScopedResource()
         defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
         if sceneResource?.requiresSecurityScope == true && !hasSecurityAccess {
@@ -157,7 +161,7 @@ struct ImportedModel: Equatable {
     @MainActor
     static func loadReplacement(from url: URL, expectedSHA256: String?, allowUnverified: Bool) async throws -> Self {
         guard expectedSHA256 != nil || allowUnverified else { throw SceneDocument.DocumentError.identityUnverified }
-        guard url.isFileURL, url.pathExtension.lowercased() == "usdz" else { throw LoadError.unsupportedFile }
+        guard url.isFileURL, acceptsFilename(url.lastPathComponent) else { throw LoadError.unsupportedFile }
         let hasSecurityAccess = url.startAccessingSecurityScopedResource()
         defer { if hasSecurityAccess { url.stopAccessingSecurityScopedResource() } }
         return try await loadAccessible(from: url, sceneResource: nil, expectedSHA256: expectedSHA256,
@@ -183,10 +187,23 @@ struct ImportedModel: Equatable {
             resource = try? SceneDocument.Resource.capture(url, sha256: digest)
         }
 
-        let model = try await Entity(contentsOf: url)
-        try Task.checkCancellation()
         let cache = PhotoPartsCache()
-        cache.coverage = try await ImportedOpacityTextures.read(from: url, model: model)
+        let model: Entity
+        let glb: StaticGLB?
+        if url.pathExtension.lowercased() == "glb" {
+            let worker = Task.detached(priority: .userInitiated) {
+                try StaticGLB(data: Data(contentsOf: url, options: .mappedIfSafe))
+            }
+            let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            model = try loaded.makeEntity()
+            glb = loaded
+        } else {
+            model = try await Entity(contentsOf: url)
+            try Task.checkCancellation()
+            cache.coverage = try await ImportedOpacityTextures.read(from: url, model: model)
+            glb = nil
+        }
         if let digest {
             // Detect a file replacement during RealityKit's asynchronous load.
             let loadedDigest = try? await SceneDocument.Resource.fingerprint(of: url)
@@ -210,6 +227,7 @@ struct ImportedModel: Equatable {
         let proxies = componentBounds.map { box in
             BoxProxy(center: box.center - bounds.center, halfSize: simd_max(box.extents / 2, .init(repeating: 0.001)))
         }
+        if let glb { cache.result = (glb.centeredPhotoParts(at: bounds.center), false) }
         let name = url.deletingPathExtension().lastPathComponent
         var imported = Self(name: name, size: bounds.extents, proxies: proxies, sceneResource: resource,
                             sourceSHA256: digest, content: centered, photoPartsCache: cache)
@@ -377,6 +395,44 @@ struct ImportedModel: Equatable {
         }
         for child in node.children {
             collectBounds(from: child, relativeTo: root, into: &bounds)
+        }
+    }
+}
+
+private extension StaticGLB {
+    @MainActor
+    func makeEntity() throws -> Entity {
+        let root = Entity()
+        let materialConverter = VRMWorkspaceEntity(id: UUID())
+        for (index, part) in parts.enumerated() {
+            try Task.checkCancellation()
+            let mesh = part.mesh
+            var descriptor = MeshDescriptor(name: "GLB \(index + 1)")
+            descriptor.positions = MeshBuffers.Positions(mesh.positions)
+            descriptor.normals = mesh.normals.map { MeshBuffers.Normals($0) }
+            var indices = mesh.indices
+            if mesh.reversesWinding {
+                for offset in stride(from: 0, to: indices.count, by: 3) { indices.swapAt(offset + 1, offset + 2) }
+            }
+            descriptor.primitives = .triangles(indices)
+            let uvSet = (part.material.baseColorTexture ?? part.material.emission?.texture)?.texCoord
+            let coordinates = uvSet.flatMap { mesh.texcoords[$0] }
+            descriptor.textureCoordinates = coordinates.map { MeshBuffers.TextureCoordinates($0.map { [$0.x, 1 - $0.y] }) }
+            let nativeUV = coordinates == nil ? nil : uvSet
+            let native = try materialConverter.makeMaterial(part.material,
+                uvSets: Set(nativeUV.map { [$0] } ?? []), remap: nativeUV.map { [$0: 0] } ?? [:])
+            root.addChild(ModelEntity(mesh: try MeshResource.generate(from: [descriptor]), materials: [native]))
+        }
+        return root
+    }
+
+    func centeredPhotoParts(at center: SIMD3<Float>) -> [ImportedModel.PhotoPart] {
+        parts.map { part in
+            let mesh = part.mesh
+            let centered = PhotoMesh(positions: mesh.positions.map { $0 - center }, indices: mesh.indices,
+                                     normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
+                                     reversesWinding: mesh.reversesWinding)
+            return .init(mesh: centered, color: part.color, material: part.material)
         }
     }
 }

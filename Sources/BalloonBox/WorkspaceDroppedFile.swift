@@ -5,14 +5,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct WorkspaceDroppedFile {
-    enum Kind {
+    enum Kind: Sendable {
         // Establish the project before adding assets, and resolve poses after importing characters.
-        case project, model, vrm, pose
+        case project, model, glb, vrm, pose
 
         var batchOrder: Int {
             switch self {
             case .project: 0
-            case .model, .vrm: 1
+            case .model, .glb, .vrm: 1
             case .pose: 2
             }
         }
@@ -32,12 +32,28 @@ struct WorkspaceDroppedFile {
             kind = .pose
         } else if name.hasSuffix(".usdz") {
             kind = .model
+        } else if name.hasSuffix(".glb") {
+            kind = .glb
         } else if VRMAvatar.acceptsFilename(name) {
             kind = .vrm
         } else {
             throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")
         }
         self.url = url
+    }
+
+    func resolvedKind() async throws -> Kind {
+        guard kind == .glb else { return kind }
+        let url = url
+        let worker = Task.detached(priority: .userInitiated) {
+            let hasAccess = url.startAccessingSecurityScopedResource()
+            defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            return try StaticGLB.containsAvatar(in: data)
+        }
+        let isAvatar = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        return isAvatar ? .vrm : .model
     }
 
     init?(systemURL: URL) {

@@ -11,7 +11,8 @@ struct BalloonWorkspaceView: View {
 
         var contentTypes: [UTType] {
             switch self {
-            case .model, .balloon: [.usdz]
+            case .model: [.usdz] + [UTType(filenameExtension: "glb", conformingTo: .data)].compactMap { $0 }
+            case .balloon: [.usdz]
             case .vrm, .vrmPhoto: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }
         }
@@ -445,7 +446,7 @@ struct BalloonWorkspaceView: View {
         let blockers = state.physicsResumeBlockers
         guard !blockers.isEmpty else { return nil }
         let names = blockers.map(\.name).joined(separator: "、")
-        return "物理保持暂停。请在场景层级中重新关联参与物理计算的USDZ原件。\n\(names)"
+        return "物理保持暂停。请在场景层级中重新关联参与物理计算的模型原件。\n\(names)"
     }
 
     private func saveScene() async {
@@ -563,12 +564,12 @@ struct BalloonWorkspaceView: View {
                     failures.append("「\(file.failureName(in: files))」\n\(error.localizedDescription)")
                 }
                 do {
-                    switch file.kind {
+                    switch try await file.resolvedKind() {
                     case .project:
                         let replaced = try await replaceDroppedProject(file.url, history: history,
                                                                        hasDependentFiles: batch.hasDependentFiles)
                         if !replaced { batch.skipDependentFiles() }
-                    case .model:
+                    case .model, .glb:
                         var needsRole: ImportedModel?
                         let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
                             needsRole = $0
