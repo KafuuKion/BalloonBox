@@ -6,6 +6,7 @@ struct WorkspaceViewport: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    let projectPreview: WorkspaceProjectPreview
     let navigationEnabled: Bool
 
     @State private var showsObjectEditor = false
@@ -18,19 +19,23 @@ struct WorkspaceViewport: View {
             if showsBoth {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
                               onObjectTransformEnded: { token in
-                    let previous = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm)
+                    let size = delivery.previewSize(forDrag: token)
+                    let previous = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm, previewSize: size)
                     photography.refresh()
-                    let next = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm)
-                    delivery.retainCommittedDragFrame(token: token, currentObject: scene.workspaceObject,
-                                                     previous: previous, next: next)
-                })
+                    if let token {
+                        let next = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm, previewSize: size)
+                        delivery.retainCommittedDragFrame(token: token, currentObject: scene.workspaceObject,
+                                                         previous: previous, next: next)
+                    }
+                }, projectPreview: projectPreview)
             } else if !showsPhoto {
-                SceneViewport(state: scene, navigationEnabled: navigationEnabled)
+                SceneViewport(state: scene, navigationEnabled: navigationEnabled, projectPreview: projectPreview)
             }
             if showsBoth { Divider() }
             if showsPhoto {
                 PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
-                                 delivery: delivery, showsObjectEditor: $showsObjectEditor)
+                                 delivery: delivery, projectPreview: projectPreview,
+                                 showsObjectEditor: $showsObjectEditor)
             }
         }
         .onChange(of: showsPhoto) { _, visible in
@@ -47,18 +52,6 @@ private struct PhotoPreviewView: View {
         case normal(PhotoPreviewDelivery.Revision)
         case objectDrag(UUID, PhotoPreviewDelivery.Revision)
         case held
-    }
-
-    private enum ExportFormat: String {
-        case heic, png
-
-        func label(hasDepth: Bool?) -> String {
-            switch self {
-            case .heic: hasDepth.map { $0 ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）" } ?? "HDR HEIC"
-            case .png: "SDR PNG"
-            }
-        }
-        var type: UTType { self == .heic ? .heic : .png }
     }
 
     private struct ReceiverDraft {
@@ -88,14 +81,25 @@ private struct PhotoPreviewView: View {
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
     let delivery: PhotoPreviewDelivery
+    let projectPreview: WorkspaceProjectPreview
     @Binding var showsObjectEditor: Bool
+    @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
+    @Environment(\.displayScale) private var displayScale
+    @State private var customPreview: (source: UUID, size: PhotoPreviewSize)?
+    @State private var initialStudioPreview: (source: UUID, size: PhotoPreviewSize)?
+    @State private var windowPreviewSize: PhotoPreviewSize?
+    @State private var showsPreviewSize = false
+    @State private var previewWidth = ""
+    @State private var previewHeight = ""
+    @State private var pendingPreviewSize: PhotoPreviewSize?
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
     @State private var exportError: String?
     @State private var referenceMetres: Double?
     @State private var rendering = false
     @State private var exporting = false
+    @State private var cancellableExportTask: Task<Void, Never>?
     @State private var showsVRMControls = false
     private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
@@ -127,12 +131,17 @@ private struct PhotoPreviewView: View {
     }
 
     private var renderRevision: PhotoPreviewDelivery.Revision {
-        .init(scene: scene, photography: photography, vrm: vrm)
+        let source = photography.photoSourceRevision
+        let manual = customPreview?.source == source ? customPreview?.size : nil
+        let studio = photography.isStudio && photography.editingPreviewQuality == .standard &&
+            initialStudioPreview?.source == source ? initialStudioPreview?.size : nil
+        return .init(scene: scene, photography: photography, vrm: vrm, previewSize: manual ?? studio)
     }
 
     var body: some View {
         previewContent
             .onChange(of: photography.photoSourceRevision, initial: true) {
+                showsPreviewSize = false
                 receiverDraft = nil
                 groundShadowDraft = nil
                 referenceMetres = photography.alignedReferenceMetres
@@ -147,7 +156,7 @@ private struct PhotoPreviewView: View {
         if isEditingDepth, let photo = photography.photo {
             let sourceID = photography.photoSourceRevision
             PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
-                                 photography: photography, renderOcclusion: renderDepthOcclusion) {
+                                 photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion) {
                 photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
                     $0.isEditing = false
                 }
@@ -159,14 +168,16 @@ private struct PhotoPreviewView: View {
     }
 
     private func renderDepthOcclusion() async throws -> CGImage {
-        try await photography.render(objects: scene.objects, longestEdge: 576, mode: .preview,
-            vrm: vrm.subject, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces).displayImage
+        let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
+            workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+        return try await request.render(longestEdge: 576).displayImage
     }
 
     @ViewBuilder
     private var compositionPreview: some View {
         if let photo = photography.previewPhoto {
+            let sourceSize = PhotoPreviewSize(photo.color)
             let revision = renderRevision
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
             let drag = scene.sceneHistory?.photoObjectDrag
@@ -176,9 +187,21 @@ private struct PhotoPreviewView: View {
                 else { .normal(revision) }
             let visible = delivery.visible(for: previewRevision, preferCompleted: editing, dragToken: drag?.token)
             let frame = delivery.finished(for: revision)
+            let image = isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color
+            let source: ProjectPreviewSnapshot.Source = if isSelectingOnPhoto || visible == nil {
+                .photography
+            } else if visible?.isDevelopingLens == true {
+                .photographyDeveloping
+            } else {
+                frame == nil ? .photographyPreviousFrame : .photography
+            }
+            let snapshot = WorkspaceProjectPreview.Photograph(image: image, source: source)
             VStack(spacing: 0) {
-                photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
-                           poseCamera: visible?.cameraGeometry, photographDepth: visible?.photographDepth)
+                photoFrame(image, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
+                           photographDepth: visible?.photographDepth)
+                    .id(revision.source)
+                    .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
+                    .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -221,8 +244,24 @@ private struct PhotoPreviewView: View {
                         if let subject = vrm.subject {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
-                                    VRMPhotoControls(scene: scene, stage: vrm, subject: subject, showsPhotoCameraFollow: true)
-                                        .id(subject.id)
+                                    VStack {
+                                        if vrm.subjects.count > 1 {
+                                            Picker("人物", selection: Binding(get: { vrm.activeID }, set: { id in
+                                                guard let id, vrm.activeID != id else { return }
+                                                scene.edit("选择人物") { scene.selection = id }
+                                            })) {
+                                                ForEach(vrm.subjects, id: \.id) { character in
+                                                    let namesakes = vrm.subjects.filter { $0.avatar.name == character.avatar.name }
+                                                    let index = namesakes.firstIndex { $0.id == character.id } ?? 0
+                                                    let name = character.avatar.name
+                                                    Text(namesakes.count > 1 ? "\(name) · \(index + 1)" : name).tag(Optional(character.id))
+                                                }
+                                            }
+                                            .padding([.top, .horizontal])
+                                        }
+                                        VRMPhotoControls(scene: scene, stage: vrm, subject: subject, showsPhotoCameraFollow: true)
+                                            .id(subject.id)
+                                    }
                                 }
                         }
                         poseLimbPicker
@@ -248,14 +287,16 @@ private struct PhotoPreviewView: View {
                         .pickerStyle(.menu)
                         .fixedSize()
                         .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
+                        if !editing {
+                            let displayedSize = frame.map { PhotoPreviewSize($0.image) } ?? revision.previewSize
+                                ?? sourceSize.limited(to: revision.quality.editingLongestEdge)
+                            previewSizeControl(displayed: displayedSize, source: sourceSize)
+                        }
                         if editing {
                             Text(drag == nil ? "编辑完成后更新摄影画面" : "正在预览物体位置").foregroundStyle(.secondary)
-                        } else if let frame {
-                            Text("\(frame.image.width)×\(frame.image.height)")
-                                .foregroundStyle(.secondary)
-                        } else if rendering && delivery.isDevelopingLens(for: revision) {
+                        } else if frame == nil && rendering && delivery.isDevelopingLens(for: revision) {
                             ProgressView("正在计算景深…").controlSize(.small)
-                        } else if rendering {
+                        } else if frame == nil && rendering {
                             ProgressView("正在生成\(photography.renderMode.label)…")
                                 .controlSize(.small)
                         }
@@ -267,9 +308,15 @@ private struct PhotoPreviewView: View {
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存照片")
+                            if let cancellableExportTask {
+                                Button("取消保存") {
+                                    cancellableExportTask.cancel()
+                                    self.cancellableExportTask = nil
+                                }
+                            }
                         }
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
-                            ForEach([ExportFormat.heic, .png], id: \.self) { format in
+                            ForEach(PhotoExportFormat.allCases, id: \.self) { format in
                                 Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
                                     guard scene.sceneHistory?.holdsPhotographyPreview != true,
                                           revision == renderRevision, let frame = delivery.finished(for: revision),
@@ -355,21 +402,29 @@ private struct PhotoPreviewView: View {
                     }
                     return
                 }
+                if photography.isStudio && revision.quality == .standard && revision.previewSize == nil {
+                    return // Establish the default from the first laid-out studio image.
+                }
                 if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
                     rendering = false
                     return
                 }
                 renderingError = nil
-                rendering = true
                 defer { if !Task.isCancelled { rendering = false } }
                 do {
                     let still = photography.isPhotorealistic
                     let fullSize = outputSizeRevision == revision
                     repeat {
                         let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
-                        try await delivery.render(scene: scene, photography: photography, vrm: vrm,
-                                                  revision: revision, useOutputSize: fullSize)
-                        if fullSize || still || (sample.springStep == nil && !scene.hasActiveMembranes) { break }
+                        // A held edit restarts this task even if it ends at the same pose.
+                        if delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: fullSize) {
+                            rendering = false
+                        } else {
+                            rendering = true
+                            try await delivery.render(scene: scene, photography: photography, vrm: vrm,
+                                                      revision: revision, useOutputSize: fullSize)
+                        }
+                        if fullSize || still || (!sample.hasSpringPlayback && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         // Draft controls update locally. Resume with the newest simulation sample on release.
@@ -404,6 +459,71 @@ private struct PhotoPreviewView: View {
         }
     }
 
+    private func previewSizeControl(displayed: PhotoPreviewSize, source: PhotoPreviewSize) -> some View {
+        Button {
+            previewWidth = String(displayed.width)
+            previewHeight = String(displayed.height)
+            pendingPreviewSize = displayed
+            showsPreviewSize = true
+        } label: {
+            Label("\(displayed.width)×\(displayed.height)", systemImage: "arrow.up.left.and.arrow.down.right")
+        }
+        .accessibilityLabel("预览分辨率：\(displayed.width)×\(displayed.height) 像素")
+        .popover(isPresented: $showsPreviewSize) {
+            let windowSize = windowPreviewSize
+            VStack(alignment: .leading, spacing: 10) {
+                Text("预览分辨率").font(.headline)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("宽（像素）")
+                        TextField("宽（像素）", text: Binding(get: { previewWidth }, set: { text in
+                            previewWidth = text
+                            pendingPreviewSize = Int(text).flatMap { source.resized(width: $0) }
+                            if let pendingPreviewSize { previewHeight = String(pendingPreviewSize.height) }
+                        }))
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("高（像素）")
+                        TextField("高（像素）", text: Binding(get: { previewHeight }, set: { text in
+                            previewHeight = text
+                            pendingPreviewSize = Int(text).flatMap { source.resized(height: $0) }
+                            if let pendingPreviewSize { previewWidth = String(pendingPreviewSize.width) }
+                        }))
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { applyManualPreviewSize() }
+                Text("宽高随原画幅联动。保存照片时使用原画幅的完整像素。")
+                    .foregroundStyle(.secondary)
+                if let windowPreviewSize {
+                    Text("当前预览区域：\(windowPreviewSize.width)×\(windowPreviewSize.height) 像素")
+                        .monospacedDigit()
+                }
+                HStack {
+                    Button("恢复默认") { applyPreviewSize(nil) }
+                    Button("应用窗口尺寸") { if let windowSize { applyPreviewSize(windowSize) } }
+                        .disabled(windowSize == nil)
+                    Button("应用") { applyManualPreviewSize() }
+                        .disabled(pendingPreviewSize?.renderStorageBytes == nil)
+                }
+            }
+            .padding(12)
+            .frame(width: 360)
+        }
+    }
+
+    private func applyManualPreviewSize() {
+        guard let pendingPreviewSize, pendingPreviewSize.renderStorageBytes != nil else { return }
+        applyPreviewSize(pendingPreviewSize)
+    }
+
+    private func applyPreviewSize(_ size: PhotoPreviewSize?) {
+        customPreview = size.map { (photography.photoSourceRevision, $0) }
+        outputSizeRevision = nil
+        showsPreviewSize = false
+        photography.refresh()
+    }
+
     private func requestOutputSize() {
         photography.refresh()
         outputSizeRevision = renderRevision
@@ -418,7 +538,7 @@ private struct PhotoPreviewView: View {
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
-    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: ExportFormat) {
+    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: PhotoExportFormat) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
@@ -427,8 +547,8 @@ private struct PhotoPreviewView: View {
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        let metadataOption = PhotoExportMetadataOption(hasMetadata: frame.captureMetadata != nil)
-        panel.accessoryView = metadataOption
+        let options = PhotoExportOptions(format: format, hasMetadata: frame.captureMetadata != nil)
+        panel.accessoryView = options
         panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
@@ -436,21 +556,40 @@ private struct PhotoPreviewView: View {
                 exporting = false
                 return
             }
-            let includeMetadata = metadataOption.state == .on
-            Task { @MainActor in
-                defer { exporting = false }
+            let includeMetadata = options.includesCaptureMetadata
+            let encoding = options.encoding
+            let saveTask = Task { @MainActor in
+                defer {
+                    cancellableExportTask = nil
+                    exporting = false
+                }
                 do {
-                    let snapshot = try await output.snapshot()
-                    try await Task.detached(priority: .userInitiated) {
-                        switch format {
-                        case .heic: try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata)
-                        case .png: try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata)
+                    let snapshot = try await output.snapshot(captureLayers: format == .psd)
+                    try Task.checkCancellation()
+                    let encoder = Task.detached(priority: .userInitiated) {
+                        switch encoding {
+                        case .heic(let quality):
+                            try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                        case .jpeg(let quality):
+                            try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                        case .png(let compression):
+                            try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
+                        case .psd:
+                            try snapshot.writePSD(to: url, includeCaptureMetadata: includeMetadata)
                         }
-                    }.value
+                    }
+                    try await withTaskCancellationHandler {
+                        try await encoder.value
+                    } onCancel: {
+                        encoder.cancel()
+                    }
+                } catch is CancellationError {
+                    return
                 } catch {
                     exportError = error.localizedDescription
                 }
             }
+            if format == .png || format == .psd { cancellableExportTask = saveTask }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)
@@ -476,12 +615,12 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func photoFrame(_ image: CGImage, poseCamera: PhotoCameraGeometry?,
+    private func photoFrame(_ image: CGImage, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
                             photographDepth: PhotoDepthSnapshot?) -> some View {
-        GeometryReader { geometry in
-            let ratio = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
-            let width = CGFloat(image.width) * ratio
-            let height = CGFloat(image.height) * ratio
+        let screenScale = displayScale
+        return GeometryReader { geometry in
+            let fitted = sourceSize.fitted(in: geometry.size)
+            let (width, height) = (fitted.width, fitted.height)
             let photo = ZStack(alignment: .topLeading) {
                 Image(decorative: image, scale: 1)
                     .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
@@ -530,6 +669,15 @@ private struct PhotoPreviewView: View {
                 }
             }
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
+        .onGeometryChange(for: PhotoPreviewSize?.self) { proxy in
+            sourceSize.windowPixels(in: proxy.size, displayScale: screenScale)
+        } action: { size in
+            windowPreviewSize = size
+            let source = photography.photoSourceRevision
+            if photography.isStudio, initialStudioPreview?.source != source, let size {
+                initialStudioPreview = (source, size)
+            }
         }
         .background(.black)
         .accessibilityLabel(isEditingReceiver ? "局部接收面选区" :
@@ -839,7 +987,8 @@ private struct PhotoLightingControls: View {
             var lightWithNewDirection = previous
             lightWithNewDirection?.groundDirection = lighting.groundDirection
             if lightWithNewDirection == lighting {
-                draft.groundDirection = lighting.groundDirection
+                // A pending manual horizontal move must still override ground calibration on Apply.
+                draft.groundDirection = draft.source.x == lighting.source.x ? lighting.groundDirection : nil
             } else {
                 draft = lighting
             }

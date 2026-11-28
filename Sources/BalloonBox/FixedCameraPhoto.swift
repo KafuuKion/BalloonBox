@@ -119,6 +119,342 @@ struct ScreenDepth: Sendable {
     mutating func replaceSample(at index: Int, with value: Float) { values[index] = value }
 }
 
+/// Subpixel reconstruction of the depth test, without averaging foreground and background distances.
+struct PhotoOcclusionSampling: Sendable {
+    static let offsets: [SIMD2<Double>] = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+
+    private static func depthNoise(at depth: Float) -> Float {
+        // Native disparity can be stored in half-float samples.
+        depth * 8 * Float(Float16.ulpOfOne)
+    }
+
+    /// Records only depth jumps stronger than the measured continuation on either side.
+    struct EdgeFlags: Sendable {
+        let direct: [UInt8]
+        let support: [UInt8]
+
+        init(_ map: ScreenDepth) {
+            var marks = [UInt8](repeating: 0, count: map.values.count)
+            var neighbors = marks
+            for axis in 0..<2 {
+                let along = axis == 0 ? map.width : map.height
+                let across = axis == 0 ? map.height : map.width
+                let stride = axis == 0 ? 1 : map.width
+                let rowStride = axis == 0 ? map.width : 1
+                guard along >= 6 else { continue }
+                for row in 0..<across {
+                    for column in 2..<(along - 3) {
+                        let index = row * rowStride + column * stride
+                        let a = map.values[index], b = map.values[index + stride]
+                        let aOuter = map.values[index - 2 * stride], bOuter = map.values[index + 3 * stride]
+                        guard a.isFinite, a > 0, b.isFinite, b > 0,
+                              aOuter.isFinite, aOuter > 0, bOuter.isFinite, bOuter > 0 else { continue }
+                        // The camera may store half-float disparity. Require separation above its
+                        // local quantization noise before following a color edge.
+                        let quantization = PhotoOcclusionSampling.depthNoise(at: min(a, b))
+                        let continuation = 2 * max(abs(a - aOuter), abs(b - bOuter))
+                        guard abs(a - b) > max(quantization, continuation) else { continue }
+                        for offset in -2...1 {
+                            let center = index - offset * stride
+                            let flag = UInt8(1 << (axis * 4 + offset + 2))
+                            marks[center] |= flag
+                            neighbors[center] |= flag
+                            if row > 0 { neighbors[center - rowStride] |= flag }
+                            if row + 1 < across { neighbors[center + rowStride] |= flag }
+                        }
+                    }
+                }
+            }
+            direct = marks
+            support = neighbors
+        }
+    }
+
+    private let map: ScreenDepth
+    private let scale: Float
+    private let edges: EdgeFlags
+    private let mapPerPixel: SIMD2<Double>
+    private struct Footprint: Sendable {
+        let center: Int
+        let cells: ClosedRange<Int>
+    }
+    private let columns: [Footprint]
+    private let rows: [Footprint]
+
+    static func supports(map: ScreenDepth, width: Int, height: Int) -> Bool {
+        // The subpixel footprint remains local while one output pixel spans at most
+        // two source cells per axis. Leave coincident and coarser lattices as measured.
+        (map.width != width || map.height != height) &&
+            width >= (map.width + 1) / 2 && height >= (map.height + 1) / 2
+    }
+
+    init?(map: ScreenDepth?, scale: Float?, width: Int, height: Int, edges: EdgeFlags?) {
+        guard let map, let scale, scale.isFinite, scale > 0,
+              Self.supports(map: map, width: width, height: height) else { return nil }
+        self.map = map
+        self.scale = scale
+        self.edges = edges ?? EdgeFlags(map)
+        mapPerPixel = SIMD2(Double(map.width) / Double(width), Double(map.height) / Double(height))
+        columns = Self.footprints(outputSize: width, mapSize: map.width)
+        rows = Self.footprints(outputSize: height, mapSize: map.height)
+    }
+
+    private static func footprints(outputSize: Int, mapSize: Int) -> [Footprint] {
+        let ratio = Double(mapSize) / Double(outputSize)
+        // On a supported lattice the four taps use at most three neighboring depth cells per axis.
+        return (0..<outputSize).map { index in
+            let first = Int(floor((Double(index) + 0.25) * ratio - 0.5))
+            let last = Int(floor((Double(index) + 0.75) * ratio - 0.5)) + 1
+            let center = Int((Double(index) + 0.5) * ratio)
+            return Footprint(center: center, cells: max(0, first)...min(mapSize - 1, last))
+        }
+    }
+
+    func depthRange(x: Int, y: Int) -> ClosedRange<Float> {
+        let columns = columns[x].cells
+        var near = Float.infinity, far = Float.zero
+        for row in rows[y].cells {
+            for column in columns {
+                let value = map.values[row * map.width + column]
+                if value.isFinite, value > 0 {
+                    near = min(near, value)
+                    far = max(far, value)
+                }
+            }
+        }
+        if !near.isFinite { return 0...0 }
+        return (near * scale)...(far * scale)
+    }
+
+    struct Guide: Sendable {
+        let nearDepth: Float
+        let farDepth: Float
+        let nearColor: SIMD4<Float>
+        let farColor: SIMD4<Float>
+        let nearCoverage: Float
+
+        var farCoverage: Float { 1 - nearCoverage }
+    }
+
+    func flags(x: Int, y: Int) -> UInt8 {
+        edges.support[rows[y].center * map.width + columns[x].center]
+    }
+
+    private struct GuideFit {
+        let axis: Int
+        let sourceIndex: Int
+        let guide: Guide
+    }
+
+    func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> Guide? {
+        guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else {
+            return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
+                ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
+        }
+        guard flags & 0x0F != 0, flags & 0xF0 != 0,
+              fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
+
+        // Crossed candidates can pick a shallower far limit for a single output pixel.
+        // Restore the common measured edge only if the intervening photo color supports it.
+        let center = SIMD2(x, y)
+        let plate = color[y * color.width + x]
+        for axis in 0..<2 {
+            var step = SIMD2<Int>.zero
+            step[axis] = 1
+            let before = center &- step, after = center &+ step
+            guard before.x >= 0, before.y >= 0, after.x < color.width, after.y < color.height,
+                  let previous = fitGuide(x: before.x, y: before.y, color: color, flags: self.flags(x: before.x, y: before.y)),
+                  previous.axis == axis, previous.guide.nearDepth == fit.guide.nearDepth,
+                  previous.guide.farDepth > fit.guide.farDepth,
+                  let next = fitGuide(x: after.x, y: after.y, color: color, flags: self.flags(x: after.x, y: after.y)),
+                  next.axis == previous.axis, next.sourceIndex == previous.sourceIndex,
+                  0 < previous.guide.nearCoverage, previous.guide.nearCoverage < 1,
+                  0 < next.guide.nearCoverage, next.guide.nearCoverage < 1 else { continue }
+            let a = color[before.y * color.width + before.x], b = color[after.y * color.width + after.x]
+            let difference = b - a
+            let direction = SIMD3(difference.x, difference.y, difference.z)
+            let contrast = simd_length_squared(direction)
+            guard contrast > 0 else { continue }
+            let delta = plate - a
+            let t = simd_dot(SIMD3(delta.x, delta.y, delta.z), direction) / contrast
+            guard 0 < t, t < 1 else { continue }
+            let residual = plate - simd_mix(a, b, SIMD4(repeating: t))
+            guard simd_length_squared(SIMD3(residual.x, residual.y, residual.z)) <= contrast * 0.04 else { continue }
+
+            let weight = SIMD4(repeating: t)
+            let coverage = previous.guide.nearCoverage + t * (next.guide.nearCoverage - previous.guide.nearCoverage)
+            let near = simd_mix(previous.guide.nearColor, next.guide.nearColor, weight)
+            let far = simd_mix(previous.guide.farColor, next.guide.farColor, weight)
+            let adjustment = plate - simd_mix(far, near, SIMD4(repeating: coverage))
+            return Guide(nearDepth: previous.guide.nearDepth, farDepth: previous.guide.farDepth,
+                         nearColor: near + adjustment, farColor: far + adjustment, nearCoverage: coverage)
+        }
+        return fit.guide
+    }
+
+    /// When color cannot locate an edge, integrate a resolved two-surface contour
+    /// over the pixel instead of rounding its visibility to four ray votes.
+    private func depthContourGuide(x: Int, y: Int, plate: SIMD4<Float>) -> Guide? {
+        let lower = SIMD2(Double(x), Double(y)) * mapPerPixel - 0.5
+        let upper = lower + mapPerPixel
+        let cell = SIMD2(floor(lower.x), floor(lower.y))
+        let column = Int(cell.x), row = Int(cell.y)
+        guard column >= 0, row >= 0, column + 1 < map.width, row + 1 < map.height,
+              upper.x <= cell.x + 1, upper.y <= cell.y + 1 else { return nil }
+        let index = row * map.width + column
+        let samples = SIMD4(map.values[index], map.values[index + 1],
+                            map.values[index + map.width], map.values[index + map.width + 1])
+        guard simd_reduce_min(samples) > 0, samples.x.isFinite, samples.y.isFinite,
+              samples.z.isFinite, samples.w.isFinite else { return nil }
+
+        let sorted = [samples.x, samples.y, samples.z, samples.w].sorted()
+        let gaps = SIMD3(sorted[1] - sorted[0], sorted[2] - sorted[1], sorted[3] - sorted[2])
+        let gap = simd_reduce_max(gaps)
+        let split = gap == gaps.x ? 1 : (gap == gaps.y ? 2 : 3)
+        let nearDepth = sorted[0], farDepth = sorted[split]
+        let variation = max(sorted[split - 1] - nearDepth, sorted[3] - farDepth)
+        guard gap > max(Self.depthNoise(at: nearDepth), 2 * variation) else { return nil }
+
+        let lanes = SIMD4<Double>(samples.x < farDepth ? 1 : 0, samples.y < farDepth ? 1 : 0,
+                                  samples.z < farDepth ? 1 : 0, samples.w < farDepth ? 1 : 0)
+        // Opposite occupied corners describe a saddle, with no unique local edge.
+        guard lanes.x + lanes.w != 2 || lanes.y + lanes.z != 0,
+              lanes.y + lanes.z != 2 || lanes.x + lanes.w != 0 else { return nil }
+        let start = lower - cell, end = upper - cell
+        let nearCount = simd_reduce_add(lanes)
+        let coverage: Float
+        if nearCount == 2 {
+            let axis = lanes.x == lanes.y ? 1 : 0
+            guard start[axis] < 0.5, end[axis] > 0.5 else { return nil }
+            let leading = Float((0.5 - start[axis]) / mapPerPixel[axis])
+            coverage = lanes.x == 1 ? leading : 1 - leading
+        } else {
+            // With one exceptional corner, reflect its weight to x*y. Integrate
+            // the part of this pixel where that corner wins the bilinear vote.
+            let corner = nearCount == 1 ? lanes : 1 - lanes
+            let flipX = corner.x == 1 || corner.z == 1
+            let flipY = corner.x == 1 || corner.y == 1
+            let a = SIMD2(flipX ? 1 - end.x : start.x, flipY ? 1 - end.y : start.y)
+            let b = SIMD2(flipX ? 1 - start.x : end.x, flipY ? 1 - start.y : end.y)
+            guard a.x * a.y < 0.5, b.x * b.y > 0.5 else { return nil }
+            let fullStart = 0.5 / a.y
+            let partialStart = max(a.x, 0.5 / b.y)
+            let partialEnd = min(b.x, fullStart)
+            // Integral of b.y - 0.5/x until the whole column is covered.
+            let partialArea = b.y * (partialEnd - partialStart) - 0.5 * log(partialEnd / partialStart)
+            let fullArea = max(0, b.x - fullStart) * (b.y - a.y)
+            let exceptional = Float((partialArea + fullArea) / (mapPerPixel.x * mapPerPixel.y))
+            coverage = nearCount == 1 ? exceptional : 1 - exceptional
+        }
+        guard 0 < coverage, coverage < 1 else { return nil }
+        return Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
+                     nearColor: plate, farColor: plate, nearCoverage: coverage)
+    }
+
+    private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8,
+                          allowLayerVariation: Bool = false) -> GuideFit? {
+        let cell = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * mapPerPixel
+        let center = SIMD2(Int(cell.x), Int(cell.y))
+        let centerDepth = map.values[center.y * map.width + center.x]
+        guard centerDepth > 0, centerDepth.isFinite else { return nil }
+        let plate = color[y * color.width + x]
+        let target = SIMD3(plate.x, plate.y, plate.z)
+        var best: (distance: Double, separation: Float, fit: GuideFit)?
+        for axis in 0..<2 {
+            let stride = axis == 0 ? 1 : map.width
+            let perpendicular = 1 - axis
+            let across = axis == 0 ? map.height : map.width
+            let crossStride = axis == 0 ? map.width : 1
+            let axisFlags: UInt8 = axis == 0 ? 0x0F : 0xF0
+            guard flags & axisFlags != 0 else { continue }
+            for rowOffset in [0, -1, 1] where (0..<across).contains(center[perpendicular] + rowOffset) {
+                let location = center.y * map.width + center.x + rowOffset * crossStride
+                let rowFlags = edges.direct[location]
+                for offset in -2...1 where rowFlags & UInt8(1 << (axis * 4 + offset + 2)) != 0 {
+                    let coordinate = center[axis] + offset
+                    // Rank a physical edge once per native cell and keep photo coverage continuous across its output pixels.
+                    let distance = abs(Double(coordinate - center[axis]) + 0.5) + 0.5 * Double(abs(rowOffset))
+                    let firstIndex = location + offset * stride
+                    let first = map.values[firstIndex], second = map.values[firstIndex + stride]
+                    let separation = abs(first - second)
+                    if let best, distance > best.distance || (distance == best.distance && separation <= best.separation) { continue }
+                    let before = map.values[firstIndex - 2 * stride], after = map.values[firstIndex + 3 * stride]
+                    // A third measured layer cannot be replaced by this two-surface edge.
+                    // Keep the fit across an adjacent cell's small variation within one layer.
+                    let closest = min(before, first, second, after)
+                    let farthest = max(before, first, second, after)
+                    if centerDepth < closest || centerDepth > farthest {
+                        guard allowLayerVariation, rowOffset != 0,
+                              centerDepth >= closest - Self.depthNoise(at: closest),
+                              centerDepth <= farthest + Self.depthNoise(at: farthest) else { continue }
+                    }
+                    let outputPixel = axis == 0 ? x : y
+                    let leftPixel = Int((Double(coordinate - 2) + 0.5) / mapPerPixel[axis])
+                    let rightPixel = Int((Double(coordinate + 3) + 0.5) / mapPerPixel[axis])
+                    guard leftPixel < outputPixel, outputPixel < rightPixel else { continue }
+                    func colorAtOutput(_ index: Int) -> SIMD4<Float> {
+                        axis == 0 ? color[y * color.width + index] : color[index * color.width + x]
+                    }
+                    let left = colorAtOutput(leftPixel), right = colorAtOutput(rightPixel)
+                    let start = SIMD3(left.x, left.y, left.z)
+                    let direction = SIMD3(right.x, right.y, right.z) - start
+                    let contrast = simd_length_squared(direction)
+                    guard contrast >= 0.01 else { continue }
+                    let rightCoverage = max(0, min(1, simd_dot(target - start, direction) / contrast))
+                    let represented = simd_mix(left, right, SIMD4(repeating: rightCoverage))
+                    let residual = plate - represented
+                    // Preserve thin detail or unrelated colors that the two measured surfaces cannot explain.
+                    guard simd_length_squared(SIMD3(residual.x, residual.y, residual.z)) <= contrast * 0.04 else { continue }
+                    // Use the relaxed depth match only for a supported color transition.
+                    if allowLayerVariation && (rightCoverage == 0 || rightCoverage == 1) { continue }
+                    let leftIsNear = first < second
+                    let nearDepth = centerDepth < closest ? centerDepth : min(first, second)
+                    let farDepth = centerDepth > farthest ? centerDepth : max(first, second)
+                    let value = Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
+                                      nearColor: (leftIsNear ? left : right) + residual,
+                                      farColor: (leftIsNear ? right : left) + residual,
+                                      nearCoverage: leftIsNear ? 1 - rightCoverage : rightCoverage)
+                    best = (distance, separation, GuideFit(axis: axis, sourceIndex: firstIndex, guide: value))
+                }
+            }
+        }
+        return best?.fit
+    }
+
+    func depth(at pixel: SIMD2<Double>, fallback: Float) -> Float {
+        guard fallback.isFinite else { return fallback }
+        let cell = pixel * mapPerPixel - 0.5
+        let lower = SIMD2(floor(cell.x), floor(cell.y))
+        let fraction = cell - lower
+        let left = max(0, Int(lower.x))
+        let right = min(map.width - 1, Int(lower.x) + 1)
+        let top = max(0, Int(lower.y))
+        let bottom = min(map.height - 1, Int(lower.y) + 1)
+        let inverse = 1 - fraction
+        let a = (depth: map.values[top * map.width + left], weight: inverse.x * inverse.y)
+        let b = (depth: map.values[top * map.width + right], weight: fraction.x * inverse.y)
+        let c = (depth: map.values[bottom * map.width + left], weight: inverse.x * fraction.y)
+        let d = (depth: map.values[bottom * map.width + right], weight: fraction.x * fraction.y)
+        // Do not use missing sensor samples to extend or erode a measured surface.
+        guard a.depth.isFinite, a.depth > 0, b.depth.isFinite, b.depth > 0,
+              c.depth.isFinite, c.depth > 0, d.depth.isFinite, d.depth > 0 else { return fallback }
+
+        // The weighted median chooses an observed surface. For any proposed object Z,
+        // this is the majority vote of the four bilinearly weighted depth comparisons.
+        if a.weight >= 0.5 { return a.depth * scale }
+        if b.weight >= 0.5 { return b.depth * scale }
+        if c.weight >= 0.5 { return c.depth * scale }
+        if d.weight >= 0.5 { return d.depth * scale }
+        var first = a, second = b, third = c, fourth = d
+        if first.depth > second.depth { swap(&first, &second) }
+        if third.depth > fourth.depth { swap(&third, &fourth) }
+        if first.depth > third.depth { swap(&first, &third) }
+        if second.depth > fourth.depth { swap(&second, &fourth) }
+        if second.depth > third.depth { swap(&second, &third) }
+        return (first.weight + second.weight >= 0.5 ? second.depth : third.depth) * scale
+    }
+}
+
 struct FixedCameraPhoto: Sendable {
     enum AuxiliaryKind: String { case depth, disparity }
 
@@ -256,11 +592,16 @@ struct ProjectedSurface: Sendable {
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
+    let owners: [Int32]
+    let layerSources: PhotoLayerSources?
 
-    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
+    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:],
+         owners: [Int32] = [], layerSources: PhotoLayerSources? = nil) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
+        self.owners = owners
+        self.layerSources = layerSources
     }
 
     // Older offscreen fixtures describe their virtual surfaces with sRGB8 swatches.
@@ -274,22 +615,26 @@ struct ProjectedSurface: Sendable {
 }
 
 func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
-                      background: LinearPhotoImage?, recordsVisibleDepth: Bool = true)
-    throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
+                      background: LinearPhotoImage?, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
+                      layerCapture: PhotoLayerCapture? = nil, recordsVisibleDepth: Bool = true
+) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     if let depthScale, !depthScale.isFinite || depthScale <= 0 {
         throw PhotoCheckError("无法使用当前的照片深度比例。")
     }
     let aligned = depthScale != nil && photo.depth != nil
+    let collectsDepth = recordsVisibleDepth || layerCapture != nil
     let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
-                                     alignedDepthSurface: aligned && recordsVisibleDepth ? surface : nil,
-                                     colorOnlySurface: recordsVisibleDepth ? nil : surface)
-    if aligned || !recordsVisibleDepth { return result }
+                                     alignedDepthSurface: aligned && collectsDepth ? surface : nil,
+                                     colorOnlySurface: collectsDepth ? nil : surface,
+                                     depthEdges: depthEdges, layerCapture: layerCapture)
+    if aligned || !collectsDepth { return result }
     return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
 }
 
 private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
                              background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil,
-                             colorOnlySurface: ProjectedSurface? = nil
+                             colorOnlySurface: ProjectedSurface? = nil, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
+                             layerCapture: PhotoLayerCapture? = nil
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
@@ -298,6 +643,10 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     }
     let hasBlendedFragments = surfaces.contains { !$0.fragments.isEmpty }
     let recordsDepth = alignedDepthSurface != nil
+    let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
+    let backgroundForOcclusion = occlusion == nil ? nil : color
+    let plate = layerCapture == nil ? nil : color
+    var layerPixels = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }
     var visibleDepth = alignedDepthSurface?.cameraDepth ?? []
     var hasDepth = false
 
@@ -305,7 +654,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
         try Task.checkCancellation()
         for x in 0..<width {
             let pixel = y * width + x
-            // With no virtual contribution the display already has the right background pixel.
+            // Without virtual geometry the plate already has the correct color.
             if let colorOnlySurface, !colorOnlySurface.cameraDepth[pixel].isFinite,
                !hasBlendedFragments || colorOnlySurface.fragments[pixel]?.isEmpty != false { continue }
             var nearest = Float.infinity
@@ -313,6 +662,21 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 nearest = photoDepth * depthScale
             }
             let layers = hasBlendedFragments ? surfaces.flatMap { $0.fragments[pixel] ?? [] } : []
+            if let occlusion, let plateRaster = backgroundForOcclusion, nearest.isFinite,
+               !layers.isEmpty || (alignedDepthSurface.map { $0.cameraDepth[pixel].isFinite }
+                  ?? surfaces.contains(where: { $0.cameraDepth[pixel].isFinite })),
+               case let flags = occlusion.flags(x: x, y: y), flags != 0,
+               let edge = occlusionEdge(occlusion, flags: flags, x: x, y: y, pixel: pixel, center: nearest,
+                                        raster: plateRaster, surfaces: surfaces, layers: layers,
+                                        layerCapture: layerCapture) {
+                layerPixels?.record(pixel, contributions: edge.contributions)
+                color[pixel] = edge.color
+                if recordsDepth {
+                    visibleDepth[pixel] = edge.depth
+                    hasDepth = true
+                }
+                continue
+            }
             if recordsDepth {
                 // Preserve the first surface with positive coverage for the depth image.
                 var virtual = visibleDepth[pixel]
@@ -325,6 +689,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 hasDepth = hasDepth || visible.isFinite
             }
             var destination = color[pixel]
+            var opaqueOwner = PhotoLayerPixels.plate
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
@@ -332,21 +697,23 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 if objectColor.w == 1, objectDepth > 0, objectDepth < nearest {
                     destination = objectColor
                     nearest = objectDepth
+                    if layerCapture != nil { opaqueOwner = surface.owners[pixel] }
                 }
             }
             guard !layers.isEmpty else {
                 color[pixel] = destination
+                if opaqueOwner >= 0 { layerPixels?.owners[pixel] = opaqueOwner }
                 continue
             }
             let fragments = layers
                 .filter { $0.depth > 0 && $0.depth < nearest }
-                .sorted {
-                    if $0.depth != $1.depth { return $0.depth > $1.depth }
-                    let leftID = $0.objectID?.uuidString ?? ""
-                    let rightID = $1.objectID?.uuidString ?? ""
-                    if leftID != rightID { return leftID < rightID }
-                    return $0.surfaceIndex < $1.surfaceIndex
-                }
+                .sorted(by: ProjectedFragment.fartherFirst)
+            if let layerCapture {
+                var contributions: [PhotoLayerContribution] = []
+                contributions.addVisible(fragments: fragments, before: nearest, indices: layerCapture.indices,
+                                         opaqueOwner: opaqueOwner, opaqueColor: destination)
+                layerPixels?.record(pixel, contributions: contributions)
+            }
             for fragment in fragments {
                 let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
                 destination = source + destination * (1 - source.w)
@@ -356,7 +723,86 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     }
     let depth = hasDepth ? PhotoFrameDepth(width: width, height: height, metres: visibleDepth,
                                            isRelative: photo.depth?.accuracy == .relative) : nil
+    if let layerCapture, let layerPixels, let plate, let surface = surfaces.first {
+        let registered = try depth ?? PhotoFrameDepth.preview(photo: photo, depthScale: depthScale,
+                                                              surface: surface, retainVirtualDepth: true)
+        layerCapture.result.withLock {
+            $0 = .init(pixels: layerPixels, background: plate, depth: registered, sources: surface.layerSources)
+        }
+    }
     return (color, depth)
+}
+
+private func occlusionEdge(
+    _ sampling: PhotoOcclusionSampling, flags: UInt8, x: Int, y: Int, pixel: Int, center: Float, raster: LinearPhotoImage,
+    surfaces: [ProjectedSurface], layers: [ProjectedFragment], layerCapture: PhotoLayerCapture?
+) -> (color: SIMD4<Float>, depth: Float, contributions: [PhotoLayerContribution])? {
+    let guide = sampling.guide(x: x, y: y, color: raster, flags: flags)
+    let range = if let guide { guide.nearDepth...guide.farDepth } else { sampling.depthRange(x: x, y: y) }
+    let near = min(range.lowerBound, center, guide?.nearDepth ?? center)
+    let far = max(range.upperBound, center, guide?.farDepth ?? center)
+    guard near < far else { return nil }
+    func crosses(_ depth: Float) -> Bool { depth >= near && depth < far }
+    guard surfaces.contains(where: { crosses($0.cameraDepth[pixel]) }) ||
+            layers.contains(where: { $0.color.w > 0 && crosses($0.depth) }) else { return nil }
+
+    var opaqueDepth = Float.infinity
+    var opaqueColor = SIMD4<Float>.zero
+    var opaqueOwner = PhotoLayerPixels.plate
+    for surface in surfaces {
+        let source = surface.color[pixel], depth = surface.cameraDepth[pixel]
+        if source.w == 1, depth > 0, depth < opaqueDepth {
+            opaqueDepth = depth
+            opaqueColor = source
+            if layerCapture != nil { opaqueOwner = surface.owners[pixel] }
+        }
+    }
+    let fragments = layers
+        .filter { $0.color.w > 0 && $0.depth > 0 && $0.depth < opaqueDepth }
+        .sorted(by: ProjectedFragment.fartherFirst)
+    let plate = raster[pixel]
+    var contributions: [PhotoLayerContribution] = []
+    func composite(photoDepth: Float, input: SIMD4<Float>, weight: Float) -> (SIMD4<Float>, Float) {
+        let limit = min(opaqueDepth, photoDepth)
+        let seesOpaque = opaqueDepth < photoDepth
+        var color = seesOpaque ? opaqueColor : input
+        if let layerCapture {
+            contributions.addVisible(fragments: fragments, before: limit, indices: layerCapture.indices,
+                                     opaqueOwner: seesOpaque ? opaqueOwner : PhotoLayerPixels.plate, opaqueColor: opaqueColor,
+                                     weight: weight, colorOffset: SIMD3(plate.x - input.x, plate.y - input.y, plate.z - input.z))
+        }
+        for fragment in fragments where fragment.depth < limit {
+            let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
+            color = source + color * (1 - source.w)
+        }
+        return (color, min(limit, fragments.last?.depth ?? .infinity))
+    }
+    if let guide {
+        if guide.nearCoverage == 1 {
+            let sample = composite(photoDepth: guide.nearDepth, input: plate, weight: 1)
+            return (sample.0, sample.1, contributions)
+        }
+        if guide.farCoverage == 1 {
+            let sample = composite(photoDepth: guide.farDepth, input: plate, weight: 1)
+            return (sample.0, sample.1, contributions)
+        }
+        let visibleNear = composite(photoDepth: guide.nearDepth, input: guide.nearColor, weight: guide.nearCoverage)
+        let visibleFar = composite(photoDepth: guide.farDepth, input: guide.farColor, weight: guide.farCoverage)
+        let color = plate + guide.nearCoverage * (visibleNear.0 - guide.nearColor)
+                          + guide.farCoverage * (visibleFar.0 - guide.farColor)
+        return (color, min(visibleNear.1, visibleFar.1), contributions)
+    }
+
+    let point = SIMD2(Double(x), Double(y))
+    var color = SIMD4<Float>.zero
+    var firstVisible = Float.infinity
+    for offset in PhotoOcclusionSampling.offsets {
+        let photoDepth = sampling.depth(at: point + offset, fallback: center)
+        let sample = composite(photoDepth: photoDepth, input: plate, weight: 0.25)
+        color += sample.0
+        firstVisible = min(firstVisible, sample.1)
+    }
+    return (color * 0.25, firstVisible, contributions)
 }
 
 // Explicit SDR result for the standalone legacy occlusion fixture.

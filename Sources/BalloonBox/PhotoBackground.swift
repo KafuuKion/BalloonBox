@@ -33,6 +33,7 @@ final class PhotoBackground {
         // The photographed surface used for this frame's occlusion, frozen with the color result.
         let photoDepth: PhotoDepthSnapshot?
         var cameraGeometry: PhotoCameraGeometry? = nil
+        var layerExport: PhotoLayerExport? = nil
 
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
@@ -59,8 +60,9 @@ final class PhotoBackground {
         fileprivate let photoDepth: PhotoDepthSnapshot?
         fileprivate let photoObjects: [PhotoObject]
         fileprivate let incompleteModels: [String]
+        fileprivate let layerSubjects: [PhotoLayerSubject]
         fileprivate let camera: WorkspaceCamera
-        fileprivate let vrm: VRMPhotoSubject?
+        fileprivate let avatars: [VRMPhotoSubject]
         fileprivate let mode: RenderMode
         fileprivate let captureEvidence: Bool
         fileprivate let lighting: PhotoLighting?
@@ -75,34 +77,76 @@ final class PhotoBackground {
         fileprivate let recordedIntrinsics: PhotoIntrinsics?
         fileprivate let useProjectionScale: Bool
 
-        var nativeLongestEdge: Int { max(photo.color.width, photo.color.height) }
+        var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
 
-        var outputLongestEdge: Int? {
-            switch mode {
-            case .preview: 960
-            case .photorealistic: nil
+        func checkObjectExportDestination(_ destination: URL) throws {
+            guard let original = (try? sourceResource?.resolve()) ?? sourceURL else { return }
+            let source = original.standardizedFileURL.resolvingSymlinksInPath()
+            let target = destination.standardizedFileURL.resolvingSymlinksInPath()
+            let sourceID = try? source.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+            let targetID = try? target.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+            guard source.path != target.path && !(sourceID?.isEqual(targetID) ?? false) else {
+                throw PhotoCheckError("请选择其他文件名，保留导入的照片原件。")
             }
         }
 
-        func render(longestEdge: Int?, editingQuality: PhotoPreviewQuality = .standard,
-                    previewInputs: PhotoPreviewCache.Inputs? = nil,
-                    recordsVisibleDepth: Bool = true,
-                    onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
+        func objectLayerRenderer() throws -> PhotoObjectLayerRenderer {
             try Task.checkCancellation()
+            guard incompleteModels.isEmpty else {
+                throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
+            }
+            let size = nativeSize
+            let intrinsics = projectionIntrinsics(for: size)
+            let objects = try posedPhotoObjects()
+            return try PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
+                                                size: size, lighting: lighting, photoDepth: photoDepth,
+                                                photoColor: fixedPhoto ? photo.color : nil)
+        }
+
+        func posedPhotoObjects() throws -> [PhotoObject] {
+            photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+        }
+
+        func projectionIntrinsics(for size: PhotoPreviewSize) -> PhotoIntrinsics? {
+            CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
+                                       width: size.width, height: size.height,
+                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+        }
+
+        func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
+                    editingQuality: PhotoPreviewQuality = .standard,
+                    previewInputs: PhotoPreviewCache.Inputs? = nil,
+                    recordsPreviewDepth: Bool = true,
+                    onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false) async throws -> Frame {
+            try Task.checkCancellation()
+            let size = previewSize ?? nativeSize.limited(to: longestEdge)
+            guard let bytes = size.renderStorageBytes else { throw PhotoCheckError("摄影分辨率无效。") }
+            // Ask the renderer's allocator before committing the explicit preview request to Swift buffers.
+            if previewSize != nil, size != nativeSize {
+                guard let allocation = malloc(bytes) else { throw PhotoCheckError("无法分配此分辨率的摄影画面，请调小预览尺寸。") }
+                free(allocation)
+            }
             let depthScale = photoDepth?.scale
-            let edge = min(nativeLongestEdge, max(1, longestEdge ?? nativeLongestEdge))
-            let ratio = Double(edge) / Double(nativeLongestEdge)
-            let width = max(1, Int((Double(photo.color.width) * ratio).rounded()))
-            let height = max(1, Int((Double(photo.color.height) * ratio).rounded()))
-            let intrinsics = CameraLensFrame.intrinsics(lens, fixedPhoto: fixedPhoto, recorded: recordedIntrinsics,
-                                                       width: width, height: height,
-                                                       equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
+            let (width, height) = (size.width, size.height)
+            if captureLayers {
+                try PhotoPSD.checkCanvas(width: width, height: height)
+                guard incompleteModels.isEmpty else {
+                    throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
+                }
+            }
+            let intrinsics = projectionIntrinsics(for: size)
             let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
             let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
             let developsLens = lens.isEnabled && editingQuality != .fast
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
-                let avatars = try vrm?.photoObjects(photographyEye: camera.eye) ?? []
-                let renderObjects = photoObjects + avatars
+                let renderObjects = try posedPhotoObjects()
+                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
+                let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
+                    PhotoOcclusionSampling.supports(map: depth, width: width, height: height) {
+                    previewInputs.cache.occlusionEdges(for: depth, revision: previewInputs.depthRevision)
+                } else {
+                    nil
+                }
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -110,11 +154,18 @@ final class PhotoBackground {
                 switch mode {
                 case .preview:
                     let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                          width: width, height: height, lighting: lighting)
+                                                          width: width, height: height, lighting: lighting,
+                                                          ownersByID: layerCapture?.indices)
                     try Task.checkCancellation()
-                    let background = try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                    // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
+                    let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
+                        try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                    } else {
+                        nil as LinearPhotoImage?
+                    }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
-                                                         background: background, recordsVisibleDepth: recordsVisibleDepth)
+                                                          background: background, depthEdges: depthEdges, layerCapture: layerCapture,
+                                                          recordsVisibleDepth: recordsPreviewDepth)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
@@ -122,10 +173,16 @@ final class PhotoBackground {
                         renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
-                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene
+                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
+                        depthEdges: depthEdges, layerCapture: layerCapture
                     )
                 }
                 try Task.checkCancellation()
+                let layerExport = layerCapture.flatMap { capture in
+                    capture.result.withLock { $0 }.map {
+                        PhotoLayerExport(subjects: capture.subjects, capture: $0, sharp: image, hasLens: developsLens)
+                    }
+                }
                 var linear = try image.cgImage()
                 if developsLens {
                     if case .preview = mode, let onPreviewLensInput {
@@ -157,7 +214,7 @@ final class PhotoBackground {
                 return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
-                             cameraGeometry: cameraGeometry)
+                             cameraGeometry: cameraGeometry, layerExport: layerExport)
             }
             return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
@@ -170,9 +227,10 @@ final class PhotoBackground {
 
     struct LoadedPhoto {
         let photo: FixedCameraPhoto
-        let sourceURL: URL
+        let sourceURL: URL?
         let lighting: PhotoLighting?
         let resource: SceneDocument.Resource?
+        var embeddedOriginal: ProjectAttachmentArchive.Photo? = nil
     }
 
     enum DocumentRestore {
@@ -194,6 +252,7 @@ final class PhotoBackground {
     var activeStrokeChangesDepth: Bool { depthEditing.strokeChangesDepth }
 
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
+    private(set) var embeddedOriginal: ProjectAttachmentArchive.Photo?
     private var photoResource: SceneDocument.Resource?
     private var sourceURL: URL?
     // Scene-only lighting is opt-in. Keep its settings when switching to a photo background.
@@ -436,8 +495,9 @@ final class PhotoBackground {
 
     func historyState(for record: SceneDocument.Photography?) -> HistoryState {
         let restore: DocumentRestore
-        if let record, let photo, let sourceURL {
-            let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting, resource: photoResource)
+        if let record, let photo {
+            let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting,
+                                     resource: photoResource, embeddedOriginal: embeddedOriginal)
             restore = .available(record, loaded, reference, shadowReceiver, nil)
         } else if let record {
             restore = .unavailable(record)
@@ -463,8 +523,19 @@ final class PhotoBackground {
         savedDepthEdits = (state.editingID, document.photography?.depthEdits)
     }
 
-    static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?) async throws -> DocumentRestore {
+    static func prepareDocumentPhotography(_ saved: SceneDocument.Photography?,
+                                           embeddedOriginal: ProjectAttachmentArchive.Photo? = nil) async throws -> DocumentRestore {
         guard let saved else { return .none }
+        if let embeddedOriginal, let fingerprint = saved.resource.sha256 {
+            do {
+                let loaded = try await readEmbeddedPhoto(embeddedOriginal, resource: saved.resource, fingerprint: fingerprint)
+                return try restoreDocumentPhotography(saved, loaded: loaded)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A damaged attachment can still be recovered from the verified original reference.
+            }
+        }
         do {
             if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil ||
                                                 saved.depthEdits != nil || saved.referenceDepth != nil) {
@@ -477,6 +548,10 @@ final class PhotoBackground {
         } catch {
             return .unavailable(saved)
         }
+    }
+
+    func retainEmbeddedOriginal(_ original: ProjectAttachmentArchive.Photo?) {
+        if let original { embeddedOriginal = original }
     }
 
     static func prepareRelinkedPhotography(_ saved: SceneDocument.Photography, to url: URL) async throws -> DocumentRestore {
@@ -669,9 +744,10 @@ final class PhotoBackground {
         matchingRenderedProjection = false
         photo = loaded?.photo
         sourceURL = loaded?.sourceURL
-        filename = loaded?.sourceURL.lastPathComponent ?? ""
+        filename = loaded?.resource?.filename ?? loaded?.sourceURL?.lastPathComponent ?? ""
         self.camera = camera
         photoResource = loaded?.resource
+        embeddedOriginal = loaded?.embeddedOriginal
         unavailableDocumentPhotography = nil
         reference = nil
         registeredScale = nil
@@ -683,6 +759,19 @@ final class PhotoBackground {
         photoLighting = loaded?.lighting
         usesPhotoLighting = usesPhotoLighting && photoLighting != nil
         photoSourceRevision = UUID()
+    }
+
+    private static func readEmbeddedPhoto(_ original: ProjectAttachmentArchive.Photo, resource: SceneDocument.Resource,
+                                          fingerprint: String) async throws -> LoadedPhoto {
+        let worker = Task.detached(priority: .userInitiated) {
+            try original.withOriginalFile(verifying: fingerprint) { url in
+                let photo = try FixedCameraPhoto.load(from: url)
+                try Task.checkCancellation()
+                return (photo, PhotoLighting.estimate(from: photo.color))
+            }
+        }
+        let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        return LoadedPhoto(photo: photo, sourceURL: nil, lighting: lighting, resource: resource, embeddedOriginal: original)
     }
 
     private static func readPhoto(from url: URL, savedResource: SceneDocument.Resource? = nil) async throws -> LoadedPhoto {
@@ -871,8 +960,20 @@ final class PhotoBackground {
                        workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
                        importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+        try prepareRender(objects: objects, mode: mode, captureEvidence: captureEvidence,
+                          avatars: vrm.map { [$0] } ?? [], workspaceCamera: workspaceCamera,
+                          membraneSurfaces: membraneSurfaces, importedMembranes: importedMembranes)
+    }
+
+    func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
+                       captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
+                       allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
+                       membraneSurfaces: [UUID: MembraneSnapshot] = [:],
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
         try Task.checkCancellation()
-        guard let source = previewPhoto else { throw PhotoCheckError("请先导入照片背景。") }
+        guard let source = previewPhoto ?? (allowHiddenStudio && isStudio ? Self.studioPhoto : nil) else {
+            throw PhotoCheckError("请先导入照片背景。")
+        }
         let photoDepth = compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
@@ -882,9 +983,13 @@ final class PhotoBackground {
         let recordedIntrinsics = Self.photoIntrinsics(photo, matchingRenderedProjection: matchingRenderedProjection)
         // Recorded sensor calibration is independent of edit history and of later physical-focal edits.
         let useProjectionScale = usesRecordedLensScale || matchingRenderedProjection || camera.equivalentFocalLengthMM != nil
+        var subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
+        for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
+            subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))
+        }
         return RenderRequest(photo: photo, photoDepth: photoDepth,
-                             photoObjects: photoObjects, incompleteModels: incompleteModels,
-                             camera: camera, vrm: vrm, mode: mode,
+                             photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,
+                             camera: camera, avatars: avatars, mode: mode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
                              keyLightArea: keyLightArea, membraneShadows: usesMembraneShadows,
                              receiver: fixedPhoto ? shadowReceiver : nil, sourceURL: sourceURL,
@@ -960,11 +1065,16 @@ final class PhotoBackground {
             case .imported(let model):
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }
+                let surface = importedMembranes[object.id]
                 projection.append(contentsOf: geometry.parts.map { part in
-                    PhotoObject(mesh: importedMembranes[object.id]?.deform(part.mesh) ?? part.mesh,
-                                position: object.position, size: [1, 1, 1],
-                                orientation: object.orientation, color: part.color, objectID: object.id,
-                                opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
+                    if let rounded = surface?.roundPad, let roles = rounded.basis.photoRoles,
+                       part.roundNormalHRoles != nil, part.opaqueFaceRanges.isEmpty {
+                        return PhotoObject(mesh: rounded.displayedMesh(), position: object.position, size: .one,
+                            orientation: object.orientation, color: part.color, objectID: object.id, roundNormalHRoles: roles)
+                    }
+                    return PhotoObject(mesh: surface?.deform(part.mesh) ?? part.mesh,
+                        position: object.position, size: .one, orientation: object.orientation, color: part.color,
+                        objectID: object.id, opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
                 })
                 continue
             }

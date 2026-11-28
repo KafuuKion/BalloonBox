@@ -120,10 +120,13 @@ enum VRMPhotoCheck {
         } catch {
             rejected = true
         }
-        try OffscreenCheck.require(rejected && stage.subject?.id == previous && stage.revision == revision,
-                                   "truncated VRM rejected without replacing the portrait")
+        try OffscreenCheck.require(rejected && stage.subject?.id == previous && stage.subjects.count == 2 && stage.revision == revision,
+                                   "truncated VRM leaves both imported portraits intact")
         stage.remove()
-        try OffscreenCheck.require(stage.subject == nil, "removing the VRM clears the portrait")
+        try OffscreenCheck.require(stage.subjects.count == 1 && stage.subject?.avatar.version == .modern,
+                                   "removing the active legacy VRM leaves the earlier modern portrait")
+        stage.remove()
+        try OffscreenCheck.require(stage.subject == nil, "removing the last VRM clears the portrait")
     }
 
     private static func vertices(_ stage: VRMPhotoStage) throws -> [PhotoObject] {

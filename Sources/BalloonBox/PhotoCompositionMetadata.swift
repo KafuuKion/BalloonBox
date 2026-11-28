@@ -18,7 +18,8 @@ struct PhotoCompositionMetadata: Sendable {
         let center: SIMD2<Float>?
     }
 
-    static func make(projection: PhotoIntrinsics?, width: Int, height: Int) throws -> CGImageMetadata {
+    static func make(projection: PhotoIntrinsics?, width: Int, height: Int,
+                     psdDepth: PhotoLayerExport.DepthEncoding? = nil) throws -> CGImageMetadata {
         let record = Record(version: 1, width: width, height: height, focal: projection?.focal,
                             center: projection?.center)
         let encoder = JSONEncoder()
@@ -29,23 +30,28 @@ struct PhotoCompositionMetadata: Sendable {
               CGImageMetadataSetValueWithPath(metadata, nil, "\(prefix):\(name)" as CFString, json as CFString) else {
             throw PhotoCheckError("无法记录成品照片的取景。")
         }
+        if let psdDepth {
+            let value = String(decoding: try encoder.encode(psdDepth), as: UTF8.self)
+            guard CGImageMetadataSetValueWithPath(metadata, nil, "\(prefix):DepthLayer" as CFString, value as CFString) else {
+                throw PhotoCheckError("无法记录PSD的深度编码。")
+            }
+        }
         return metadata
     }
 
-    /// Merge XMP after Core Image has written the PQ primary and the new scene depth.
-    /// ImageIO copies the encoded image items without a second HEVC encode.
-    static func add(_ metadata: CGImageMetadata, toHEIC encoded: Data) throws -> Data {
+    /// Merge XMP into the encoded image without re-encoding the primary or its auxiliary images.
+    static func add(_ metadata: CGImageMetadata, to encoded: Data, format: String) throws -> Data {
         let output = NSMutableData()
         guard let source = CGImageSourceCreateWithData(encoded as CFData, nil),
               let type = CGImageSourceGetType(source),
               let destination = CGImageDestinationCreateWithData(output, type, CGImageSourceGetCount(source), nil) else {
-            throw PhotoCheckError("无法打开成品HEIC以记录取景。")
+            throw PhotoCheckError("无法打开成品\(format)以记录取景。")
         }
         let options: [CFString: Any] = [kCGImageDestinationMetadata: metadata, kCGImageDestinationMergeMetadata: true]
         var error: Unmanaged<CFError>?
         guard CGImageDestinationCopyImageSource(destination, source, options as CFDictionary, &error) else {
             if let error { throw error.takeRetainedValue() as Error }
-            throw PhotoCheckError("无法将取景信息写入成品HEIC。")
+            throw PhotoCheckError("无法将取景信息写入成品\(format)。")
         }
         return output as Data
     }

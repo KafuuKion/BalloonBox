@@ -122,7 +122,9 @@ enum PhotoPreviewDeliveryCheck {
         let frozen = try photo.prepareRender(objects: scene.objects, mode: .preview, vrm: scene.vrm.subject,
             workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
-        let edge = try OffscreenCheck.value(frozen.outputLongestEdge, "standard lightweight frame size")
+        let native = frozen.nativeSize
+        let editingSize = native.limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
+        let edge = editingSize.longestEdge
         let posePoints: [String: SIMD3<Float>] = try Dictionary(uniqueKeysWithValues:
             VRMLimbPose.Limb.allCases.flatMap { limb in
                 let pose = try OffscreenCheck.value(scene.vrm.limbPoseSnapshot(limb), "restored posed limb " + limb.rawValue)
@@ -246,15 +248,17 @@ enum PhotoPreviewDeliveryCheck {
         }
         // Capture the standard pre-lens composite once for the pixel comparison.
         var standardInput: PhotoBackground.LensInput?
-        _ = try await frozen.render(longestEdge: edge, editingQuality: .standard) { standardInput = $0 }
+        let editingReference = try await frozen.render(longestEdge: edge) { standardInput = $0 }
         let pinhole = try OffscreenCheck.value(standardInput, "the standard tier's pre-lens composite")
         let lensInputHDR = try bitmap(pinhole.hdr)
         let lensInputSDR = try bitmap(pinhole.sdr)
         let pinholePixels = try comparisonPixels(pinhole.sdr)
-        let reference = try comparisonPixels(standardFrame.sdrImage)
+        // Compare effects on a common grid independently of the display's native resolution.
+        let reference = try comparisonPixels(editingReference.sdrImage)
+        let editingReferenceReceipt = try receipt(editingReference, expectedEdge: edge)
         let samples = try [(PhotoPreviewQuality.standard, standardFrame), (.balanced, balancedFrame), (.fast, fastFrame)].map { quality, frame in
             let started = clock.now
-            let frameReceipt = try receipt(frame, expectedEdge: edge)
+            let frameReceipt = try receipt(frame, expectedEdge: quality == .standard ? native.longestEdge : edge)
             let camera = try OffscreenCheck.value(frame.cameraGeometry, "camera used for the pose handles")
             let poseHandles = try posePoints.mapValues { point in
                 let pixel = try OffscreenCheck.value(VRMLimbPose.project(point, camera: camera, canvas: camera.dimensions),
@@ -267,19 +271,22 @@ enum PhotoPreviewDeliveryCheck {
                 deliveryCompleteMS: OffscreenCheck.value(deliveryTimings[quality], "completed delivery timing"),
                 diagnosticReadbackAndPNGMS: milliseconds(started.duration(to: clock.now)),
                 frame: frameReceipt,
-                differenceFromStandard: imageDifference(pixels, comparedWith: reference, width: frame.image.width),
-                differenceFromPinhole: imageDifference(pixels, comparedWith: pinholePixels, width: frame.image.width),
+                differenceFromStandard: imageDifference(pixels, comparedWith: reference, width: editingSize.width),
+                differenceFromPinhole: imageDifference(pixels, comparedWith: pinholePixels, width: editingSize.width),
                 poseHandles: poseHandles)
         }
         let standard = samples[0]
-        try OffscreenCheck.require(samples.allSatisfy {
+        try OffscreenCheck.require(standard.frame.sdr.size == [native.width, native.height],
+                                   "default standard displays the original portrait dimensions")
+        try OffscreenCheck.require(samples.dropFirst().allSatisfy {
             $0.frame.mode == standard.frame.mode && $0.frame.hdrDisplayEnabled == standard.frame.hdrDisplayEnabled &&
-                $0.frame.sdr.size == [720, 960] && $0.frame.hdrMaster.size == [720, 960] &&
+                $0.frame.sdr.size == [editingSize.width, editingSize.height] &&
                 $0.frame.hdrMaster.colorSpace == standard.frame.hdrMaster.colorSpace &&
                 $0.frame.hdrMaster.headroom > 1 && $0.frame.hdrMaster.peakLinearRGB > 1 &&
-                $0.frame.visibleDepth == standard.frame.visibleDepth && $0.frame.editedPhotoDepth == standard.frame.editedPhotoDepth &&
-                $0.frame.camera == standard.frame.camera && $0.poseHandles == standard.poseHandles
-        }, "all three frames preserve the full-size HDR, visible and edited depth, camera and pose handles")
+                $0.frame.visibleDepth == editingReferenceReceipt.visibleDepth &&
+                $0.frame.editedPhotoDepth == standard.frame.editedPhotoDepth &&
+                $0.frame.camera == editingReferenceReceipt.camera
+        }, "lower tiers retain their camera, HDR and matching depth on the lower-resolution canvas")
         // Report each tier's lens differences, not a requirement that Fast omit lens effects
         // or that a cheaper preview must look different. Scene alignment and output fidelity
         // are checked independently below.
@@ -334,12 +341,82 @@ enum PhotoPreviewDeliveryCheck {
                                    lensInputSDR: lensInputSDR, avatarUndoMS: undoMS, avatarRedoMS: redoMS,
                                    checks: ["retained prior frame", "superseded render rejected", "avatar undo and redo",
                                             "quality undo and redo", "saved project reopened", "locked full-size export",
-                                            "identical depth, camera, and pose handles at 720×960",
-                                            "fast matches the standard pre-lens HDR and SDR composite",
+                                            "native standard dimensions; matched camera and depth for the lower editing tiers",
+                                            "compare lens effects on a common pixel grid",
                                             "native-size photorealistic editing and a separate standard export"],
                                    reloadedQuality: reopenedPhoto.editingPreviewQuality, lockedOutput: exported,
                                    studio: studio)
         try encoder.encode(report).write(to: output.appendingPathComponent("preview-quality.json"), options: .atomic)
+    }
+
+    static func runPreviewSizing(photoURL: URL, output: URL) async throws {
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let scene = SceneState()
+        scene.isPaused = true
+        let camera = WorkspaceCamera(focus: [0, 1, 0], yaw: 0, tilt: 0, distance: 3.2)
+        scene.setViewCamera(camera)
+        let block = scene.add(.box)
+        scene.setPosition([0.32, 1.05, 0.6], for: block)
+        var photo = PhotoBackground()
+        try await photo.load(from: photoURL, camera: camera, applyCameraExif: false)
+        try OffscreenCheck.require(photo.selectReference(at: [0.42, 0.68]) && photo.alignDepth(referenceMetres: 8),
+                                   "register the original portrait's real auxiliary depth")
+        let source = try OffscreenCheck.value(photo.photo, "load the native D84 plate")
+        let portrait = PhotoPreviewSize(source.color)
+        try OffscreenCheck.require(portrait == .init(width: 3024, height: 4032), "use the real D84 portrait source")
+        let delivery = PhotoPreviewDelivery()
+
+        func render(_ size: PhotoPreviewSize, override: PhotoPreviewSize? = nil,
+                    useOutputSize: Bool = false) async throws -> PhotoPreviewOutput {
+            let revision = PhotoPreviewDelivery.Revision(scene: scene, photography: photo, vrm: scene.vrm, previewSize: override)
+            try await delivery.render(scene: scene, photography: photo, vrm: scene.vrm,
+                                      revision: revision, useOutputSize: useOutputSize)
+            let frame = try OffscreenCheck.value(delivery.finished(for: revision), "finish the actual photography pane frame")
+            let depth = try OffscreenCheck.value(frame.depth, "render visible depth at the requested resolution")
+            try OffscreenCheck.require(PhotoPreviewSize(frame.image) == size && PhotoPreviewSize(frame.sdrImage) == size &&
+                                       frame.cameraGeometry?.dimensions == SIMD2(Double(size.width), Double(size.height)) &&
+                                       depth.width == size.width && depth.height == size.height &&
+                                       depth.metres.contains { $0.isFinite && $0 > 0 },
+                                       "HDR, SDR, projection and visible depth use the same actual pixel canvas")
+            return try OffscreenCheck.value(delivery.output(for: revision), "save the completed photography composition")
+        }
+
+        _ = try await render(portrait)
+        let first = try OffscreenCheck.value(portrait.windowPixels(in: CGSize(width: 1100, height: 640), displayScale: 2),
+                                             "fit the original portrait into the first Retina preview rectangle")
+        let resized = try OffscreenCheck.value(portrait.windowPixels(in: CGSize(width: 840, height: 520), displayScale: 2),
+                                               "fit the original portrait after a window resize")
+        try OffscreenCheck.require(first == .init(width: 960, height: 1280) &&
+                                   resized == .init(width: 780, height: 1040),
+                                   "exclude horizontal letterboxing and use backing pixels at both window sizes")
+        _ = try await render(resized, override: resized)
+        let manual = try OffscreenCheck.value(portrait.resized(height: 640), "enter a manual pixel height")
+        try OffscreenCheck.require(manual.width == 480, "manual height retains the photographed aspect ratio")
+        let chosen = try await render(manual, override: manual)
+        guard case .render = chosen else { throw OffscreenCheck(step: "the manual preview must not be reused for full-size Save") }
+        let saved = try exportReceipt(try await chosen.snapshot(), prefix: "d84-manual-preview-export", output: output)
+        try OffscreenCheck.require(saved.png.size == [portrait.width, portrait.height] &&
+                                   saved.heic.size == saved.png.size && saved.disparitySize == saved.png.size,
+                                   "reopen full-resolution PNG and 10-bit HDR HEIC with matching depth after manual preview")
+
+        let sphere = scene.add(.sphere)
+        scene.setPosition([-0.45, 1.08, 0.8], for: sphere)
+        photo = PhotoBackground()
+        photo.presentScene(camera: camera)
+        let studio = try OffscreenCheck.value(photo.previewPhoto, "use the current scene photography canvas without a photo")
+        let landscape = PhotoPreviewSize(studio.color)
+        try OffscreenCheck.require(landscape.width > landscape.height && landscape.width * 9 != landscape.height * 16,
+                                   "cover a different product composition with a non-16:9 landscape canvas")
+        let studioWindow = try OffscreenCheck.value(landscape.windowPixels(in: CGSize(width: 768, height: 704), displayScale: 2),
+                                                    "fit the studio camera's rectangle into a Retina window")
+        try OffscreenCheck.require(studioWindow == .init(width: 1536, height: 1024),
+                                   "exclude vertical letterboxing without forcing 16:9 or capping at 960")
+        let studioPreview = try await render(studioWindow, override: studioWindow)
+        let studioOutput = try await studioPreview.snapshot()
+        try OffscreenCheck.require(PhotoPreviewSize(studioOutput.image) == landscape, "keep studio export at the established scene output size")
+        _ = try await render(landscape, override: studioWindow, useOutputSize: true)
+        print("D84: 3024×4032 native, 780×1040 window, 480×640 manual, 3024×4032 PNG and HDR/depth export")
+        print("Studio: 1536×1024 initial window, \(landscape.width)×\(landscape.height) established output")
     }
 
     private static func comparisonPixels(_ image: CGImage) throws -> [SIMD4<Float>] {

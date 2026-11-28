@@ -1,8 +1,11 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
+    let documentOpenEvents: WorkspaceDocumentOpenEvents
+
     private enum ImportKind: Equatable {
         case model, balloon, vrm, vrmPhoto
 
@@ -17,6 +20,7 @@ struct BalloonWorkspaceView: View {
     @State private var state = SceneState()
     @State private var panelActions = WorkspacePanelActions(presets: .shared)
     @State private var photography = PhotoBackground()
+    @State private var projectPreview = WorkspaceProjectPreview()
     private var vrm: VRMPhotoStage { state.vrm }
     @State private var filePickerVisible = false
     @State private var photoPickerVisible = false
@@ -25,38 +29,121 @@ struct BalloonWorkspaceView: View {
     @State private var importError: String?
     @State private var sceneFileBusy = false
     @State private var sceneFileMessage: String?
+    @State private var fileDrop = WorkspaceFileDrop()
+    @State private var fileDropTargeted = false
+    @State private var embedProjectPhoto = false
+    @State private var compressProjectFile = false
+    @State private var objectExportTask: Task<Void, Never>?
+    @State private var objectExportIsWriting = false
+    @State private var objectExportError: String?
+    @State private var objectExportResult: WorkspaceObjectExport.Result?
 
     private var editingBusy: Bool {
-        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true
+        workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
     }
 
     private var workspaceCommandsBusy: Bool {
         sceneFileBusy || photoPickerVisible || state.sceneHistory?.isHistoryNavigationBlocked == true
     }
 
+    private static let systemOpenReadiness = Publishers.MergeMany(
+        [NSWindow.didBecomeKeyNotification, NSWindow.didEndSheetNotification, NSApplication.didBecomeActiveNotification]
+            .map { NotificationCenter.default.publisher(for: $0) }
+    )
+
+    private var canReceiveFileBatch: Bool {
+        fileDrop.hasWindow && state.sceneHistory != nil && !editingBusy && !filePickerVisible &&
+            importError == nil && sceneFileMessage == nil
+    }
+
+    @ViewBuilder
+    private var objectExportStatus: some View {
+        if objectExportIsWriting {
+            HStack {
+                ProgressView("正在导出物体…").controlSize(.small)
+                Button("取消") { objectExportTask?.cancel() }
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(8)
+        }
+    }
+
+    private func objectExportReport(_ result: WorkspaceObjectExport.Result) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(result.files.isEmpty ? "没有物体可紧裁" : "批量导出结果")
+                .font(.headline)
+            Text("已导出 \(result.files.count) 个，跳过 \(result.skipped.count) 个。")
+            List(result.items, id: \.object.id) { item in
+                LabeledContent(item.object.name, value: item.file?.lastPathComponent ?? "当前画幅没有可见像素")
+            }
+            Text("需要保留不可见物体的透明文件时，选择「整画幅」。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("完成") { objectExportResult = nil }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 440, minHeight: 270)
+    }
+
+    private var fileDropWindow: some View {
+        WorkspaceDropWindow(drop: fileDrop)
+            .onReceive(Self.systemOpenReadiness) { _ in
+                Task { @MainActor in drainSystemOpenQueue() }
+            }
+    }
+
     var body: some View {
         WorkspacePanels(
             actions: panelActions,
-            sceneList: SceneObjectList(state: state) { record in
+            sceneList: SceneObjectList(state: state, relink: { record in
                 Task { await relinkResource(record) }
-            },
-            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, navigationEnabled: !editingBusy && !filePickerVisible)
+            }, relinkAvatar: { record in
+                Task { await relinkAvatar(record) }
+            }, canExport: objectExportTask == nil && !editingBusy, export: exportObjects),
+            viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
+                                        navigationEnabled: !editingBusy && !filePickerVisible)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
             inspector: ObjectInspector(state: state)
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .disabled(editingBusy)
-        .overlay(alignment: .top) {
-            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
-            if !missing.isEmpty {
-                Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
-                    .font(.callout)
-                    .padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                    .padding(8)
+        .background(fileDropWindow)
+        .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
+        .overlay {
+            if fileDropTargeted && !editingBusy && !filePickerVisible {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(5)
                     .allowsHitTesting(false)
             }
+        }
+        .overlay(alignment: .top) {
+            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
+            let affectedIDs = vrm.anchorPenetrationActorIDs
+            let affected = affectedIDs.isEmpty ? [] : vrm.subjects.filter { affectedIDs.contains($0.id) }
+            VStack(spacing: 4) {
+                if !missing.isEmpty {
+                    Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
+                        .font(.callout)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
+                if !affected.isEmpty {
+                    let names = affected.map { $0.avatar.name }.joined(separator: "、")
+                    Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .padding(8)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .bottom) {
             if let message = state.sceneHistory?.lastErrorMessage {
@@ -67,11 +154,30 @@ struct BalloonWorkspaceView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottom) { droppedUSDZChoices }
+        .overlay(alignment: .bottom) { objectExportStatus }
+        .sheet(item: $objectExportResult) { result in
+            objectExportReport(result)
+        }
+        .alert("无法导出物体", isPresented: Binding(get: { objectExportError != nil }, set: {
+            if !$0 { objectExportError = nil }
+        })) {
+            Button("好") { objectExportError = nil }
+        } message: {
+            Text(objectExportError ?? "")
+        }
+
         .onAppear {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
+            drainSystemOpenQueue()
         }
-        .onDisappear { state.sceneHistory?.cancelPendingImport() }
+        .onChange(of: documentOpenEvents.pendingBatchCount) { drainSystemOpenQueue() }
+        .onChange(of: canReceiveFileBatch) { drainSystemOpenQueue() }
+        .onDisappear {
+            fileDrop.task?.cancel()
+            state.sceneHistory?.cancelPendingImport()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let history = state.sceneHistory {
@@ -179,18 +285,18 @@ struct BalloonWorkspaceView: View {
                     if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
                         Button("移除照片背景", systemImage: "xmark") {
                             state.edit("移除照片背景") {
-                                let continueScene = photography.showsPreview && (state.hasPhotographySet || vrm.subject != nil)
+                                let continueScene = photography.showsPreview && (state.hasPhotographySet || !vrm.subjects.isEmpty)
                                 photography.remove()
                                 if continueScene { photography.presentScene(camera: state.editorCamera) }
                             }
                         }
                     }
-                    if let missing = vrm.unavailableDocumentAvatar, missing.resource.sha256 != nil {
-                        Button("重新关联VRM人物原件…", systemImage: "link") {
+                    ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
+                        Button("重新关联「\(missing.resource.filename)」…", systemImage: "link") {
                             Task { await relinkAvatar(missing) }
                         }
                     }
-                    if let avatarID = vrm.subject?.id ?? vrm.unavailableDocumentAvatar?.id {
+                    if let avatarID = vrm.activeID {
                         Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                             state.sceneHistory?.removeSceneObject(avatarID)
                         }
@@ -231,24 +337,7 @@ struct BalloonWorkspaceView: View {
             }
         }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
-            switch result {
-            case .success(let url):
-                switch importKind {
-                case .model, .balloon:
-                    let asBalloon = importKind == .balloon
-                    state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
-                        importError = error.localizedDescription
-                    }
-                case .vrm, .vrmPhoto:
-                    state.sceneHistory?.startVRMImport(from: url, showPhotography: importKind == .vrmPhoto) { error in
-                        importError = error.localizedDescription
-                    }
-                }
-            case .failure(let error):
-                if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
-                    importError = error.localizedDescription
-                }
-            }
+            handleFileImport(result)
         }
         .alert("无法导入文件", isPresented: Binding(
             get: { importError != nil },
@@ -273,24 +362,26 @@ struct BalloonWorkspaceView: View {
         } message: {
             Text(sceneFileMessage ?? "")
         }
-        .task {
-            let clock = ContinuousClock()
-            var lastFrame = clock.now
-            var revision = state.simulationClockRevision
-            while !Task.isCancelled {
-                do {
-                    try await clock.sleep(for: .milliseconds(16))
-                } catch {
-                    return
-                }
-                let frame = clock.now
-                let elapsed = (frame - lastFrame).components
-                let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
-                let currentRevision = state.simulationClockRevision
-                if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
-                revision = currentRevision
-                lastFrame = frame
+        .task { await runSimulation() }
+    }
+
+    private func runSimulation() async {
+        let clock = ContinuousClock()
+        var lastFrame = clock.now
+        var revision = state.simulationClockRevision
+        while !Task.isCancelled {
+            do {
+                try await clock.sleep(for: .milliseconds(16))
+            } catch {
+                return
             }
+            let frame = clock.now
+            let elapsed = (frame - lastFrame).components
+            let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
+            let currentRevision = state.simulationClockRevision
+            if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
+            revision = currentRevision
+            lastFrame = frame
         }
     }
 
@@ -323,6 +414,27 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            switch importKind {
+            case .model, .balloon:
+                let asBalloon = importKind == .balloon
+                state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
+                    importError = error.localizedDescription
+                }
+            case .vrm, .vrmPhoto:
+                state.sceneHistory?.startVRMImport(from: url, showPhotography: importKind == .vrmPhoto) { error in
+                    importError = error.localizedDescription
+                }
+            }
+        case .failure(let error):
+            if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
     private func chooseFile(_ kind: ImportKind) {
         guard !editingBusy else { return }
         importKind = kind
@@ -346,11 +458,25 @@ struct BalloonWorkspaceView: View {
         }
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            guard let url = await SceneDocumentPanels.chooseSave() else { return }
-            try document.write(to: url)
+            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
+            guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
+            let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
+                                                                  compressed: selection.compressed,
+                                                                  originalPhoto: photography.embeddedOriginal, preview: preview)
+            photography.retainEmbeddedOriginal(embeddedOriginal)
+            if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
+            compressProjectFile = selection.compressed
+        } catch is CancellationError {
+            return
         } catch {
             sceneFileMessage = "无法保存项目。\n\(error.localizedDescription)"
         }
+    }
+
+    private func chooseProjectSave(for document: SceneDocument, embedPhoto: Bool) async -> SceneDocumentPanels.SaveSelection? {
+        await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
+            canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
+            embedPhoto: embedPhoto, compressed: compressProjectFile, window: fileDrop.window)
     }
 
     private func openScene() async {
@@ -363,20 +489,200 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            let document = try SceneDocument.read(from: url)
-            try await state.asyncEdit("打开项目") {
-                let background = try await PhotoBackground.prepareDocumentPhotography(document.photography)
-                try await state.open(document)
-                photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
-                                                     configuration: document.checkpoint?.photoConfiguration)
-                if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
-                state.isPaused = true
-            }
+            let project = try await SceneProjectFile.load(from: url)
+            try await applySceneProject(project, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
             sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
         }
+    }
+
+    @discardableResult
+    private func applySceneProject(_ project: SceneProjectFile, action: String) async throws -> Bool {
+        let document = project.document
+        let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
+                                                                               embeddedOriginal: project.originalPhoto)
+        if project.originalPhoto != nil, case .unavailable = background {
+            throw PhotoCheckError("内嵌背景原图无法读取，也未找到经校验的外部原图。")
+        }
+        try Task.checkCancellation()
+        let applied = try await state.asyncEdit(action) {
+            try await state.open(document)
+            photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
+                                                 configuration: document.checkpoint?.photoConfiguration)
+            if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
+            state.isPaused = true
+            return true
+        } ?? false
+        if applied {
+            embedProjectPhoto = photography.embeddedOriginal != nil
+            compressProjectFile = project.isCompressed
+        }
+        return applied
+    }
+
+    private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        guard canReceiveFileBatch, let history = state.sceneHistory, !providers.isEmpty else { return false }
+        let loads = providers.map(WorkspaceDroppedFile.receive)
+        startFileBatch(history: history) {
+            var files: [WorkspaceDroppedFile] = []
+            var failures: [String] = []
+            for load in loads {
+                for await result in load {
+                    switch result {
+                    case .success(let file): files.append(file)
+                    case .failure(let error): failures.append(error.localizedDescription)
+                    }
+                }
+            }
+            return (files, failures)
+        }
+        return true
+    }
+
+    private func drainSystemOpenQueue() {
+        guard let history = state.sceneHistory, let window = fileDrop.window else { return }
+        let ready = canReceiveFileBatch && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
+        guard let documents = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
+        startFileBatch(history: history) { (documents, []) }
+    }
+
+    private func startFileBatch(history: ProjectActionHistory,
+                                load: @escaping @MainActor () async -> ([WorkspaceDroppedFile], [String])) {
+        fileDrop.task = Task { @MainActor in
+            defer { fileDrop.task = nil }
+            let (files, loadFailures) = await load()
+            var failures = loadFailures
+            var batch = WorkspaceFileBatch(files)
+            while let file = batch.next() {
+                guard !Task.isCancelled else { return }
+                let reportFailure: (Error) -> Void = { error in
+                    failures.append("「\(file.url.lastPathComponent)」\n\(error.localizedDescription)")
+                }
+                do {
+                    switch file.kind {
+                    case .project:
+                        let replaced = try await replaceDroppedProject(file.url, history: history,
+                                                                       hasDependentFiles: batch.hasDependentFiles)
+                        if !replaced { batch.skipDependentFiles() }
+                    case .model:
+                        let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
+                            fileDrop.modelsNeedingRole.append($0)
+                        }, onError: reportFailure)
+                        await loading?.value
+                    case .vrm:
+                        let loading = history.startVRMImport(from: file.url, showPhotography: false,
+                                                             preservePhotography: true, onError: reportFailure)
+                        await loading?.value
+                    case .pose:
+                        try await replaceDroppedPose(file.url)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    reportFailure(error)
+                    if file.kind == .project { batch.skipDependentFiles() }
+                }
+            }
+            history.reportFileImportFailures(failures)
+        }
+    }
+
+    private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory, hasDependentFiles: Bool) async throws -> Bool {
+        let project = try await SceneProjectFile.load(from: url)
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let canKeepInHistory = history.limit > 0
+        let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
+        var message = canKeepInHistory
+            ? "保存副本可保留当前项目的未保存编辑。直接替换后，可用 ⌘Z 回到当前项目。"
+            : "当前操作历史已关闭。请先将当前项目保存为新副本。"
+        if hasDependentFiles { message += "\n取消替换将跳过本批次中的姿势和场景资源。" }
+        let response = await fileDrop.ask("用「\(url.lastPathComponent)」替换当前项目？",
+                                          message: message, buttons: buttons)
+        if response == .alertFirstButtonReturn {
+            let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+            let embeddedOriginal = photography.embeddedOriginal
+            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
+            guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
+            else { return false }
+            try Task.checkCancellation()
+            try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
+                                                     preview: preview)
+        } else if response != .alertSecondButtonReturn || !canKeepInHistory {
+            return false
+        }
+        try Task.checkCancellation()
+        return try await applySceneProject(project, action: "替换当前项目")
+    }
+
+    private func replaceDroppedPose(_ url: URL) async throws {
+        let preset = try VRMPosePreset.read(from: url)
+        let plan = try WorkspacePoseDropPlan(preset: preset, stage: vrm, selectedID: state.selection)
+
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+
+        let target: WorkspacePoseTarget
+        if let preferred = plan.preferred {
+            let response = await fileDrop.ask("替换「\(preferred.name)」的当前姿势？",
+                                              message: "将应用「\(url.lastPathComponent)」。替换后可用 ⌘Z 撤回。",
+                                              buttons: ["替换姿势", "取消"])
+            guard response == .alertFirstButtonReturn else { return }
+            target = preferred
+        } else {
+            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 460, height: 26), pullsDown: false)
+            picker.addItem(withTitle: "选择人物…")
+            for candidate in plan.compatible { picker.addItem(withTitle: candidate.choiceTitle) }
+            let message = plan.manualOnlyExplanation.map { $0 + "\n可用 ⌘Z 撤回。" }
+                ?? "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。"
+            let confirm = plan.manualOnlyExplanation == nil ? "替换姿势" : "仅应用骨骼和表情"
+            let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
+                                              message: message, buttons: [confirm, "取消"], picker: picker)
+            guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
+            target = plan.compatible[picker.indexOfSelectedItem - 1]
+        }
+        try Task.checkCancellation()
+        try state.applyVRMPosePreset(preset, to: target.id, includePlayback: plan.includesPlayback)
+    }
+
+    @ViewBuilder
+    private var droppedUSDZChoices: some View {
+        if let model = fileDrop.modelsNeedingRole.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("选择「\(model.name)」的导入方式")
+                    .font(.callout)
+                HStack {
+                    Button("作为3D物体") { finishDroppedUSDZ(asBalloon: false) }
+                    Button("作为气球") { finishDroppedUSDZ(asBalloon: true) }
+                    Button("取消") { finishDroppedUSDZ(asBalloon: nil) }
+                }
+            }
+            .padding(12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .padding(12)
+            .disabled(editingBusy || filePickerVisible)
+        }
+    }
+
+    private func finishDroppedUSDZ(asBalloon: Bool?) {
+        guard !editingBusy, !filePickerVisible, let model = fileDrop.modelsNeedingRole.first else { return }
+        if let asBalloon {
+            guard let history = state.sceneHistory else { return }
+            history.commitDroppedModel(model, asBalloon: asBalloon)
+            guard history.lastErrorMessage == nil else { return }
+        }
+        fileDrop.modelsNeedingRole.removeFirst()
     }
 
     private func relinkPhoto(_ record: SceneDocument.Photography) async {
@@ -402,7 +708,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func relinkAvatar(_ record: SceneDocument.Avatar) async {
-        guard !editingBusy, !filePickerVisible, vrm.unavailableDocumentAvatar == record else { return }
+        guard !editingBusy, !filePickerVisible, vrm.unavailableAvatar(withID: record.id) == record else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -419,6 +725,49 @@ struct BalloonWorkspaceView: View {
             return
         } catch {
             sceneFileMessage = "无法重新关联「\(record.resource.filename)」。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func exportObjects(_ ids: Set<UUID>, layout: ObjectExportLayout,
+                               framing: ObjectExportFraming, format: ObjectExportFormat) {
+        guard objectExportTask == nil, !editingBusy, !ids.isEmpty else { return }
+        let objects = state.workspaceRows.compactMap { row -> WorkspaceObjectExport.Object? in
+            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
+            return .init(id: object.id, name: object.name)
+        }
+        guard objects.count == ids.count else { return }
+        do {
+            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
+            guard missing.isEmpty else {
+                throw PhotoCheckError("请先重新关联：" + missing.joined(separator: "、"))
+            }
+            let request = try photography.prepareRender(objects: state.objects, avatars: vrm.subjects,
+                allowHiddenStudio: true, workspaceCamera: state.editorCamera, membraneSurfaces: state.membraneSurfaces,
+                importedMembranes: state.importedMembraneSurfaces)
+            let job = WorkspaceObjectExport(request: request, objects: objects, layout: layout,
+                                            framing: framing, format: format)
+            let window = NSApp.keyWindow
+            objectExportTask = Task { @MainActor in
+                defer {
+                    objectExportTask = nil
+                    objectExportIsWriting = false
+                }
+                guard let destination = await job.chooseDestination(window: window), !Task.isCancelled else { return }
+                objectExportIsWriting = true
+                let worker = Task.detached(priority: .userInitiated) { try job.write(to: destination) }
+                do {
+                    let result = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: { worker.cancel() }
+                    if !Task.isCancelled, !result.skipped.isEmpty { objectExportResult = result }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    objectExportError = error.localizedDescription
+                }
+            }
+        } catch {
+            objectExportError = error.localizedDescription
         }
     }
 
@@ -447,11 +796,14 @@ struct BalloonWorkspaceView: View {
 private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
+    let relinkAvatar: (SceneDocument.Avatar) -> Void
+    let canExport: Bool
+    let export: (Set<UUID>, ObjectExportLayout, ObjectExportFraming, ObjectExportFormat) -> Void
 
     var body: some View {
-        List(selection: Binding(get: { state.selection }, set: { selected in
-            guard state.selection != selected else { return }
-            state.edit("选择对象") { state.selection = selected }
+        List(selection: Binding(get: { state.listSelectionIDs }, set: { selected in
+            guard state.listSelectionIDs != selected else { return }
+            state.edit("选择对象") { state.selectWorkspaceRows(selected) }
         })) {
             ForEach(state.workspaceRows) { row in
                 switch row {
@@ -468,38 +820,49 @@ private struct SceneObjectList: View {
                                 Image(systemName: object.kind.symbol)
                             }
                         }
-                        if state.placementPenetrationIDs.contains(object.id) {
+                        if state.listSelectionIDs.count > 1, state.selection == object.id {
+                            Image(systemName: "scope")
+                                .foregroundStyle(.secondary)
+                                .help("主选中物体：用于视口与检查器")
+                                .accessibilityLabel("主选中物体")
+                        }
+                        if state.penetrationHighlightIDs.contains(object.id) {
                             Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                                .accessibilityLabel("与其他物体穿入")
+                                .accessibilityLabel(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
                         }
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
                     .tag(object.id)
-                    .contextMenu { removeButton(object.id) }
+
                 case .unavailable(let record):
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(record.name, systemImage: "exclamationmark.triangle")
-                            .lineLimit(1)
-                            .help(record.name)
-                        HStack {
-                            Text("资源未找到").foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Button("重新关联…") { relink(record) }
-                                .buttonStyle(.link)
-                        }
-                        .font(.caption)
+                    unavailableRow(record.name, id: record.id, canRelink: true) { relink(record) }
+                case .unavailableAvatar(let record):
+                    unavailableRow(record.resource.filename, id: record.id, canRelink: record.resource.sha256 != nil) {
+                        relinkAvatar(record)
                     }
-                    .selectionDisabled()
-                    .contextMenu { removeButton(record.id) }
                 }
+            }
+        }
+        .contextMenu(forSelectionType: UUID.self) { ids in
+            if !ids.isEmpty {
+                Menu("导出物体", systemImage: "square.and.arrow.up") {
+                    if ids.count == 1 {
+                        exportFormats(ids, layout: .merged)
+                    } else {
+                        Menu("合并为一张") { exportFormats(ids, layout: .merged) }
+                        Menu("分别导出") { exportFormats(ids, layout: .separate) }
+                    }
+                }
+                .disabled(!canExport)
+                if ids.count == 1, let id = ids.first { removeButton(id) }
             }
         }
         .onDeleteCommand {
             guard !(NSApp.keyWindow?.firstResponder is NSText), NSApp.currentEvent?.isARepeat != true,
-                  let id = state.selection else { return }
+                  state.listSelectionIDs.count == 1, let id = state.selection else { return }
             state.sceneHistory?.removeSceneObject(id)
         }
         .listStyle(.sidebar)
@@ -512,6 +875,38 @@ private struct SceneObjectList: View {
         }
         .accessibilityLabel("场景对象")
         .frame(idealWidth: 180)
+    }
+
+    @ViewBuilder
+    private func exportFormats(_ ids: Set<UUID>, layout: ObjectExportLayout) -> some View {
+        exportFrames(ids, layout: layout, format: .png, showsFormat: true)
+        Menu(ObjectExportFormat.psd.label) { exportFrames(ids, layout: layout, format: .psd, showsFormat: false) }
+    }
+
+    private func exportFrames(_ ids: Set<UUID>, layout: ObjectExportLayout, format: ObjectExportFormat,
+                              showsFormat: Bool) -> some View {
+        ForEach(ObjectExportFraming.allCases.reversed(), id: \.self) { framing in
+            let title = showsFormat ? format.label + " · " + framing.label : framing.label
+            Button(title + "…") { export(ids, layout, framing, format) }
+        }
+    }
+
+    private func unavailableRow(_ name: String, id: UUID, canRelink: Bool, relink: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(name, systemImage: "exclamationmark.triangle")
+                .lineLimit(1)
+                .help(name)
+            HStack {
+                Text("资源未找到").foregroundStyle(.secondary)
+                if canRelink {
+                    Spacer(minLength: 4)
+                    Button("重新关联…", action: relink).buttonStyle(.link)
+                }
+            }
+            .font(.caption)
+        }
+        .selectionDisabled()
+        .contextMenu { removeButton(id) }
     }
 
     private func removeButton(_ id: UUID) -> some View {
@@ -637,13 +1032,53 @@ private struct ObjectInspector: View {
                     }
                     .id(InspectorDraftID.force(object.id))
                 }
+                if state.supportsSurfaceAnchor(on: object.id) {
+                    Section("局部锚点（试验）") {
+                        if let anchor = state.importedSurfaceAnchor(on: object.id) {
+                            Toggle("启用锚点", isOn: Binding(
+                                get: { state.importedSurfaceAnchor(on: object.id)?.isEnabled ?? false },
+                                set: { enabled in
+                                    state.edit(enabled ? "启用局部锚点" : "禁用局部锚点") {
+                                        state.setSurfaceAnchorEnabled(enabled, on: object.id)
+                                    }
+                                }
+                            ))
+                            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                                ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
+                                    guard state.selection == object.id,
+                                          let live = state.importedSurfaceAnchor(on: object.id) else { return }
+                                    var target = live.worldTargetMetres
+                                    target[axis] = value
+                                    guard target != live.worldTargetMetres else { return }
+                                    state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, to: target) }
+                                }
+                                .accessibilityLabel("锚点世界位置 \(name)（米）")
+                            }
+                            .id(object.id)
+                            if !state.canSolveSurfaceAnchor(on: object.id) {
+                                Text("封闭气室或双压具试验期间保留锚点，切回单压具开放膜后恢复固定。")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(anchor.isEnabled ? "拖动锚点可移动固定的局部膜。"
+                                     : "拖动锚点只移动标记。再次启用会把同一块局部膜固定到新位置。")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("移除锚点", role: .destructive) {
+                                state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id) }
+                            }
+                        } else if state.canSolveSurfaceAnchor(on: object.id) {
+                            Text("右键点按气球表面，选择「在此添加局部锚点」。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("位置（米）") {
                     coordinates(for: object, rotation: false)
                 }
                 Section("旋转（度）") {
                     coordinates(for: object, rotation: true)
                 }
-                if object.kind == .vrm, let subject = state.vrm.subject {
+                if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {
@@ -710,15 +1145,24 @@ private struct DoublePressTrialSetup: View {
         let assigned = state.doublePressTrialToolIDs(for: balloonID)
         if assigned.count == 2 {
             if let trial = state.doublePressPrototype(for: balloonID) {
-                let mode = trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
+                let mode = trial.usesPairedWallExperiment ? "同片内外双壁（V17 试验）"
+                    : trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
                     : trial.usesOpenPadSupport ? "开放双压具（V9）" : "双压具（旧版）"
                 LabeledContent("双压具模式", value: mode)
+                if let issue = trial.pairedWallIssue {
+                    Text(issue.message).foregroundStyle(.secondary)
+                }
             }
             ForEach(assigned.indices, id: \.self) { index in
                 boundTool(assigned[index], at: index)
             }
-            Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
-                .foregroundStyle(.secondary)
+            if state.doublePressPrototype(for: balloonID)?.usesPairedWallExperiment == true {
+                Text("本次试验只承接已配对的内外壁与轴向移动。保存会保留两件压具和膜的物理状态，重开后保持暂停。")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
+                    .foregroundStyle(.secondary)
+            }
             Button("解除双压具绑定") {
                 let applied = state.edit("解除双压具绑定") { state.removeDoublePressTrial(for: balloonID) }
                 failure = applied == true ? nil : "试验仍在接触。请移开压具后再试。"

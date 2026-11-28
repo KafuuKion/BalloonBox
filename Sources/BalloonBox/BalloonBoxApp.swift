@@ -7,6 +7,61 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            case "--offscreen-paired-wall-experiment":
+                guard arguments.count == 6, ["write","read"].contains(arguments[5]) else {
+                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录、私有输出目录和 write 或 read。")
+                }
+                try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
+                    phase: arguments[5])
+            case "--offscreen-oblique-wall-project":
+                guard arguments.count == 7, ["write","read"].contains(arguments[6]) else {
+                    throw OffscreenCheck(step:"expected original Donut, fixtures, original slide, private output and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                if arguments[6] == "write" {
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true)
+                } else {
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output)
+                }
+            case "--offscreen-oblique-actors-project":
+                guard arguments.count == 10 else {
+                    throw OffscreenCheck(step: "expected Donut, jaw fixtures, slide, output, actor project, Alicia, Twist and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                switch arguments[9] {
+                case "write":
+                    let actorInputs = ObliquePairedWallNativeCheck.ActorInputs(
+                        project: URL(fileURLWithPath: arguments[6]), alicia: URL(fileURLWithPath: arguments[7]),
+                        twist: URL(fileURLWithPath: arguments[8]))
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true,
+                        actorInputs: actorInputs)
+                case "read":
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output, requiresActors: true)
+                default:
+                    throw OffscreenCheck(step: "expected write or read")
+                }
+            case "--offscreen-oblique-side-project":
+                guard arguments.count == 7 else {
+                    throw OffscreenCheck(step: "expected original V20, real route, actor evidence, output and write/read")
+                }
+                try await ObliquePairedWallNativeCheck.verifySideProject(input: URL(fileURLWithPath: arguments[2]),
+                    routeFile: URL(fileURLWithPath: arguments[3]), actorReference: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), phase: arguments[6])
+            case "--offscreen-oblique-paired-wall-experiment":
+                let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
+                guard arguments.count == 6 || continueToRelease else {
+                    throw PhotoCheckError("需要原 Donut USDZ、原斜入夹具目录、真滑移轨迹目录及私有输出目录，可加 --unpaired-and-release。")
+                }
+                try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), slideFolder: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), continueToRelease: continueToRelease)
+            #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
             case "--offscreen-prop-rod-check":
@@ -44,6 +99,13 @@ struct BalloonBoxEntry {
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
                 try await ProjectActionHistoryCheck.run(modelURL: model, photoURL: photo)
                 if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+            case "--offscreen-object-png-check":
+                guard arguments.count == 3 else { throw PhotoCheckError("需要所选物体导出的验收目录。") }
+                try await WorkspaceObjectExportCheck.run(to: URL(fileURLWithPath: arguments[2]))
+            case "--offscreen-photo-preview-size-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84照片原件和输出目录。") }
+                try await PhotoPreviewDeliveryCheck.runPreviewSizing(photoURL: URL(fileURLWithPath: arguments[2]),
+                                                                      output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-preview-quality-check":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要V5项目和输出目录。") }
                 try await PhotoPreviewDeliveryCheck.runQuality(sceneFile: URL(fileURLWithPath: arguments[2]),
@@ -221,14 +283,50 @@ struct BalloonBoxEntry {
                 }
                 try await VRMPhotoCheck.run(fixtures: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
                                              depthPhoto: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-vrm-project-container-check":
+                guard arguments.count == 7 else { throw PhotoCheckError("需要双人物摆姿项目、旧项目、v1 和 v2 姿势及输出目录。") }
+                try await VRMProjectContainerCheck.run(posedProject: URL(fileURLWithPath: arguments[2]),
+                                                       legacyProject: URL(fileURLWithPath: arguments[3]),
+                                                       legacyPose: URL(fileURLWithPath: arguments[4]),
+                                                       priorPlaybackPose: URL(fileURLWithPath: arguments[5]),
+                                                       output: URL(fileURLWithPath: arguments[6]))
+            case "--offscreen-vrm-tail-drag-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await SceneViewport.runSpringTailDragOffscreen(project: URL(fileURLWithPath: arguments[2]),
+                                                                  output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-paused-posing-check":
+                guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkPausedSpringPosing(project: URL(fileURLWithPath: arguments[2]),
+                    output: URL(fileURLWithPath: arguments[3]), checkNative: arguments.dropFirst(4).first == "--native")
+            case "--offscreen-vrm-local-force-check":
+                guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkActorLocalForce(project: URL(fileURLWithPath: arguments[2]),
+                    output: URL(fileURLWithPath: arguments[3]), checkNative: arguments.dropFirst(4).first == "--native")
+            case "--offscreen-vrm-anchor-contact-check":
+                guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkAnchorContact(project: URL(fileURLWithPath: arguments[2]),
+                    output: URL(fileURLWithPath: arguments[3]), checkNativeOutline: arguments.dropFirst(4).first == "--native-outline")
+            case "--offscreen-vrm-blended-anchor-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkBlendedAnchor(project: URL(fileURLWithPath: arguments[2]),
+                                                              output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-anchor-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkSurfaceAnchors(project: URL(fileURLWithPath: arguments[2]),
+                                                               output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-vrm-actor-playback-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await VRMWorkspaceCheck.checkActorPlayback(project: URL(fileURLWithPath: arguments[2]),
+                                                              output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-workspace-check":
-                guard arguments.count == 5 else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-workspace-check <Twist.vrm> <spring-colliders.vrm> <output-directory>\n".utf8))
+                guard (5...6).contains(arguments.count) else {
+                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-workspace-check <Twist.vrm> <spring-colliders.vrm> <output-directory> [Alicia.vrm]\n".utf8))
                     exit(EXIT_FAILURE)
                 }
                 try await VRMWorkspaceCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                 springURL: URL(fileURLWithPath: arguments[3]),
-                                                outputDirectory: URL(fileURLWithPath: arguments[4]))
+                                                outputDirectory: URL(fileURLWithPath: arguments[4]),
+                                                aliciaURL: arguments.dropFirst(5).first.map { URL(fileURLWithPath: $0) })
             case "--offscreen-vrm-material-check":
                 guard arguments.count == 5 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-vrm-material-check <Twist.vrm> <material-1.vrm> <output-directory>\n".utf8))
@@ -497,6 +595,11 @@ struct BalloonBoxEntry {
                 }
                 try await SurfaceObservationCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                       output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-surface-anchor-check":
+                guard arguments.count == 3 else {
+                    throw OffscreenCheck(step: "expected --offscreen-surface-anchor-check <Donut.usdz>")
+                }
+                try await SceneViewport.runSurfaceAnchorCheck(asset: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-photo-area-light-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-area-light-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))
@@ -661,9 +764,11 @@ struct BalloonBoxEntry {
 }
 
 struct BalloonBoxApp: App {
+    @NSApplicationDelegateAdaptor(WorkspaceDocumentOpenEvents.self) private var documentOpenEvents
+
     var body: some Scene {
         Window("BalloonBox", id: "workspace") {
-            BalloonWorkspaceView()
+            BalloonWorkspaceView(documentOpenEvents: documentOpenEvents)
                 .frame(minWidth: 850, minHeight: 560)
         }
         .defaultSize(width: 1200, height: 780)

@@ -2,7 +2,7 @@
 
 ## 产品摄影预览
 
-「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。场景可放置一个人物，新导入时按源尺寸放到气球旁并选中。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+「添加对象」和「摄影」均可导入`.vrm`和`.vrm.glb`。每次导入将人物按源尺寸放到现有场景物体右侧并选中。可以在层级、视口或摄影的「人物设置」切换人物。原生Swift读取GLB并以CPU计算蒙皮和表情变形，随后将模型三角面送入与气球、USDZ和照片共用的机位与深度比较。VRM 0.x前向为−Z，导入时绕Y轴旋转180°，统一至1.0的+Z前向。[VRM坐标约定](https://vrm.dev/en/vrm/gltf/vrm10_details/) · [glTF 2.0二进制格式和蒙皮](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
 
 在仓库根目录生成两版同源人形夹具，并用签名应用复跑。可额外传入[固定机位深度实验](../FixedCameraDepth/README.md)生成的`depth.heic`，使用能访问系统HEIF解码服务的本机运行权限。
 
@@ -25,7 +25,7 @@ VRM 1.0发束接入文件自带的球形和胶囊碰撞器。0.x发束和配饰�
 
 摄影画面的「拖动摆姿」可分别移动手腕、脚踝并调整屈膝方向，摆姿随项目保存。[手腕操作](ArmPosing.md) · [腕腿联验](LegPosing.md#签名应用无窗口复跑)
 
-选中VRM，在「人物设置」的「姿势文件」点「保存姿势…」，将当前骨骼局部旋转和手调表情强度保存为`.balloonbox-pose.json`。在同一或另一场景选中具备对应骨骼和表情的人物，再点「应用姿势…」。应用会替换当前的手调骨骼与表情，摆位、朝向、场景视线目标、机位、照片和灯光沿用目标场景设置。[VRoid摄影姿势保存与加载参考](https://vroid.pixiv.help/hc/en-us/articles/13040108436761-How-to-Save-and-Load-Poses)
+选中VRM，在「人物设置」的「姿势文件」点「保存姿势…」，将当前骨骼局部旋转和手调表情强度保存为`.bbpose`。在同一或另一场景选中具备对应骨骼和表情的人物，再点「应用姿势…」。该入口也接受已有的`.balloonbox-pose.json`或以`.json`结尾的旧姿势文件。应用会替换当前的手调骨骼与表情，摆位、朝向、场景视线目标、机位、照片和灯光沿用目标场景设置。[VRoid摄影姿势保存与加载参考](https://vroid.pixiv.help/hc/en-us/articles/13040108436761-How-to-Save-and-Load-Poses)
 
 2026-11-26签名应用用两个独立导入的官方Twist无窗口复验。193字节的文件保存了两处骨骼旋转和一项表情。目标场景在暂停时修改第二套姿势，静帧改变1,480个像素。应用原姿势后，24,951个顶点回到同一摆位下的手调对照，384×288的PNG逐字节一致。目标场景的摆位、朝向、视线、两个机位、照片和手调灯光保持一致，发束步数仍为0。含目标人物缺失通道的姿势在应用前被拒绝。
 
@@ -137,13 +137,23 @@ python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fi
   "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
 ```
 
+在复跑命令的输出目录后添加 [Alicia Solid作者原件](SpringBone.md#alicia-solid作者原件)的路径，可继续用真实VRM 0.x和1.0核对同场显示、单独点选、独立手动姿势、导入与移除的撤回／重做、同模型重复加载，以及存档前后同机位画面。复跑生成两人同场的预览和写实PNG，以及可重开的单人物和多人物项目。
+
 ## 真实角色基础材质
 
 读取GLB内嵌PNG／JPEG、底色倍乘、纹理坐标及采样边界。摄影在线性空间应用普通glTF的`COLOR_0`，MToon材质按规范忽略顶点色。摄影的MToon基础着色用文件的`shadeColorFactor`、`shadeMultiplyTexture`、明暗转折和过渡宽度。两种摄影模式按实际交点采样。`OPAQUE`忽略纹理透明度，`MASK`丢弃低于阈值的覆盖，`BLEND`按深度混合人物、近物和照片。[glTF材质规范](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#materials) · [MToon 1.0照明规范](https://github.com/vrm-c/vrm-specification/tree/master/specification/VRMC_materials_mtoon-1.0#lighting)
 
+VRM 0.x的`VRM/MToon`材质也可在轻量预览和写实静帧使用作者的阴影色、阴影贴图及明暗过渡。读取器按glTF材质索引绑定旧声明，将sRGB阴影色和明暗区间换算到摄影材质。缺少阴影贴图时沿用底色贴图。[UniVRM材质迁移](https://vrm.dev/en/univrm1/migrate_vrm0/feature/#mtoon) · [明暗区间换算](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM10/MToon10/Runtime/MToon10Migrator.cs)
+
+在`b235dbcf`基线上，用[DWANGO的Alicia Solid 0.51原件](SpringBone.md#alicia-solid作者原件)设头部旋转13°与`joy`强度0.64，暂停后在384×256画幅来回切换摄影模式。20个摄影网格部件读到作者MToon。轻量预览和写实静帧分别有4,578和4,975个SDR像素变化，前后对照的摆姿网格及每种模式的可见深度逐值一致，切回轻量预览时输出逐像素一致。同机位参数下，官方Twist 1.0两种摄影的SDR和可见深度均逐值一致。本次用生产导入器、蒙皮及摄影渲染请求的无窗口程序复跑。
+
+VRM 0.x的`_SphereAdd`在两种摄影模式按镜头方向和摆姿法线采样，并把作者MatCap高光叠加到线性颜色。用同一Alicia原件拍摄正面和36°斜侧近景，14个部件共用原件的`Sphere`纹理。正面轻量预览、正面写实静帧和斜侧轻量预览分别有22,246、9,302和20,634个SDR像素受高光影响。三个对照逐像素保留可见深度。切回正面轻量预览后画面和暂停姿势逐值一致。官方Twist的13个MToon部件均无该贴图。验收使用生产导入器和两种摄影渲染请求的无窗口程序。[UniVRM 0.x MatCap着色](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/MToon/Shaders/MToonCore.cginc)
+
+VRM 0.x的MToon材质声明透明写深度时，轻量预览和写实静帧的直达相机射线按同一子网格的原三角形顺序处理自遮挡。Alicia原件的刘海材质队列为2550，近处半透明片可阻挡同一子网格中后画的远片。384×256正面近景的轻量预览和标准写实静帧分别有2和3个SDR像素变化，可见深度逐像素一致。将同一个原件后片作为独立普通透明绘制时，轻量预览和单采样写实的定位像素均保留后片颜色。MatCap、作者明暗和暂停姿势一同参与验证。[0.51.0材质导入](https://github.com/vrm-c/UniVRM/blob/1b36bee64749c20c8638a814d7b42df2c70ddf98/Assets/VRM/UniVRM/Scripts/Format/VRMMaterialImporter.cs#L54-L60) · [固定版本的深度测试](https://github.com/Santarh/MToon/blob/95d383bbdb0da00981181e5ccf3d2d8dd89848f8/MToon/Resources/Shaders/MToon.shader#L43-L52)
+
 工作区把共享网格、底色纹理、采样设置和透明模式送到RealityKit基础PBR材质。上传的UV适配其纹理原点。`BLEND`使用独立线性透明度纹理。`MASK`按文件阈值把透明度纹理转换成二值覆盖，保留区域按不透明表面绘制。裁切覆盖采用源纹素的最近邻，线性过滤下的边缘为近似。普通glTF顶点色在两种摄影模式生效，工作区保留其顶点数据。[RealityKit透明输入](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacity) · [RealityKit透明裁切](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacitythreshold)
 
-采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。本切片限于基础材质。轮廓、法线贴图、MatCap、完整MToon光照与扩展透明队列另行验证。
+采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。完整应用的界面验收、轮廓、法线贴图、1.0 MatCap、完整MToon光照及跨绘制透明队列另行验证。
 
 2026-11-26签名应用无窗口复跑官方Twist。13个部件都使用原件的内嵌底色纹理，并均声明`OPAQUE`。摄影与RealityKit的网格相同。RealityKit同机位移除纹理后，14,712个像素发生变化。恢复原纹理后，发色、眼睛、鞋和服装可见，人物和气球都留在同场。更改表情后复用同一网格资源和已绑定纹理。
 

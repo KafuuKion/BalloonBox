@@ -63,10 +63,18 @@ struct PhotoLighting: Equatable, Sendable {
         let brightness = samples.filter { $0.coverage >= 0.5 }.map(\.brightness).sorted()
         guard let last = brightness.indices.last else { return nil }
         let low = brightness[last / 4]
-        let high = max(brightness[last * 98 / 100], supportedHDRPeak(in: samples, width: width))
+        let percentileHigh = brightness[last * 98 / 100]
+        // Core Image carries decoded headroom through the float conversion.
+        // A known SDR source can overshoot white during interpolation. Unknown
+        // headroom (including scene-linear files) can still have real HDR.
+        let allowsCompactHDR = image.contentHeadroom != 1
+        let high = allowsCompactHDR
+            ? max(percentileHigh, supportedHDRPeak(in: samples, width: width)) : percentileHigh
         guard high > low else { return nil }
 
-        // Limit the weight of outliers while measuring the chosen region's original color.
+        // Bound the HDR contribution as well as its weight: an isolated sample
+        // must not re-enter at full intensity or tint through the region mean.
+        let keyCeiling = max(1, high)
         let cutoff = (low + high) / 2
         var weights = samples.map { max(0, min(high, $0.brightness) - cutoff) * $0.coverage * $0.coverage }
         var brightest = 0.0
@@ -85,7 +93,10 @@ struct PhotoLighting: Equatable, Sendable {
                 strength += weight
                 position += weight * SIMD2((Double(column) + 0.5) / Double(width),
                                            (Double(row) + 0.5) / Double(height))
-                color += weight * samples[index].color
+                let sample = samples[index]
+                let colorScale = allowsCompactHDR && sample.brightness > keyCeiling
+                    ? keyCeiling / sample.brightness : 1
+                color += (weight * colorScale) * sample.color
                 if column > 0, weights[index - 1] > 0 { pending.append(index - 1) }
                 if column + 1 < width, weights[index + 1] > 0 { pending.append(index + 1) }
                 if row > 0, weights[index - width] > 0 { pending.append(index - width) }

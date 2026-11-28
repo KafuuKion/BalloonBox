@@ -1,0 +1,259 @@
+import AppKit
+import Darwin
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct WorkspaceDroppedFile {
+    enum Kind {
+        // Establish the project before adding assets, and resolve poses after importing characters.
+        case project, model, vrm, pose
+
+        var batchOrder: Int {
+            switch self {
+            case .project: 0
+            case .model, .vrm: 1
+            case .pose: 2
+            }
+        }
+    }
+
+    let url: URL
+    let kind: Kind
+
+    init(_ url: URL) throws {
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let name = url.lastPathComponent.lowercased()
+        if let dedicatedKind = Self.dedicatedDocumentKind(for: name) {
+            kind = dedicatedKind
+        } else if name.hasSuffix(".balloonbox.json") {
+            kind = .project
+        } else if name.hasSuffix(".balloonbox-pose.json") {
+            kind = .pose
+        } else if name.hasSuffix(".usdz") {
+            kind = .model
+        } else if name.hasSuffix(".vrm") || name.hasSuffix(".vrm.glb") {
+            kind = .vrm
+        } else {
+            throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")
+        }
+        self.url = url
+    }
+
+    init?(systemURL: URL) {
+        guard systemURL.isFileURL, !systemURL.hasDirectoryPath,
+              let kind = Self.dedicatedDocumentKind(for: systemURL.lastPathComponent.lowercased()) else { return nil }
+        self.url = systemURL
+        self.kind = kind
+    }
+
+    private static func dedicatedDocumentKind(for name: String) -> Kind? {
+        if name.hasSuffix(".bbproj") || name.hasSuffix(".bbprojgz") { return .project }
+        if name.hasSuffix(".bbpose") { return .pose }
+        return nil
+    }
+
+    static func receive(_ provider: NSItemProvider) -> AsyncStream<Result<Self, Error>> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Result<Self, Error>.self)
+        // Request all URLs while the drop handler still owns the item providers.
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+            defer { continuation.finish() }
+            if let error {
+                continuation.yield(.failure(error))
+                return
+            }
+            let url = item as? URL
+                ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                ?? (item as? String).flatMap { URL(string: $0) }
+            continuation.yield(Result {
+                guard let url else { throw PhotoCheckError("无法读取拖入的本地文件地址。") }
+                return try Self(url)
+            })
+        }
+        return stream
+    }
+}
+
+struct WorkspaceFileBatch {
+    private var remaining: ArraySlice<WorkspaceDroppedFile>
+
+    init(_ files: [WorkspaceDroppedFile]) {
+        let ordered = files.enumerated().sorted { left, right in
+            let lhs = left.element.kind.batchOrder
+            let rhs = right.element.kind.batchOrder
+            return lhs == rhs ? left.offset < right.offset : lhs < rhs
+        }
+        remaining = ArraySlice(ordered.map(\.element))
+    }
+
+    var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
+
+    mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
+
+    mutating func skipDependentFiles() {
+        remaining.removeAll { $0.kind != .project }
+    }
+}
+
+struct WorkspacePoseTarget: Identifiable {
+    let id: UUID
+    let name: String
+    let choiceTitle: String
+}
+
+struct WorkspacePoseDropPlan {
+    let compatible: [WorkspacePoseTarget]
+    let preferred: WorkspacePoseTarget?
+    let includesPlayback: Bool
+    let manualOnlyExplanation: String?
+
+    @MainActor
+    init(preset: VRMPosePreset, stage: VRMPhotoStage, selectedID: UUID?) throws {
+        let source = preset.sourceModelFingerprint?.lowercased()
+        let missingSource = source.flatMap { fingerprint in
+            stage.unavailableDocumentAvatars.first { $0.resource.sha256?.lowercased() == fingerprint }
+        }
+        let subjects = stage.subjects
+        guard !subjects.isEmpty else {
+            if let missingSource {
+                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+            }
+            throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
+        }
+
+        let matches = source.map { stage.poseSubjects(matching: $0) } ?? []
+        includesPlayback = preset.playback != nil && !matches.isEmpty
+        if preset.playback != nil && matches.isEmpty {
+            manualOnlyExplanation = missingSource.map {
+                "重新关联「\($0.resource.filename)」后可应用完整姿势。也可以选择兼容人物，只应用骨骼和表情。"
+            } ?? "只有同源人物能恢复发束与锚点。可以选择兼容人物，只应用骨骼和表情。"
+        } else {
+            manualOnlyExplanation = nil
+        }
+        let requiredIDs = matches.count > 1 || includesPlayback ? Set(matches.map(\.id)) : nil
+        let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
+        let checked: [(target: WorkspacePoseTarget, edit: Result<VRMAvatar.Edit, Error>)] = subjects.enumerated().compactMap {
+            index, subject in
+            guard requiredIDs?.contains(subject.id) != false else { return nil }
+            let name = subject.avatar.name
+            var detail = "人物 \(index + 1)"
+            if nameCounts[name, default: 0] > 1 {
+                let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
+                    $0.formatted(.number.precision(.fractionLength(2)))
+                }
+                detail += " · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
+            }
+            if selectedID == subject.id { detail += " · 当前选中" }
+            let target = WorkspacePoseTarget(id: subject.id, name: name, choiceTitle: "\(name)（\(detail)）")
+            return (target: target, edit: Result { try preset.manualEdit(for: subject.avatar) })
+        }
+
+        compatible = checked.compactMap { candidate in
+            if case .success = candidate.edit { return candidate.target }
+            return nil
+        }
+        guard !compatible.isEmpty else {
+            if let missingSource {
+                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+            }
+            if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
+            if checked.count == 1, let only = checked.first { _ = try only.edit.get() }
+            throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
+        }
+
+        preferred = matches.count == 1 ? compatible.first { $0.id == matches[0].id } : nil
+    }
+}
+
+@MainActor
+@Observable
+final class WorkspaceFileDrop {
+    @ObservationIgnored private(set) weak var window: NSWindow?
+    private(set) var hasWindow = false
+    var task: Task<Void, Never>?
+    var modelsNeedingRole: [ImportedModel] = []
+
+    func updateWindow(_ window: NSWindow?) {
+        self.window = window
+        hasWindow = window != nil
+    }
+
+    static func saveProjectCopy(_ document: SceneDocument, using selection: SceneDocumentPanels.SaveSelection,
+                                originalPhoto: ProjectAttachmentArchive.Photo?, preview: Data?) async throws {
+        let destination = selection.url
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+        let files = FileManager.default
+        let parentFolder = destination.deletingLastPathComponent()
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: parentFolder, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let draft = staging.appendingPathComponent(destination.lastPathComponent)
+        _ = try await SceneProjectFile.write(document, to: draft, embedPhoto: selection.embedPhoto,
+                                             compressed: selection.compressed, originalPhoto: originalPhoto, preview: preview)
+        try Task.checkCancellation()
+        // Publish the complete archive in one operation and reject any existing destination.
+        guard renamex_np(draft.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    func ask(_ title: String, message: String, buttons: [String],
+             picker: WorkspacePosePicker? = nil) async -> NSApplication.ModalResponse? {
+        guard let window, !Task.isCancelled else { return nil }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.accessoryView = picker
+        for name in buttons {
+            let button = alert.addButton(withTitle: name)
+            if name == "取消" { button.keyEquivalent = "\u{1b}" }
+        }
+        if let picker { picker.requireSelection(before: alert.buttons[0]) }
+        return await alert.beginSheetModal(for: window)
+    }
+}
+
+@MainActor
+final class WorkspacePosePicker: NSPopUpButton {
+    private weak var confirm: NSButton?
+
+    func requireSelection(before confirm: NSButton) {
+        self.confirm = confirm
+        target = self
+        action = #selector(selectionChanged)
+        selectItem(at: 0)
+        selectionChanged()
+    }
+
+    @objc private func selectionChanged() {
+        confirm?.isEnabled = indexOfSelectedItem > 0
+    }
+}
+
+/// The workspace can accept a drop on a window that wasn't key when dragging began.
+struct WorkspaceDropWindow: NSViewRepresentable {
+    let drop: WorkspaceFileDrop
+
+    func makeNSView(context: Context) -> Reader {
+        let reader = Reader()
+        reader.drop = drop
+        return reader
+    }
+
+    func updateNSView(_ view: Reader, context: Context) {}
+
+    final class Reader: NSView {
+        weak var drop: WorkspaceFileDrop?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // SwiftUI observes readiness after the native view finishes updating.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                drop?.updateWindow(window)
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}

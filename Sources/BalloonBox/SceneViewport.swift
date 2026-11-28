@@ -7,7 +7,8 @@ import simd
 struct SceneViewport: View {
     let state: SceneState
     let navigationEnabled: Bool
-    var onObjectTransformEnded: ((UUID) -> Void)? = nil
+    var onObjectTransformEnded: ((UUID?) -> Void)? = nil
+    var projectPreview: WorkspaceProjectPreview? = nil
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
@@ -97,18 +98,21 @@ struct SceneViewport: View {
         RealityViewportRepresentable(
             state: state,
             objects: state.workspaceObjects,
-            avatar: state.vrm.subject,
+            avatars: state.vrm.subjects,
             membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
+            preparedRoundPads: state.readyRoundPadRefinements,
             enabledImportedMembranes: state.enabledImportedMembranes,
-            placementPenetrationIDs: state.placementPenetrationIDs,
+            placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
+            localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
+            springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
-            onObjectTransformEnded: onObjectTransformEnded
+            onObjectTransformEnded: onObjectTransformEnded, projectPreview: projectPreview
         )
         .id(state.viewportRevision)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
@@ -204,29 +208,36 @@ enum TransformTool: String, CaseIterable, Identifiable {
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     let objects: [SceneObject]
-    let avatar: VRMPhotoSubject?
+    let avatars: [VRMPhotoSubject]
     let membranes: [UUID: MembraneSnapshot.Display]
     let importedMembranes: [UUID: ImportedMembraneSurface]
+    let preparedRoundPads: [UUID: RoundPadRefinement.Basis]
     let enabledImportedMembranes: Set<UUID>
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    let localSpringForce: VRMLocalSpringForce?
+    let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
     let combinesMoveAndRotate: Bool
     let framingRequest: Int
     let cameraRevision: UUID
     let navigationEnabled: Bool
-    let onObjectTransformEnded: ((UUID) -> Void)?
+    let onObjectTransformEnded: ((UUID?) -> Void)?
+    let projectPreview: WorkspaceProjectPreview?
 
     func makeNSView(context: Context) -> WorkspaceARView {
-        WorkspaceARView(frame: .zero)
+        let view = WorkspaceARView(frame: .zero)
+        projectPreview?.viewport = view
+        return view
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, avatar: avatar, selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, tool: tool,
+        view.update(state: state, objects: objects, avatars: avatars, selection: selection,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce,
+                    springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
-                    membranes: membranes, importedMembranes: importedMembranes,
+                    membranes: membranes, importedMembranes: importedMembranes, preparedRoundPads: preparedRoundPads,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
                     placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
@@ -241,6 +252,7 @@ final class WorkspaceARView: ARView {
 
     private struct ImportedMembraneVisual {
         let bridge: ImportedMembraneViewportMesh
+        let topology: UUID?
         let originalNode: Entity
         let originalModel: ModelComponent
         var surface: ImportedMembraneSurface?
@@ -254,21 +266,29 @@ final class WorkspaceARView: ARView {
     private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
-    private let avatarFrames = WorkspaceAvatarFrames()
+    private var preparedRoundPadVisuals: [UUID: (id: UUID, bridge: ImportedMembraneViewportMesh)] = [:]
+    private var originalMembraneBridges: [UUID: ImportedMembraneViewportMesh] = [:]
+    private var avatarFrames: [UUID: WorkspaceAvatarFrames] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
     private weak var state: SceneState?
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
+    private var localSpringForce: VRMLocalSpringForce?
+    private var springPosePick: SceneState.VRMSpringPosePick?
+    private var springTailHandle: ModelEntity?
+    private var vrmForceArrow: Entity?
+    private var vrmForceArrowActive: Bool?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
+    private var fixedPointMarker: ModelEntity?
     private var tool: TransformTool = .move
     private var combinesMoveAndRotate = false
     private var framingRequest = 0
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
     private var navigationEnabled = true
-    private var onObjectTransformEnded: ((UUID) -> Void)?
+    private var onObjectTransformEnded: ((UUID?) -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
     private enum NavigationSource: Equatable {
         case key(UInt16)
@@ -315,19 +335,22 @@ final class WorkspaceARView: ARView {
     fileprivate func update(
         state: SceneState,
         objects: [SceneObject],
-        avatar: VRMPhotoSubject? = nil,
+        avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
+        localSpringForce: VRMLocalSpringForce? = nil,
+        springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
         combinesMoveAndRotate: Bool = false,
         framingRequest: Int,
         membranes: [UUID: MembraneSnapshot.Display] = [:],
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+        preparedRoundPads: [UUID: RoundPadRefinement.Basis] = [:],
         enabledImportedMembranes: Set<UUID> = [],
         cameraRevision: UUID? = nil,
         navigationEnabled: Bool = true,
         placementPenetrationIDs: Set<UUID> = [],
-        onObjectTransformEnded: ((UUID) -> Void)? = nil
+        onObjectTransformEnded: ((UUID?) -> Void)? = nil
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
@@ -352,9 +375,24 @@ final class WorkspaceARView: ARView {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
             importedMembraneVisuals.removeValue(forKey: id)
+            originalMembraneBridges.removeValue(forKey: id)
         }
-        avatarFrames.submit(avatar, to: objectRoot)
-        if let bridge = avatarFrames.bridge { entities[bridge.id] = bridge.root }
+        preparedRoundPadVisuals = preparedRoundPadVisuals.filter { preparedRoundPads[$0.key]?.id == $0.value.id }
+        let avatarIDs = Set(avatars.map(\.id))
+        for id in avatarFrames.keys.filter({ !avatarIDs.contains($0) }) {
+            avatarFrames.removeValue(forKey: id)?.submit(nil, to: objectRoot)
+        }
+        for avatar in avatars {
+            let id = avatar.id
+            let frames = avatarFrames[id] ?? WorkspaceAvatarFrames { [weak self] in
+                guard let self, self.selectedObject?.id == id,
+                      self.localSpringForce != nil || self.springPosePick != nil else { return }
+                self.updateSurfaceMarkers()
+            }
+            avatarFrames[avatar.id] = frames
+            frames.submit(avatar, to: objectRoot)
+            if let bridge = frames.bridge { entities[avatar.id] = bridge.root }
+        }
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
@@ -370,6 +408,7 @@ final class WorkspaceARView: ARView {
                 }
             }
             if object.importedAsBalloon {
+                if let basis = preparedRoundPads[object.id] { prepareImportedMembraneVisual(basis, on: entity, object: object) }
                 updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
                                        on: entity, object: object)
             }
@@ -378,6 +417,12 @@ final class WorkspaceARView: ARView {
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
+        self.localSpringForce = localSpringForce
+        self.springPosePick = springPosePick
+        if case .springTail(let spring) = pointerAction,
+           springPosePick?.actor != spring.edit.actor || springPosePick?.node != spring.edit.node {
+            finishDrag()
+        }
         updateGizmo()
         updateSurfaceMarkers()
 
@@ -443,6 +488,20 @@ final class WorkspaceARView: ARView {
         return outline
     }
 
+    /// Allocate the native buffers when the source topology arrives, ahead of
+    /// any pressure update. The bridge stays detached until this topology is shown.
+    private func prepareImportedMembraneVisual(_ basis: RoundPadRefinement.Basis, on root: Entity,
+                                               object: SceneObject) {
+        guard preparedRoundPadVisuals[object.id]?.id != basis.id else { return }
+        if let visual = importedMembraneVisuals[object.id], visual.topology == basis.id {
+            preparedRoundPadVisuals[object.id] = (basis.id, visual.bridge)
+            return
+        }
+        guard let original = importedMembraneVisuals[object.id]?.originalModel ?? Self.firstModel(in: root)?.component,
+              let bridge = try? ImportedMembraneViewportMesh(part: basis.mesh, materials: original.materials) else { return }
+        preparedRoundPadVisuals[object.id] = (basis.id, bridge)
+    }
+
     private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
                                         object: SceneObject) {
         if !enabled {
@@ -452,7 +511,9 @@ final class WorkspaceARView: ARView {
             }
             return
         }
-        if var visual = importedMembraneVisuals[object.id] {
+        let topology = surface?.roundPad?.basis.id
+        let previous = importedMembraneVisuals[object.id]
+        if var visual = previous, visual.topology == topology {
             if visual.surface != surface {
                 visual.bridge.apply(surface)
                 visual.surface = surface
@@ -460,17 +521,36 @@ final class WorkspaceARView: ARView {
             }
             return
         }
-        guard let surface, let basis = Self.authoringMesh(for: object),
-              let original = Self.firstModel(in: root),
-              let bridge = try? ImportedMembraneViewportMesh(part: basis.mesh, materials: original.component.materials) else { return }
+        guard let surface else {
+            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
+                visual.bridge.entity.removeFromParent()
+                visual.originalNode.components.set(visual.originalModel)
+            }
+            return
+        }
+        guard let original = previous.map({ ($0.originalNode, $0.originalModel) }) ?? Self.firstModel(in: root) else { return }
+        let bridge: ImportedMembraneViewportMesh
+        if let topology, let prepared = preparedRoundPadVisuals[object.id], prepared.id == topology {
+            bridge = prepared.bridge
+        } else if topology == nil, let baseline = originalMembraneBridges[object.id] {
+            bridge = baseline
+        } else {
+            guard let basis = surface.roundPad?.basis.mesh ?? Self.authoringMesh(for: object)?.mesh,
+                  let created = try? ImportedMembraneViewportMesh(part: basis, materials: original.1.materials) else { return }
+            bridge = created
+            if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind, model.isExactRoundNormalCarrier {
+                originalMembraneBridges[object.id] = bridge
+            }
+        }
         // Built-in roots already carry the object size (including legacy
         // picking shape). The sparse bridge is already in object-local metres.
         if object.kind == .balloon { bridge.entity.scale = SIMD3<Float>(repeating: 1) / object.size }
-        root.addChild(bridge.entity)
-        original.node.components.remove(ModelComponent.self)
         bridge.apply(surface)
-        importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, originalNode: original.node,
-            originalModel: original.component, surface: surface)
+        previous?.bridge.entity.removeFromParent()
+        root.addChild(bridge.entity)
+        if previous == nil { original.0.components.remove(ModelComponent.self) }
+        importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, topology: topology,
+            originalNode: original.0, originalModel: original.1, surface: surface)
     }
 
     private static func authoringMesh(for object: SceneObject) -> (mesh: PhotoMesh, modelID: UUID)? {
@@ -706,9 +786,49 @@ final class WorkspaceARView: ARView {
 
     /// Workspace-only, depth-tested glyphs; they have no collision, gesture, or photo object.
     private func updateSurfaceMarkers() {
-        guard let anchors = authoringAnchors, let object = selectedObject, object.id == anchors.objectID,
-              entities[object.id]?.isEnabled == true, let basis = Self.authoringMesh(for: object),
-              bounds.height > 0 else {
+        updateSpringTailHandle()
+        guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
+            vrmForceArrow?.isEnabled = false
+            fixedPointMarker?.isEnabled = false
+            for marker in surfaceMarkers.values { marker.isEnabled = false }
+            return
+        }
+        if object.kind == .vrm {
+            fixedPointMarker?.isEnabled = false
+            let actor = state?.vrm.subject(withID: object.id)
+            if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
+               let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
+                let normal = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
+                updateSurfaceMarker(.sculpt, point: (point.position, normal), object: object)
+            } else {
+                surfaceMarkers[.sculpt]?.isEnabled = false
+            }
+            if let localSpringForce, let actor,
+               let part = actor.avatar.sourcePart(for: localSpringForce.attachment),
+               let point = avatarFrames[object.id]?.markerPoint(at: localSpringForce.attachment, part: part) {
+                // Hair can be double-sided. Keep the small depth offset on the viewed side.
+                let facing = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
+                updateSurfaceMarker(.force, point: (point.position, facing), object: object)
+                if let direction = localSpringForce.unitDirection, let marker = surfaceMarkers[.force], marker.isEnabled {
+                    updateVRMForceArrow(at: marker, direction: object.orientation.act(direction),
+                                        active: state?.vrmForceDraft?.actor != object.id && localSpringForce.isEnabled && localSpringForce.magnitude > 0)
+                } else {
+                    vrmForceArrow?.isEnabled = false
+                }
+            } else {
+                vrmForceArrow?.isEnabled = false
+                surfaceMarkers[.force]?.isEnabled = false
+            }
+            return
+        }
+        vrmForceArrow?.isEnabled = false
+        guard let anchors = authoringAnchors, object.id == anchors.objectID else {
+            for marker in surfaceMarkers.values { marker.isEnabled = false }
+            fixedPointMarker?.isEnabled = false
+            return
+        }
+        updateFixedPointMarker(anchors.fixedPoint, on: object)
+        guard anchors.force != nil || anchors.sculpt != nil, let basis = Self.authoringMesh(for: object) else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
@@ -720,39 +840,143 @@ final class WorkspaceARView: ARView {
             // One marker is sufficient when both controls name the same source point.
             guard let markerAnchor, markerAnchor.modelID == basis.modelID,
                   !(kind == .sculpt && anchors.force == anchors.sculpt),
-                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: basis.mesh, edits: edits, objectPose: objectPose),
-                  let screen = project(point.position), bounds.contains(screen) else {
+                  let point = Self.surfaceMarkerPoint(markerAnchor, mesh: basis.mesh, edits: edits, objectPose: objectPose) else {
                 surfaceMarkers[kind]?.isEnabled = false
                 continue
             }
-            let depth = -simd_dot(point.position - pose.eye, pose.orbitDirection)
-            guard depth > Float(PhotoCameraGeometry.nearDepth),
-                  simd_dot(point.normal, pose.eye - point.position) > 0 else {
-                surfaceMarkers[kind]?.isEnabled = false
-                continue
-            }
-            let angle = camera.camera.fieldOfViewInDegrees * .pi / 360
-            let radius = min(7 * depth * tan(angle) / Float(bounds.height), 0.03 * simd_reduce_min(object.size))
-            guard radius.isFinite, radius > 0 else {
-                surfaceMarkers[kind]?.isEnabled = false
-                continue
-            }
-            let marker: ModelEntity
-            if let existing = surfaceMarkers[kind] {
-                marker = existing
-            } else {
-                let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
-                marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
-                // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
-                anchor.addChild(marker)
-                surfaceMarkers[kind] = marker
-            }
-            let position = point.position + 0.32 * radius * point.normal
-            let scale = SIMD3<Float>(repeating: radius)
-            if marker.position != position { marker.position = position }
-            if marker.scale != scale { marker.scale = scale }
-            if !marker.isEnabled { marker.isEnabled = true }
+            updateSurfaceMarker(kind, point: point, object: object)
         }
+    }
+
+    private func updateSpringTailHandle() {
+        guard navigationEnabled, let state, let pick = springPosePick, state.selectedVRMSpringPosePick == pick,
+              entities[pick.actor]?.isEnabledInHierarchy == true, avatarFrames[pick.actor]?.appliedPose != nil,
+              let tail = try? state.vrm.displayedSpringSegment(for: pick.node, actor: pick.actor)?.tail,
+              let projected = project(tail), bounds.contains(projected), bounds.height > 0 else {
+            springTailHandle?.isEnabled = false
+            return
+        }
+        let depth = -simd_dot(tail - pose.eye, pose.orbitDirection)
+        guard depth > Float(PhotoCameraGeometry.nearDepth) else {
+            springTailHandle?.isEnabled = false
+            return
+        }
+        let radius = 16 * depth * tan(camera.camera.fieldOfViewInDegrees * .pi / 360) / Float(bounds.height)
+        guard radius.isFinite, radius > 0 else { springTailHandle?.isEnabled = false; return }
+        let marker: ModelEntity
+        if let springTailHandle {
+            marker = springTailHandle
+        } else {
+            marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemCyan)])
+            anchor.addChild(marker)
+            springTailHandle = marker
+        }
+        marker.position = tail
+        marker.scale = SIMD3<Float>(repeating: radius)
+        marker.isEnabled = true
+    }
+
+    private func updateSurfaceMarker(_ kind: SurfaceMarkerKind, point: (position: SIMD3<Float>, normal: SIMD3<Float>),
+                                     object: SceneObject) {
+        let depth = -simd_dot(point.position - pose.eye, pose.orbitDirection)
+        guard let screen = project(point.position), bounds.contains(screen),
+              depth > Float(PhotoCameraGeometry.nearDepth),
+              simd_dot(point.normal, pose.eye - point.position) > 0 else {
+            surfaceMarkers[kind]?.isEnabled = false
+            return
+        }
+        let angle = camera.camera.fieldOfViewInDegrees * .pi / 360
+        let radius = min(7 * depth * tan(angle) / Float(bounds.height), 0.03 * simd_reduce_min(object.size))
+        guard radius.isFinite, radius > 0 else {
+            surfaceMarkers[kind]?.isEnabled = false
+            return
+        }
+        let marker: ModelEntity
+        if let existing = surfaceMarkers[kind] {
+            marker = existing
+        } else {
+            let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
+            marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
+            // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
+            anchor.addChild(marker)
+            surfaceMarkers[kind] = marker
+        }
+        let position = point.position + 0.32 * radius * point.normal
+        let scale = SIMD3<Float>(repeating: radius)
+        if marker.position != position { marker.position = position }
+        if marker.scale != scale { marker.scale = scale }
+        if !marker.isEnabled { marker.isEnabled = true }
+    }
+
+    private func updateVRMForceArrow(at marker: ModelEntity, direction: SIMD3<Float>, active: Bool) {
+        let arrow: Entity
+        if let existing = vrmForceArrow {
+            arrow = existing
+        } else {
+            arrow = Entity()
+            let shaft = ModelEntity(mesh: .generateCylinder(height: 7, radius: 0.30), materials: [])
+            shaft.position.y = 3.5
+            let tip = ModelEntity(mesh: .generateCone(height: 2.5, radius: 1.1), materials: [])
+            tip.position.y = 8
+            arrow.addChild(shaft)
+            arrow.addChild(tip)
+            anchor.addChild(arrow)
+            vrmForceArrow = arrow
+        }
+        if vrmForceArrowActive != active {
+            let color: NSColor = active ? .systemOrange : .systemTeal
+            for case let part as ModelEntity in arrow.children {
+                part.model?.materials = [UnlitMaterial(color: color)]
+            }
+            vrmForceArrowActive = active
+        }
+        arrow.position = marker.position
+        arrow.orientation = simd_quatf(from: [0, 1, 0], to: direction)
+        arrow.scale = marker.scale * 0.60
+        arrow.isEnabled = true
+    }
+
+    private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
+        guard let point else { fixedPointMarker?.isEnabled = false; return }
+        let position = SIMD3<Float>(point.worldTargetMetres)
+        let depth = -simd_dot(position - pose.eye, pose.orbitDirection)
+        guard depth > Float(PhotoCameraGeometry.nearDepth), let screen = project(position), bounds.contains(screen) else {
+            fixedPointMarker?.isEnabled = false
+            return
+        }
+        let active = point.isEnabled && state?.canSolveSurfaceAnchor(on: object.id) == true
+        let marker: ModelEntity
+        if let existing = fixedPointMarker {
+            marker = existing
+        } else {
+            marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemYellow)])
+            anchor.addChild(marker)
+            fixedPointMarker = marker
+        }
+        let shade: NSColor = active ? .systemYellow : .systemGray
+        let style = active ? "enabled" : "disabled"
+        if marker.name != style {
+            marker.model?.materials = [UnlitMaterial(color: shade)]
+            marker.name = style
+        }
+        let halfAngle = camera.camera.fieldOfViewInDegrees * .pi / 360
+        let radius = min(13 * depth * tan(halfAngle) / Float(bounds.height), 0.06 * simd_reduce_min(object.size))
+        let scale = SIMD3<Float>(repeating: radius)
+        if marker.position != position { marker.position = position }
+        if marker.scale != scale { marker.scale = scale }
+        if !marker.isEnabled { marker.isEnabled = true }
+    }
+
+    private func fixedPointDrag(at point: CGPoint, hit: (object: SceneObject, position: SIMD3<Float>)?) -> FixedPointDrag? {
+        guard fixedPointMarker?.isEnabled == true, let object = selectedObject, state?.selection == object.id,
+              let fixedPoint = state?.importedSurfaceAnchor(on: object.id) else { return nil }
+        let target = SIMD3<Float>(fixedPoint.worldTargetMetres)
+        guard let screen = project(target), hypot(point.x - screen.x, point.y - screen.y) <= 10 else { return nil }
+        if let hit, hit.object.id != object.id,
+           simd_distance_squared(hit.position, pose.eye) < simd_distance_squared(target, pose.eye) { return nil }
+        let normal = camera.orientation.act([0, 0, 1])
+        guard let grab = planePoint(at: point, center: target, normal: normal) else { return nil }
+        return FixedPointDrag(objectID: object.id, original: fixedPoint.worldTargetMetres, grab: grab, normal: normal)
     }
 
     private static func surfaceMarkerPoint(_ anchor: ImportedSurfaceForce.Anchor, mesh: PhotoMesh,
@@ -848,6 +1072,62 @@ final class WorkspaceARView: ARView {
         return group
     }
 
+    private func springTailGrab(at point: CGPoint, in state: SceneState) -> SpringTailDrag? {
+        guard let marker = springTailHandle, marker.isEnabled,
+              let pick = state.selectedVRMSpringPosePick, pick == springPosePick,
+              entities[pick.actor]?.isEnabledInHierarchy == true,
+              let cursorRay = ray(through: point), let center = project(marker.position) else { return nil }
+        let direction = simd_normalize(cursorRay.direction)
+        let delta = marker.position - pose.eye
+        let middle = simd_dot(delta, direction)
+        let radiusSquared = marker.scale.x * marker.scale.x
+        let remainder = radiusSquared - simd_length_squared(delta - middle * direction)
+        guard remainder >= 0, middle > 0 else { return nil }
+        let first = middle - sqrt(remainder)
+        let forward = -simd_dot(direction, pose.orbitDirection)
+        guard forward > 0, first > Float(PhotoCameraGeometry.nearDepth) / forward,
+              floorOcclusionDistance(eye: pose.eye, direction: direction) > first else { return nil }
+        let visible = Set(entities.compactMap { id, entity in entity.isEnabledInHierarchy ? id : nil })
+        let displayed = avatarFrames.compactMapValues { $0.pickParts() }
+        guard !WorkspaceSurfacePicker.occludesHandle(in: state, origin: pose.eye, direction: direction,
+                  minimum: Float(PhotoCameraGeometry.nearDepth) / forward, maximum: first,
+                  visibleIDs: visible, displayedAvatarParts: displayed),
+              let edit = try? state.vrm.beginSpringTailEdit(for: pick.node, actor: pick.actor),
+              let centerRay = ray(through: center) else { return nil }
+        let farSide = simd_dot(edit.frame.tail - edit.frame.head, centerRay.direction) > 0
+        return SpringTailDrag(edit: edit, cursorStart: point, handleStart: center, farSide: farSide)
+    }
+
+    private func dragSpringTail(_ drag: SpringTailDrag, to point: CGPoint) {
+        guard let state, let pick = state.selectedVRMSpringPosePick,
+              pick.actor == drag.edit.actor, pick.node == drag.edit.node,
+              entities[pick.actor]?.isEnabledInHierarchy == true else { finishDrag(); return }
+        if point == drag.cursorStart {
+            try? state.vrm.updateSpringTail(drag.edit, toward: nil)
+            return
+        }
+        let target = CGPoint(x: drag.handleStart.x + point.x - drag.cursorStart.x,
+                             y: drag.handleStart.y + point.y - drag.cursorStart.y)
+        guard let ray = ray(through: target) else { return }
+        let direction = simd_normalize(ray.direction)
+        let frame = drag.edit.frame
+        let middle = simd_dot(frame.head - ray.origin, direction)
+        guard middle > 0 else { return }
+        let closest = ray.origin + middle * direction
+        let radius = simd_distance(frame.tail, frame.head)
+        let radial = closest - frame.head
+        let squared = simd_length_squared(radial)
+        let remainder = radius * radius - squared
+        let desired: SIMD3<Float>
+        if remainder >= 0 {
+            let offset = sqrt(remainder)
+            desired = closest + (drag.farSide ? offset : -offset) * direction
+        } else {
+            desired = frame.head + (radius / sqrt(squared)) * radial
+        }
+        try? state.vrm.updateSpringTail(drag.edit, toward: desired)
+    }
+
     override func mouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
         finishInteractions()
@@ -858,7 +1138,11 @@ final class WorkspaceARView: ARView {
         mouseStart = point
         lastPoint = point
         let hit = objectHit(at: point)
-        if var handle = handle(at: point, objectHit: hit) {
+        if let spring = springTailGrab(at: point, in: state) {
+            pointerAction = .springTail(spring)
+        } else if let fixedPoint = fixedPointDrag(at: point, hit: hit) {
+            pointerAction = .fixedPoint(fixedPoint)
+        } else if var handle = handle(at: point, objectHit: hit) {
             handle.combinesTranslation = !combinesMoveAndRotate && handle.tool == .rotate &&
                 event.modifierFlags.contains(.shift)
             pointerAction = .handle(handle)
@@ -877,17 +1161,19 @@ final class WorkspaceARView: ARView {
         guard let pointerAction else { return }
         let object = pointerAction.objectID.flatMap(state.workspaceObject)
         let photographedObject = onObjectTransformEnded != nil ? object : nil
+        let dragsObjectOrAnchor = pointerAction.objectID != nil || pointerAction.isFixedPointDrag
+        let editsPhotographedObject = pointerAction.isSpringTail || (dragsObjectOrAnchor && onObjectTransformEnded != nil)
+        let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag
         let finish: () -> Void = { [weak self] in
             self?.finishDrag()
         }
         let history = state.sceneHistory
-        let token = if let photographedObject {
-            history?.beginCancellable(pointerAction.historyLabel, previewing: photographedObject, onInterrupt: finish)
-        } else {
-            history?.begin(pointerAction.historyLabel, onInterrupt: finish)
-        }
+        let token = cancellable
+            ? history?.beginCancellable(pointerAction.historyLabel, previewing: photographedObject,
+                                        holdsPhotographyPreview: editsPhotographedObject, onInterrupt: finish)
+            : history?.begin(pointerAction.historyLabel, onInterrupt: finish)
         guard canEdit(with: token) else { finishDrag(); return }
-        pointerStart = (token, state.selection, object, pose, photographedObject != nil && token != nil)
+        pointerStart = (token, state.selection, object, pose, cancellable && token != nil)
         switch pointerAction {
         case .body, .select: state.selection = hit?.object.id
         default: break
@@ -904,6 +1190,13 @@ final class WorkspaceARView: ARView {
         guard didDrag || simd_length(offset) >= 3 else { return }
         didDrag = true
         switch pointerAction {
+        case .springTail(let spring):
+            dragSpringTail(spring, to: point)
+        case .fixedPoint(let drag):
+            guard state?.selection == drag.objectID else { finishDrag(); return }
+            if let destination = planePoint(at: point, center: SIMD3<Float>(drag.original), normal: drag.normal) {
+                state?.moveSurfaceAnchor(on: drag.objectID, to: drag.original + SIMD3<Double>(destination - drag.grab))
+            }
         case .handle(var handle):
             apply(&handle, at: point, previous: previous, offset: offset)
             self.pointerAction = .handle(handle)
@@ -970,8 +1263,14 @@ final class WorkspaceARView: ARView {
 
     override func cancelOperation(_ sender: Any?) {
         if let start = pointerStart, start.cancelsWithEscape {
-            clearPointerDrag()
-            state?.sceneHistory?.cancel(start.token)
+            if case .springTail(let spring) = pointerAction {
+                try? state?.vrm.updateSpringTail(spring.edit, toward: nil)
+                clearPointerDrag()
+                state?.sceneHistory?.end(start.token, changed: false)
+            } else {
+                clearPointerDrag()
+                state?.sceneHistory?.cancel(start.token)
+            }
         }
         finishInteractions()
     }
@@ -999,14 +1298,25 @@ final class WorkspaceARView: ARView {
 
     private func finishDrag() {
         let start = pointerStart
+        let springChanged: Bool
+        if case .springTail(let spring) = pointerAction {
+            springChanged = state?.vrm.springTailChanged(spring.edit) == true
+        } else {
+            springChanged = false
+        }
+        var anchorMoved = false
+        if case .fixedPoint(let drag) = pointerAction {
+            anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID)?.worldTargetMetres != drag.original
+        }
         clearPointerDrag()
         guard let start else { return }
         let object = start.object.flatMap { state?.workspaceObject($0.id) }
-        let changed = start.object != object || start.selection != state?.selection || start.camera != pose
+        let changed = springChanged || anchorMoved || start.object != object || start.selection != state?.selection || start.camera != pose
         let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
-        if committed, let token = start.token, let original = start.object, let object,
+        if committed && anchorMoved { onObjectTransformEnded?(start.token) }
+        if committed, let original = start.object, let object,
            original.position != object.position || original.rotationDegrees != object.rotationDegrees {
-            onObjectTransformEnded?(token)
+            onObjectTransformEnded?(start.token)
         }
     }
 
@@ -1056,9 +1366,9 @@ final class WorkspaceARView: ARView {
         let minimum = Float(PhotoCameraGeometry.nearDepth) / forward
         let maximum = floorOcclusionDistance(eye: origin, direction: direction)
         surfaceMenuTask = Task { [weak self] in
-            guard let hit = await WorkspaceSurfacePicker.pick(in: state, origin: origin, direction: direction,
-                                                               minimumDistance: minimum, maximumDistance: maximum),
-                  !Task.isCancelled, let self, self.state === state, self.pose == capturedPose,
+            guard let self, let hit = await self.pickDisplayedSurface(in: state, origin: origin, direction: direction,
+                                                                       minimum: minimum, maximum: maximum),
+                  !Task.isCancelled, self.state === state, self.pose == capturedPose,
                   self.window?.isKeyWindow == true else { return }
             self.surfaceMenuTask = nil
             let item = NSMenuItem(title: "以此处为观察中心", action: #selector(useObservationCenter(_:)), keyEquivalent: "")
@@ -1068,6 +1378,22 @@ final class WorkspaceARView: ARView {
             menu.addItem(item)
             if let selectedAtClick, selectedAtClick.id == hit.objectID, selectedAtClick == state.selectedObject {
                 let target = SurfaceEditMenuTarget(selected: selectedAtClick, hit: hit)
+                if let subject = state.vrm.subject(withID: hit.objectID),
+                   let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                                               barycentric: hit.triangle.barycentric) {
+                    self.addSurfaceEditMenuItem("在此添加人物锚点", action: #selector(addVRMSurfaceAnchor(_:)),
+                                                target: target, to: menu)
+                    if let joint = subject.avatar.springAnchorBinding(surface),
+                       state.vrm.springSwingAngles(for: joint.node, actor: subject.id) != nil {
+                        self.addSurfaceEditMenuItem("微调此处姿势", action: #selector(selectVRMSpringPose(_:)),
+                                                    target: target, to: menu)
+                    }
+                    if state.vrm.hasSpringPlayback(for: subject.id), subject.avatar.localForceTargets(for: surface) != nil {
+                        let title = state.vrm.localSpringForce(for: subject.id) == nil
+                            ? "在此选取人物施力点" : "重新选取人物施力点"
+                        self.addSurfaceEditMenuItem(title, action: #selector(placeVRMLocalSpringForce(_:)), target: target, to: menu)
+                    }
+                }
                 if state.canStageImportedSurfaceForcePick(hit) {
                     self.addSurfaceEditMenuItem("在此选取局部施力点", action: #selector(useSurfaceForcePoint(_:)),
                                                 target: target, to: menu)
@@ -1077,9 +1403,22 @@ final class WorkspaceARView: ARView {
                     self.addSurfaceEditMenuItem("在此选取局部塑形点", action: #selector(useSurfaceSculptPoint(_:)),
                                                 target: target, to: menu)
                 }
+                if state.canAddSurfaceAnchor(at: hit) {
+                    self.addSurfaceEditMenuItem("在此添加局部锚点", action: #selector(useFixedPoint(_:)),
+                                                target: target, to: menu)
+                }
             }
             menu.popUp(positioning: nil, at: point, in: self)
         }
+    }
+
+    func pickDisplayedSurface(in state: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                              minimum: Float = 0, maximum: Float = .infinity) async -> WorkspaceSurfacePicker.Hit? {
+        let visible = Set(entities.compactMap { id, entity in entity.isEnabledInHierarchy ? id : nil })
+        let displayed = avatarFrames.compactMapValues { $0.pickParts() }
+        return await WorkspaceSurfacePicker.pick(in: state, origin: origin, direction: direction,
+                                                 minimumDistance: minimum, maximumDistance: maximum,
+                                                 visibleIDs: visible, displayedAvatarParts: displayed)
     }
 
     @objc private func useObservationCenter(_ item: NSMenuItem) {
@@ -1096,6 +1435,39 @@ final class WorkspaceARView: ARView {
         menu.addItem(item)
     }
 
+    @objc private func addVRMSurfaceAnchor(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              state.selection == target.selected.id, let subject = state.vrm.subject(withID: target.selected.id),
+              let surface = subject.avatar.anchorSurface(part: target.hit.triangle.partIndex,
+                  triangle: target.hit.triangle.sourceFace, barycentric: target.hit.triangle.barycentric) else { return }
+        do {
+            guard let point = try subject.surfacePosition(surface) else { return }
+            let anchor = try state.vrm.makeSurfaceAnchor(surface, at: point, for: subject.id)
+            try state.editVRMAnchors(state.vrm.anchors(for: subject.id) + [anchor], for: subject.id, action: "添加人物锚点")
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
+    }
+
+    @objc private func selectVRMSpringPose(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              entities[target.hit.objectID]?.isEnabledInHierarchy == true else { return }
+        try? state.selectVRMSpringPose(at: target.hit)
+    }
+
+    @objc private func placeVRMLocalSpringForce(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              entities[target.hit.objectID]?.isEnabledInHierarchy == true else { return }
+        do {
+            try state.placeVRMLocalSpringForce(at: target.hit)
+        } catch {
+            if let window { NSAlert(error: error).beginSheetModal(for: window) }
+        }
+    }
+
     @objc private func useSurfaceForcePoint(_ item: NSMenuItem) {
         guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
               let target = item.representedObject as? SurfaceEditMenuTarget,
@@ -1109,6 +1481,15 @@ final class WorkspaceARView: ARView {
               state.selectedObject == target.selected,
               target.selected.kind != .balloon || Self.heartPreview != nil else { return }
         state.stageImportedSurfaceSculptPick(target.hit)
+    }
+
+    @objc private func useFixedPoint(_ item: NSMenuItem) {
+        guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
+              let target = item.representedObject as? SurfaceEditMenuTarget,
+              state.selectedObject == target.selected else { return }
+        if state.edit("添加局部锚点", { state.addSurfaceAnchor(at: target.hit) }) == true {
+            onObjectTransformEnded?(nil)
+        }
     }
 
     private func setCamera(_ target: WorkspaceCamera, action: String) {
@@ -1562,9 +1943,25 @@ final class WorkspaceARView: ARView {
         var combinesTranslation = false
     }
 
+    private struct SpringTailDrag {
+        let edit: VRMPhotoStage.SpringTailEdit
+        let cursorStart: CGPoint
+        let handleStart: CGPoint
+        let farSide: Bool
+    }
+
+    private struct FixedPointDrag {
+        let objectID: UUID
+        let original: SIMD3<Double>
+        let grab: SIMD3<Float>
+        let normal: SIMD3<Float>
+    }
+
     private enum PointerAction {
+        case springTail(SpringTailDrag)
         case handle(HandleDrag)
         case body(SceneObject, grabPoint: SIMD3<Float>, normal: SIMD3<Float>)
+        case fixedPoint(FixedPointDrag)
         case select
         case orbit(clearSelectionOnClick: Bool)
 
@@ -1572,15 +1969,27 @@ final class WorkspaceARView: ARView {
             switch self {
             case .handle(let handle): handle.object.id
             case .body(let object, _, _): object.id
-            case .select, .orbit: nil
+            case .springTail, .fixedPoint, .select, .orbit: nil
             }
+        }
+
+        var isSpringTail: Bool {
+            if case .springTail = self { return true }
+            return false
+        }
+
+        var isFixedPointDrag: Bool {
+            if case .fixedPoint = self { return true }
+            return false
         }
 
         var historyLabel: String {
             switch self {
+            case .springTail: "拖动人物发束末端"
             case .handle(let handle) where handle.combinesTranslation: "移动并旋转物体"
             case .handle(let handle) where handle.tool == .rotate: "旋转物体"
             case .handle, .body: "移动物体"
+            case .fixedPoint: "移动局部锚点"
             case .select: "选择物体"
             case .orbit: "调整视口"
             }
@@ -1592,10 +2001,14 @@ final class WorkspaceARView: ARView {
 private final class WorkspaceAvatarFrames {
     private(set) var bridge: VRMWorkspaceEntity?
     private(set) var appliedPose: UUID?
+    private var displayedParts: [PhotoObject]?
     private(set) var error: String?
     private var requestedPose: UUID?
     private var queued: VRMPhotoSubject?
     private var work: Task<Void, Never>?
+    private let onDisplayed: () -> Void
+
+    init(onDisplayed: @escaping () -> Void) { self.onDisplayed = onDisplayed }
 
     func submit(_ snapshot: VRMPhotoSubject?, to parent: Entity) {
         if bridge?.id != snapshot?.id {
@@ -1604,6 +2017,7 @@ private final class WorkspaceAvatarFrames {
             queued = nil
             requestedPose = nil
             appliedPose = nil
+            displayedParts = nil
             error = nil
             bridge?.root.removeFromParent()
             bridge = snapshot.map { VRMWorkspaceEntity(id: $0.id) }
@@ -1622,15 +2036,36 @@ private final class WorkspaceAvatarFrames {
         }
     }
 
+    func pickParts() -> [PhotoObject]? {
+        guard let root = bridge?.root else { return nil }
+        return displayedParts?.map {
+            PhotoObject(mesh: $0.mesh, position: root.position, size: $0.size, orientation: root.orientation,
+                        color: $0.color, objectID: $0.objectID, material: $0.material)
+        }
+    }
+
+    func markerPoint(at surface: VRMPhotoStage.SurfaceAnchor.SurfacePoint, part: Int)
+        -> (position: SIMD3<Float>, normal: SIMD3<Float>)? {
+        guard let parts = displayedParts, parts.indices.contains(part), let root = bridge?.root else { return nil }
+        let geometry = parts[part]
+        let first = surface.triangle * 3
+        guard (first + 2) < geometry.mesh.indices.count else { return nil }
+        let corners = geometry.mesh.indices[first..<(first + 3)].map { geometry.mesh.positions[Int($0)] * geometry.size }
+        let normal = simd_normalize(simd_cross(corners[1] - corners[0], corners[2] - corners[0]))
+        let point = (0..<3).reduce(SIMD3<Float>.zero) { $0 + Float(surface.barycentric[$1]) * corners[$1] }
+        return (root.position + root.orientation.act(point), root.orientation.act(normal))
+    }
+
     private func prepareFrames(for id: UUID) async {
         defer { if bridge?.id == id { work = nil } }
         while let snapshot = queued, snapshot.id == id {
             queued = nil
             let worker = Task.detached(priority: .userInitiated) {
-                try VRMWorkspaceEntity.prepare(parts: snapshot.photoObjects())
+                let parts = try snapshot.photoObjects()
+                return (try VRMWorkspaceEntity.prepare(parts: parts), parts)
             }
             do {
-                let frame = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let (frame, parts) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard let bridge, bridge.id == id else { return }
                 // New edits can arrive during skinning. Keep their root placement while showing the latest completed mesh.
@@ -1638,7 +2073,9 @@ private final class WorkspaceAvatarFrames {
                 try bridge.apply(frame)
                 bridge.root.transform = placement
                 appliedPose = snapshot.poseID
+                displayedParts = parts
                 error = nil
+                onDisplayed()
             } catch is CancellationError {
                 return
             } catch {
@@ -1651,11 +2088,13 @@ private final class WorkspaceAvatarFrames {
 
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
-        update(state: state, objects: state.workspaceObjects, avatar: state.vrm.subject,
-               selection: state.selection, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
+        update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
+               selection: state.selection, surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
+               localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
+               springPosePick: state.selectedVRMSpringPosePick, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
-               placementPenetrationIDs: state.placementPenetrationIDs)
+               placementPenetrationIDs: state.penetrationHighlightIDs)
     }
 
     @MainActor
@@ -1671,10 +2110,15 @@ extension WorkspaceARView {
         })
     }
 
-    var offscreenAvatar: VRMWorkspaceEntity? { avatarFrames.bridge }
-    var offscreenAvatarPoseID: UUID? { avatarFrames.appliedPose }
-    var offscreenAvatarError: String? { avatarFrames.error }
+    private var activeAvatarFrames: WorkspaceAvatarFrames? {
+        state?.vrm.activeID.flatMap { avatarFrames[$0] }
+    }
+
+    var offscreenAvatar: VRMWorkspaceEntity? { activeAvatarFrames?.bridge }
+    var offscreenAvatarPoseID: UUID? { activeAvatarFrames?.appliedPose }
+    var offscreenAvatarError: String? { activeAvatarFrames?.error }
     func offscreenEntity(_ id: UUID) -> Entity? { entities[id] }
+    var offscreenForceArrow: Entity? { vrmForceArrow?.isEnabled == true ? vrmForceArrow : nil }
 
     func offscreenPick(origin: SIMD3<Float>, direction: SIMD3<Float>) -> UUID? {
         guard let hit = scene.raycast(origin: origin, direction: direction, query: .nearest).first,
@@ -1685,6 +2129,12 @@ extension WorkspaceARView {
 }
 
 extension SceneViewport {
+    @MainActor
+    static func runSurfaceAnchorCheck(asset: URL) async throws {
+        let (viewport, window) = try makeOffscreenViewport()
+        try await viewport.checkSurfaceAnchorSelection(asset: asset, in: window)
+    }
+
     @MainActor
     static func runOffscreenCheck(snapshotURL: URL) async throws {
         let (viewport, window) = try makeOffscreenViewport()
@@ -1710,9 +2160,17 @@ extension SceneViewport {
     }
 
     @MainActor
+    static func runSpringTailDragOffscreen(project: URL, output: URL) async throws {
+        let (viewport, window) = try makeOffscreenViewport()
+        try await viewport.checkSpringTailDrag(project: project, output: output, in: window)
+    }
+
+    @MainActor
     private static func makeOffscreenViewport() throws -> (WorkspaceARView, NSWindow) {
         guard hasMetalDevice else { throw HeartPreviewMesh.LoadError.metalUnavailable }
-        try OffscreenCheck.require(NSApplication.shared.setActivationPolicy(.prohibited), "activation policy")
+        let application = NSApplication.shared
+        try OffscreenCheck.require(application.activationPolicy() == .prohibited ||
+                                   application.setActivationPolicy(.prohibited), "activation policy")
         let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 874, height: 640))
         let window = NSWindow(contentRect: viewport.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = viewport
@@ -1736,6 +2194,85 @@ struct OffscreenCheck: LocalizedError {
 }
 
 extension WorkspaceARView {
+    fileprivate func checkSurfaceAnchorSelection(asset: URL, in window: NSWindow) async throws {
+        let model = try await ImportedModel.load(from: asset)
+        let state = SceneState()
+        state.isPaused = true
+        if let builtIn = state.selection { state.setPosition([3, 1.15, 0], for: builtIn) }
+        let first = state.placeImportedModel(model, asBalloon: true)
+        let second = state.placeImportedModel(model, asBalloon: true)
+        state.setPosition([0, 1.15, 0], for: first)
+        state.setPosition([0.28, 1.15, 0], for: second)
+        let camera = WorkspaceCamera(focus: [0, 1.15, 0], yaw: 0, tilt: 0, distance: 0.7)
+        state.setViewCamera(camera)
+        let photography = PhotoBackground()
+        let panels = WorkspacePanelActions()
+        state.installActionHistory(photography: photography, panels: panels)
+        defer { withExtendedLifetime((photography, panels)) {} }
+        let history = try OffscreenCheck.value(state.sceneHistory, "anchor edit history")
+        let savedObjects = state.workspaceObjects
+
+        for id in [second, first] {
+            state.selection = id
+            let object = try OffscreenCheck.value(state.workspaceObject(id), "real Donut")
+            var hit: WorkspaceSurfacePicker.Hit?
+            for offset: SIMD3<Float> in [[0.055, 0, 0.3], [-0.055, 0, 0.3], [0.035, 0, 0.3], [0, 0.04, 0.3]] {
+                hit = await WorkspaceSurfacePicker.pick(in: state, origin: object.position + offset,
+                                                        direction: [0, 0, -1])
+                if hit?.objectID == id { break }
+            }
+            let surface = try OffscreenCheck.value(hit, "exact source surface")
+            try OffscreenCheck.require(surface.objectID == id && state.addSurfaceAnchor(at: surface),
+                                       "bind on selected Donut only")
+        }
+        let other = try OffscreenCheck.value(state.importedSurfaceAnchor(on: second), "second Donut pin")
+        let otherSurface = state.importedMembraneSurfaces[second]
+        syncForOffscreenCheck(state)
+        layoutSubtreeIfNeeded()
+        let original = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "first Donut pin")
+
+        func drag() throws {
+            syncForOffscreenCheck(state)
+            let target = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first)?.worldTargetMetres,
+                                                   "current drag target")
+            let point = try OffscreenCheck.value(project(SIMD3<Float>(target)), "project selected marker")
+            let destination = CGPoint(x: point.x + 4, y: point.y + 3)
+            try sendOffscreenMouse(.leftMouseDown, at: point, in: window)
+            try sendOffscreenMouse(.leftMouseDragged, at: destination, in: window)
+            try sendOffscreenMouse(.leftMouseUp, at: destination, in: window)
+        }
+
+        try drag()
+        let moved = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "enabled drag")
+        let movedSurface = state.importedMembraneSurfaces[first]
+        try OffscreenCheck.require(moved.worldTargetMetres != original.worldTargetMetres && movedSurface != nil,
+                                   "enabled marker drag moves its own surface")
+        try await history.undo()
+        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first) == original, "undo anchor drag")
+        try await history.redo()
+        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first) == moved &&
+                                   state.importedMembraneSurfaces[first] == movedSurface, "redo restores anchor and shape")
+        state.setSurfaceAnchorEnabled(false, on: first)
+        let beforeDisabled = state.importedMembraneSurfaces[first]
+        try drag()
+        let disabled = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "disabled drag")
+        try OffscreenCheck.require(disabled.worldTargetMetres != moved.worldTargetMetres &&
+                                   state.importedMembraneSurfaces[first] == beforeDisabled, "disabled drag only moves marker")
+        state.setSurfaceAnchorEnabled(true, on: first)
+        let redrawn = state.importedMembraneSurfaces[first]
+        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first)?.worldTargetMetres == disabled.worldTargetMetres &&
+                                   redrawn != beforeDisabled, "re-enable at its moved target")
+        try OffscreenCheck.require(state.workspaceObjects == savedObjects && state.selection == first &&
+                                   state.editorCamera == camera && state.importedSurfaceAnchor(on: second) == other &&
+                                   state.importedMembraneSurfaces[second] == otherSurface, "preserve camera, selection and other balloon")
+        state.selection = second
+        syncForOffscreenCheck(state)
+        try OffscreenCheck.require(state.selectedSurfaceAuthoringAnchors?.objectID == second &&
+                                   !state.moveSurfaceAnchor(on: first, to: original.worldTargetMetres),
+                                   "selecting the other balloon does not redirect old edits")
+        print("Selected Donut marker drag, release, re-enable and undo/redo preserve the other balloon and camera")
+    }
+
     private func sendOffscreenMouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow,
                                     modifiers: NSEvent.ModifierFlags = []) throws {
         let event = try OffscreenCheck.value(NSEvent.mouseEvent(
@@ -1749,6 +2286,163 @@ extension WorkspaceARView {
         case .leftMouseUp: mouseUp(with: event)
         default: throw OffscreenCheck(step: "unexpected mouse event")
         }
+    }
+
+    fileprivate func checkSpringTailDrag(project projectURL: URL, output: URL, in window: NSWindow) async throws {
+        try OffscreenCheck.require(!window.isVisible, "hidden native viewport")
+        let state = SceneState()
+        try await state.open(SceneDocument.read(from: projectURL))
+        let photography = PhotoBackground()
+        state.installActionHistory(photography: photography, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(state.sceneHistory, "spring drag history")
+        let actors = state.vrm.subjects
+        let twist = try OffscreenCheck.value(actors.first { $0.avatar.version == .modern }, "real Twist")
+        let alicia = try OffscreenCheck.value(actors.first { $0.avatar.version == .legacy }, "real Alicia")
+        let step = Float(VRMSpringBone.Simulation.step)
+        state.isPaused = false
+        state.vrm.setSpringPaused(true, for: twist.id)
+
+        func present(_ actor: UUID) async throws {
+            state.selection = actor
+            syncForOffscreenCheck(state)
+            let expected = state.vrm.subject(withID: actor)?.poseID
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(10))
+            while offscreenAvatarPoseID != expected && clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try OffscreenCheck.require(offscreenAvatarPoseID == expected, "present actual native avatar mesh")
+        }
+
+        try await present(alicia.id)
+        try await present(twist.id)
+        let source = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: 2, primitive: 0, triangle: 331,
+                                                             barycentric: SIMD3(repeating: 1.0 / 3))
+        let sample = try OffscreenCheck.value(twist.surfacePosition(source), "real hair sample")
+        var visible: WorkspaceSurfacePicker.Hit?
+        for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
+            if let hit = await pickDisplayedSurface(in: state, origin: sample + 0.7 * axis, direction: -axis),
+               hit.objectID == twist.id,
+               let surface = twist.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
+                                                          barycentric: hit.triangle.barycentric),
+               surface.node == source.node {
+                visible = hit
+                break
+            }
+        }
+        try state.selectVRMSpringPose(at: OffscreenCheck.value(visible, "a visible hair surface wins the workspace ray"))
+        let pick = try OffscreenCheck.value(state.selectedVRMSpringPosePick, "choose its real spring segment")
+        let contacts = try twist.authorContacts(on: pick.surface)
+        let upper = contacts.map { max($0.start.y, $0.end.y) + $0.radius }.max() ?? 0
+        let pin = VRMPhotoStage.SurfaceAnchor(id: UUID(), attachment: pick.surface,
+            targetInModel: [0, upper + 0.13, 0], isEnabled: true)
+        try state.editVRMAnchors([pin], for: twist.id, action: "固定发束锚点")
+        try await present(twist.id)
+
+        func bone() throws -> (head: SIMD3<Float>, tail: SIMD3<Float>) {
+            try OffscreenCheck.value(state.vrm.displayedSpringSegment(for: pick.node, actor: twist.id), "displayed spring endpoint")
+        }
+        let initial = try bone()
+        var cursor: CGPoint?
+        for yaw: Float in [0, .pi / 2, .pi, -.pi / 2] where cursor == nil {
+            for tilt: Float in [0.15, 0.65, -0.35] where cursor == nil {
+                state.setViewCamera(WorkspaceCamera(focus: initial.tail, yaw: yaw, tilt: tilt, distance: 0.52))
+                syncForOffscreenCheck(state)
+                guard let screen = project(initial.tail) else { continue }
+                let offCenter = CGPoint(x: screen.x + 2, y: screen.y - 1)
+                if springTailGrab(at: offCenter, in: state) != nil { cursor = offCenter }
+            }
+        }
+        let start = try OffscreenCheck.value(cursor, "unoccluded endpoint is grabbable off-center")
+
+        let root = try OffscreenCheck.value(offscreenEntity(twist.id), "native Twist root")
+        root.isEnabled = false
+        try OffscreenCheck.require(springTailGrab(at: start, in: state) == nil, "hidden selected actor cannot receive its handle drag")
+        root.isEnabled = true
+        let box = state.add(.box)
+        state.setPosition(pose.eye + 0.16 * (initial.tail - pose.eye), for: box)
+        state.selection = twist.id
+        state.vrmSpringPosePick = pick
+        syncForOffscreenCheck(state)
+        try OffscreenCheck.require(springTailGrab(at: start, in: state) == nil, "opaque foreground box occludes the endpoint")
+        state.removeObjectFromScene(box)
+        syncForOffscreenCheck(state)
+
+        let beforeActions = history.rows.count
+        let enteredTwist = state.vrm.springStepCounts[twist.id] ?? 0
+        func dragPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: start.x + x, y: start.y + y) }
+        func mouse(_ type: NSEvent.EventType, _ at: CGPoint) throws { try sendOffscreenMouse(type, at: at, in: window) }
+        try mouse(.leftMouseDown, start)
+        let held = try bone()
+        try OffscreenCheck.require(held.tail == initial.tail && pointerAction?.isSpringTail == true,
+                                   "off-center grab begins without snapping the endpoint")
+        try mouse(.leftMouseDragged, dragPoint(18, 9))
+        let preview = try bone()
+        let beforeScreen = try OffscreenCheck.value(project(initial.tail), "initial endpoint projection")
+        let previewScreen = try OffscreenCheck.value(project(preview.tail), "preview endpoint projection")
+        let cursorProgress = (previewScreen.x - beforeScreen.x) * 18 + (previewScreen.y - beforeScreen.y) * 9
+        try OffscreenCheck.require(simd_distance(preview.tail, initial.tail) > 0.001 && cursorProgress > 0,
+                                   "mouse drag visibly moves the real endpoint toward the cursor")
+        let otherBefore = state.vrm.springStepCounts[alicia.id] ?? 0
+        state.advance(by: step * 3)
+        let otherWhileDragging = state.vrm.springStepCounts[alicia.id] ?? 0
+        cancelOperation(nil)
+        try mouse(.leftMouseUp, dragPoint(18, 9))
+        let afterEscape = try bone()
+        try OffscreenCheck.require(afterEscape.tail == initial.tail && history.rows.count == beforeActions &&
+                                   otherWhileDragging > otherBefore && state.vrm.springStepCounts[alicia.id] == otherWhileDragging,
+                                   "Escape restores only the held actor and appends no history entry")
+
+        try mouse(.leftMouseDown, start)
+        try mouse(.leftMouseDragged, dragPoint(12, 5))
+        try mouse(.leftMouseDragged, dragPoint(28, 15))
+        try mouse(.leftMouseUp, dragPoint(28, 15))
+        let committed = try bone()
+        let distance = simd_distance(initial.tail, committed.tail)
+        let lengthError = abs(simd_distance(initial.head, initial.tail) - simd_distance(committed.head, committed.tail))
+        let edited = try OffscreenCheck.value(state.vrm.subject(withID: twist.id), "committed actor pose")
+        let contact = try OffscreenCheck.value(edited.surfacePosition(pick.surface), "anchored surface point")
+        let anchorError = simd_distance(contact, edited.position + edited.orientation.act(pin.targetInModel))
+        try OffscreenCheck.require(history.rows.count == beforeActions + 1 && distance > 0.001 && lengthError < 0.000002 &&
+                                   anchorError < 0.00002 && edited.edit == twist.edit &&
+                                   state.vrm.isSpringPaused(for: twist.id) && state.vrm.springStepCounts[twist.id] == enteredTwist,
+                                   "the full gesture is one action with bone length, manual pose, anchor and local pause intact")
+        try await history.undo()
+        let undone = try bone()
+        try OffscreenCheck.require(undone.tail == initial.tail, "one undo restores the exact original endpoint")
+        try await history.redo()
+        let redone = try bone()
+        try OffscreenCheck.require(redone.tail == committed.tail, "redo restores the final endpoint")
+
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let poseFile = output.appendingPathComponent("Twist-tail-drag.bbpose")
+        try state.vrm.makePosePreset(for: twist.id, includingSpringPlayback: true).write(to: poseFile)
+        let sceneFile = output.appendingPathComponent("Twist-tail-drag.balloonbox.json")
+        try state.makeProjectDocument(photography: photography).write(to: sceneFile)
+        let reopened = SceneState()
+        try await reopened.open(SceneDocument.read(from: sceneFile))
+        let read = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id), "reopened endpoint")
+        try OffscreenCheck.require(read.tail == committed.tail && reopened.vrm.isSpringPaused(for: twist.id),
+                                   "reopen holds the dragged pose")
+        state.vrm.setSpringPaused(false, for: twist.id)
+        reopened.isPaused = false
+        reopened.vrm.setSpringPaused(false, for: twist.id)
+        state.advance(by: step)
+        reopened.advance(by: step)
+        let resumed = try bone()
+        let resumedReopen = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id),
+                                                     "resumed reopened endpoint")
+        try OffscreenCheck.require(!state.vrm.isSpringPaused(for: twist.id) && resumed.tail == resumedReopen.tail &&
+                                   (state.vrm.springStepCounts[twist.id] ?? 0) == enteredTwist + 1 &&
+                                   simd_distance(resumed.tail, committed.tail) < distance,
+                                   "the first resumed step starts near the dragged pose and matches reopen")
+        try reopened.applyVRMPosePreset(VRMPosePreset.read(from: poseFile), to: twist.id)
+        let reapplied = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id),
+                                                 "endpoint recovered from the portable pose")
+        try OffscreenCheck.require(reapplied.tail == committed.tail && reopened.vrm.isSpringPaused(for: twist.id),
+                                   "the exported pose recovers the exact dragged and locally paused endpoint")
+        print("Twist endpoint moved \(distance * 1_000) mm, length error \(lengthError) m, anchor error \(anchorError) m.")
+        print("Native off-center grab, hidden and occluded handle, Escape without rewinding Alicia, one undo, project and pose save, and resume passed.")
     }
 
     fileprivate func checkInputOffscreen(in window: NSWindow, snapshotURL: URL) async throws {
@@ -2179,7 +2873,6 @@ extension WorkspaceARView {
         try OffscreenCheck.require(photo.compositingDepth?.scale != nil, "load registered photographic depth")
 
         var refreshes = 0
-        func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
         func sync() {
             update(state: state, objects: state.workspaceObjects, selection: state.selection, tool: .move,
                    combinesMoveAndRotate: true, framingRequest: 0,
@@ -2187,9 +2880,16 @@ extension WorkspaceARView {
                        let previous = revision()
                        refreshes += 1
                        photo.refresh()
-                       delivery.retainCommittedDragFrame(token: token, currentObject: state.workspaceObject,
-                                                        previous: previous, next: revision())
+                       if let token {
+                           delivery.retainCommittedDragFrame(token: token, currentObject: state.workspaceObject,
+                                                            previous: previous, next: revision())
+                       }
                    })
+        }
+        // This check measures drag and photography delivery at a small, explicit preview size.
+        let editingSize = photo.previewPhoto.map { PhotoPreviewSize($0.color).limited(to: 960) }
+        func revision() -> PhotoPreviewDelivery.Revision {
+            .init(scene: state, photography: photo, vrm: state.vrm, previewSize: editingSize)
         }
         func frame(_ revision: PhotoPreviewDelivery.Revision) async throws -> PhotoBackground.Frame {
             try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: revision)
@@ -2268,7 +2968,7 @@ extension WorkspaceARView {
                 for recordsVisibleDepth in renderPairs.count.isMultiple(of: 2) ? [true, false] : [false, true] {
                     let start = ProcessInfo.processInfo.systemUptime
                     let directDrag = try await request.render(longestEdge: 960, editingQuality: .fast,
-                        previewInputs: timingInputs, recordsVisibleDepth: recordsVisibleDepth)
+                        previewInputs: timingInputs, recordsPreviewDepth: recordsVisibleDepth)
                     pair[recordsVisibleDepth ? "fullDepthMS" : "colorOnlyMS"] =
                         (ProcessInfo.processInfo.systemUptime - start) * 1000
                     let sameSDR = try RGBAImage(clear.sdrImage).bytes == RGBAImage(directDrag.sdrImage).bytes

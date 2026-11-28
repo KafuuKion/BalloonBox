@@ -7,6 +7,7 @@ enum WorkspaceSurfacePicker {
             let sourceFace: Int
             let corners: SIMD3<Int>
             let barycentric: SIMD3<Double>
+            var partIndex = 0
         }
 
         let objectID: UUID
@@ -17,34 +18,64 @@ enum WorkspaceSurfacePicker {
     private struct Candidate: Sendable {
         let objectID: UUID
         let parts: [PhotoObject]
+        var refinement: RoundPadRefinement.Frame? = nil
     }
 
     @MainActor
     static func pick(in scene: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
-                     minimumDistance: Float = 0, maximumDistance: Float = .infinity) async -> Hit? {
+                     minimumDistance: Float = 0, maximumDistance: Float = .infinity,
+                     visibleIDs: Set<UUID>? = nil, displayedAvatarParts: [UUID: [PhotoObject]]? = nil) async -> Hit? {
         let squaredLength = simd_length_squared(direction)
         guard squaredLength.isFinite, squaredLength > 0, maximumDistance > minimumDistance else { return nil }
         let direction = direction / sqrt(squaredLength)
-        let membranes = scene.membraneSurfaces
-        let importedMembranes = scene.importedMembraneSurfaces
-        let candidates = scene.objects.compactMap { object -> Candidate? in
-            guard !Task.isCancelled,
-                  membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
-                      from: minimumDistance, to: maximumDistance),
-                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
-                                                                    importedMembranes: importedMembranes) else { return nil }
-            return Candidate(objectID: object.id, parts: parts)
-        }
-        let avatar = scene.vrm.subject
-        let worker = Task.detached(priority: .userInitiated) {
+        let candidates = sceneCandidates(in: scene, visibleIDs: visibleIDs, origin: origin, direction: direction,
+                                         minimum: minimumDistance, maximum: maximumDistance)
+        let avatars = scene.vrm.subjects
+        let worker = Task.detached(priority: .userInitiated) { () -> Hit? in
             var parts = candidates
-            if let avatar, let meshes = try? avatar.photoObjects() {
-                parts.append(Candidate(objectID: avatar.id, parts: meshes))
+            for avatar in avatars where visibleIDs?.contains(avatar.id) != false {
+                guard !Task.isCancelled else { return nil }
+                let meshes = displayedAvatarParts == nil ? try? avatar.photoObjects() : displayedAvatarParts?[avatar.id]
+                if let meshes { parts.append(Candidate(objectID: avatar.id, parts: meshes)) }
             }
             return nearest(in: parts, origin: origin, direction: direction,
                            minimumDistance: Double(minimumDistance), maximumDistance: Double(maximumDistance))
         }
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    @MainActor
+    static func occludesHandle(in scene: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                               minimum: Float, maximum: Float, visibleIDs: Set<UUID>,
+                               displayedAvatarParts: [UUID: [PhotoObject]]) -> Bool {
+        guard maximum > minimum else { return false }
+        var candidates = sceneCandidates(in: scene, visibleIDs: visibleIDs, origin: origin, direction: direction,
+                                         minimum: minimum, maximum: maximum)
+        for (id, parts) in displayedAvatarParts where visibleIDs.contains(id) {
+            candidates.append(Candidate(objectID: id, parts: parts))
+        }
+        return nearest(in: candidates, origin: origin, direction: direction,
+                       minimumDistance: Double(minimum), maximumDistance: Double(maximum)) != nil
+    }
+
+    @MainActor
+    private static func sceneCandidates(in scene: SceneState, visibleIDs: Set<UUID>?, origin: SIMD3<Float>,
+                                        direction: SIMD3<Float>, minimum: Float, maximum: Float) -> [Candidate] {
+        let membranes = scene.membraneSurfaces
+        let importedMembranes = scene.importedMembraneSurfaces
+        return scene.objects.compactMap { object -> Candidate? in
+            guard !Task.isCancelled, visibleIDs?.contains(object.id) != false,
+                  membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
+                      from: minimum, to: maximum) else { return nil }
+            if let frame = importedMembranes[object.id]?.roundPad {
+                let surface = PhotoObject(mesh: frame.basis.mesh, position: object.position, size: .one,
+                                          orientation: object.orientation, color: .one)
+                return Candidate(objectID: object.id, parts: [surface], refinement: frame)
+            }
+            guard let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
+                                                                  importedMembranes: importedMembranes) else { return nil }
+            return Candidate(objectID: object.id, parts: parts)
+        }
     }
 
     private static func couldIntersect(_ object: SceneObject, origin: SIMD3<Float>, direction: SIMD3<Float>,
@@ -76,7 +107,8 @@ enum WorkspaceSurfacePicker {
         var bestDistance = maximumDistance
         var result: Hit?
         for candidate in candidates {
-            for part in candidate.parts {
+            let deformed = candidate.refinement?.positions ?? [:]
+            for (partIndex, part) in candidate.parts.enumerated() {
                 let inverse = part.orientation.inverse
                 let localOrigin = SIMD3<Double>(inverse.act(origin - part.position))
                 let localDirection = SIMD3<Double>(inverse.act(direction))
@@ -88,15 +120,31 @@ enum WorkspaceSurfacePicker {
                     let bIndex = Int(mesh.indices[face + 1])
                     let cIndex = Int(mesh.indices[face + 2])
                     guard max(aIndex, bIndex, cIndex) < mesh.positions.count else { continue }
-                    let a = SIMD3<Double>(mesh.positions[aIndex]) * scale
-                    let b = SIMD3<Double>(mesh.positions[bIndex]) * scale
-                    let c = SIMD3<Double>(mesh.positions[cIndex]) * scale
+                    let a = SIMD3<Double>(deformed[aIndex] ?? mesh.positions[aIndex]) * scale
+                    let b = SIMD3<Double>(deformed[bIndex] ?? mesh.positions[bIndex]) * scale
+                    let c = SIMD3<Double>(deformed[cIndex] ?? mesh.positions[cIndex]) * scale
                     if let hit = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
                        hit.distance >= minimumDistance, hit.distance < bestDistance {
+                        if let material = part.material {
+                            let winding = simd_dot(simd_cross(b - a, c - a), localDirection)
+                            guard material.doubleSided || (mesh.reversesWinding ? winding > 0 : winding < 0) else { continue }
+                            let attributes = PhotoMaterial.Attributes(mesh: mesh, indices: [UInt32(aIndex), UInt32(bIndex), UInt32(cIndex)],
+                                                                     weights: SIMD3<Float>(hit.barycentric))
+                            guard let sample = material.sample(attributes: attributes, illumination: 1, brightness: 1),
+                                  sample.w.isFinite, sample.w > 0 else { continue }
+                        }
+                        let source: (Int, SIMD3<Int>, SIMD3<Double>)
+                        if let refinement = candidate.refinement {
+                            guard let bound = refinement.basis.materialSample(face: face / 3, barycentric: hit.barycentric)
+                            else { continue }
+                            source = bound
+                        } else {
+                            source = (face / 3, [aIndex,bIndex,cIndex], hit.barycentric)
+                        }
                         bestDistance = hit.distance
                         result = Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
-                            triangle: .init(sourceFace: face / 3, corners: [aIndex, bIndex, cIndex],
-                                            barycentric: hit.barycentric))
+                            triangle: .init(sourceFace: source.0, corners: source.1,
+                                            barycentric: source.2, partIndex: partIndex))
                     }
                 }
             }

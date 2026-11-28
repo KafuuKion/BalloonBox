@@ -16,7 +16,13 @@ struct VRMPhotoControls: View {
     @State private var leftHandStrength = 1.0
     @State private var rightHandStrength = 1.0
     @State private var fileActionBusy = false
+    @State private var savesSpringPlayback = false
+    @State private var anchorError: String?
+    @State private var localForceError: String?
+    @State private var swingError: String?
     private static var presentingFilePanel = false
+    private static let poseExtension = "bbpose"
+    private static let poseType = UTType(exportedAs: "local.balloonbox.pose", conformingTo: .data)
 
     init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil,
          includesPlacement: Bool = true, showsPhotoCameraFollow: Bool = false) {
@@ -26,6 +32,7 @@ struct VRMPhotoControls: View {
         self.camera = camera
         self.includesPlacement = includesPlacement
         self.showsPhotoCameraFollow = showsPhotoCameraFollow
+        _savesSpringPlayback = State(initialValue: stage.isSpringPaused(for: subject.id))
         let avatar = subject.avatar
         _bone = State(initialValue: avatar.bones.contains("head") ? "head" : (avatar.bones.first ?? ""))
         _expression = State(initialValue: avatar.expressions.contains("happy") ? "happy" : (avatar.expressions.first ?? ""))
@@ -38,6 +45,16 @@ struct VRMPhotoControls: View {
                 LabeledContent("格式", value: "VRM \(subject.avatar.version.rawValue)")
                 if let notice = stage.springError ?? subject.avatar.springNotice {
                     Text(notice).foregroundStyle(.secondary)
+                }
+                if stage.hasSpringPlayback(for: subject.id) {
+                    Toggle("暂停此人物发束", isOn: Binding(
+                        get: { stage.isSpringPaused(for: subject.id) },
+                        set: { paused in
+                            scene.edit(paused ? "暂停人物发束" : "继续人物发束") {
+                                stage.setSpringPaused(paused, for: subject.id)
+                            }
+                        }
+                    ))
                 }
             }
             if includesPlacement {
@@ -95,10 +112,17 @@ struct VRMPhotoControls: View {
                     .help("将手动设置的表情恢复为原值，不改变骨骼姿势、视线目标和动作时点。")
                 }
             }
-            if !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty {
+            let hasManualPose = !subject.avatar.bones.isEmpty || !subject.avatar.expressions.isEmpty
+            let hasSpringPlayback = stage.hasSpringPlayback(for: subject.id)
+            if hasManualPose {
                 VRMPoseLibraryControls(scene: scene, stage: stage, subjectID: subject.id, library: .local)
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
+            }
+            if hasManualPose || hasSpringPlayback {
                 Section("姿势文件") {
+                    if hasSpringPlayback {
+                        Toggle("保存姿势时包含发束状态", isOn: $savesSpringPlayback)
+                    }
                     HStack {
                         Button("保存姿势…", systemImage: "square.and.arrow.down", action: savePose)
                         Button("应用姿势…", systemImage: "folder", action: applyPose)
@@ -106,6 +130,13 @@ struct VRMPhotoControls: View {
                     .buttonStyle(.bordered)
                     .disabled(fileActionBusy || stage.subject?.id != subject.id)
                 }
+            }
+            if hasSpringPlayback {
+                if stage.isSpringPaused(for: subject.id) { springPoseControls.disabled(scene.selection != subject.id) }
+                localForceControls.disabled(scene.selection != subject.id)
+            }
+            if !stage.anchors(for: subject.id).isEmpty {
+                surfaceAnchorControls
             }
             if subject.avatar.supportsLookAt {
                 Section("视线") {
@@ -152,6 +183,180 @@ struct VRMPhotoControls: View {
         .frame(width: 360)
     }
 
+    private var springPoseControls: some View {
+        Section("暂停摆姿") {
+            if let pick = scene.vrmSpringPosePick, pick.actor == subject.id {
+                Text("拖动视口中的末端控点，或在这里调节角度。").foregroundStyle(.secondary)
+                springSwingControl(pick: pick, axis: 0, title: "偏转（度）", range: -180...180)
+                springSwingControl(pick: pick, axis: 1, title: "俯仰（度）", range: -90...90)
+                if let swingError { Text(swingError).foregroundStyle(.secondary) }
+                Button("取消选点") { scene.vrmSpringPosePick = nil }
+                Text("保存时勾选「包含发束状态」可保留本次摆姿。").foregroundStyle(.secondary)
+            } else {
+                Text("在视口右键点选发束或配饰，选择「微调此处姿势」。").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func springSwingControl(pick: SceneState.VRMSpringPosePick, axis: Int, title: LocalizedStringKey,
+                                    range: ClosedRange<Double>) -> some View {
+        let value = Binding<Double>(get: {
+            Double(stage.springSwingAngles(for: pick.node, actor: pick.actor)?[axis] ?? 0)
+        }, set: { degrees in
+            guard scene.vrmSpringPosePick == pick,
+                  var angles = stage.springSwingAngles(for: pick.node, actor: pick.actor) else { return }
+            angles[axis] = Float(degrees)
+            do {
+                try stage.setSpringSwing(angles, for: pick.node, actor: pick.actor)
+                savesSpringPlayback = true
+                swingError = nil
+            } catch {
+                swingError = error.localizedDescription
+            }
+        })
+        return LabeledContent(title) {
+            HStack {
+                WorkspaceHistorySlider(scene: scene, value: value, range: range, title: title,
+                                       action: "微调人物弹簧骨姿势", holdsPhotographyPreview: true)
+                Text(value.wrappedValue, format: .number.precision(.fractionLength(1))).monospacedDigit()
+            }
+        }.id(pick.node)
+    }
+
+    private var localForceControls: some View {
+        let id = subject.id
+        let hasDraft = scene.vrmForceDraft?.actor == id
+        let applied = stage.localSpringForce(for: id)
+        return Section("弹簧骨局部施力") {
+            if let force = scene.shownVRMSpringForce(for: id) {
+                LabeledContent("方向（人物坐标）") {
+                    axisFields(value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
+                               set: { axis, value in
+                        guard var updated = scene.shownVRMSpringForce(for: id) else { return }
+                        updated.directionInModel[axis] = value
+                        scene.vrmForceDraft = .init(actor: id, force: updated)
+                    })
+                }
+                ObjectCoordinateField(name: "力度（m/s²）", value: force.magnitude) { value in
+                    guard var updated = scene.shownVRMSpringForce(for: id) else { return }
+                    updated.magnitude = value
+                    scene.vrmForceDraft = .init(actor: id, force: updated)
+                }
+                if hasDraft {
+                    HStack {
+                        Button("应用施力") {
+                            do {
+                                try scene.applyVRMForceDraft(for: id)
+                                localForceError = nil
+                            } catch {
+                                localForceError = error.localizedDescription
+                            }
+                        }
+                        .disabled(!force.isValid)
+                        Button("取消调整") { scene.vrmForceDraft = nil }
+                    }
+                } else if let applied {
+                    Toggle("启用施力", isOn: Binding(get: { stage.localSpringForce(for: id)?.isEnabled ?? false },
+                                                   set: { enabled in
+                        var edited = applied
+                        edited.enabled = enabled ? nil : false
+                        changeLocalForce(edited, action: enabled ? "启用人物局部施力" : "停用人物局部施力")
+                    }))
+                    Button("移除局部施力", role: .destructive) { changeLocalForce(nil, action: "移除人物局部施力") }
+                }
+                if stage.isSpringPaused(for: id) || !stage.penetratingAnchorIDs(for: id).isEmpty || scene.isPaused {
+                    Text("弹簧骨暂停。已应用的施力会在该人物恢复后生效。").foregroundStyle(.secondary)
+                }
+            }
+            Text(scene.shownVRMSpringForce(for: id) == nil
+                 ? "在视口右键点选支持的发束或配饰，再应用施力。"
+                 : "右键点选另一处可更改施力点。").foregroundStyle(.secondary)
+            if let localForceError { Text(localForceError).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func changeLocalForce(_ force: VRMLocalSpringForce?, action: String) {
+        do {
+            try scene.editVRMLocalSpringForce(force, for: subject.id, action: action)
+            localForceError = nil
+        } catch {
+            localForceError = error.localizedDescription
+        }
+    }
+
+    private var surfaceAnchorControls: some View {
+        let anchors = stage.anchors(for: subject.id)
+        return Section("人物锚点") {
+            ForEach(anchors, id: \.id) { anchor in
+                DisclosureGroup {
+                    ForEach(0..<3) { axis in
+                        let name = ["X", "Y", "Z"][axis]
+                        let extent = max(1, ceil(Double(abs(anchor.targetInModel[axis]))))
+                        WorkspaceHistorySlider(scene: scene, value: Binding(
+                            get: { Double(currentAnchor(anchor.id)?.targetInModel[axis] ?? anchor.targetInModel[axis]) },
+                            set: { value in
+                                guard let current = currentAnchor(anchor.id) else { return }
+                                var target = current.targetInModel
+                                target[axis] = Float(value)
+                                setAnchor(current, target: target, recording: false)
+                            }
+                        ), range: -extent...extent, title: LocalizedStringKey(name), action: "移动人物锚点",
+                           holdsPhotographyPreview: true)
+                    }
+                    axisFields(value: { currentAnchor(anchor.id)?.targetInModel[$0] ?? anchor.targetInModel[$0] },
+                               set: { axis, value in
+                        guard let current = currentAnchor(anchor.id) else { return }
+                        var target = current.targetInModel
+                        target[axis] = value
+                        setAnchor(current, target: target)
+                    })
+                    Button("移除锚点", role: .destructive) {
+                        changeAnchors(stage.anchors(for: subject.id).filter { $0.id != anchor.id }, action: "移除人物锚点")
+                    }
+                    if stage.penetratingAnchorIDs(for: subject.id).contains(anchor.id) {
+                        Label("锚点穿入人物碰撞体", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    }
+                } label: {
+                    Toggle("启用锚点", isOn: Binding(
+                        get: { currentAnchor(anchor.id)?.isEnabled ?? false },
+                        set: { enabled in
+                            guard let current = currentAnchor(anchor.id) else { return }
+                            setAnchor(current, enabled: enabled)
+                        }
+                    ))
+                }
+            }
+            if let anchorError { Text(anchorError).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func currentAnchor(_ id: UUID) -> VRMPhotoStage.SurfaceAnchor? {
+        stage.anchors(for: subject.id).first { $0.id == id }
+    }
+
+    private func setAnchor(_ anchor: VRMPhotoStage.SurfaceAnchor, target: SIMD3<Float>? = nil,
+                           enabled: Bool? = nil, recording: Bool = true) {
+        let updated = VRMPhotoStage.SurfaceAnchor(id: anchor.id, attachment: anchor.attachment,
+            targetInModel: target ?? anchor.targetInModel, isEnabled: enabled ?? anchor.isEnabled)
+        let anchors = stage.anchors(for: subject.id).map { $0.id == anchor.id ? updated : $0 }
+        changeAnchors(anchors, action: enabled == nil ? "移动人物锚点" : (enabled == true ? "启用人物锚点" : "停用人物锚点"),
+                      recording: recording)
+    }
+
+    private func changeAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], action: String, recording: Bool = true) {
+        do {
+            if recording {
+                try scene.editVRMAnchors(anchors, for: subject.id, action: action)
+            } else {
+                try stage.applySurfaceAnchors(stage.prepareSurfaceAnchors(anchors, for: subject.id))
+            }
+            anchorError = nil
+        } catch {
+            anchorError = error.localizedDescription
+        }
+    }
+
     private var motionControls: some View {
         let id = subject.id
         return Section("动作时点") {
@@ -174,6 +379,7 @@ struct VRMPhotoControls: View {
                 LabeledContent("动作文件不可用", value: missing.resource.filename)
                     .lineLimit(1)
                     .help(missing.resource.filename)
+                Button("重新关联动作…", action: relinkMotion)
                 Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
             }
         }
@@ -219,22 +425,38 @@ struct VRMPhotoControls: View {
     private func importMotion() {
         let id = subject.id
         performFileAction(failureTitle: "无法导入VRM动作") { window in
-            let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
-            let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", type: type)
+            let panel = Self.openMotionPanel(title: "导入VRM动作", prompt: "导入")
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             try await scene.asyncEdit("导入人物动作") { try await stage.loadMotion(from: url, for: id) }
         }
     }
 
+    private func relinkMotion() {
+        let id = subject.id
+        performFileAction(failureTitle: "无法重新关联VRM动作") { window in
+            let panel = Self.openMotionPanel(title: "重新关联VRM动作", prompt: "重新关联")
+            guard let url = await Self.selectedURL(from: panel, window: window) else { return }
+            guard stage.subject?.id == id else { throw CancellationError() }
+            try await scene.asyncEdit("重新关联人物动作") { try await stage.relinkMotion(from: url, for: id) }
+        }
+    }
+
+    private static func openMotionPanel(title: String, prompt: String) -> NSOpenPanel {
+        let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
+        return openPanel(title: title, prompt: prompt, types: [type])
+    }
+
     private func savePose() {
         let id = subject.id
         performFileAction(failureTitle: "无法保存姿势") { window in
-            let preset = try stage.makePosePreset(for: id)
+            guard let source = stage.subject(withID: id) else { throw VRMPosePreset.Failure.changedSubject }
+            let preset = try stage.makePosePreset(for: id, includingSpringPlayback: savesSpringPlayback)
+                .recordingSource(modelFingerprint: source.avatar.modelFingerprint)
             let panel = NSSavePanel()
             panel.title = "保存姿势"
-            panel.nameFieldStringValue = "姿势.balloonbox-pose.json"
-            panel.allowedContentTypes = [.json]
+            panel.allowedContentTypes = [Self.poseType]
+            panel.nameFieldStringValue = "姿势.\(Self.poseExtension)"
             panel.allowsOtherFileTypes = false
             panel.isExtensionHidden = false
             panel.canCreateDirectories = true
@@ -246,11 +468,11 @@ struct VRMPhotoControls: View {
     private func applyPose() {
         let id = subject.id
         performFileAction(failureTitle: "无法应用姿势") { window in
-            let panel = Self.openPanel(title: "应用姿势", prompt: "应用", type: .json)
+            let panel = Self.openPanel(title: "应用姿势", prompt: "应用", types: [Self.poseType, .json])
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             let preset = try VRMPosePreset.read(from: url)
-            try scene.edit("应用人物姿势") { try stage.applyPosePreset(preset, to: id) }
+            try scene.applyVRMPosePreset(preset, to: id)
         }
     }
 
@@ -283,11 +505,11 @@ struct VRMPhotoControls: View {
         }
     }
 
-    private static func openPanel(title: String, prompt: String, type: UTType) -> NSOpenPanel {
+    private static func openPanel(title: String, prompt: String, types: [UTType]) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = title
         panel.prompt = prompt
-        panel.allowedContentTypes = [type]
+        panel.allowedContentTypes = types
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false

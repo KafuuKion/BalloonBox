@@ -8,11 +8,13 @@ struct PhotoDepthEditorView: View {
     private typealias SelectionTool = PhotoDepthToolSession.SelectionTool
 
     private static let canvasSpace = "photoDepthCanvas"
+    private static let overlayOpacity = 0.7
 
     let scene: SceneState
     let photo: FixedCameraPhoto
     let photoID: UUID
     let photography: PhotoBackground
+    let projectPreview: WorkspaceProjectPreview
     let renderOcclusion: @MainActor () async throws -> CGImage
     let showOcclusion: () -> Void
 
@@ -31,6 +33,7 @@ struct PhotoDepthEditorView: View {
     }
     @State private var pointer: CGPoint?
     @State private var overlay: CGImage?
+    @State private var previewOwner = UUID()
     @State private var overlayRevision: UUID?
     @State private var occlusionImage: CGImage?
     @State private var occlusionError: String?
@@ -109,8 +112,16 @@ struct PhotoDepthEditorView: View {
         }
     }
 
+    private var canvasImage: CGImage {
+        tools.displayMode == .occlusion ? occlusionImage ?? photo.color : photo.color
+    }
+
     private var canvas: some View {
-        GeometryReader { geometry in
+        let snapshot = WorkspaceProjectPreview.Photograph(
+            image: canvasImage, source: .photography,
+            overlay: tools.displayMode == .overlay ? overlay : nil, overlayOpacity: Self.overlayOpacity
+        )
+        return GeometryReader { geometry in
             if let layout = PhotoDepthCanvasLayout(
                 imageSize: CGSize(width: CGFloat(photo.color.width), height: CGFloat(photo.color.height)),
                 viewport: geometry.size
@@ -123,12 +134,14 @@ struct PhotoDepthEditorView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tools.displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
+        .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
+        .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
     }
 
     private func fittedImage(using layout: PhotoDepthCanvasLayout) -> some View {
         let size = layout.imageFrame.size
         let image = ZStack(alignment: .topLeading) {
-            Image(decorative: tools.displayMode == .occlusion ? occlusionImage ?? photo.color : photo.color, scale: 1)
+            Image(decorative: canvasImage, scale: 1)
                 .resizable()
                 .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                 .frame(width: size.width, height: size.height)
@@ -137,7 +150,7 @@ struct PhotoDepthEditorView: View {
                     .resizable()
                     .interpolation(.none)
                     .frame(width: size.width, height: size.height)
-                    .opacity(0.7)
+                    .opacity(Self.overlayOpacity)
             }
             selectionOutline(in: size)
             if tools.tool == .gradient {

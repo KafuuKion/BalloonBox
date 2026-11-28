@@ -17,6 +17,7 @@ final class PhotoPreviewCache: Sendable {
 
     private let entry = Mutex<Entry?>(nil)
     private let lensRange = Mutex<(UUID, ClosedRange<Double>)?>(nil)
+    private let depthEdges = Mutex<(UUID, PhotoOcclusionSampling.EdgeFlags)?>(nil)
     let rayScene = PhotoRaySceneCache()
 
     func raster(for source: CGImage, width: Int, height: Int) throws -> LinearPhotoImage {
@@ -29,6 +30,14 @@ final class PhotoPreviewCache: Sendable {
         let raster = try LinearPhotoImage(source, width: width, height: height)
         entry.withLock { $0 = Entry(source: source, raster: raster) }
         return raster
+    }
+
+    func occlusionEdges(for depth: ScreenDepth, revision: UUID) -> PhotoOcclusionSampling.EdgeFlags {
+        let cached = depthEdges.withLock { $0?.0 == revision ? $0?.1 : nil }
+        if let cached { return cached }
+        let edges = PhotoOcclusionSampling.EdgeFlags(depth)
+        depthEdges.withLock { $0 = (revision, edges) }
+        return edges
     }
 
     func relativeLensRange(for depth: ScreenDepth, revision: UUID) -> ClosedRange<Double> {
@@ -51,10 +60,7 @@ enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    func editingEdge(for request: PhotoBackground.RenderRequest) -> Int? {
-        // Keep the established editing canvas for both interaction modes.
-        self == .standard ? request.outputLongestEdge : 960
-    }
+    var editingLongestEdge: Int? { self == .standard ? nil : 960 }
 
     func displayNote(lens: Bool, photorealistic: Bool) -> String? {
         guard self != .standard else { return nil }
@@ -69,21 +75,25 @@ enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
 /// Capture the pose and photographic settings seen when Save was chosen. For a
 /// simplified editing frame, run the same request with full optics and sampling.
 enum PhotoPreviewOutput: Sendable {
-    case ready(PhotoExportSnapshot)
+    case ready(PhotoExportSnapshot, PhotoBackground.RenderRequest)
     case render(PhotoBackground.RenderRequest)
 
     var knownDepth: Bool? {
-        if case .ready(let frame) = self { return frame.depth != nil }
+        if case .ready(let frame, _) = self { return frame.depth != nil }
         return nil
     }
 
-    func snapshot() async throws -> PhotoExportSnapshot {
+    func snapshot(captureLayers: Bool = false) async throws -> PhotoExportSnapshot {
+        let request: PhotoBackground.RenderRequest
         switch self {
-        case .ready(let frame): return frame
-        case .render(let request):
-            let frame = try await request.render(longestEdge: request.outputLongestEdge)
-            return PhotoExportSnapshot(frame: frame)
+        case .ready(let frame, let original):
+            if !captureLayers { return frame }
+            request = original
+        case .render(let original):
+            request = original
         }
+        let frame = try await request.render(captureLayers: captureLayers)
+        return PhotoExportSnapshot(frame: frame)
     }
 }
 
@@ -94,13 +104,16 @@ final class PhotoPreviewDelivery {
         let source: UUID
         let studioCamera: UUID?
         let quality: PhotoPreviewQuality
+        let previewSize: PhotoPreviewSize?
         let background: UUID
         private(set) var avatar: UUID?
         let membraneMembership: UUID
         let camera: WorkspaceCamera
         let unavailableResourceNames: [String]
 
-        @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage) {
+        @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                        previewSize: PhotoPreviewSize? = nil) {
+            self.previewSize = previewSize
             source = photography.photoSourceRevision
             studioCamera = photography.isStudio ? scene.viewCameraRevision : nil
             quality = photography.editingPreviewQuality
@@ -123,23 +136,28 @@ final class PhotoPreviewDelivery {
 
     @MainActor
     struct SimulationSample {
-        let springStep: Int?
-        private let avatarPose: UUID?
+        private let springSteps: [UUID: Int]
+        var hasSpringPlayback: Bool { !springSteps.isEmpty }
+        private let avatarPoses: [UUID]
         private let membraneGeometry: UUID
         private let objects: [SceneObject]
 
         init(scene: SceneState, vrm: VRMPhotoStage) {
-            springStep = vrm.springStepCount
-            avatarPose = vrm.subject?.poseID
+            springSteps = vrm.springStepCounts
+            avatarPoses = vrm.subjects.map(\.poseID)
             membraneGeometry = scene.membraneGeometryRevision
             objects = scene.objects
         }
 
         func hasChanged(scene: SceneState, vrm: VRMPhotoStage) -> Bool {
             if scene.membraneGeometryRevision != membraneGeometry { return true }
-            guard vrm.springStepCount != springStep else { return false }
+            guard vrm.springStepCounts != springSteps else { return false }
             // A spring tick also used to refresh other moving objects in the same photo.
-            return vrm.subject?.poseID != avatarPose || scene.objects != objects
+            return vrm.subjects.map(\.poseID) != avatarPoses || scene.objects != objects
+        }
+
+        func matchesRenderedContent(_ other: SimulationSample) -> Bool {
+            membraneGeometry == other.membraneGeometry && avatarPoses == other.avatarPoses && objects == other.objects
         }
     }
 
@@ -188,6 +206,7 @@ final class PhotoPreviewDelivery {
 
     private var lastCompleted: (revision: Revision, presentation: Presentation)?
 
+    @ObservationIgnored private var lastRenderedContent: (sample: SimulationSample, useOutputSize: Bool)?
     @ObservationIgnored private var previewCache = PhotoPreviewCache()
 
     func visible(for revision: Revision, preferCompleted: Bool, dragToken: UUID? = nil) -> Presentation? {
@@ -229,7 +248,8 @@ final class PhotoPreviewDelivery {
                           drag: ProjectActionHistory.PhotoObjectDrag) async throws {
         func isCurrent() -> Bool {
             !Task.isCancelled && scene.sceneHistory?.photoObjectDrag?.token == drag.token &&
-                revision == Revision(scene: scene, photography: photography, vrm: vrm).forMovingObject(drag.initialObject)
+                revision == Revision(scene: scene, photography: photography, vrm: vrm,
+                                     previewSize: revision.previewSize).forMovingObject(drag.initialObject)
         }
         var sampledObject = drag.initialObject
         let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
@@ -239,15 +259,21 @@ final class PhotoPreviewDelivery {
                 continue
             }
             let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
-                vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+                avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
                 importedMembranes: scene.importedMembraneSurfaces)
             // Keep the lightweight photo canvas and depth projection. Skip costly optics while moving.
-            let frame = try await request.render(longestEdge: request.outputLongestEdge, editingQuality: .fast,
-                                                 previewInputs: inputs, recordsVisibleDepth: false)
+            let size = (revision.previewSize ?? request.nativeSize).limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
+            let frame = try await request.render(previewSize: size, editingQuality: .fast,
+                                                 previewInputs: inputs, recordsPreviewDepth: false)
             guard isCurrent() else { throw CancellationError() }
             dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
             sampledObject = object
         }
+    }
+
+    func previewSize(forDrag token: UUID?) -> PhotoPreviewSize? {
+        guard let token, dragFrame?.token == token else { return nil }
+        return dragFrame?.revision.previewSize
     }
 
     func retainCommittedDragFrame(token: UUID, currentObject: (UUID) -> SceneObject?, previous: Revision, next: Revision) {
@@ -258,17 +284,24 @@ final class PhotoPreviewDelivery {
         displayed = (next, .objectPreview(dragFrame.frame))
     }
 
+    func canReuseCompleted(for revision: Revision, sample: SimulationSample, useOutputSize: Bool) -> Bool {
+        guard finished(for: revision) != nil, let lastRenderedContent,
+              lastRenderedContent.useOutputSize == useOutputSize else { return false }
+        return lastRenderedContent.sample.matchesRenderedContent(sample)
+    }
+
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
             !Task.isCancelled && scene.sceneHistory?.holdsPhotographyPreview != true &&
-                revision == Revision(scene: scene, photography: photography, vrm: vrm)
+                revision == Revision(scene: scene, photography: photography, vrm: vrm, previewSize: revision.previewSize)
         }
         guard isCurrent() else { throw CancellationError() }
         dragFrame = nil
         if displayed?.revision.source != revision.source {
             displayed = nil
             lastCompleted = nil
+            lastRenderedContent = nil
             previewCache = PhotoPreviewCache()
         }
         // On simulation ticks keep the finished lens image until its replacement is
@@ -280,19 +313,30 @@ final class PhotoPreviewDelivery {
                 self.displayed = (revision, .developingLens(input))
             }
         }
+        let renderedSample = SimulationSample(scene: scene, vrm: vrm)
         let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
-            vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
-        let frame = try await request.render(longestEdge: quality.editingEdge(for: request),
-                                             editingQuality: quality,
-                                             previewInputs: inputs,
+        let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
+        let frame: PhotoBackground.Frame
+        do {
+            frame = try await request.render(previewSize: size, editingQuality: quality, previewInputs: inputs,
                                              onPreviewLensInput: onLensInput)
+        } catch {
+            if isCurrent(), displayed?.revision == revision, displayed?.presentation.isDevelopingLens == true {
+                displayed = lastCompleted
+            }
+            throw error
+        }
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.
-        let output: PhotoPreviewOutput = quality == .standard ? .ready(PhotoExportSnapshot(frame: frame)) : .render(request)
+        let output: PhotoPreviewOutput = quality == .standard && size == request.nativeSize
+            ? .ready(PhotoExportSnapshot(frame: frame), request)
+            : .render(request)
         let completed = (revision: revision, presentation: Presentation.complete(frame, output))
+        lastRenderedContent = (renderedSample, useOutputSize)
         lastCompleted = completed
         displayed = completed
     }

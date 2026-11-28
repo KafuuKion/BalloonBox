@@ -8,7 +8,8 @@ struct PhotoFrameDepth: Sendable {
     // One reference point aligns scene units, while the original sensor accuracy remains relative.
     var isRelative = false
 
-    static func preview(photo: FixedCameraPhoto, depthScale: Float?, surface: ProjectedSurface) throws -> Self? {
+    static func preview(photo: FixedCameraPhoto, depthScale: Float?, surface: ProjectedSurface,
+                        retainVirtualDepth: Bool = false) throws -> Self? {
         let (width, height) = (surface.color.width, surface.color.height)
         guard surface.cameraDepth.count == width * height else {
             throw PhotoCheckError("轻量预览的深度尺寸与画面不一致。")
@@ -22,16 +23,22 @@ struct PhotoFrameDepth: Sendable {
                 virtual[index] = min(virtual[index], fragment.depth)
             }
         }
-        return try composited(photo: photo, depthScale: depthScale, width: width, height: height, virtualDepth: virtual)
+        return try composited(photo: photo, depthScale: depthScale, width: width, height: height, virtualDepth: virtual,
+                              retainVirtualDepth: retainVirtualDepth)
     }
 
     static func composited(photo: FixedCameraPhoto, depthScale: Float?, width: Int, height: Int,
-                           virtualDepth: [Float]) throws -> Self? {
+                           virtualDepth: [Float],
+                           resolvedPhotoRegion: (columns: Range<Int>, rows: Range<Int>)? = nil,
+                           retainVirtualDepth: Bool = false) throws -> Self? {
         guard width > 0, height > 0, width <= Int.max / height, virtualDepth.count == width * height else {
             throw PhotoCheckError("摄影深度尺寸与画面不一致。")
         }
         let plate = photo.depth
         let relativeOnly = plate?.accuracy == .relative && depthScale == nil
+        // A mixed PSD can still report metric virtual pixels. Leave the
+        // unaligned photo pixels empty rather than mixing two distance scales.
+        let omitPlate = relativeOnly && retainVirtualDepth && virtualDepth.contains { $0.isFinite && $0 > 0 }
         let scale = depthScale ?? 1
         guard scale > 0 && scale.isFinite else { throw PhotoCheckError("无法使用当前的照片深度比例。") }
         var values = virtualDepth
@@ -41,13 +48,17 @@ struct PhotoFrameDepth: Sendable {
             for x in 0..<width {
                 let pixel = y * width + x
                 let virtual = values[pixel]
+                if let resolvedPhotoRegion, resolvedPhotoRegion.rows.contains(y), resolvedPhotoRegion.columns.contains(x) {
+                    hasSurface = hasSurface || virtual.isFinite
+                    continue
+                }
                 var nearest = Float.infinity
                 if virtual.isFinite, virtual > 0 {
                     // An unregistered photo has no common distance scale with virtual geometry.
-                    if relativeOnly { return nil }
+                    if relativeOnly && !retainVirtualDepth { return nil }
                     nearest = virtual
                 }
-                if let sample = plate?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
+                if !omitPlate, let sample = plate?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
                     let projected = sample * scale
                     if projected.isFinite, projected > 0 { nearest = min(nearest, projected) }
                 }
@@ -56,6 +67,6 @@ struct PhotoFrameDepth: Sendable {
             }
         }
         guard hasSurface else { return nil }
-        return Self(width: width, height: height, metres: values, isRelative: plate?.accuracy == .relative)
+        return Self(width: width, height: height, metres: values, isRelative: !omitPlate && plate?.accuracy == .relative)
     }
 }
