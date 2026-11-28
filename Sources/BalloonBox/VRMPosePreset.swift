@@ -28,13 +28,20 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
     let angles: [String: SIMD3<Float>]
     let expressions: [String: Float]
     let playback: VRMPosePlaybackSnapshot?
-    var sourceModelFingerprint: String? { playback?.modelSHA256 }
+    private let modelSHA256: String?
+    var sourceModelFingerprint: String? { playback?.modelSHA256 ?? modelSHA256 }
 
-    init(edit: VRMAvatar.Edit, playback: VRMPosePlaybackSnapshot? = nil) {
+    init(edit: VRMAvatar.Edit, playback: VRMPosePlaybackSnapshot? = nil, modelSHA256: String? = nil) {
         version = playback == nil ? 1 : 2
         self.playback = playback
+        self.modelSHA256 = playback == nil ? modelSHA256 : nil
         angles = edit.angles.filter { $0.value != .zero }
         expressions = edit.expressions.filter { $0.value != 0 }
+    }
+
+    func recordingSource(modelFingerprint: String) -> Self {
+        guard playback == nil else { return self }
+        return Self(edit: VRMAvatar.Edit(angles: angles, expressions: expressions), modelSHA256: modelFingerprint)
     }
 
     static func read(from url: URL) throws -> Self {
@@ -81,7 +88,11 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
         guard version == 1 || version == 2 else { throw Failure.unsupportedVersion(version) }
         guard (version == 2) == (playback != nil) else { throw Failure.invalidFile }
         try playback?.validate()
-        guard angles.keys.allSatisfy({ !$0.isEmpty }), expressions.keys.allSatisfy({ !$0.isEmpty }),
+        guard modelSHA256.map({ hash in
+            hash.utf8.count == 64 && hash.lowercased().utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&
+                (playback.map { $0.modelSHA256.lowercased() == hash.lowercased() } ?? true)
+        }) ?? true,
+              angles.keys.allSatisfy({ !$0.isEmpty }), expressions.keys.allSatisfy({ !$0.isEmpty }),
               angles.values.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
               expressions.values.allSatisfy({ (0...1).contains($0) }) else { throw Failure.invalidFile }
     }

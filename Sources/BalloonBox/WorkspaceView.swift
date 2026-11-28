@@ -483,7 +483,7 @@ struct BalloonWorkspaceView: View {
 
     private func replaceDroppedPose(_ url: URL) async throws {
         let preset = try VRMPosePreset.read(from: url)
-        let plan = try WorkspacePoseDropPlan(preset: preset, subjects: vrm.subjects, selectedID: state.selection)
+        let plan = try WorkspacePoseDropPlan(preset: preset, stage: vrm, selectedID: state.selection)
 
         sceneFileBusy = true
         state.beginDocumentOperation()
@@ -510,7 +510,7 @@ struct BalloonWorkspaceView: View {
             target = plan.compatible[picker.indexOfSelectedItem - 1]
         }
         try Task.checkCancellation()
-        try state.edit("替换「\(target.name)」的姿势") { try vrm.applyPosePreset(preset, to: target.id) }
+        try state.applyVRMPosePreset(preset, to: target.id)
     }
 
     @ViewBuilder

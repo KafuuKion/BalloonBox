@@ -59,31 +59,27 @@ struct WorkspaceDroppedFile {
 struct WorkspacePoseTarget: Identifiable {
     let id: UUID
     let name: String
-    let modelSHA256: String?
     let choiceTitle: String
-
-    static func preferred(in targets: [Self], for preset: VRMPosePreset) -> Self? {
-        let hash = preset.modelSHA256?.lowercased()
-        let sameModel = targets.filter { hash != nil && $0.modelSHA256?.lowercased() == hash }
-        if let sourceID = preset.sourceSubjectID,
-           let source = (hash == nil ? targets : sameModel).first(where: { $0.id == sourceID }) {
-            return source
-        }
-        return sameModel.count == 1 ? sameModel.first : nil
-    }
 }
 
 struct WorkspacePoseDropPlan {
     let compatible: [WorkspacePoseTarget]
     let preferred: WorkspacePoseTarget?
 
-    init(preset: VRMPosePreset, subjects: [VRMPhotoSubject], selectedID: UUID?) throws {
+    @MainActor
+    init(preset: VRMPosePreset, stage: VRMPhotoStage, selectedID: UUID?) throws {
+        let subjects = stage.subjects
         guard !subjects.isEmpty else {
             throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
         }
 
+        let matches = preset.sourceModelFingerprint.map { stage.poseSubjects(matching: $0) } ?? []
+        if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
+        let requiredIDs = matches.count > 1 || preset.playback != nil ? Set(matches.map(\.id)) : nil
         let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
-        let checked = subjects.enumerated().map { index, subject in
+        let checked: [(target: WorkspacePoseTarget, edit: Result<VRMAvatar.Edit, Error>)] = subjects.enumerated().compactMap {
+            index, subject in
+            guard requiredIDs?.contains(subject.id) != false else { return nil }
             let name = subject.avatar.name
             var detail = "人物 \(index + 1)"
             if nameCounts[name, default: 0] > 1 {
@@ -93,9 +89,8 @@ struct WorkspacePoseDropPlan {
                 detail += " · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
             }
             if selectedID == subject.id { detail += " · 当前选中" }
-            let target = WorkspacePoseTarget(id: subject.id, name: name, modelSHA256: subject.avatar.modelFingerprint,
-                                             choiceTitle: "\(name)（\(detail)）")
-            return (target: target, edit: Result { try preset.edit(for: subject.avatar) })
+            let target = WorkspacePoseTarget(id: subject.id, name: name, choiceTitle: "\(name)（\(detail)）")
+            return (target: target, edit: Result { try preset.manualEdit(for: subject.avatar) })
         }
 
         compatible = checked.compactMap { candidate in
@@ -107,10 +102,7 @@ struct WorkspacePoseDropPlan {
             throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
         }
 
-        // Resolve identity across the whole registry before filtering for compatibility.
-        // An ambiguous identity still requires a choice even if some candidates cannot use the pose.
-        let match = WorkspacePoseTarget.preferred(in: checked.map(\.target), for: preset)
-        preferred = compatible.first { $0.id == match?.id }
+        preferred = matches.count == 1 ? compatible.first { $0.id == matches[0].id } : nil
     }
 }
 
