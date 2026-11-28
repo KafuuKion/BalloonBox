@@ -221,6 +221,10 @@ struct BalloonBoxEntry {
                 }
                 try await VRMPhotoCheck.run(fixtures: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
                                              depthPhoto: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-vrm-tail-drag-check":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
+                try await SceneViewport.runSpringTailDragOffscreen(project: URL(fileURLWithPath: arguments[2]),
+                                                                  output: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-vrm-paused-posing-check":
                 guard (4...5).contains(arguments.count) else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
                 try await VRMWorkspaceCheck.checkPausedSpringPosing(project: URL(fileURLWithPath: arguments[2]),

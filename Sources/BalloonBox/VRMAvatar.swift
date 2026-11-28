@@ -999,6 +999,43 @@ final class VRMPhotoStage {
         revision = UUID()
     }
 
+    struct SpringTailEdit {
+        let actor: UUID
+        let node: Int
+        let frame: VRMSpringBone.Simulation.SwingDragFrame
+        fileprivate let subject: VRMPhotoSubject
+        fileprivate let playback: SpringPlayback
+        fileprivate let penetratingAnchorIDs: Set<UUID>
+        fileprivate let unavailableMotion: UnavailableMotion?
+    }
+
+    func beginSpringTailEdit(for node: Int, actor id: UUID) throws -> SpringTailEdit? {
+        guard let entry = characters[id], let subject = entry.subject, let playback = entry.spring,
+              let frame = try playback.simulation.swingDragFrame(for: node, authored: playback.input.worldMatrices) else { return nil }
+        return SpringTailEdit(actor: id, node: node, frame: frame, subject: subject,
+                              playback: playback, penetratingAnchorIDs: entry.penetratingAnchorIDs,
+                              unavailableMotion: entry.unavailableMotion)
+    }
+
+    func updateSpringTail(_ edit: SpringTailEdit, toward target: SIMD3<Float>?) throws {
+        guard let entry = characters[edit.actor], let current = entry.subject, entry.spring?.simulation.isLocallyPaused == true,
+              current.position == edit.subject.position, current.rotationDegrees == edit.subject.rotationDegrees else {
+            throw VRMSpringBone.Failure.springPoseRequiresPause
+        }
+        if let target, let angles = edit.frame.angles(toward: target),
+           angles != edit.playback.simulation.swingAngles(for: edit.node) {
+            try publishSpringPose(angles, for: edit.node, character: entry, subject: edit.subject, playback: edit.playback)
+        } else if current.poseID != edit.subject.poseID {
+            entry.subject = edit.subject
+            entry.spring = edit.playback
+            entry.penetratingAnchorIDs = edit.penetratingAnchorIDs
+            entry.unavailableMotion = edit.unavailableMotion
+            revision = UUID()
+        }
+    }
+
+    func springTailChanged(_ edit: SpringTailEdit) -> Bool { characters[edit.actor]?.subject?.poseID != edit.subject.poseID }
+
     func displayedSpringSegment(for node: Int, actor id: UUID) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
         guard let playback = characters[id]?.spring else { return nil }
         return try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices)
@@ -1011,10 +1048,17 @@ final class VRMPhotoStage {
     }
 
     func setSpringSwing(_ angles: SIMD2<Float>, for node: Int, actor id: UUID) throws {
-        guard let character = characters[id], var subject = character.subject, var playback = character.spring else {
+        guard let character = characters[id], let subject = character.subject, let playback = character.spring else {
             throw VRMSpringBone.Failure.invalidForceTarget
         }
+        try publishSpringPose(angles, for: node, character: character, subject: subject, playback: playback)
+    }
+
+    private func publishSpringPose(_ angles: SIMD2<Float>, for node: Int, character: Character,
+                                   subject: VRMPhotoSubject, playback: SpringPlayback) throws {
         guard playback.simulation.swingAngles(for: node) != angles else { return }
+        var subject = subject
+        var playback = playback
         try playback.simulation.setPausedSwing(angles, for: node, authored: playback.input.worldMatrices)
         subject.springPose = try playback.displayedPose()
         let penetrations = try subject.avatar.penetratingAnchors(character.anchors, skinPose: subject.springPose)

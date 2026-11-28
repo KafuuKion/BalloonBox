@@ -186,6 +186,7 @@ struct VRMPhotoControls: View {
     private var springPoseControls: some View {
         Section("暂停摆姿") {
             if let pick = scene.vrmSpringPosePick, pick.actor == subject.id {
+                Text("拖动视口中的末端控点，或在这里调节角度。").foregroundStyle(.secondary)
                 springSwingControl(pick: pick, axis: 0, title: "偏转（度）", range: -180...180)
                 springSwingControl(pick: pick, axis: 1, title: "俯仰（度）", range: -90...90)
                 if let swingError { Text(swingError).foregroundStyle(.secondary) }

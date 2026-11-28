@@ -27,16 +27,8 @@ enum WorkspaceSurfacePicker {
         let squaredLength = simd_length_squared(direction)
         guard squaredLength.isFinite, squaredLength > 0, maximumDistance > minimumDistance else { return nil }
         let direction = direction / sqrt(squaredLength)
-        let membranes = scene.membraneSurfaces
-        let importedMembranes = scene.importedMembraneSurfaces
-        let candidates = scene.objects.compactMap { object -> Candidate? in
-            guard !Task.isCancelled, visibleIDs?.contains(object.id) != false,
-                  membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
-                      from: minimumDistance, to: maximumDistance),
-                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
-                                                                    importedMembranes: importedMembranes) else { return nil }
-            return Candidate(objectID: object.id, parts: parts)
-        }
+        let candidates = sceneCandidates(in: scene, visibleIDs: visibleIDs, origin: origin, direction: direction,
+                                         minimum: minimumDistance, maximum: maximumDistance)
         let avatars = scene.vrm.subjects
         let worker = Task.detached(priority: .userInitiated) { () -> Hit? in
             var parts = candidates
@@ -49,6 +41,35 @@ enum WorkspaceSurfacePicker {
                            minimumDistance: Double(minimumDistance), maximumDistance: Double(maximumDistance))
         }
         return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
+    @MainActor
+    static func occludesHandle(in scene: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                               minimum: Float, maximum: Float, visibleIDs: Set<UUID>,
+                               displayedAvatarParts: [UUID: [PhotoObject]]) -> Bool {
+        guard maximum > minimum else { return false }
+        var candidates = sceneCandidates(in: scene, visibleIDs: visibleIDs, origin: origin, direction: direction,
+                                         minimum: minimum, maximum: maximum)
+        for (id, parts) in displayedAvatarParts where visibleIDs.contains(id) {
+            candidates.append(Candidate(objectID: id, parts: parts))
+        }
+        return nearest(in: candidates, origin: origin, direction: direction,
+                       minimumDistance: Double(minimum), maximumDistance: Double(maximum)) != nil
+    }
+
+    @MainActor
+    private static func sceneCandidates(in scene: SceneState, visibleIDs: Set<UUID>?, origin: SIMD3<Float>,
+                                        direction: SIMD3<Float>, minimum: Float, maximum: Float) -> [Candidate] {
+        let membranes = scene.membraneSurfaces
+        let importedMembranes = scene.importedMembraneSurfaces
+        return scene.objects.compactMap { object -> Candidate? in
+            guard !Task.isCancelled, visibleIDs?.contains(object.id) != false,
+                  membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
+                      from: minimum, to: maximum),
+                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
+                                                                    importedMembranes: importedMembranes) else { return nil }
+            return Candidate(objectID: object.id, parts: parts)
+        }
     }
 
     private static func couldIntersect(_ object: SceneObject, origin: SIMD3<Float>, direction: SIMD3<Float>,

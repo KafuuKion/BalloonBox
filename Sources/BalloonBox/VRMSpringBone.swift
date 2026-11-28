@@ -587,6 +587,34 @@ enum VRMSpringBone {
             return (position(head), point(head, segment.tailInHead))
         }
 
+        struct SwingDragFrame {
+            let head: SIMD3<Float>
+            let tail: SIMD3<Float>
+            fileprivate let worldToJoint: simd_float4x4
+            fileprivate let forward: SIMD3<Float>
+            fileprivate let right: SIMD3<Float>
+            fileprivate let up: SIMD3<Float>
+
+            func angles(toward point: SIMD3<Float>) -> SIMD2<Float>? {
+                let world = point - head
+                let local = worldToJoint * SIMD4(world, 0)
+                guard let direction = VRMSpringBone.unit(SIMD3(local.x, local.y, local.z)) else { return nil }
+                return SIMD2(atan2(simd_dot(direction, right), simd_dot(direction, forward)),
+                             asin(min(1, max(-1, simd_dot(direction, up))))) * (180 / .pi)
+            }
+        }
+
+        func swingDragFrame(for node: Int, authored: [simd_float4x4?]) throws -> SwingDragFrame? {
+            guard isLocallyPaused, let basis = swingBasis(for: node),
+                  let orientation = presentedOrientations?[basis.index],
+                  let segment = rig.chains.lazy.flatMap(\.segments).first(where: { $0.head == node }) else { return nil }
+            let posed = try displayedPose(authored)
+            let head = try transform(posed[node])
+            let unrotated = head * simd_float4x4(simd_quatf(vector: orientation).inverse)
+            return SwingDragFrame(head: position(head), tail: point(head, segment.tailInHead), worldToJoint: unrotated.inverse,
+                                  forward: basis.forward, right: basis.right, up: basis.up)
+        }
+
         func swingAngles(for node: Int) -> SIMD2<Float>? {
             guard let basis = swingBasis(for: node), let stored = presentedOrientations?[basis.index] else { return nil }
             let direction = simd_quatf(vector: stored).act(basis.forward)
@@ -744,7 +772,14 @@ enum VRMSpringBone {
                         continue
                     }
                     let colliders = try chain.colliders.map { try $0.contact(in: pose, extraRadius: segment.hitRadius) }
-                    let historical = saved.map { point(oldSpaceToWorld, $0.tails[i].current) } ?? neutral
+                    let initialTail: SIMD3<Float>
+                    if saved == nil, integrating, rebaseOnResume, let prior = presentedOrientations?[orientations.count] {
+                        // A paused pose can be edited before the first physics step.
+                        initialTail = point(head, simd_quatf(vector: prior).act(segment.tailInHead))
+                    } else {
+                        initialTail = neutral
+                    }
+                    let historical = saved.map { point(oldSpaceToWorld, $0.tails[i].current) } ?? initialTail
                     // After a paused manual edit, start integration at the same feasible contact shown by the viewport.
                     var current = historical
                     if integrating && rebaseOnResume && !colliders.isEmpty {
@@ -752,7 +787,7 @@ enum VRMSpringBone {
                     }
                     var candidate = current
                     if integrating {
-                        let previous = saved.map { point(oldSpaceToWorld, $0.tails[i].previous) } ?? neutral
+                        let previous = saved.map { point(oldSpaceToWorld, $0.tails[i].previous) } ?? initialTail
                         candidate += (historical - previous) * (1 - segment.drag)
                         candidate += Float(Self.step) * (neutralAxis * segment.stiffness + segment.gravity)
                         if let acceleration = externalAccelerations[segment.head] {
