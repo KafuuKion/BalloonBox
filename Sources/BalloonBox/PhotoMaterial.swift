@@ -200,12 +200,18 @@ struct PhotoMaterial: Equatable, Sendable {
         }
     }
 
+    struct Emission: Equatable, Sendable {
+        let factor: SIMD3<Float>
+        let texture: PhotoTexture?
+    }
+
     var baseColorFactor: SIMD4<Float> = .one
     var baseColorTexture: PhotoTexture? = nil
     var alphaMode: AlphaMode = .opaque
     var alphaCutoff: Float = 0.5
     var doubleSided = false
     var toon: Toon? = nil
+    var workspaceEmission: Emission? = nil
 
     var textureCoordinateSets: [Int] { [baseColorTexture?.texCoord, toon?.shadeTexture?.texCoord].compactMap { $0 } }
 

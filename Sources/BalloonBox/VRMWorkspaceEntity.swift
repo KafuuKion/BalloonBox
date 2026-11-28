@@ -223,7 +223,7 @@ final class VRMWorkspaceEntity {
             }
             let range = vertices.count..<(vertices.count + positions.count)
             var uvRemap: [Int: Int] = [:]
-            if let sourceSet = part.material?.baseColorTexture?.texCoord,
+            if let sourceSet = (part.material?.baseColorTexture ?? part.material?.workspaceEmission?.texture)?.texCoord,
                !(0...7).contains(sourceSet), source.texcoords[sourceSet] != nil {
                 // RealityKit exposes UV0 through UV7. Each uploaded primitive
                 // owns distinct vertices, so a higher source set can be mapped
@@ -400,6 +400,20 @@ final class VRMWorkspaceEntity {
                 components: [CGFloat(factor.x), CGFloat(factor.y), CGFloat(factor.z), 1])!)!
         }
         material.baseColor = .init(tint: baseTint, texture: texture)
+        if let emission = source.workspaceEmission {
+            let sourceUV = emission.texture?.texCoord
+            let nativeUV = sourceUV.map { remap[$0] ?? $0 }
+            if sourceUV == nil || (sourceUV.map(uvSets.contains) == true &&
+                                   nativeUV.map { (0...7).contains($0) } == true) {
+                let emissionTexture = try emission.texture.map { try nativeTexture($0, usage: .color, nativeUVIndex: nativeUV) }
+                let factor = emission.factor
+                let components: [CGFloat] = [CGFloat(factor.x), CGFloat(factor.y), CGFloat(factor.z), 1]
+                guard let color = CGColor(colorSpace: colorSpace, components: components),
+                      let tint = NSColor(cgColor: color) else { throw Failure.invalidGeometry }
+                material.emissiveColor = .init(color: tint, texture: emissionTexture)
+                material.emissiveIntensity = 1
+            }
+        }
         material.faceCulling = source.doubleSided ? .none : .back
         switch source.alphaMode {
         case .opaque:

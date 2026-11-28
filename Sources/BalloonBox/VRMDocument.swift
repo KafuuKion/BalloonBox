@@ -414,6 +414,8 @@ private struct VRMSource: Decodable {
             let VRMC_materials_mtoon: Toon?
         }
         let pbrMetallicRoughness: PBR?
+        let emissiveFactor: [Float]?
+        let emissiveTexture: TextureReference?
         let alphaMode: String?
         let alphaCutoff: Float?
         let doubleSided: Bool?
@@ -984,9 +986,15 @@ private struct VRMGeometryReader {
                                           shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
         }
         let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture, alphaMode: mode)
+        var workspaceEmission: PhotoMaterial.Emission?
+        if modernToon != nil, let color = definition.emissiveFactor, color.count == 3,
+           color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
+            workspaceEmission = .init(factor: SIMD3(color[0], color[1], color[2]),
+                                      texture: try texture(definition.emissiveTexture))
+        }
         let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
-                                   doubleSided: definition.doubleSided ?? false, toon: toon)
+                                   doubleSided: definition.doubleSided ?? false, toon: toon, workspaceEmission: workspaceEmission)
         materials[index] = result
         return result
     }
