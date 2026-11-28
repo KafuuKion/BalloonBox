@@ -191,6 +191,13 @@ struct WorkspaceObjectExport: Sendable {
         let separators = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
         let stem = name.components(separatedBy: separators).joined(separator: "-")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
-        return stem.isEmpty ? "物体" : String(decoding: stem.utf8.prefix(144), as: UTF8.self)
+        var remainingBytes = 144
+        let prefix = stem.prefix { character in
+            let bytes = character.utf8.count
+            guard bytes <= remainingBytes else { return false }
+            remainingBytes -= bytes
+            return true
+        }
+        return prefix.isEmpty ? "物体" : String(prefix)
     }
 }
