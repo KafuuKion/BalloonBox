@@ -86,6 +86,7 @@ final class PhotoBackground {
 
         func render(longestEdge: Int?, editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
+                    recordsVisibleDepth: Bool = true,
                     onPreviewLensInput: LensInputHandler? = nil) async throws -> Frame {
             try Task.checkCancellation()
             let depthScale = photoDepth?.scale
@@ -112,7 +113,8 @@ final class PhotoBackground {
                                                           width: width, height: height, lighting: lighting)
                     try Task.checkCancellation()
                     let background = try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
-                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
+                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
+                                                         background: background, recordsVisibleDepth: recordsVisibleDepth)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):

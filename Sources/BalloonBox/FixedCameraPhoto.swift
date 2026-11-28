@@ -274,19 +274,22 @@ struct ProjectedSurface: Sendable {
 }
 
 func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
-                      background: LinearPhotoImage?) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
+                      background: LinearPhotoImage?, recordsVisibleDepth: Bool = true)
+    throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     if let depthScale, !depthScale.isFinite || depthScale <= 0 {
         throw PhotoCheckError("无法使用当前的照片深度比例。")
     }
     let aligned = depthScale != nil && photo.depth != nil
     let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
-                                     alignedDepthSurface: aligned ? surface : nil)
-    if aligned { return result }
+                                     alignedDepthSurface: aligned && recordsVisibleDepth ? surface : nil,
+                                     colorOnlySurface: recordsVisibleDepth ? nil : surface)
+    if aligned || !recordsVisibleDepth { return result }
     return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
 }
 
 private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
-                             background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil
+                             background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil,
+                             colorOnlySurface: ProjectedSurface? = nil
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
@@ -302,6 +305,9 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
         try Task.checkCancellation()
         for x in 0..<width {
             let pixel = y * width + x
+            // With no virtual contribution the display already has the right background pixel.
+            if let colorOnlySurface, !colorOnlySurface.cameraDepth[pixel].isFinite,
+               !hasBlendedFragments || colorOnlySurface.fragments[pixel]?.isEmpty != false { continue }
             var nearest = Float.infinity
             if let depthScale, let photoDepth = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
                 nearest = photoDepth * depthScale

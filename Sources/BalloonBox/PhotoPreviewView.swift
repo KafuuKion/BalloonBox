@@ -9,6 +9,7 @@ struct WorkspaceViewport: View {
     let navigationEnabled: Bool
 
     @State private var showsObjectEditor = false
+    @State private var delivery = PhotoPreviewDelivery()
 
     var body: some View {
         let showsPhoto = photography.showsPreview
@@ -16,14 +17,20 @@ struct WorkspaceViewport: View {
         VStack(spacing: 0) {
             if showsBoth {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
-                              onObjectTransformEnded: { photography.refresh() })
+                              onObjectTransformEnded: { token in
+                    let previous = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm)
+                    photography.refresh()
+                    let next = PhotoPreviewDelivery.Revision(scene: scene, photography: photography, vrm: vrm)
+                    delivery.retainCommittedDragFrame(token: token, currentObject: scene.workspaceObject,
+                                                     previous: previous, next: next)
+                })
             } else if !showsPhoto {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled)
             }
             if showsBoth { Divider() }
             if showsPhoto {
                 PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
-                                 showsObjectEditor: $showsObjectEditor)
+                                 delivery: delivery, showsObjectEditor: $showsObjectEditor)
             }
         }
         .onChange(of: showsPhoto) { _, visible in
@@ -36,6 +43,12 @@ struct WorkspaceViewport: View {
 }
 
 private struct PhotoPreviewView: View {
+    private enum RenderTask: Equatable {
+        case normal(PhotoPreviewDelivery.Revision)
+        case objectDrag(UUID, PhotoPreviewDelivery.Revision)
+        case held
+    }
+
     private enum ExportFormat: String {
         case heic, png
 
@@ -74,9 +87,9 @@ private struct PhotoPreviewView: View {
     let scene: SceneState
     let photography: PhotoBackground
     let vrm: VRMPhotoStage
+    let delivery: PhotoPreviewDelivery
     @Binding var showsObjectEditor: Bool
     @Environment(\.appearsActive) private var windowActive
-    @State private var delivery = PhotoPreviewDelivery()
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
     @State private var exportError: String?
@@ -156,7 +169,12 @@ private struct PhotoPreviewView: View {
         if let photo = photography.previewPhoto {
             let revision = renderRevision
             let editing = scene.sceneHistory?.holdsPhotographyPreview == true
-            let visible = delivery.visible(for: revision, preferCompleted: editing)
+            let drag = scene.sceneHistory?.photoObjectDrag
+            let previewRevision = drag.map { revision.forMovingObject($0.initialObject) } ?? revision
+            let task: RenderTask = if let drag { .objectDrag(drag.token, previewRevision) }
+                else if editing { .held }
+                else { .normal(revision) }
+            let visible = delivery.visible(for: previewRevision, preferCompleted: editing, dragToken: drag?.token)
             let frame = delivery.finished(for: revision)
             VStack(spacing: 0) {
                 photoFrame(isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color,
@@ -231,7 +249,7 @@ private struct PhotoPreviewView: View {
                         .fixedSize()
                         .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
                         if editing {
-                            Text("编辑完成后更新摄影画面").foregroundStyle(.secondary)
+                            Text(drag == nil ? "编辑完成后更新摄影画面" : "正在预览物体位置").foregroundStyle(.secondary)
                         } else if let frame {
                             Text("\(frame.image.width)×\(frame.image.height)")
                                 .foregroundStyle(.secondary)
@@ -322,9 +340,21 @@ private struct PhotoPreviewView: View {
                     adjustingLightingSlider = false
                 }
             }
-            // A held limb or slider keeps one task identity across input samples.
-            .task(id: editing ? nil : revision) {
+            // Input samples keep one task identity. The drag renderer takes the latest pose after each frame.
+            .task(id: task) {
                 guard !Task.isCancelled else { return }
+                if let drag {
+                    rendering = false
+                    do {
+                        try await delivery.renderObjectDrag(scene: scene, photography: photography, vrm: vrm,
+                                                            revision: previewRevision, drag: drag)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        if !Task.isCancelled { renderingError = error.localizedDescription }
+                    }
+                    return
+                }
                 if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
                     rendering = false
                     return

@@ -31,10 +31,16 @@ final class ProjectActionHistory {
         let after: Boundary
     }
 
+    struct PhotoObjectDrag {
+        let token: UUID
+        let initialObject: SceneObject
+    }
+
     private struct Edit {
         let row: Row
         let before: ProjectHistorySnapshot?
         let holdsPhotographyPreview: Bool
+        let photoObjectDrag: PhotoObjectDrag?
         let onInterrupt: (() -> Void)?
         let photoPlacement: (revision: UUID, objects: [SceneObject])?
     }
@@ -57,6 +63,7 @@ final class ProjectActionHistory {
     var isHistoryNavigationBlocked: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
     var isBusy: Bool { isHistoryNavigationBlocked || isLoadingImport }
     var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
+    var photoObjectDrag: PhotoObjectDrag? { editing ? edit?.photoObjectDrag : nil }
     var canUndo: Bool { !isHistoryNavigationBlocked && (isLoadingImport || cursor > 0 || editing) }
     var canRedo: Bool { !isHistoryNavigationBlocked && cursor < rows.count }
 
@@ -108,8 +115,8 @@ final class ProjectActionHistory {
         beginEdit(title, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt, needsRollback: false)
     }
 
-    func beginCancellable(_ title: String, holdsPhotographyPreview: Bool, onInterrupt: @escaping () -> Void) -> UUID? {
-        beginEdit(title, holdsPhotographyPreview: holdsPhotographyPreview, onInterrupt: onInterrupt, needsRollback: true)
+    func beginCancellable(_ title: String, previewing object: SceneObject, onInterrupt: @escaping () -> Void) -> UUID? {
+        beginEdit(title, holdsPhotographyPreview: true, previewObject: object, onInterrupt: onInterrupt, needsRollback: true)
     }
 
     func cancel(_ token: UUID?) {
@@ -118,6 +125,7 @@ final class ProjectActionHistory {
     }
 
     private func beginEdit(_ title: String, holdsPhotographyPreview: Bool = false,
+                           previewObject: SceneObject? = nil,
                            onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
         guard !isBusy else { return nil }
         finishGesture()
@@ -132,6 +140,7 @@ final class ProjectActionHistory {
             // Held viewport gestures already refresh once in their release handler.
             let photoPlacement = !holdsPhotographyPreview && photography.showsPreview ? (photography.revision, scene.objects) : nil
             edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview,
+                        photoObjectDrag: previewObject.map { PhotoObjectDrag(token: row.id, initialObject: $0) },
                         onInterrupt: onInterrupt, photoPlacement: photoPlacement)
             editing = true
             lastErrorMessage = nil

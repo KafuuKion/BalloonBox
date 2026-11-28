@@ -95,7 +95,7 @@ final class PhotoPreviewDelivery {
         let studioCamera: UUID?
         let quality: PhotoPreviewQuality
         let background: UUID
-        let avatar: UUID
+        private(set) var avatar: UUID?
         let membraneMembership: UUID
         let camera: WorkspaceCamera
         let unavailableResourceNames: [String]
@@ -109,6 +109,15 @@ final class PhotoPreviewDelivery {
             membraneMembership = scene.membraneMembershipRevision
             camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
             unavailableResourceNames = scene.unavailableResourceNames(photography: photography, avatarStage: vrm)
+        }
+
+        func forMovingObject(_ object: SceneObject) -> Self {
+            // A root transform changes the VRM revision on every pointer sample.
+            // That movement is coalesced by the gesture, just as other object placement is.
+            guard object.kind == .vrm else { return self }
+            var revision = self
+            revision.avatar = nil
+            return revision
         }
     }
 
@@ -136,26 +145,27 @@ final class PhotoPreviewDelivery {
 
     enum Presentation {
         case developingLens(PhotoBackground.LensInput)
+        case objectPreview(PhotoBackground.Frame)
         case complete(PhotoBackground.Frame, PhotoPreviewOutput)
 
         func image(hdrEnabled: Bool) -> CGImage {
             switch self {
             case .developingLens(let input): hdrEnabled ? input.hdr : input.sdr
-            case .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
+            case .objectPreview(let frame), .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
             }
         }
 
         var cameraGeometry: PhotoCameraGeometry? {
             switch self {
             case .developingLens(let input): input.camera
-            case .complete(let frame, _): frame.cameraGeometry
+            case .objectPreview(let frame), .complete(let frame, _): frame.cameraGeometry
             }
         }
 
         var photographDepth: PhotoDepthSnapshot? {
             switch self {
             case .developingLens(let input): input.photoDepth
-            case .complete(let frame, _): frame.photoDepth
+            case .objectPreview(let frame), .complete(let frame, _): frame.photoDepth
             }
         }
 
@@ -165,13 +175,25 @@ final class PhotoPreviewDelivery {
         }
     }
 
+    private struct DragFrame {
+        let token: UUID
+        let revision: Revision
+        let object: SceneObject
+        let frame: PhotoBackground.Frame
+    }
+
+    private var dragFrame: DragFrame?
+
     private var displayed: (revision: Revision, presentation: Presentation)?
 
     private var lastCompleted: (revision: Revision, presentation: Presentation)?
 
     @ObservationIgnored private var previewCache = PhotoPreviewCache()
 
-    func visible(for revision: Revision, preferCompleted: Bool) -> Presentation? {
+    func visible(for revision: Revision, preferCompleted: Bool, dragToken: UUID? = nil) -> Presentation? {
+        if let dragToken, let dragFrame, dragFrame.token == dragToken, dragFrame.revision == revision {
+            return .objectPreview(dragFrame.frame)
+        }
         let current = displayed?.revision == revision ? displayed?.presentation : nil
         if !preferCompleted, let current { return current }
         if let lastCompleted, lastCompleted.revision.source == revision.source {
@@ -199,6 +221,43 @@ final class PhotoPreviewDelivery {
         displayed?.revision == revision && displayed?.presentation.isDevelopingLens == true
     }
 
+    private static func samePose(_ a: SceneObject, _ b: SceneObject) -> Bool {
+        a.position == b.position && a.rotationDegrees == b.rotationDegrees
+    }
+
+    func renderObjectDrag(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
+                          drag: ProjectActionHistory.PhotoObjectDrag) async throws {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && scene.sceneHistory?.photoObjectDrag?.token == drag.token &&
+                revision == Revision(scene: scene, photography: photography, vrm: vrm).forMovingObject(drag.initialObject)
+        }
+        var sampledObject = drag.initialObject
+        let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
+        while isCurrent(), let object = scene.workspaceObject(drag.initialObject.id) {
+            if Self.samePose(sampledObject, object) {
+                try await Task.sleep(for: .milliseconds(16))
+                continue
+            }
+            let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
+                vrm: vrm.subject, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+                importedMembranes: scene.importedMembraneSurfaces)
+            // Keep the lightweight photo canvas and depth projection. Skip costly optics while moving.
+            let frame = try await request.render(longestEdge: request.outputLongestEdge, editingQuality: .fast,
+                                                 previewInputs: inputs, recordsVisibleDepth: false)
+            guard isCurrent() else { throw CancellationError() }
+            dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
+            sampledObject = object
+        }
+    }
+
+    func retainCommittedDragFrame(token: UUID, currentObject: (UUID) -> SceneObject?, previous: Revision, next: Revision) {
+        guard let dragFrame, dragFrame.token == token else { return }
+        self.dragFrame = nil
+        guard dragFrame.revision == previous.forMovingObject(dragFrame.object), previous.source == next.source,
+              let object = currentObject(dragFrame.object.id), Self.samePose(dragFrame.object, object) else { return }
+        displayed = (next, .objectPreview(dragFrame.frame))
+    }
+
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
@@ -206,6 +265,7 @@ final class PhotoPreviewDelivery {
                 revision == Revision(scene: scene, photography: photography, vrm: vrm)
         }
         guard isCurrent() else { throw CancellationError() }
+        dragFrame = nil
         if displayed?.revision.source != revision.source {
             displayed = nil
             lastCompleted = nil

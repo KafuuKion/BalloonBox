@@ -7,7 +7,7 @@ import simd
 struct SceneViewport: View {
     let state: SceneState
     let navigationEnabled: Bool
-    var onObjectTransformEnded: (() -> Void)? = nil
+    var onObjectTransformEnded: ((UUID) -> Void)? = nil
     fileprivate var toolSelection: Binding<TransformTool> {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
@@ -216,7 +216,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let framingRequest: Int
     let cameraRevision: UUID
     let navigationEnabled: Bool
-    let onObjectTransformEnded: (() -> Void)?
+    let onObjectTransformEnded: ((UUID) -> Void)?
 
     func makeNSView(context: Context) -> WorkspaceARView {
         WorkspaceARView(frame: .zero)
@@ -268,7 +268,7 @@ final class WorkspaceARView: ARView {
     private var pose = WorkspaceCamera()
     private var cameraRevision: UUID?
     private var navigationEnabled = true
-    private var onObjectTransformEnded: (() -> Void)?
+    private var onObjectTransformEnded: ((UUID) -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
     private enum NavigationSource: Equatable {
         case key(UInt16)
@@ -327,7 +327,7 @@ final class WorkspaceARView: ARView {
         cameraRevision: UUID? = nil,
         navigationEnabled: Bool = true,
         placementPenetrationIDs: Set<UUID> = [],
-        onObjectTransformEnded: (() -> Void)? = nil
+        onObjectTransformEnded: ((UUID) -> Void)? = nil
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
@@ -875,17 +875,19 @@ final class WorkspaceARView: ARView {
             pointerAction = .orbit(clearSelectionOnClick: true)
         }
         guard let pointerAction else { return }
-        let editsPhotographedObject = pointerAction.objectID != nil && onObjectTransformEnded != nil
+        let object = pointerAction.objectID.flatMap(state.workspaceObject)
+        let photographedObject = onObjectTransformEnded != nil ? object : nil
         let finish: () -> Void = { [weak self] in
             self?.finishDrag()
         }
         let history = state.sceneHistory
-        let token = editsPhotographedObject
-            ? history?.beginCancellable(pointerAction.historyLabel, holdsPhotographyPreview: true, onInterrupt: finish)
-            : history?.begin(pointerAction.historyLabel, onInterrupt: finish)
+        let token = if let photographedObject {
+            history?.beginCancellable(pointerAction.historyLabel, previewing: photographedObject, onInterrupt: finish)
+        } else {
+            history?.begin(pointerAction.historyLabel, onInterrupt: finish)
+        }
         guard canEdit(with: token) else { finishDrag(); return }
-        pointerStart = (token, state.selection, pointerAction.objectID.flatMap(state.workspaceObject), pose,
-                        editsPhotographedObject && token != nil)
+        pointerStart = (token, state.selection, object, pose, photographedObject != nil && token != nil)
         switch pointerAction {
         case .body, .select: state.selection = hit?.object.id
         default: break
@@ -1002,9 +1004,9 @@ final class WorkspaceARView: ARView {
         let object = start.object.flatMap { state?.workspaceObject($0.id) }
         let changed = start.object != object || start.selection != state?.selection || start.camera != pose
         let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
-        if committed, let original = start.object, let object,
+        if committed, let token = start.token, let original = start.object, let object,
            original.position != object.position || original.rotationDegrees != object.rotationDegrees {
-            onObjectTransformEnded?()
+            onObjectTransformEnded?(token)
         }
     }
 
@@ -2177,12 +2179,18 @@ extension WorkspaceARView {
         try OffscreenCheck.require(photo.compositingDepth?.scale != nil, "load registered photographic depth")
 
         var refreshes = 0
+        func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
         func sync() {
             update(state: state, objects: state.workspaceObjects, selection: state.selection, tool: .move,
                    combinesMoveAndRotate: true, framingRequest: 0,
-                   onObjectTransformEnded: { refreshes += 1; photo.refresh() })
+                   onObjectTransformEnded: { token in
+                       let previous = revision()
+                       refreshes += 1
+                       photo.refresh()
+                       delivery.retainCommittedDragFrame(token: token, currentObject: state.workspaceObject,
+                                                        previous: previous, next: revision())
+                   })
         }
-        func revision() -> PhotoPreviewDelivery.Revision { .init(scene: state, photography: photo, vrm: state.vrm) }
         func frame(_ revision: PhotoPreviewDelivery.Revision) async throws -> PhotoBackground.Frame {
             try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: revision)
             return try OffscreenCheck.value(delivery.finished(for: revision), "complete photo")
@@ -2206,6 +2214,11 @@ extension WorkspaceARView {
         layoutSubtreeIfNeeded()
         var latest = try await frame(revision())
         var axes: [[String: Any]] = []
+        var renderPairs: [[String: Double]] = []
+        let timingInputs = PhotoPreviewCache.Inputs(cache: PhotoPreviewCache(), depthRevision: photo.depthEditRevision)
+        if let source = photo.previewPhoto {
+            _ = try timingInputs.cache.raster(for: source.color, width: latest.image.width, height: latest.image.height)
+        }
         for axis in Axis.allCases {
             let initial = try OffscreenCheck.value(state.selectedObject, "selected object before \(axis)")
             let prior = revision()
@@ -2219,6 +2232,13 @@ extension WorkspaceARView {
             let priorCount = refreshes
             try mouse(.leftMouseDown, at: start)
             try OffscreenCheck.require(history.holdsPhotographyPreview, "native handle acquires photo hold")
+            let drag = try OffscreenCheck.value(history.photoObjectDrag, "native handle starts a lightweight editing preview")
+            let dragTask = Task {
+                try await delivery.renderObjectDrag(scene: state, photography: photo, vrm: state.vrm,
+                                                    revision: prior, drag: drag)
+            }
+            defer { dragTask.cancel() }
+            var priorInteraction: CGImage?
             for point in [mid, end] {
                 try mouse(.leftMouseDragged, at: point)
                 sync()
@@ -2229,6 +2249,36 @@ extension WorkspaceARView {
                     try await delivery.render(scene: state, photography: photo, vrm: state.vrm, revision: prior)
                     throw OffscreenCheck(step: "admitted a camera frame during \(axis) drag")
                 } catch is CancellationError {}
+                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                var interaction: PhotoBackground.Frame?
+                while ContinuousClock.now < deadline {
+                    if case .objectPreview(let frame)? = delivery.visible(for: prior, preferCompleted: true, dragToken: drag.token),
+                       frame.sdrImage !== priorInteraction {
+                        interaction = frame
+                        break
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let clear = try OffscreenCheck.value(interaction, "present the current pose before releasing the axis")
+                try OffscreenCheck.require(clear.image.width == latest.image.width && clear.image.height == latest.image.height,
+                                           "keep the lightweight photo canvas size")
+                let request = try photo.prepareRender(objects: state.objects, mode: .preview,
+                    vrm: state.vrm.subject, workspaceCamera: state.editorCamera)
+                var pair: [String: Double] = [:]
+                for recordsVisibleDepth in renderPairs.count.isMultiple(of: 2) ? [true, false] : [false, true] {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    let directDrag = try await request.render(longestEdge: 960, editingQuality: .fast,
+                        previewInputs: timingInputs, recordsVisibleDepth: recordsVisibleDepth)
+                    pair[recordsVisibleDepth ? "fullDepthMS" : "colorOnlyMS"] =
+                        (ProcessInfo.processInfo.systemUptime - start) * 1000
+                    let sameSDR = try RGBAImage(clear.sdrImage).bytes == RGBAImage(directDrag.sdrImage).bytes
+                    let sameHDR = try CameraLensFrame.readLinear(clear.image) == CameraLensFrame.readLinear(directDrag.image)
+                    try OffscreenCheck.require(sameSDR && sameHDR && clear.depth == nil &&
+                        (directDrag.depth != nil) == recordsVisibleDepth,
+                        "keep identical color and real occlusion; record output depth only when requested")
+                }
+                renderPairs.append(pair)
+                priorInteraction = clear.sdrImage
             }
             let moved = try OffscreenCheck.value(state.selectedObject, "live object while holding \(axis)")
             let displacement = moved.position - initial.position
@@ -2240,11 +2290,14 @@ extension WorkspaceARView {
             try OffscreenCheck.require(!history.holdsPhotographyPreview && refreshes == priorCount + 1 && released != prior
                 && delivery.output(for: released) == nil && state.selectedObject?.position == moved.position,
                 "request one latest-pose frame and retire stale Save")
+            try OffscreenCheck.require(delivery.visible(for: released)?.image(hdrEnabled: false) === priorInteraction,
+                                       "keep the matching clear pose visible without exposing it as a final export")
             let updated = try await frame(released)
             let changedDepth = try zip(depth(latest), depth(updated)).count { $0 != $1 }
             try OffscreenCheck.require(changedDepth > 0 && delivery.output(for: released) != nil,
                                        "complete the new \(axis) pose with changed visible depth")
             axes.append(["axis": String(describing: axis), "rejectedHeldRequests": 2, "admittedHeldRequests": 0,
+                         "lightweightMotionFrames": 2,
                          "releaseRequests": refreshes - priorCount, "changedDepthPixels": changedDepth])
             latest = updated
         }
@@ -2296,10 +2349,11 @@ extension WorkspaceARView {
             "input": photoURL == nil ? "registered-HEIC-fixture" : "real-HEIC",
             "sourceSHA256": sourceHash, "frameSize": [latest.image.width, latest.image.height],
             "axes": axes, "fixedCamera": true, "finalMatchesDirectSDRHDRDepth": true,
+            "sameColorRenderPairs": renderPairs,
             "layoutSwitchDeleteStandardUndoRedo": true, "originalInputUnchanged": true,
         ]
         let data = try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: output.appendingPathComponent("fixed-photo-object-edit.json"), options: .atomic)
-        print("X, Y and Z held frames 0 each, one release per axis; fixed photo and layout checks passed")
+        print("X, Y and Z each show two lightweight held poses and one final release; fixed photo and layout checks passed")
     }
 }
