@@ -1555,7 +1555,9 @@ final class VRMPhotoStage {
         let edit = try preset.manualEdit(for: subject.avatar)
         var prepared = PreparedPosePreset(id: id, startingPoseID: subject.poseID, edit: edit)
         guard includePlayback, let playback = preset.playback else { return prepared }
-        guard character.unavailableMotion == nil else { throw VRMPosePlaybackSnapshot.Failure.differentAuthoredPose }
+        if playback.spring != nil && character.unavailableMotion != nil {
+            throw VRMPosePlaybackSnapshot.Failure.differentAuthoredPose
+        }
         let savedAnchors = try playback.resolvedAnchors(modelSHA256: subject.avatar.modelFingerprint) {
             subject.avatar.springAnchorBinding($0) != nil
         }
@@ -1587,6 +1589,9 @@ final class VRMPhotoStage {
         if let restored = prepared.restoredSpring {
             var snapshot = restored.subject
             snapshot.followsPhotoCamera = subject.followsPhotoCamera
+            if subject.edit != prepared.edit || character.anchors.filter(\.isEnabled) != restored.anchors.filter(\.isEnabled) {
+                character.unavailableMotion?.checkpoint = nil
+            }
             character.spring = restored.playback
             character.anchors = restored.anchors
             character.penetratingAnchorIDs = restored.penetratingAnchorIDs
