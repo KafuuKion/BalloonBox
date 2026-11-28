@@ -35,6 +35,7 @@ struct BalloonWorkspaceView: View {
     @State private var objectExportTask: Task<Void, Never>?
     @State private var objectExportIsWriting = false
     @State private var objectExportError: String?
+    @State private var objectExportResult: WorkspaceObjectExport.Result?
 
     private var editingBusy: Bool {
         workspaceCommandsBusy || state.sceneHistory?.isLoadingImport == true || fileDrop.task != nil
@@ -65,6 +66,27 @@ struct BalloonWorkspaceView: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
             .padding(8)
         }
+    }
+
+    private func objectExportReport(_ result: WorkspaceObjectExport.Result) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(result.files.isEmpty ? "没有物体可紧裁" : "批量导出结果")
+                .font(.headline)
+            Text("已导出 \(result.files.count) 个，跳过 \(result.skipped.count) 个。")
+            List(result.items, id: \.object.id) { item in
+                LabeledContent(item.object.name, value: item.file?.lastPathComponent ?? "当前画幅没有可见像素")
+            }
+            Text("需要保留不可见物体的透明文件时，选择「整画幅」。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("完成") { objectExportResult = nil }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 440, minHeight: 270)
     }
 
     private var fileDropWindow: some View {
@@ -133,6 +155,9 @@ struct BalloonWorkspaceView: View {
         }
         .overlay(alignment: .bottom) { droppedUSDZChoices }
         .overlay(alignment: .bottom) { objectExportStatus }
+        .sheet(item: $objectExportResult) { result in
+            objectExportReport(result)
+        }
         .alert("无法导出物体", isPresented: Binding(get: { objectExportError != nil }, set: {
             if !$0 { objectExportError = nil }
         })) {
@@ -718,7 +743,10 @@ struct BalloonWorkspaceView: View {
                 objectExportIsWriting = true
                 let worker = Task.detached(priority: .userInitiated) { try job.write(to: destination) }
                 do {
-                    _ = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                    let result = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: { worker.cancel() }
+                    if !Task.isCancelled, !result.skipped.isEmpty { objectExportResult = result }
                 } catch is CancellationError {
                     return
                 } catch {
@@ -779,6 +807,12 @@ private struct SceneObjectList: View {
                                 Image(systemName: object.kind.symbol)
                             }
                         }
+                        if state.listSelectionIDs.count > 1, state.selection == object.id {
+                            Image(systemName: "scope")
+                                .foregroundStyle(.secondary)
+                                .help("主选中物体：用于视口与检查器")
+                                .accessibilityLabel("主选中物体")
+                        }
                         if state.penetrationHighlightIDs.contains(object.id) {
                             Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -830,13 +864,23 @@ private struct SceneObjectList: View {
         .frame(idealWidth: 180)
     }
 
+    @ViewBuilder
     private func exportFormats(_ ids: Set<UUID>, layout: ObjectExportLayout) -> some View {
-        ForEach(ObjectExportFormat.allCases, id: \.self) { format in
-            Section(format.label) {
-                ForEach(ObjectExportFraming.allCases.reversed(), id: \.self) { framing in
-                    Button(framing.label + "…") { export(ids, layout, framing, format) }
-                }
+        let formats = ObjectExportFormat.allCases
+        if formats.count == 1, let format = formats.first {
+            exportFrames(ids, layout: layout, format: format, showsFormat: true)
+        } else {
+            ForEach(formats, id: \.self) { format in
+                Menu(format.label) { exportFrames(ids, layout: layout, format: format, showsFormat: false) }
             }
+        }
+    }
+
+    private func exportFrames(_ ids: Set<UUID>, layout: ObjectExportLayout, format: ObjectExportFormat,
+                              showsFormat: Bool) -> some View {
+        ForEach(ObjectExportFraming.allCases.reversed(), id: \.self) { framing in
+            let title = showsFormat ? format.label + " · " + framing.label : framing.label
+            Button(title + "…") { export(ids, layout, framing, format) }
         }
     }
 

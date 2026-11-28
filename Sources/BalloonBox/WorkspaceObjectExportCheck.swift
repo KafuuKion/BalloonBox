@@ -50,7 +50,7 @@ enum WorkspaceObjectExportCheck {
         let existing = batch.appendingPathComponent("Object.png")
         let marker = Data("existing file".utf8)
         try marker.write(to: existing, options: .withoutOverwriting)
-        let files = try job(objects, .separate, .canvas).write(to: batch)
+        let files = try job(objects, .separate, .canvas).write(to: batch).files
         let preservedBytes = try Data(contentsOf: existing)
         try OffscreenCheck.require(files.map(\.lastPathComponent) == ["Object-2.png", "Object-3.png"] && preservedBytes == marker,
                                    "batch keeps an existing file and disambiguates repeated object names")
@@ -81,6 +81,31 @@ enum WorkspaceObjectExportCheck {
         try OffscreenCheck.require((0..<(x.width * x.height)).allSatisfy { x[$0] == frozenSingle[$0] } &&
                                    scene.workspaceObject(box) == afterMove && scene.listSelectionIDs == [box, sphere] &&
                                    !photo.showsPreview, "all files use the captured pose and leave selection, camera and workspace alone")
+        let movedCapture = try photo.prepareRender(objects: scene.objects, avatars: scene.vrm.subjects,
+                                                   allowHiddenStudio: true, workspaceCamera: scene.editorCamera)
+        let mixedFolder = directory.appendingPathComponent("mixed-tight", isDirectory: true)
+        try FileManager.default.createDirectory(at: mixedFolder, withIntermediateDirectories: true)
+        let mixedJob = WorkspaceObjectExport(request: movedCapture, objects: objects, layout: .separate,
+                                             framing: .tight, format: .png)
+        let mixed = try mixedJob.write(to: mixedFolder)
+        try OffscreenCheck.require(mixed.items.map(\.object.id) == [box, sphere] &&
+                                   mixed.skipped.map(\.object.id) == [box] &&
+                                   mixed.files == [mixedFolder.appendingPathComponent("Object.png")],
+                                   "skip the out-of-frame object and publish the sphere in the same tight batch")
+
+        let cancelledFolder = directory.appendingPathComponent("cancelled", isDirectory: true)
+        try FileManager.default.createDirectory(at: cancelledFolder, withIntermediateDirectories: true)
+        let rows = history.rows.map(\.id), cursor = history.cursor
+        let cancelled = Task { try mixedJob.write(to: cancelledFolder) }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            throw OffscreenCheck(step: "the cancelled batch completed")
+        } catch is CancellationError {}
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: cancelledFolder.path)
+        try OffscreenCheck.require(remaining.isEmpty && history.rows.map(\.id) == rows && history.cursor == cursor &&
+                                   scene.selection == box && scene.listSelectionIDs == [box, sphere],
+                                   "cancelled export leaves the destination, selection and history as they were")
         print("Selected PNG: one and two visible objects, \(foreground) foreground and \(transparent) transparent pixels; tight \(tight.width)×\(tight.height); duplicate names protected")
     }
 

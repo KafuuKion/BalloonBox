@@ -33,6 +33,19 @@ struct WorkspaceObjectExport: Sendable {
         let name: String
     }
 
+    struct ItemResult: Sendable {
+        let object: Object
+        let file: URL?
+    }
+
+    struct Result: Sendable, Identifiable {
+        let id = UUID()
+        let files: [URL]
+        let items: [ItemResult]
+
+        var skipped: [ItemResult] { items.filter { $0.file == nil } }
+    }
+
     let request: PhotoBackground.RenderRequest
     let objects: [Object]
     let layout: ObjectExportLayout
@@ -77,7 +90,7 @@ struct WorkspaceObjectExport: Sendable {
         return response == .OK ? panel.url : nil
     }
 
-    func write(to destination: URL) throws -> [URL] {
+    func write(to destination: URL) throws -> Result {
         try Task.checkCancellation()
         guard destination.isFileURL, !objects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
         let access = destination.startAccessingSecurityScopedResource()
@@ -95,49 +108,59 @@ struct WorkspaceObjectExport: Sendable {
             try format.encode(objects, from: renderer, framing: framing, to: file)
             try Task.checkCancellation()
             try Data(contentsOf: file, options: .mappedIfSafe).write(to: destination, options: .atomic)
-            return [destination]
+            return Result(files: [destination], items: [])
         case .separate:
             return try writeBatch(using: renderer, in: destination)
         }
     }
 
-    private func writeBatch(using renderer: PhotoObjectLayerRenderer, in directory: URL) throws -> [URL] {
+    private func writeBatch(using renderer: PhotoObjectLayerRenderer, in directory: URL) throws -> Result {
         let files = FileManager.default
         let staging = directory.appendingPathComponent(".BalloonBox-" + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: staging) }
 
-        let staged = try objects.enumerated().map { index, object in
+        let staged = try objects.enumerated().map { index, object -> ItemResult in
             try Task.checkCancellation()
             let file = staging.appendingPathComponent("\(index).\(format.rawValue)")
             do {
                 try format.encode([object], from: renderer, framing: framing, to: file)
+            } catch PhotoObjectLayerError.noVisiblePixels where framing == .tight {
+                return ItemResult(object: object, file: nil)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 throw PhotoCheckError("「\(object.name)」导出失败。\n\(error.localizedDescription)")
             }
-            return (file: file, name: Self.filenameBase(object.name))
+            return ItemResult(object: object, file: file)
         }
 
         var published: [URL] = []
+        var results: [ItemResult] = []
         do {
             for item in staged {
                 try Task.checkCancellation()
+                guard let file = item.file else {
+                    results.append(item)
+                    continue
+                }
+                let name = Self.filenameBase(item.object.name)
                 var suffix = 1
                 while true {
-                    let base = suffix == 1 ? item.name : "\(item.name)-\(suffix)"
+                    try Task.checkCancellation()
+                    let base = suffix == 1 ? name : "\(name)-\(suffix)"
                     let target = directory.appendingPathComponent(base + "." + format.rawValue)
                     do {
-                        try files.moveItem(at: item.file, to: target)
+                        try files.moveItem(at: file, to: target)
                         published.append(target)
+                        results.append(ItemResult(object: item.object, file: target))
                         break
                     } catch let error as CocoaError where error.code == .fileWriteFileExists {
                         suffix += 1
                     }
                 }
             }
-            return published
+            return Result(files: published, items: results)
         } catch {
             for file in published { try? files.removeItem(at: file) }
             throw error

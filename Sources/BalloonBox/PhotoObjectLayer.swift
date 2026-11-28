@@ -9,10 +9,19 @@ struct PhotoObjectLayer: Sendable {
 
     func framed(_ framing: ObjectExportFraming) throws -> CGImage {
         guard framing == .tight else { return image }
-        guard let visibleBounds, let cropped = image.cropping(to: visibleBounds) else {
-            throw PhotoCheckError("所选物体在当前画幅中没有可见像素。可以选择「整画幅」。")
+        guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
+        guard let cropped = image.cropping(to: visibleBounds) else {
+            throw PhotoCheckError("无法按可见像素裁切导出图像。")
         }
         return cropped
+    }
+}
+
+enum PhotoObjectLayerError: LocalizedError {
+    case noVisiblePixels
+
+    var errorDescription: String? {
+        "所选物体在当前画幅中没有可见像素。可以选择「整画幅」。"
     }
 }
 
