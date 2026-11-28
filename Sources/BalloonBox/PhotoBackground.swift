@@ -138,6 +138,7 @@ final class PhotoBackground {
             let cameraGeometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
             let focalPixels = useProjectionScale ? cameraGeometry.focal.x : nil
             let developsLens = lens.isEnabled && editingQuality != .fast
+            let hasCommonLensDepth = photo.depth?.accuracy != .relative || depthScale != nil
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = try posedPhotoObjects()
                 let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
@@ -165,7 +166,8 @@ final class PhotoBackground {
                     }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: background, depthEdges: depthEdges, layerCapture: layerCapture,
-                                                          recordsVisibleDepth: recordsPreviewDepth)
+                                                          recordsVisibleDepth: recordsPreviewDepth ||
+                                                              (developsLens && hasCommonLensDepth))
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
@@ -196,22 +198,30 @@ final class PhotoBackground {
                         }
                         try Task.checkCancellation()
                     }
-                    let surface = try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                                          width: width, height: height, lighting: lighting)
+                    // Use the same nearest visible samples as the composite and its depth export.
+                    let lensDepth = hasCommonLensDepth ? depth : nil
+                    let surface: ProjectedSurface? = if lensDepth == nil {
+                        try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
+                                                               width: width, height: height, lighting: lighting)
+                    } else {
+                        nil
+                    }
                     let relativeRange: ClosedRange<Double>? = if let previewInputs, let depth = photo.depth, depth.accuracy == .relative,
                                                                  lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil) {
                         previewInputs.cache.relativeLensRange(for: depth, revision: previewInputs.depthRevision)
                     } else {
                         nil
                     }
-                    linear = try CameraLensFrame.apply(to: linear, surface: surface, photoDepth: photo.depth,
+                    linear = try CameraLensFrame.apply(to: linear, visibleDepth: lensDepth, surface: surface,
+                                                       photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
                                                        resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced,
                                                        preparedRelativeRange: relativeRange)
                 }
                 let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
                 let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
-                return Frame(image: master, depth: depth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
+                let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
+                return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
                              cameraGeometry: cameraGeometry, layerExport: layerExport)
