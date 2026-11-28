@@ -124,6 +124,7 @@ struct PhotoLayerExport: Sendable {
             throw PhotoCheckError("无法读取PSD的线性Display P3色彩描述。")
         }
         let outputProjection = projection.map { intrinsics in
+            guard crop != nil else { return intrinsics }
             let prior = SIMD2<Float>(Float(width), Float(height))
             let output = SIMD2<Float>(Float(source.width), Float(source.height))
             let origin = SIMD2<Float>(Float(source.left), Float(source.top))
