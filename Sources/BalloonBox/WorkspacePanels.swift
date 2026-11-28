@@ -275,16 +275,23 @@ final class WorkspacePanelController: NSSplitViewController {
             inspectorWidth = inspectorMinimum + inspectorExtra * fraction
         }
 
-        // Size hidden panes while they have room, so their width is also restored the next time they are shown.
-        if !layout.sceneVisible {
-            inspectorPanel.isCollapsed = true
-            restoreSceneWidth(sceneWidth)
-            scenePanel.isCollapsed = true
-        }
-        if !layout.inspectorVisible {
-            scenePanel.isCollapsed = true
-            restoreInspectorWidth(inspectorWidth)
-            inspectorPanel.isCollapsed = true
+        if preservesPreferredWidths {
+            // The preferred layout already remembers hidden widths. Only collapse panes
+            // that will stay hidden, so controls in the other pane keep their focus.
+            if !layout.sceneVisible { scenePanel.isCollapsed = true }
+            if !layout.inspectorVisible { inspectorPanel.isCollapsed = true }
+        } else {
+            // Record hidden widths in the split view for layouts using its native autosave.
+            if !layout.sceneVisible {
+                inspectorPanel.isCollapsed = true
+                restoreSceneWidth(sceneWidth)
+                scenePanel.isCollapsed = true
+            }
+            if !layout.inspectorVisible {
+                scenePanel.isCollapsed = true
+                restoreInspectorWidth(inspectorWidth)
+                inspectorPanel.isCollapsed = true
+            }
         }
         if layout.sceneVisible { restoreSceneWidth(sceneWidth) }
         if layout.inspectorVisible { restoreInspectorWidth(inspectorWidth) }
