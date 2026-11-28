@@ -17,6 +17,7 @@ final class PhotoPreviewCache: Sendable {
 
     private let entry = Mutex<Entry?>(nil)
     private let lensRange = Mutex<(UUID, ClosedRange<Double>)?>(nil)
+    private let depthEdges = Mutex<(UUID, PhotoOcclusionSampling.EdgeFlags)?>(nil)
     let rayScene = PhotoRaySceneCache()
 
     func raster(for source: CGImage, width: Int, height: Int) throws -> LinearPhotoImage {
@@ -29,6 +30,14 @@ final class PhotoPreviewCache: Sendable {
         let raster = try LinearPhotoImage(source, width: width, height: height)
         entry.withLock { $0 = Entry(source: source, raster: raster) }
         return raster
+    }
+
+    func occlusionEdges(for depth: ScreenDepth, revision: UUID) -> PhotoOcclusionSampling.EdgeFlags {
+        let cached = depthEdges.withLock { $0?.0 == revision ? $0?.1 : nil }
+        if let cached { return cached }
+        let edges = PhotoOcclusionSampling.EdgeFlags(depth)
+        depthEdges.withLock { $0 = (revision, edges) }
+        return edges
     }
 
     func relativeLensRange(for depth: ScreenDepth, revision: UUID) -> ClosedRange<Double> {

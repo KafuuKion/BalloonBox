@@ -99,6 +99,12 @@ final class PhotoBackground {
             let developsLens = lens.isEnabled && editingQuality != .fast
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
+                let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
+                    PhotoOcclusionSampling.isUpscaling(map: depth, width: width, height: height) {
+                    previewInputs.cache.occlusionEdges(for: depth, revision: previewInputs.depthRevision)
+                } else {
+                    nil
+                }
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -114,7 +120,8 @@ final class PhotoBackground {
                     } else {
                         nil as LinearPhotoImage?
                     }
-                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale, background: background)
+                    (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
+                                                          background: background, depthEdges: depthEdges)
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
@@ -122,7 +129,8 @@ final class PhotoBackground {
                         renderObjects, membranes: membranes, camera: camera, photo: photo, depthScale: depthScale,
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
-                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene
+                        intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
+                        depthEdges: depthEdges
                     )
                 }
                 try Task.checkCancellation()

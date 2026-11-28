@@ -1034,7 +1034,7 @@ func renderPhotoTransmission(
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
     captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard,
-    sceneCache: PhotoRaySceneCache? = nil
+    sceneCache: PhotoRaySceneCache? = nil, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
@@ -1044,16 +1044,18 @@ func renderPhotoTransmission(
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
     let background = try LinearPhotoImage(photo.color, width: width, height: height)
+    let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
     // Restrict where preview rays start. Each traced sample can still follow
     // reflections, transmissions, and finite light rays throughout the scene.
-    let region = editingQuality != .standard && !captureEvidence
-        ? scene.affectedRayRegion(in: geometry, receiver: receiver) : nil
+    let restrictRays = editingQuality != .standard && !captureEvidence
+    let projected = restrictRays || occlusion != nil ? scene.affectedRayRegion(in: geometry, receiver: receiver) : nil
+    let region = restrictRays ? projected : nil
     let columns = region?.columns ?? 0..<width
     let sampleRows = region?.rows ?? 0..<height
     let copiesPlate = columns.count < width || sampleRows.count < height
     let offsets: [SIMD2<Double>]
     switch editingQuality {
-    case .standard: offsets = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]
+    case .standard: offsets = PhotoOcclusionSampling.offsets
     case .balanced: offsets = [[0.25, 0.25], [0.75, 0.75]]
     case .fast: offsets = [[0.5, 0.5]]
     }
@@ -1074,23 +1076,60 @@ func renderPhotoTransmission(
                         let index = y * width + x
                         let point = SIMD2(Double(x), Double(y))
                         let plate = background[index]
-                        let linearRGB = LinearPhotoImage.toLinearSRGB(SIMD3(plate.x, plate.y, plate.z))
-                        let base = SIMD4(Point(linearRGB), Double(plate.w))
-                        let depth: Double
-                        if let depthScale, let sample = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
-                            depth = Double(depthScale) * Double(sample)
-                        } else {
-                            depth = .infinity
+                        func linear(_ pixel: SIMD4<Float>) -> SIMD4<Double> {
+                            let rgb = LinearPhotoImage.toLinearSRGB(SIMD3(pixel.x, pixel.y, pixel.z))
+                            return SIMD4(Point(rgb), Double(pixel.w))
                         }
+                        let base = linear(plate)
+                        let centerLimit: Double
+                        if let depthScale, let sample = photo.depth?.value(x: x, y: y, colorWidth: width, colorHeight: height) {
+                            centerLimit = Double(depthScale) * Double(sample)
+                        } else {
+                            centerLimit = .infinity
+                        }
+                        let photoDepth = Float(centerLimit)
+                        let canRefine = projected.map { $0.columns.contains(x) && $0.rows.contains(y) } ?? true
+                        let flags = canRefine ? occlusion?.flags(x: x, y: y) ?? 0 : 0
+                        let sampler = flags == 0 ? nil : occlusion
+                        let guide = sampler?.guide(x: x, y: y, color: background, flags: flags)
                         var sum = SIMD4<Double>.zero
                         var nearest = Float.infinity
+                        var nearestPhoto = Float.infinity
                         for offset in offsets {
-                            let (color, _, surfaceDepth) = tracer.trace(point + offset, background: base, depth: depth,
-                                                                        captureDepth: captureDepth)
-                            sum += color
-                            nearest = min(nearest, surfaceDepth)
+                            let sample = point + offset
+                            if let guide {
+                                var result = base
+                                if guide.nearCoverage > 0 {
+                                    let input = guide.nearCoverage == 1 ? base : linear(guide.nearColor)
+                                    let limit = guide.nearDepth == photoDepth ? centerLimit : Double(guide.nearDepth)
+                                    let shading = tracer.trace(sample, background: input, depth: limit, captureDepth: captureDepth)
+                                    result += Double(guide.nearCoverage) * (shading.0 - input)
+                                    nearest = min(nearest, shading.2)
+                                    nearestPhoto = min(nearestPhoto, guide.nearDepth)
+                                }
+                                if guide.farCoverage > 0 {
+                                    let input = guide.farCoverage == 1 ? base : linear(guide.farColor)
+                                    let limit = guide.farDepth == photoDepth ? centerLimit : Double(guide.farDepth)
+                                    let shading = tracer.trace(sample, background: input, depth: limit, captureDepth: captureDepth)
+                                    result += Double(guide.farCoverage) * (shading.0 - input)
+                                    nearest = min(nearest, shading.2)
+                                    nearestPhoto = min(nearestPhoto, guide.farDepth)
+                                }
+                                sum += result
+                            } else {
+                                let depth = sampler?.depth(at: sample, fallback: photoDepth) ?? photoDepth
+                                let limit = depth == photoDepth ? centerLimit : Double(depth)
+                                let shading = tracer.trace(sample, background: base, depth: limit, captureDepth: captureDepth)
+                                sum += shading.0
+                                nearest = min(nearest, shading.2)
+                                nearestPhoto = min(nearestPhoto, depth)
+                            }
                         }
-                        if captureDepth { virtualDepth[index - first * width] = nearest }
+                        if captureDepth {
+                            let visible = occlusion == nil ? nearest
+                                : (nearest.isFinite ? min(nearest, nearestPhoto) : photoDepth)
+                            virtualDepth[index - first * width] = visible
+                        }
                         let average = sum / Double(offsets.count)
                         if average == base {
                             pixels[index - first * width] = plate
@@ -1099,7 +1138,11 @@ func renderPhotoTransmission(
                             pixels[index - first * width] = SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), Float(average.w))
                         }
                         if captureEvidence {
-                            rays[index] = tracer.trace(point + SIMD2(repeating: 0.5), background: base, depth: depth, capture: true).1
+                            let center = point + SIMD2(repeating: 0.5)
+                            let guidedDepth = guide.map { $0.nearCoverage >= 0.5 ? $0.nearDepth : $0.farDepth }
+                            let depth = guidedDepth ?? sampler?.depth(at: center, fallback: photoDepth) ?? photoDepth
+                            let limit = depth == photoDepth ? centerLimit : Double(depth)
+                            rays[index] = tracer.trace(center, background: base, depth: limit, capture: true).1
                         }
                     }
                 }
@@ -1118,7 +1161,8 @@ func renderPhotoTransmission(
             if captureEvidence { rays.merge(rows.rays, uniquingKeysWith: { _, later in later }) }
         }
         let depth = captureDepth ? try PhotoFrameDepth.composited(photo: photo, depthScale: depthScale, width: width,
-                                                                   height: height, virtualDepth: virtualDepth) : nil
+                                                                   height: height, virtualDepth: virtualDepth,
+                                                                   resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows)) : nil
         return (result, captureEvidence ? PhotoTransmissionEvidence(width: width, height: height, rays: rays) : nil, depth)
     }
 }

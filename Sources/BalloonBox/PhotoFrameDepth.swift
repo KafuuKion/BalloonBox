@@ -26,7 +26,8 @@ struct PhotoFrameDepth: Sendable {
     }
 
     static func composited(photo: FixedCameraPhoto, depthScale: Float?, width: Int, height: Int,
-                           virtualDepth: [Float]) throws -> Self? {
+                           virtualDepth: [Float],
+                           resolvedPhotoRegion: (columns: Range<Int>, rows: Range<Int>)? = nil) throws -> Self? {
         guard width > 0, height > 0, width <= Int.max / height, virtualDepth.count == width * height else {
             throw PhotoCheckError("摄影深度尺寸与画面不一致。")
         }
@@ -41,6 +42,10 @@ struct PhotoFrameDepth: Sendable {
             for x in 0..<width {
                 let pixel = y * width + x
                 let virtual = values[pixel]
+                if let resolvedPhotoRegion, resolvedPhotoRegion.rows.contains(y), resolvedPhotoRegion.columns.contains(x) {
+                    hasSurface = hasSurface || virtual.isFinite
+                    continue
+                }
                 var nearest = Float.infinity
                 if virtual.isFinite, virtual > 0 {
                     // An unregistered photo has no common distance scale with virtual geometry.
