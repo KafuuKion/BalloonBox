@@ -1097,6 +1097,9 @@ final class SceneState {
         if !fixed {
             if objects[index].importedAsBalloon {
                 if case .imported(let model) = objects[index].kind, model.isExactRoundNormalCarrier {
+                    // A held pad belongs to the fixed centre, including while its source is offline.
+                    roundPadSupports.removeValue(forKey: id)
+                    unresolvedRoundHeldPads.removeValue(forKey: id)
                     discardImportedSurfaceForce(for: id)
                     importedMembraneSurfaces[id] = displayImportedSurface(on: id)
                     membraneGeometryRevision = UUID()
