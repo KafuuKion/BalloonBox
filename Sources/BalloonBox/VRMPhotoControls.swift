@@ -270,7 +270,7 @@ struct VRMPhotoControls: View {
             }
             Text(scene.shownVRMSpringForce(for: id) == nil
                  ? "在视口右键点选支持的发束或配饰，再应用施力。"
-                 : "右键点选另一处可更改施力点。").foregroundStyle(.secondary)
+                 : "拖动箭头末端调整方向。右键点选另一处可更改施力点。").foregroundStyle(.secondary)
             if let localForceError { Text(localForceError).foregroundStyle(.secondary) }
         }
     }
