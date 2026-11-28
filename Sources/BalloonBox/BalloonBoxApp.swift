@@ -666,9 +666,11 @@ struct BalloonBoxEntry {
 }
 
 struct BalloonBoxApp: App {
+    @NSApplicationDelegateAdaptor(WorkspaceDocumentOpenEvents.self) private var documentOpenEvents
+
     var body: some Scene {
         Window("BalloonBox", id: "workspace") {
-            BalloonWorkspaceView()
+            BalloonWorkspaceView(documentOpenEvents: documentOpenEvents)
                 .frame(minWidth: 850, minHeight: 560)
         }
         .defaultSize(width: 1200, height: 780)

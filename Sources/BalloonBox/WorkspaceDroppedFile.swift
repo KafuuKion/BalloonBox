@@ -24,9 +24,11 @@ struct WorkspaceDroppedFile {
     init(_ url: URL) throws {
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         let name = url.lastPathComponent.lowercased()
-        if name.hasSuffix(".bbproj") || name.hasSuffix(".bbprojgz") || name.hasSuffix(".balloonbox.json") {
+        if let dedicatedKind = Self.dedicatedDocumentKind(for: name) {
+            kind = dedicatedKind
+        } else if name.hasSuffix(".balloonbox.json") {
             kind = .project
-        } else if name.hasSuffix(".bbpose") || name.hasSuffix(".balloonbox-pose.json") {
+        } else if name.hasSuffix(".balloonbox-pose.json") {
             kind = .pose
         } else if name.hasSuffix(".usdz") {
             kind = .model
@@ -36,6 +38,19 @@ struct WorkspaceDroppedFile {
             throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")
         }
         self.url = url
+    }
+
+    init?(systemURL: URL) {
+        guard systemURL.isFileURL, !systemURL.hasDirectoryPath,
+              let kind = Self.dedicatedDocumentKind(for: systemURL.lastPathComponent.lowercased()) else { return nil }
+        self.url = systemURL
+        self.kind = kind
+    }
+
+    private static func dedicatedDocumentKind(for name: String) -> Kind? {
+        if name.hasSuffix(".bbproj") || name.hasSuffix(".bbprojgz") { return .project }
+        if name.hasSuffix(".bbpose") { return .pose }
+        return nil
     }
 
     static func receive(_ provider: NSItemProvider) -> AsyncStream<Result<Self, Error>> {
@@ -110,9 +125,15 @@ struct WorkspacePoseDropPlan {
 @MainActor
 @Observable
 final class WorkspaceFileDrop {
-    @ObservationIgnored weak var window: NSWindow?
+    @ObservationIgnored private(set) weak var window: NSWindow?
+    private(set) var hasWindow = false
     var task: Task<Void, Never>?
     var modelsNeedingRole: [ImportedModel] = []
+
+    func updateWindow(_ window: NSWindow?) {
+        self.window = window
+        hasWindow = window != nil
+    }
 
     static func readProject(from url: URL) async throws -> SceneProjectFile {
         let reader = Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }
@@ -192,7 +213,11 @@ struct WorkspaceDropWindow: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { drop?.window = window }
+            // SwiftUI observes readiness after the native view finishes updating.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                drop?.updateWindow(window)
+            }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

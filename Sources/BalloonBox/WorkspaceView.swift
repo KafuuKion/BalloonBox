@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BalloonWorkspaceView: View {
+    let documentOpenEvents: WorkspaceDocumentOpenEvents
+
     private enum ImportKind: Equatable {
         case model, balloon, vrm, vrmPhoto
 
@@ -36,6 +38,11 @@ struct BalloonWorkspaceView: View {
 
     private var workspaceCommandsBusy: Bool {
         sceneFileBusy || photoPickerVisible || state.sceneHistory?.isHistoryNavigationBlocked == true
+    }
+
+    private var canReceiveFileBatch: Bool {
+        fileDrop.hasWindow && state.sceneHistory != nil && !editingBusy && !filePickerVisible &&
+            importError == nil && sceneFileMessage == nil
     }
 
     var body: some View {
@@ -88,7 +95,10 @@ struct BalloonWorkspaceView: View {
         .onAppear {
             state.installActionHistory(photography: photography, panels: panelActions, preferences: .standard)
             panelActions.sceneHistory = state.sceneHistory
+            drainSystemOpenQueue()
         }
+        .onChange(of: documentOpenEvents.pendingBatchCount) { drainSystemOpenQueue() }
+        .onChange(of: canReceiveFileBatch) { drainSystemOpenQueue() }
         .onDisappear {
             fileDrop.task?.cancel()
             state.sceneHistory?.cancelPendingImport()
@@ -424,11 +434,9 @@ struct BalloonWorkspaceView: View {
     }
 
     private func receiveDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
-        guard !editingBusy, !filePickerVisible, let history = state.sceneHistory,
-              !providers.isEmpty else { return false }
+        guard canReceiveFileBatch, let history = state.sceneHistory, !providers.isEmpty else { return false }
         let loads = providers.map(WorkspaceDroppedFile.receive)
-        fileDrop.task = Task { @MainActor in
-            defer { fileDrop.task = nil }
+        startFileBatch(history: history) {
             var files: [WorkspaceDroppedFile] = []
             var failures: [String] = []
             for load in loads {
@@ -439,7 +447,24 @@ struct BalloonWorkspaceView: View {
                     }
                 }
             }
+            return (files, failures)
+        }
+        return true
+    }
 
+    private func drainSystemOpenQueue() {
+        guard canReceiveFileBatch, let history = state.sceneHistory, let window = fileDrop.window,
+              let documents = documentOpenEvents.takeNextBatch() else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        startFileBatch(history: history) { (documents, []) }
+    }
+
+    private func startFileBatch(history: ProjectActionHistory,
+                                load: @escaping @MainActor () async -> ([WorkspaceDroppedFile], [String])) {
+        fileDrop.task = Task { @MainActor in
+            defer { fileDrop.task = nil }
+            let (files, loadFailures) = await load()
+            var failures = loadFailures
             let ordered = files.enumerated().sorted { left, right in
                 let lhs = left.element.kind.batchOrder
                 let rhs = right.element.kind.batchOrder
@@ -479,7 +504,6 @@ struct BalloonWorkspaceView: View {
             }
             if !failures.isEmpty { importError = failures.joined(separator: "\n\n") }
         }
-        return true
     }
 
     private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory) async throws -> Bool {
