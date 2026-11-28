@@ -104,17 +104,33 @@ struct WorkspacePoseTarget: Identifiable {
 struct WorkspacePoseDropPlan {
     let compatible: [WorkspacePoseTarget]
     let preferred: WorkspacePoseTarget?
+    let includesPlayback: Bool
+    let manualOnlyExplanation: String?
 
     @MainActor
     init(preset: VRMPosePreset, stage: VRMPhotoStage, selectedID: UUID?) throws {
+        let source = preset.sourceModelFingerprint?.lowercased()
+        let missingSource = source.flatMap { fingerprint in
+            stage.unavailableDocumentAvatars.first { $0.resource.sha256?.lowercased() == fingerprint }
+        }
         let subjects = stage.subjects
         guard !subjects.isEmpty else {
+            if let missingSource {
+                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+            }
             throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
         }
 
-        let matches = preset.sourceModelFingerprint.map { stage.poseSubjects(matching: $0) } ?? []
-        if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
-        let requiredIDs = matches.count > 1 || preset.playback != nil ? Set(matches.map(\.id)) : nil
+        let matches = source.map { stage.poseSubjects(matching: $0) } ?? []
+        includesPlayback = preset.playback != nil && !matches.isEmpty
+        if preset.playback != nil && matches.isEmpty {
+            manualOnlyExplanation = missingSource.map {
+                "重新关联「\($0.resource.filename)」后可应用完整姿势。也可以选择兼容人物，只应用骨骼和表情。"
+            } ?? "只有同源人物能恢复发束与锚点。可以选择兼容人物，只应用骨骼和表情。"
+        } else {
+            manualOnlyExplanation = nil
+        }
+        let requiredIDs = matches.count > 1 || includesPlayback ? Set(matches.map(\.id)) : nil
         let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
         let checked: [(target: WorkspacePoseTarget, edit: Result<VRMAvatar.Edit, Error>)] = subjects.enumerated().compactMap {
             index, subject in
@@ -137,6 +153,10 @@ struct WorkspacePoseDropPlan {
             return nil
         }
         guard !compatible.isEmpty else {
+            if let missingSource {
+                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+            }
+            if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
             if checked.count == 1, let only = checked.first { _ = try only.edit.get() }
             throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
         }

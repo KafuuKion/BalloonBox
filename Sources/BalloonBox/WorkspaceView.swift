@@ -579,14 +579,16 @@ struct BalloonWorkspaceView: View {
             let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 460, height: 26), pullsDown: false)
             picker.addItem(withTitle: "选择人物…")
             for candidate in plan.compatible { picker.addItem(withTitle: candidate.choiceTitle) }
+            let message = plan.manualOnlyExplanation.map { $0 + "\n可用 ⌘Z 撤回。" }
+                ?? "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。"
+            let confirm = plan.manualOnlyExplanation == nil ? "替换姿势" : "仅应用骨骼和表情"
             let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
-                                              message: "将替换所选人物的当前姿势。替换后可用 ⌘Z 撤回。",
-                                              buttons: ["替换姿势", "取消"], picker: picker)
+                                              message: message, buttons: [confirm, "取消"], picker: picker)
             guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
             target = plan.compatible[picker.indexOfSelectedItem - 1]
         }
         try Task.checkCancellation()
-        try state.applyVRMPosePreset(preset, to: target.id)
+        try state.applyVRMPosePreset(preset, to: target.id, includePlayback: plan.includesPlayback)
     }
 
     @ViewBuilder
