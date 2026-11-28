@@ -17,6 +17,8 @@ struct VRMPhotoControls: View {
     @State private var rightHandStrength = 1.0
     @State private var fileActionBusy = false
     private static var presentingFilePanel = false
+    private static let poseExtension = "bbpose"
+    private static let poseType = UTType(filenameExtension: poseExtension)!
 
     init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil,
          includesPlacement: Bool = true, showsPhotoCameraFollow: Bool = false) {
@@ -220,7 +222,7 @@ struct VRMPhotoControls: View {
         let id = subject.id
         performFileAction(failureTitle: "无法导入VRM动作") { window in
             let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
-            let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", type: type)
+            let panel = Self.openPanel(title: "导入VRM动作", prompt: "导入", types: [type])
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             try await scene.asyncEdit("导入人物动作") { try await stage.loadMotion(from: url, for: id) }
@@ -233,8 +235,8 @@ struct VRMPhotoControls: View {
             let preset = try stage.makePosePreset(for: id)
             let panel = NSSavePanel()
             panel.title = "保存姿势"
-            panel.nameFieldStringValue = "姿势.balloonbox-pose.json"
-            panel.allowedContentTypes = [.json]
+            panel.allowedContentTypes = [Self.poseType]
+            panel.nameFieldStringValue = "姿势.\(Self.poseExtension)"
             panel.allowsOtherFileTypes = false
             panel.isExtensionHidden = false
             panel.canCreateDirectories = true
@@ -246,7 +248,7 @@ struct VRMPhotoControls: View {
     private func applyPose() {
         let id = subject.id
         performFileAction(failureTitle: "无法应用姿势") { window in
-            let panel = Self.openPanel(title: "应用姿势", prompt: "应用", type: .json)
+            let panel = Self.openPanel(title: "应用姿势", prompt: "应用", types: [Self.poseType, .json])
             guard let url = await Self.selectedURL(from: panel, window: window) else { return }
             guard stage.subject?.id == id else { throw CancellationError() }
             let preset = try VRMPosePreset.read(from: url)
@@ -283,11 +285,11 @@ struct VRMPhotoControls: View {
         }
     }
 
-    private static func openPanel(title: String, prompt: String, type: UTType) -> NSOpenPanel {
+    private static func openPanel(title: String, prompt: String, types: [UTType]) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = title
         panel.prompt = prompt
-        panel.allowedContentTypes = [type]
+        panel.allowedContentTypes = types
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
