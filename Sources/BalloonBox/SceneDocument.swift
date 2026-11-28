@@ -80,22 +80,25 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let tilt: Float
         let distance: Float
         let equivalentFocalLengthMM: Double?
+        let observationPivot: SIMD3<Float>?
 
-        init(_ camera: WorkspaceCamera) {
+        init(_ camera: WorkspaceCamera, includeObservationPivot: Bool = false) {
             focus = camera.focus
             yaw = camera.yaw
             tilt = camera.tilt
             distance = camera.distance
             equivalentFocalLengthMM = camera.equivalentFocalLengthMM
+            observationPivot = includeObservationPivot ? camera.observationPivot : nil
         }
 
         var value: WorkspaceCamera {
-            WorkspaceCamera(focus: focus, yaw: yaw, tilt: tilt, distance: distance, equivalentFocalLengthMM: equivalentFocalLengthMM)
+            WorkspaceCamera(focus: focus, yaw: yaw, tilt: tilt, distance: distance,
+                            observationPivot: observationPivot, equivalentFocalLengthMM: equivalentFocalLengthMM)
         }
 
         fileprivate var isValid: Bool {
             guard focus.allFinite, yaw.isFinite, tilt.isFinite, distance.isFinite, distance > 0,
-                  equivalentFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
+                  observationPivot?.allFinite != false, equivalentFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
             let eye = value.eye
             return eye.allFinite && (eye.x != focus.x || eye.z != focus.z)
         }

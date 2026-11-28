@@ -2377,8 +2377,9 @@ extension SceneState {
             photoConfiguration: photoConfiguration, panelLayout: panelLayout, obliqueCheckpoints: obliqueCheckpoints,
             includesHeldPadPayload: includesHeldPadPayload) : nil
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
-                             camera: SceneDocument.Camera(editorCamera), photography: photography, avatars: avatars,
-                             activeAvatarID: vrm.activeID, checkpoint: checkpoint, cameraViews: cameraViews)
+                             camera: SceneDocument.Camera(editorCamera, includeObservationPivot: true),
+                             photography: photography, avatars: avatars, activeAvatarID: vrm.activeID,
+                             checkpoint: checkpoint, cameraViews: cameraViews)
     }
 
     private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
