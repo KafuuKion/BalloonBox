@@ -472,6 +472,7 @@ private func rasterizePhotoObjects(
                            sourceNormals: (a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>)?,
                            faceNormal: SIMD3<Double>,
                            facingNormal: SIMD3<Double>, doubleSided: Bool,
+                           transparentDepth: inout [Int: Float],
                            fragments: inout [Int: [ProjectedFragment]]) {
         let a = vertices.a.point, b = vertices.b.point, c = vertices.c.point
         let pa = frame.project(a), pb = frame.project(b), pc = frame.project(c)
@@ -503,6 +504,13 @@ private func rasterizePhotoObjects(
                 guard reciprocalDepth.isFinite, reciprocalDepth > 0 else { continue }
                 let depth = Float(1 / reciprocalDepth)
                 guard depth.isFinite, depth > 0 else { continue }
+                let pixel = y * width + x
+                if material.toon?.writesTransparentDepth == true {
+                    // Match the legacy forward pass within this authored draw. Even zero alpha writes
+                    // the test depth, while visible depth still comes from fragments with coverage.
+                    guard depth <= transparentDepth[pixel, default: .infinity] else { continue }
+                    transparentDepth[pixel] = depth
+                }
                 let vertexWeights = (vertices.a.barycentric * (screenWeights.x * reciprocalZ.x) +
                                      vertices.b.barycentric * (screenWeights.y * reciprocalZ.y) +
                                      vertices.c.barycentric * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
@@ -539,7 +547,6 @@ private func rasterizePhotoObjects(
                     linearRGB += matcap.radiance(normal: normal, towardsEye: towardsEye)
                 }
                 let linearSRGB = SIMD4(linearRGB, sampled.w)
-                let pixel = y * width + x
                 switch material.alphaMode {
                 case .opaque, .mask:
                     let opaque = LinearPhotoImage.fromLinearSRGBA(linearSRGB)
@@ -599,6 +606,7 @@ private func rasterizePhotoObjects(
         let albedo = SIMD3(PhotoLighting.linear(swatch.x), PhotoLighting.linear(swatch.y), PhotoLighting.linear(swatch.z))
         var frontColors: [SIMD4<Float>] = []
         var backColors: [SIMD4<Float>] = []
+        var transparentDepth: [Int: Float] = [:]
         func cachedColor(_ index: Int, _ normals: [SIMD3<Double>], front: Bool,
                          cache: inout [SIMD4<Float>]) -> SIMD4<Float>? {
             if cache.isEmpty { cache = .init(repeating: .zero, count: normals.count) }
@@ -655,7 +663,8 @@ private func rasterizePhotoObjects(
                                               (a: $0[first], b: $0[second], c: $0[third])
                                           },
                                           faceNormal: geometricNormal, facingNormal: facing,
-                                          doubleSided: material.doubleSided, fragments: &fragments)
+                                          doubleSided: material.doubleSided, transparentDepth: &transparentDepth,
+                                          fragments: &fragments)
                     }
                 }
                 continue

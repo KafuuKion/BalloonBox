@@ -165,6 +165,7 @@ struct PhotoMaterial: Equatable, Sendable {
         var shift: Float = 0
         var toony: Float = 0.9
         var matcap: MatCap? = nil
+        var writesTransparentDepth = false
     }
 
     struct MatCap: Equatable, Sendable {

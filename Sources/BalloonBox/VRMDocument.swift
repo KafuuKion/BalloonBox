@@ -983,7 +983,7 @@ private struct VRMGeometryReader {
             return try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
                                           shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
         }
-        let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture)
+        let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture, alphaMode: mode)
         let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
                                    doubleSided: definition.doubleSided ?? false, toon: toon)
@@ -991,7 +991,8 @@ private struct VRMGeometryReader {
         return result
     }
 
-    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?) -> PhotoMaterial.Toon? {
+    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?,
+                                     alphaMode: PhotoMaterial.AlphaMode) -> PhotoMaterial.Toon? {
         guard source.extensions?.VRMC_vrm == nil,
               let materials = source.extensions?.VRM?.materialProperties, materials.indices.contains(index),
               let properties = materials[index], properties.shader == "VRM/MToon" else { return nil }
@@ -1010,9 +1011,11 @@ private struct VRMGeometryReader {
         let shadeTexture = try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) })
         let sphereIndex = properties.textureProperties?["_SphereAdd"]
         let sphereTexture = try? texture(sphereIndex.map { .init(index: $0, texCoord: 0) })
+        let writesDepth = alphaMode == .blend && properties.floatProperties?["_BlendMode"] == 3
+            && properties.floatProperties?["_ZWrite"] == 1
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
                                   shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
-                                  matcap: sphereTexture.map { .init(texture: $0) })
+                                  matcap: sphereTexture.map { .init(texture: $0) }, writesTransparentDepth: writesDepth)
     }
 
     private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {

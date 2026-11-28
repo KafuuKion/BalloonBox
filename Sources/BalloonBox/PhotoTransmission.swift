@@ -914,6 +914,7 @@ private struct PhotoRayTracer: Sendable {
 
         while var path = next {
             let primary = path.firstReflection == nil
+            var earlierDepthWriters: [Int: Int] = [:]
             // Keep the legacy transmission-or-total-reflection path for geometry evidence.
             // Each path retains the original bound on trapped rays inside the shell.
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
@@ -948,7 +949,14 @@ private struct PhotoRayTracer: Sendable {
                 guard let membrane = surface.membrane else {
                     if let material = surface.material, let mesh = surface.attributedMesh {
                         // Rejected coverage continues along the same ray without taking the depth of the rear surface.
-                        let visibleSide = entering || material.doubleSided
+                        var visibleSide = entering || material.doubleSided
+                        if visibleSide, path.interfaces == 0, material.toon?.writesTransparentDepth == true {
+                            // Hits arrive nearest first. A nearer face from the same draw blocks
+                            // this face only when its source order is earlier.
+                            let previous = earlierDepthWriters[triangle.surface, default: .max]
+                            visibleSide = triangle.sourceFace <= previous
+                            if visibleSide { earlierDepthWriters[triangle.surface] = triangle.sourceFace }
+                        }
                         let shadow = visibleSide && path.interfaces == 0 && material.toon == nil && material.alphaMode != .blend
                             ? surfaceShadow(at: point, facing: opposing, hit: hit, incoming: ray, sample: sample, subject: subject) : nil
                         if visibleSide,

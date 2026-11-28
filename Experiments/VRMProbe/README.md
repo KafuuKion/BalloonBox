@@ -149,9 +149,11 @@ VRM 0.x的`VRM/MToon`材质也可在轻量预览和写实静帧使用作者的�
 
 VRM 0.x的`_SphereAdd`在两种摄影模式按镜头方向和摆姿法线采样，并把作者MatCap高光叠加到线性颜色。用同一Alicia原件拍摄正面和36°斜侧近景，14个部件共用原件的`Sphere`纹理。正面轻量预览、正面写实静帧和斜侧轻量预览分别有22,246、9,302和20,634个SDR像素受高光影响。三个对照逐像素保留可见深度。切回正面轻量预览后画面和暂停姿势逐值一致。官方Twist的13个MToon部件均无该贴图。验收使用生产导入器和两种摄影渲染请求的无窗口程序。[UniVRM 0.x MatCap着色](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/MToon/Shaders/MToonCore.cginc)
 
+VRM 0.x的MToon材质声明透明写深度时，轻量预览和写实静帧的直达相机射线按同一子网格的原三角形顺序处理自遮挡。Alicia原件的刘海材质队列为2550，近处半透明片可阻挡同一子网格中后画的远片。384×256正面近景的轻量预览和标准写实静帧分别有2和3个SDR像素变化，可见深度逐像素一致。将同一个原件后片作为独立普通透明绘制时，轻量预览和单采样写实的定位像素均保留后片颜色。MatCap、作者明暗和暂停姿势一同参与验证。[0.51.0材质导入](https://github.com/vrm-c/UniVRM/blob/1b36bee64749c20c8638a814d7b42df2c70ddf98/Assets/VRM/UniVRM/Scripts/Format/VRMMaterialImporter.cs#L54-L60) · [固定版本的深度测试](https://github.com/Santarh/MToon/blob/95d383bbdb0da00981181e5ccf3d2d8dd89848f8/MToon/Resources/Shaders/MToon.shader#L43-L52)
+
 工作区把共享网格、底色纹理、采样设置和透明模式送到RealityKit基础PBR材质。上传的UV适配其纹理原点。`BLEND`使用独立线性透明度纹理。`MASK`按文件阈值把透明度纹理转换成二值覆盖，保留区域按不透明表面绘制。裁切覆盖采用源纹素的最近邻，线性过滤下的边缘为近似。普通glTF顶点色在两种摄影模式生效，工作区保留其顶点数据。[RealityKit透明输入](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacity) · [RealityKit透明裁切](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacitythreshold)
 
-采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。完整应用的界面验收、轮廓、法线贴图、1.0 MatCap、完整MToon光照及作者透明写深度另行验证。
+采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。完整应用的界面验收、轮廓、法线贴图、1.0 MatCap、完整MToon光照及跨绘制透明队列另行验证。
 
 2026-11-26签名应用无窗口复跑官方Twist。13个部件都使用原件的内嵌底色纹理，并均声明`OPAQUE`。摄影与RealityKit的网格相同。RealityKit同机位移除纹理后，14,712个像素发生变化。恢复原纹理后，发色、眼睛、鞋和服装可见，人物和气球都留在同场。更改表情后复用同一网格资源和已绑定纹理。
 
