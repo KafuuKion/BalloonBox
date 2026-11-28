@@ -4,8 +4,8 @@ import Foundation
 import ImageIO
 
 extension PhotoFrameDepth {
-    /// Write inverse camera-Z. Unknown samples enter the native HEIF disparity encoder as zero.
-    func heifDisparity() throws -> AVDepthData {
+    /// Write inverse camera-Z. Unknown samples enter the native disparity encoder as zero.
+    func exportDisparity() throws -> AVDepthData {
         let bytesPerRow = ((width * MemoryLayout<Float16>.stride + 63) / 64) * 64
         var data = Data(count: bytesPerRow * height)
         try data.withUnsafeMutableBytes { storage in
@@ -44,7 +44,7 @@ extension PhotoFrameDepth {
     }
 
     /// The encoder can successfully produce an HEIC while omitting an unsupported auxiliary map.
-    func verifyDisparity(in encoded: Data) throws {
+    func verifyHEICDisparity(in encoded: Data) throws {
         guard let source = CGImageSourceCreateWithData(encoded as CFData, nil) else {
             throw PhotoCheckError("无法核对已编码的HEIC。")
         }
@@ -52,13 +52,19 @@ extension PhotoFrameDepth {
         let options = [kCGImageSourceShouldCache: false,
                        kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary
         let primary = CGImageSourceCreateImageAtIndex(source, index, options)
+        guard primary?.bitsPerComponent == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ else {
+            throw PhotoCheckError("编码后的HEIC缺少10位PQ主图。")
+        }
+        try verifyDisparity(in: source, index: index, format: "HEIC")
+    }
+
+    func verifyDisparity(in source: CGImageSource, index: Int, format: String) throws {
         let payload = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, kCGImageAuxiliaryDataTypeDisparity) as? [String: Any]
-        guard primary?.bitsPerComponent == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ,
-              let payload, let decoded = try? AVDepthData(fromDictionaryRepresentation: payload),
+        guard let payload, let decoded = try? AVDepthData(fromDictionaryRepresentation: payload),
               CVPixelBufferGetWidth(decoded.depthDataMap) == width,
               CVPixelBufferGetHeight(decoded.depthDataMap) == height,
               decoded.depthDataAccuracy == (isRelative ? .relative : .absolute) else {
-            throw PhotoCheckError("编码后的HEIC缺少10位主图或最终场景的配准视差。")
+            throw PhotoCheckError("编码后的\(format)缺少最终场景的配准视差。")
         }
     }
 }

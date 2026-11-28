@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -47,23 +48,59 @@ enum PhotoOutput {
         return rendered
     }
 
-    static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
-                            exif: PhotoCaptureMetadata? = nil, projection: PhotoIntrinsics? = nil) throws -> Data {
-        var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
-        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        if let exif { image = image.settingProperties(exif.imageProperties) }
-        var options: [CIImageRepresentationOption: Any] = [quality: 0.97]
-        if let depth {
-            guard depth.width == master.width, depth.height == master.height,
-                  depth.metres.count == depth.width * depth.height else {
-                throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
-            }
-            options[.avDepthData] = try depth.heifDisparity()
+    static func jpegData(_ master: CGImage, depth: PhotoFrameDepth?, exif: PhotoCaptureMetadata?,
+                         projection: PhotoIntrinsics?, quality: Double) throws -> Data {
+        let hdr = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
+        let embedsHDR = hdr.contentHeadroom > 1
+        let sdr = CIImage(cgImage: try sdrImage(master, format: .RGBA8, colorSpace: displayP3, deferred: true))
+        let image = exif.map { sdr.settingProperties($0.imageProperties) } ?? sdr
+        var options: [CIImageRepresentationOption: Any] = [compressionQuality: quality]
+        if embedsHDR {
+            options[.hdrImage] = hdr
+            options[.hdrGainMapAsRGB] = true
         }
+        if let depth { options[.avDepthData] = try exportDisparity(depth, matching: master) }
+        guard let encoded = context.jpegRepresentation(of: image, colorSpace: displayP3, options: options) else {
+            throw PhotoCheckError("无法完成JPEG编码。")
+        }
+        let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height)
+        let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "JPEG")
+        if embedsHDR || depth != nil {
+            guard let source = CGImageSourceCreateWithData(result as CFData, nil) else {
+                throw PhotoCheckError("无法核对已编码的JPEG。")
+            }
+            if embedsHDR {
+                let expanded = CIImage(cgImageSource: source, index: 0, options: [.expandToHDR: true])
+                guard expanded.contentHeadroom > 1 else { throw PhotoCheckError("编码后的JPEG缺少HDR增益图。") }
+            }
+            try depth?.verifyDisparity(in: source, index: 0, format: "JPEG")
+        }
+        return result
+    }
+
+    private static let compressionQuality = CIImageRepresentationOption(
+        rawValue: kCGImageDestinationLossyCompressionQuality as String
+    )
+
+    static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
+                            exif: PhotoCaptureMetadata? = nil, projection: PhotoIntrinsics? = nil,
+                            quality: Double = 0.97) throws -> Data {
+        var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
+        if let exif { image = image.settingProperties(exif.imageProperties) }
+        var options: [CIImageRepresentationOption: Any] = [compressionQuality: quality]
+        if let depth { options[.avDepthData] = try exportDisparity(depth, matching: master) }
         let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
         let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height)
-        let result = try PhotoCompositionMetadata.add(metadata, toHEIC: encoded)
-        try depth?.verifyDisparity(in: result)
+        let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "HEIC")
+        try depth?.verifyHEICDisparity(in: result)
         return result
+    }
+
+    private static func exportDisparity(_ depth: PhotoFrameDepth, matching master: CGImage) throws -> AVDepthData {
+        guard depth.width == master.width, depth.height == master.height,
+              depth.metres.count == depth.width * depth.height else {
+            throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
+        }
+        return try depth.exportDisparity()
     }
 }
