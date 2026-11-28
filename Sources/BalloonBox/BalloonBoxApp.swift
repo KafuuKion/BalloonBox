@@ -15,6 +15,18 @@ struct BalloonBoxEntry {
                 try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
                     inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
                     phase: arguments[5])
+            case "--offscreen-oblique-wall-project":
+                guard arguments.count == 7, ["write","read"].contains(arguments[6]) else {
+                    throw OffscreenCheck(step:"expected original Donut, fixtures, original slide, private output and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                if arguments[6] == "write" {
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true)
+                } else {
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output)
+                }
             case "--offscreen-oblique-paired-wall-experiment":
                 let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
                 guard arguments.count == 6 || continueToRelease else {

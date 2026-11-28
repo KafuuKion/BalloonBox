@@ -127,6 +127,31 @@ struct ImportedDoublePressMembrane {
         let jointOpen: JointOpen?
         let jointSealed: JointOpen?
         let pairedWall: PairedWallExperiment.Checkpoint?
+        #if BALLOONBOX_PAIRED_WALL_QA
+        let obliqueWall: ObliqueCheckpoint?
+
+        init(obliqueWall: ObliqueCheckpoint) {
+            presses = obliqueWall.toolIDs.map { Press(toolID: $0, checkpoint: .rest) }
+            chamber = nil
+            jointOpen = nil
+            jointSealed = nil
+            pairedWall = nil
+            self.obliqueWall = obliqueWall
+        }
+        #endif
+
+        var hasObliqueWall: Bool {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            obliqueWall != nil
+            #else
+            false
+            #endif
+        }
+
+        /// A complete binding is needed before either tool-bound checkpoint can run.
+        var requiresAllSourceMeshes: Bool { pairedWall != nil || hasObliqueWall }
+
+        var containsPersistentTrial: Bool { chamber != nil || jointOpen != nil || requiresAllSourceMeshes }
 
         init(presses: [Press], chamber: ImportedLocalMembrane.ChamberCheckpoint?, jointOpen: JointOpen? = nil,
              jointSealed: JointOpen? = nil, pairedWall: PairedWallExperiment.Checkpoint? = nil) {
@@ -135,9 +160,19 @@ struct ImportedDoublePressMembrane {
             self.jointOpen = jointOpen
             self.jointSealed = jointSealed
             self.pairedWall = pairedWall
+            #if BALLOONBOX_PAIRED_WALL_QA
+            obliqueWall = nil
+            #endif
         }
 
         var isValid: Bool {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            if let obliqueWall {
+                return obliqueWall.isValid && presses.map(\.toolID) == obliqueWall.toolIDs &&
+                    presses.allSatisfy { $0.checkpoint == .rest } && chamber == nil &&
+                    jointOpen == nil && jointSealed == nil && pairedWall == nil
+            }
+            #endif
             let tools = Set(presses.map(\.toolID))
             return presses.count == 2 && tools.count == presses.count &&
                 presses.allSatisfy { $0.checkpoint.isValid && $0.checkpoint.chamber == nil } &&
@@ -248,7 +283,7 @@ struct ImportedDoublePressMembrane {
     }
 
     init?(mesh: PhotoMesh, index: ImportedRigidContact, checkpoint: Checkpoint, chamber: DonutAirChamber? = nil) {
-        guard checkpoint.isValid, checkpoint.pairedWall == nil else { return nil }
+        guard checkpoint.isValid, !checkpoint.requiresAllSourceMeshes else { return nil }
         self.init(toolIDs: checkpoint.presses.map(\.toolID), mesh: mesh, index: index,
                   jointOpenSupport: checkpoint.jointOpen != nil || checkpoint.jointSealed != nil)
         usesJointSealedSupport = checkpoint.jointSealed != nil
@@ -329,6 +364,8 @@ struct ImportedDoublePressMembrane {
     struct ObliqueCheckpoint: Codable, Equatable, Sendable {
         let toolIDs: [UUID]
         let state: ObliquePairedWallRuntime.Checkpoint
+
+        var isValid: Bool { toolIDs.count == 2 && toolIDs[0] != toolIDs[1] && state.isValid }
     }
 
     func makeObliqueCheckpoint() throws -> ObliqueCheckpoint {
@@ -343,7 +380,7 @@ struct ImportedDoublePressMembrane {
          chamber: DonutAirChamber, tools: [UUID: ImportedRigidContact],
          sourceHashes: ObliquePairedWallRuntime.SourceHashes) throws {
         let ids=record.toolIDs
-        guard ids.count==2, Set(ids).count==2, let inner=tools[ids[0]], let exterior=tools[ids[1]]
+        guard record.isValid, let inner=tools[ids[0]], let exterior=tools[ids[1]]
         else { throw ObliquePairedWallRuntime.CheckpointError.missingSourceIdentity }
         let candidate=try ObliquePairedWallRuntime(restoring:record.state,chamber:chamber,mesh:mesh,shell:index,
                                                   toolMeshes:[inner,exterior],sourceHashes:sourceHashes)

@@ -24,6 +24,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Older readers may ignore an unknown optional field. Version 17 keeps
     // paired positions and velocities from being silently re-saved as V9.
     private static let pairedWallCheckpointVersion = 17
+    private static let obliqueWallCheckpointVersion = 18
+
+    private static func supportsObliqueVersion(_ version: Int) -> Bool {
+        #if BALLOONBOX_PAIRED_WALL_QA
+        version == obliqueWallCheckpointVersion
+        #else
+        false
+        #endif
+    }
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -375,6 +384,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let imported = importedMembranes ?? []
             let doublePresses = importedDoublePresses ?? []
             let toolBindings = Dictionary(grouping: doublePresses.flatMap { $0.state.presses.map(\.toolID) }, by: { $0 })
+            #if BALLOONBOX_PAIRED_WALL_QA
+            let resourceDigests = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                object.resource?.sha256.map { (object.id, $0.lowercased()) }
+            })
+            #endif
             let requiredProps = importedMembraneProps ?? []
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
@@ -418,13 +432,21 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 importedIDs.count == imported.count + doublePresses.count &&
                 imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
                 doublePresses.allSatisfy { entry in
-                    eligibleImports.contains(entry.objectID) && entry.state.isValid &&
-                        (entry.state.pairedWall == nil || !sculptIDs.contains(entry.objectID)) &&
-                        (entry.state.chamber != nil || entry.state.jointOpen != nil || entry.state.pairedWall != nil) &&
-                        entry.state.presses.allSatisfy {
-                            verifiedFixedProps.contains($0.toolID) &&
-                                (entry.state.pairedWall == nil || toolBindings[$0.toolID]?.count == 1)
-                        }
+                    guard eligibleImports.contains(entry.objectID), entry.state.isValid, entry.state.containsPersistentTrial,
+                          !entry.state.requiresAllSourceMeshes || !sculptIDs.contains(entry.objectID),
+                          entry.state.presses.allSatisfy({
+                              verifiedFixedProps.contains($0.toolID) &&
+                                  (!entry.state.requiresAllSourceMeshes || toolBindings[$0.toolID]?.count == 1)
+                          }) else { return false }
+                    #if BALLOONBOX_PAIRED_WALL_QA
+                    if let oblique = entry.state.obliqueWall {
+                        let hashes = oblique.state.sources
+                        return resourceDigests[entry.objectID] == hashes.balloon &&
+                            resourceDigests[oblique.toolIDs[0]] == hashes.chamberTool &&
+                            resourceDigests[oblique.toolIDs[1]] == hashes.exteriorTool
+                    }
+                    #endif
+                    return true
                 } &&
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
                     entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?
@@ -434,7 +456,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 sculptIDs.count == sculpts.count && sculpts.allSatisfy {
                     sculptSources[$0.objectID] == $0.state.geometry.assetSHA256 && $0.state.isValid
                 } &&
-                (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
+                (requiredProps.isEmpty || !imported.isEmpty || doublePresses.contains { $0.state.hasObliqueWall }) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
@@ -551,6 +573,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if checkpoint.importedDoublePresses?.contains(where: { $0.state.hasObliqueWall }) == true {
+            return obliqueWallCheckpointVersion
+        }
         if checkpoint.importedDoublePresses?.contains(where: { $0.state.pairedWall != nil }) == true {
             return pairedWallCheckpointVersion
         }
@@ -608,7 +633,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.importedSurfaceForceVersion || version == Self.importedSurfaceSculptVersion ||
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
-                version == Self.pairedWallCheckpointVersion else {
+                version == Self.pairedWallCheckpointVersion || Self.supportsObliqueVersion(version) else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)

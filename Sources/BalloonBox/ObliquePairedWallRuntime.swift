@@ -4,8 +4,7 @@ import Foundation
 import simd
 
 /// Keeps only accepted poses and the last certified local patch. There is
-/// deliberately no predicted route or user-visible arming UI. The core
-/// checkpoint is separate from the SceneDocument wire format.
+/// deliberately no predicted route or user-visible arming UI.
 struct ObliquePairedWallRuntime {
     typealias Constraint = ObliquePairedWallConstraint
     typealias Geometry = Constraint.Geometry
@@ -25,16 +24,18 @@ struct ObliquePairedWallRuntime {
         let exteriorTool: String
 
         var isValid: Bool {
-            [balloon,chamberTool,exteriorTool].allSatisfy { hash in
-                hash.utf8.count == 64 && hash.utf8.allSatisfy {
-                    (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
-                }
+            [balloon,chamberTool,exteriorTool].allSatisfy(Self.isDigest)
+        }
+
+        static func isDigest(_ value: String) -> Bool {
+            value.utf8.count == 64 && value.utf8.allSatisfy {
+                (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
             }
         }
     }
 
     struct Checkpoint: Codable, Equatable, Sendable {
-        // A QA core record only, never admitted as a V17 document.
+        // Encoded only in the later oblique project version.
         let schema: Int
         let sources: SourceHashes
         let geometrySHA256: String
@@ -46,6 +47,18 @@ struct ObliquePairedWallRuntime {
         let sharedExteriorWitness: Constraint.Witness?
         let positiveFilmGapM: Double
         let supportRadius: Double
+
+        var isValid: Bool {
+            schema == 1 && sources.isValid && SourceHashes.isDigest(geometrySHA256) &&
+                admission.count == 2 && admission.allSatisfy(\.isValid) && lastAccepted.isValid &&
+                lastAccepted.orientation == admission[1].orientation && chartOrigins.count <= 2 &&
+                chartOrigins.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite } &&
+                !edits.isEmpty && edits.allSatisfy(\.isValid) &&
+                zip(edits,edits.dropFirst()).allSatisfy { $0.vertex < $1.vertex } &&
+                witnesses.count == 2 && witnesses.contains(where: { $0 != nil }) &&
+                positiveFilmGapM.isFinite && positiveFilmGapM > 0 &&
+                supportRadius.isFinite && supportRadius > 0
+        }
     }
 
     enum CheckpointError: Error, Equatable {
@@ -149,17 +162,9 @@ struct ObliquePairedWallRuntime {
 
     init(restoring saved: Checkpoint, chamber: DonutAirChamber, mesh: PhotoMesh,
          shell: ImportedRigidContact, toolMeshes: [ImportedRigidContact], sourceHashes: SourceHashes) throws {
-        guard saved.schema==1, saved.admission.count==2, toolMeshes.count==2,
-              saved.admission.allSatisfy(\.isValid), saved.lastAccepted.isValid,
-              saved.lastAccepted.orientation==saved.admission[1].orientation,
-              saved.chartOrigins.count<=2,
-              saved.chartOrigins.allSatisfy({ point in point.indices.allSatisfy { point[$0].isFinite } }),
-              !saved.edits.isEmpty, saved.edits.count<=mesh.positions.count,
-              saved.edits.allSatisfy({ $0.isValid && $0.vertex<mesh.positions.count }),
-              zip(saved.edits,saved.edits.dropFirst()).allSatisfy({ $0.vertex<$1.vertex }),
-              saved.witnesses.count==2, saved.witnesses.contains(where: { $0 != nil }),
-              saved.positiveFilmGapM.isFinite, saved.positiveFilmGapM>0,
-              saved.supportRadius.isFinite, saved.supportRadius>0 else { throw CheckpointError.invalidRecord }
+        guard saved.isValid, toolMeshes.count == 2,
+              saved.edits.last.map({ $0.vertex < mesh.positions.count }) == true
+        else { throw CheckpointError.invalidRecord }
         guard saved.sources==sourceHashes else { throw CheckpointError.sourceMismatch }
         let tools=zip(toolMeshes,saved.admission).map { mesh,pose in
             Geometry(mesh:mesh,origin:pose.origin,orientation:pose.rotation)
