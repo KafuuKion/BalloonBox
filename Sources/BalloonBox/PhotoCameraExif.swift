@@ -143,17 +143,29 @@ enum PhotoFramingMetadata {
     static func hasCropEvidence(_ metadata: CGImageMetadata?) -> Bool {
         guard let metadata, let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] else { return false }
         let neutral: [String: Double] = ["CropLeft": 0, "CropTop": 0, "CropRight": 1, "CropBottom": 1, "CropAngle": 0]
+        var cropEnabled = false
+        var neutralComponents = Set<String>()
         var changedEdges = false
         for tag in tags where CGImageMetadataTagCopyNamespace(tag) as String? == "http://ns.adobe.com/camera-raw-settings/1.0/" {
             guard let name = CGImageMetadataTagCopyName(tag) as String? else { continue }
             let raw = (CGImageMetadataTagCopyValue(tag) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             if name == "HasCrop" {
                 // Explicitly disabled crop settings can retain a draft crop rectangle.
-                return !(raw?.lowercased() == "false" || raw == "0")
+                switch raw?.lowercased() {
+                case "false", "0": return false
+                case "true", "1": cropEnabled = true
+                default: return true
+                }
+            } else if let expected = neutral[name] {
+                if raw.flatMap(Double.init) == expected {
+                    neutralComponents.insert(name)
+                } else {
+                    changedEdges = true
+                }
             }
-            if let expected = neutral[name], raw.flatMap(Double.init) != expected { changedEdges = true }
         }
-        // Without a switch, a non-neutral rectangle or rotation leaves the original framing uncertain.
-        return changedEdges
+        // An enabled crop may still describe the original frame after a reset.
+        // Require all four edges and the angle before trusting that frame.
+        return changedEdges || (cropEnabled && neutralComponents.count != neutral.count)
     }
 }
