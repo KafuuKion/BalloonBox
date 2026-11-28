@@ -19,6 +19,7 @@ enum WorkspaceSurfacePicker {
         let objectID: UUID
         let parts: [PhotoObject]
         var refinement: RoundPadRefinement.Frame? = nil
+        var staticIndex: ImportedRigidContact? = nil
     }
 
     @MainActor
@@ -74,7 +75,13 @@ enum WorkspaceSurfacePicker {
             }
             guard let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
                                                                   importedMembranes: importedMembranes) else { return nil }
-            return Candidate(objectID: object.id, parts: parts)
+            let staticIndex: ImportedRigidContact?
+            if minimum >= 0, importedMembranes[object.id] == nil, case .imported(let model) = object.kind {
+                staticIndex = model.rigidContact
+            } else {
+                staticIndex = nil
+            }
+            return Candidate(objectID: object.id, parts: parts, staticIndex: staticIndex)
         }
     }
 
@@ -107,6 +114,14 @@ enum WorkspaceSurfacePicker {
         var bestDistance = maximumDistance
         var result: Hit?
         for candidate in candidates {
+            if let index = candidate.staticIndex, let placement = candidate.parts.first {
+                if let hit = nearestStatic(in: candidate, indexedBy: index, placement: placement,
+                                           origin: origin, direction: direction, minimum: minimumDistance, maximum: bestDistance) {
+                    result = hit.0
+                    bestDistance = hit.1
+                }
+                continue
+            }
             let deformed = candidate.refinement?.positions ?? [:]
             for (partIndex, part) in candidate.parts.enumerated() {
                 let inverse = part.orientation.inverse
@@ -150,6 +165,39 @@ enum WorkspaceSurfacePicker {
             }
         }
         return result
+    }
+
+    private static func nearestStatic(in candidate: Candidate, indexedBy index: ImportedRigidContact,
+                                      placement: PhotoObject, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                                      minimum: Double, maximum: Double) -> (Hit, Double)? {
+        let inverse = placement.orientation.inverse
+        let localOrigin = SIMD3<Double>(inverse.act(origin - placement.position))
+        let localDirection = SIMD3<Double>(inverse.act(direction))
+        var faceEnd = 0
+        let partEnds = candidate.parts.map { part in
+            faceEnd += part.mesh.indices.count / 3
+            return faceEnd
+        }
+        var nearest: (hit: Hit, distance: Double, ordinal: Int)?
+        index.visitSourceFaces(from: localOrigin, along: localDirection, before: maximum) { ordinal in
+            guard let partIndex = partEnds.firstIndex(where: { ordinal < $0 }) else { return }
+            let sourceFace = ordinal - (partIndex > 0 ? partEnds[partIndex - 1] : 0)
+            let mesh = candidate.parts[partIndex].mesh
+            let face = sourceFace * 3
+            let corners = SIMD3(Int(mesh.indices[face]), Int(mesh.indices[face + 1]), Int(mesh.indices[face + 2]))
+            // Use original corners for both the test and the returned barycentrics.
+            let a = SIMD3<Double>(mesh.positions[corners.x])
+            let b = SIMD3<Double>(mesh.positions[corners.y])
+            let c = SIMD3<Double>(mesh.positions[corners.z])
+            guard let hit = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
+                  hit.distance >= minimum, hit.distance < maximum else { return }
+            if let nearest, hit.distance > nearest.distance ||
+                (hit.distance == nearest.distance && ordinal >= nearest.ordinal) { return }
+            nearest = (Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
+                           triangle: .init(sourceFace: sourceFace, corners: corners, barycentric: hit.barycentric,
+                                           partIndex: partIndex)), hit.distance, ordinal)
+        }
+        return nearest.map { ($0.hit, $0.distance) }
     }
 
     private static func intersection(origin: SIMD3<Double>, direction: SIMD3<Double>,
