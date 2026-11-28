@@ -20,18 +20,45 @@ enum CameraLensFrame {
         return PhotoIntrinsics(focal: SIMD2(focal / Float(width), focal / Float(height)), center: SIMD2(repeating: 0.5))
     }
 
-    static func apply(to image: CGImage, surface: ProjectedSurface, photoDepth: ScreenDepth?, depthScale: Float?,
+    static func apply(to image: CGImage, visibleDepth: PhotoFrameDepth? = nil, surface: ProjectedSurface?,
+                      photoDepth: ScreenDepth?, depthScale: Float?,
                       lens: CameraLensSettings, extendedOutput: Bool = false,
                       resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false,
                       preparedRelativeRange: ClosedRange<Double>? = nil) throws -> CGImage {
         guard lens.isEnabled else { return image }
         let width = image.width, height = image.height
         let count = width * height
-        guard surface.cameraDepth.count == count else { throw PhotoCheckError("镜头深度与渲染画幅不一致。") }
         let relativeDepth = photoDepth?.accuracy == .relative
         let useRelative = relativeDepth && lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil)
         let inverseRange = useRelative ? (preparedRelativeRange ?? photoDepth.map(relativeInverseRange)) : nil
         let mixed = relativeDepth && depthScale == nil
+        let sample: (Int, Int, Int) -> (distance: Float, relative: Bool)
+        if let visibleDepth {
+            guard visibleDepth.width == width, visibleDepth.height == height, visibleDepth.metres.count == count,
+                  !mixed else { throw PhotoCheckError("镜头深度与渲染画幅不一致。") }
+            let relativeScale = useRelative ? depthScale : nil
+            sample = { index, _, _ in
+                let metres = visibleDepth.metres[index]
+                if let relativeScale { return (metres / relativeScale, true) }
+                return (metres, false)
+            }
+        } else if let surface, surface.cameraDepth.count == count {
+            // Unregistered photos and virtual objects retain independent depth units.
+            sample = { index, x, y in
+                let recorded = photoDepth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
+                let plate = recorded.flatMap { value in depthScale.map { value * $0 } } ?? .infinity
+                let blend = surface.fragments[index]?.lazy.filter { $0.color.w > 0 }.map(\.depth).min() ?? .infinity
+                let object = min(surface.cameraDepth[index], blend)
+                let seesObject = object > 0 && object < plate
+                if useRelative {
+                    if !seesObject { return (recorded ?? .infinity, true) }
+                    if let depthScale { return (object / depthScale, true) }
+                }
+                return (seesObject ? object : plate, false)
+            }
+        } else {
+            throw PhotoCheckError("镜头深度与渲染画幅不一致。")
+        }
         let fx = lens.focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         var radii = [Int8](repeating: .min, count: count)
         var halo = 0
@@ -40,35 +67,17 @@ enum CameraLensFrame {
             try Task.checkCancellation()
             for x in 0..<width {
                 let index = y * width + x
-                let recorded = photoDepth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
-                let plateDistance = recorded.flatMap { value in depthScale.map { value * $0 } } ?? .infinity
-                let opaque = surface.cameraDepth[index]
-                // Alpha-mask rejection already took place in the projector. A
-                // visible blend uses its nearest covered front surface here.
-                let blend = surface.fragments[index]?.lazy.filter { $0.color.w > 0 }.map(\.depth).min() ?? .infinity
-                let objectDistance = min(opaque, blend)
-                let seesObject = objectDistance > 0 && objectDistance < plateDistance
+                let (distance, relative) = sample(index, x, y)
+                guard distance.isFinite, distance > 0 else { continue }
                 let u = (Double(x) + 0.5) / Double(width)
                 let v = (Double(y) + 0.5) / Double(height)
                 let radius: Double
-                if let inverseRange {
-                    if seesObject && mixed {
-                        // Unregistered photo depths cannot order virtual objects. The
-                        // compositor places objects in front, and their focus remains metric.
-                        radius = lens.metricRadiusPixels(depthMeters: Double(objectDistance), x: u, y: v,
-                                                         width: width, height: height, resolvedFocalPixels: fx)
-                    } else {
-                        let raw = seesObject ? depthScale.map { objectDistance / $0 } : recorded
-                        guard let raw, raw.isFinite, raw > 0 else { continue }
-                        let position = relativeProximity(raw, in: inverseRange)
-                        // Registered relative maps have historically used Float normalized proximity.
-                        radius = lens.relativeRadiusPixels(proximity: mixed ? position : Double(Float(position)), x: u, y: v,
-                                                           width: width, height: height, resolvedFocalPixels: fx)
-                    }
+                if relative, let inverseRange {
+                    let position = relativeProximity(distance, in: inverseRange)
+                    radius = lens.relativeRadiusPixels(proximity: mixed ? position : Double(Float(position)), x: u, y: v,
+                                                       width: width, height: height, resolvedFocalPixels: fx)
                 } else {
-                    let metres = seesObject ? objectDistance : plateDistance
-                    guard metres.isFinite, metres > 0 else { continue }
-                    radius = lens.metricRadiusPixels(depthMeters: Double(metres), x: u, y: v,
+                    radius = lens.metricRadiusPixels(depthMeters: Double(distance), x: u, y: v,
                                                      width: width, height: height, resolvedFocalPixels: fx)
                 }
                 let quantized = CameraLensRender.quantizedRadius(mixed ? Double(Float(radius)) : radius)
