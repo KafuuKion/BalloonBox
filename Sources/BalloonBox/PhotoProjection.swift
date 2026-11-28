@@ -532,7 +532,13 @@ private func rasterizePhotoObjects(
                       sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
                 let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
                 let lit = shading?.linearColor(albedo, facing: normal) ?? albedo
-                let linearSRGB = SIMD4(SIMD3<Float>(lit), sampled.w)
+                var linearRGB = SIMD3<Float>(lit)
+                if let matcap = material.toon?.matcap {
+                    let offset = (sample - frame.center) / frame.focal
+                    let towardsEye = SIMD3(-offset.x, offset.y, -1)
+                    linearRGB += matcap.radiance(normal: normal, towardsEye: towardsEye)
+                }
+                let linearSRGB = SIMD4(linearRGB, sampled.w)
                 let pixel = y * width + x
                 switch material.alphaMode {
                 case .opaque, .mask:

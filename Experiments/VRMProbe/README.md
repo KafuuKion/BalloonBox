@@ -145,11 +145,13 @@ python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fi
 
 VRM 0.x的`VRM/MToon`材质也可在轻量预览和写实静帧使用作者的阴影色、阴影贴图及明暗过渡。读取器按glTF材质索引绑定旧声明，将sRGB阴影色和明暗区间换算到摄影材质。缺少阴影贴图时沿用底色贴图。[UniVRM材质迁移](https://vrm.dev/en/univrm1/migrate_vrm0/feature/#mtoon) · [明暗区间换算](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM10/MToon10/Runtime/MToon10Migrator.cs)
 
-在`b235dbcf`基线上，用[DWANGO的Alicia Solid 0.51原件](SpringBone.md#alicia-solid作者原件)设头部旋转13°与`joy`强度0.64，暂停后在384×256画幅来回切换摄影模式。20个摄影网格部件读到作者MToon。轻量预览和写实静帧分别有4,578和4,975个SDR像素变化，前后对照的摆姿网格及每种模式的可见深度逐值一致，切回轻量预览时输出逐像素一致。同机位参数下，官方Twist 1.0两种摄影的SDR和可见深度均逐值一致。本次用生产导入器、蒙皮及摄影渲染请求的无窗口程序复跑，完整应用的界面验收、MatCap和作者透明写深度另行验证。
+在`b235dbcf`基线上，用[DWANGO的Alicia Solid 0.51原件](SpringBone.md#alicia-solid作者原件)设头部旋转13°与`joy`强度0.64，暂停后在384×256画幅来回切换摄影模式。20个摄影网格部件读到作者MToon。轻量预览和写实静帧分别有4,578和4,975个SDR像素变化，前后对照的摆姿网格及每种模式的可见深度逐值一致，切回轻量预览时输出逐像素一致。同机位参数下，官方Twist 1.0两种摄影的SDR和可见深度均逐值一致。本次用生产导入器、蒙皮及摄影渲染请求的无窗口程序复跑。
+
+VRM 0.x的`_SphereAdd`在两种摄影模式按镜头方向和摆姿法线采样，并把作者MatCap高光叠加到线性颜色。用同一Alicia原件拍摄正面和36°斜侧近景，14个部件共用原件的`Sphere`纹理。正面轻量预览、正面写实静帧和斜侧轻量预览分别有22,246、9,302和20,634个SDR像素受高光影响。三个对照逐像素保留可见深度。切回正面轻量预览后画面和暂停姿势逐值一致。官方Twist的13个MToon部件均无该贴图。验收使用生产导入器和两种摄影渲染请求的无窗口程序。[UniVRM 0.x MatCap着色](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/MToon/Shaders/MToonCore.cginc)
 
 工作区把共享网格、底色纹理、采样设置和透明模式送到RealityKit基础PBR材质。上传的UV适配其纹理原点。`BLEND`使用独立线性透明度纹理。`MASK`按文件阈值把透明度纹理转换成二值覆盖，保留区域按不透明表面绘制。裁切覆盖采用源纹素的最近邻，线性过滤下的边缘为近似。普通glTF顶点色在两种摄影模式生效，工作区保留其顶点数据。[RealityKit透明输入](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacity) · [RealityKit透明裁切](https://developer.apple.com/documentation/realitykit/physicallybasedmaterial/opacitythreshold)
 
-采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。本切片限于基础材质。轮廓、法线贴图、MatCap、完整MToon光照与扩展透明队列另行验证。
+采用源文件里的纹理及参数继续使用现有共享场景。纯色路径适用于原几何预览。完整第三方渲染需要额外材质、姿势和场景同步。完整应用的界面验收、轮廓、法线贴图、1.0 MatCap、完整MToon光照及作者透明写深度另行验证。
 
 2026-11-26签名应用无窗口复跑官方Twist。13个部件都使用原件的内嵌底色纹理，并均声明`OPAQUE`。摄影与RealityKit的网格相同。RealityKit同机位移除纹理后，14,712个像素发生变化。恢复原纹理后，发色、眼睛、鞋和服装可见，人物和气球都留在同场。更改表情后复用同一网格资源和已绑定纹理。
 

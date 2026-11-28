@@ -751,7 +751,8 @@ private struct PhotoRayTracer: Sendable {
     }
 
     private func materialSample(_ material: PhotoMaterial, mesh: PhotoMesh, triangle: RayTriangle, weights: Point,
-                                normals: [Point]?, facing normal: Point, keyTransmission: Point) -> SIMD4<Float>? {
+                                normals: [Point]?, at point: Point, facing normal: Point,
+                                keyTransmission: Point) -> SIMD4<Float>? {
         var surfaceNormal = normal
         if let normals {
             let i = triangle.indices
@@ -770,6 +771,10 @@ private struct PhotoRayTracer: Sendable {
             let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
                                            facing: view, keyTransmission: keyTransmission)
             sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
+        }
+        if let matcap = material.toon?.matcap {
+            let radiance = matcap.radiance(normal: view, towardsEye: camera.viewPoint(camera.eye - point))
+            sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + radiance, sampled.w)
         }
         return sampled
     }
@@ -949,7 +954,7 @@ private struct PhotoRayTracer: Sendable {
                         if visibleSide,
                            let sampled = materialSample(material, mesh: mesh, triangle: triangle,
                                                         weights: hit.intersection.barycentric, normals: surface.normals,
-                                                        facing: opposing, keyTransmission: shadow?.transmission ?? .one) {
+                                                        at: point, facing: opposing, keyTransmission: shadow?.transmission ?? .one) {
                             let alpha = Double(sampled.w)
                             if alpha > 0 {
                                 recordVisibleSurface(at: point, interfaces: path.interfaces)

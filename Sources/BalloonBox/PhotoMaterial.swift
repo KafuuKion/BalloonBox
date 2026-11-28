@@ -164,6 +164,23 @@ struct PhotoMaterial: Equatable, Sendable {
         var shadeTexture: PhotoTexture? = nil
         var shift: Float = 0
         var toony: Float = 0.9
+        var matcap: MatCap? = nil
+    }
+
+    struct MatCap: Equatable, Sendable {
+        let texture: PhotoTexture
+
+        func radiance(normal: SIMD3<Double>, towardsEye: SIMD3<Double>) -> SIMD3<Float> {
+            // In camera space +Y is camera up and +Z points into the scene.
+            let horizontal = SIMD3(-towardsEye.z, 0, towardsEye.x)
+            guard simd_length_squared(horizontal) > 0 else { return .zero }
+            let right = simd_normalize(horizontal)
+            let up = simd_cross(right, simd_normalize(towardsEye))
+            // Legacy MToon samples with the origin at the bottom. Embedded images start at the top.
+            let uv = SIMD2(Float(simd_dot(right, normal)), -Float(simd_dot(up, normal))) * 0.5 + 0.5
+            let texel = texture.sample(uv)
+            return SIMD3(texel.x, texel.y, texel.z)
+        }
     }
 
     struct Attributes {

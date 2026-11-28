@@ -1008,8 +1008,11 @@ private struct VRMGeometryReader {
                          Float(PhotoLighting.linear(Double(shade[2]))))
         let shadeIndex = properties.textureProperties?["_ShadeTexture"]
         let shadeTexture = try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) })
+        let sphereIndex = properties.textureProperties?["_SphereAdd"]
+        let sphereTexture = try? texture(sphereIndex.map { .init(index: $0, texCoord: 0) })
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
-                                  shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2)
+                                  shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
+                                  matcap: sphereTexture.map { .init(texture: $0) })
     }
 
     private mutating func texture(_ reference: VRMSource.TextureReference?) throws -> PhotoTexture? {
