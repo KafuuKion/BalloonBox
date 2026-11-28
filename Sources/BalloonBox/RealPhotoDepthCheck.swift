@@ -4,7 +4,8 @@ import ImageIO
 import simd
 
 extension PhotoBackground {
-    static func checkRealPhotoDepthWithoutWindow(photo url: URL, output: URL) async throws {
+    static func checkRealPhotoDepthWithoutWindow(photo url: URL, output: URL,
+                                                transformedFullEdge: Bool = false) async throws {
         let expectedFingerprint = "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef"
         let fingerprint = try await SceneDocument.Resource.fingerprint(of: url)
         try OffscreenCheck.require(fingerprint == expectedFingerprint, "unmodified iPhone 15 IMG_1277.HEIC")
@@ -38,6 +39,13 @@ extension PhotoBackground {
         let size = SIMD2(0.30, 0.37) * geometry.dimensions / geometry.focal * objectDepth
         let object = SceneObject(kind: .box, name: "Depth witness box", position: SIMD3<Float>(position),
                                  size: [Float(size.x), Float(size.y), 0.16])
+
+        if transformedFullEdge {
+            try await checkTransformedDepthEdge(photography, photo: photo, depth: depth, object: object, output: output)
+            let finalFingerprint = try await SceneDocument.Resource.fingerprint(of: url)
+            try OffscreenCheck.require(finalFingerprint == fingerprint, "preserve the original HEIC")
+            return
+        }
 
         let modes: [(String, RenderMode)] = [("preview", .preview), ("still", .photorealistic(membranes: [:]))]
         var unalignedFrames: [Frame] = []
@@ -105,6 +113,68 @@ extension PhotoBackground {
         }
         let finalFingerprint = try await SceneDocument.Resource.fingerprint(of: url)
         try OffscreenCheck.require(finalFingerprint == fingerprint, "the original photo bytes stay intact")
+    }
+
+    private static func checkTransformedDepthEdge(_ photography: PhotoBackground, photo: FixedCameraPhoto,
+                                                  depth: ScreenDepth, object: SceneObject, output: URL) async throws {
+        let box = SceneObject(kind: .box, name: object.name, position: object.position,
+                              rotationDegrees: [0, 0, 14], size: object.size * [0.92, 0.92, 1])
+        var workspaceCamera = photography.camera
+        workspaceCamera.yaw = 0.5
+        workspaceCamera.distance = 4
+        let mode = RenderMode.photorealistic(membranes: [:])
+        let unalignedFrame = try await photography.render(objects: [box], mode: mode, workspaceCamera: workspaceCamera)
+        try OffscreenCheck.require(photography.selectReference(at: [0.40, 0.72]) &&
+                                   photography.alignDepth(referenceMetres: 1), "align the D84 cube")
+        let scale = try OffscreenCheck.value(photography.depthScale, "registered D84 depth scale")
+        let frame = try await photography.render(objects: [box], mode: mode, workspaceCamera: workspaceCamera)
+        let source = try LinearPhotoImage(photo.color)
+        let unaligned = try LinearPhotoImage(unalignedFrame.image)
+        let aligned = try LinearPhotoImage(frame.image)
+        let width = source.width, height = source.height
+        try OffscreenCheck.require(width == 3024 && height == 4032 && source.width == aligned.width &&
+                                   source.height == aligned.height && unaligned.width == width && unaligned.height == height,
+                                   "maintain the original iPhone frame after rotating and scaling the box")
+        let near = try checkRealPhotoRegion(x: 0.38..<0.42, y: 0.70..<0.73, hidesObject: true, source: source,
+                                           unaligned: unaligned, aligned: aligned, depth: depth, scale: scale, mode: "full")
+        let far = try checkRealPhotoRegion(x: 0.38..<0.42, y: 0.48..<0.51, hidesObject: false, source: source,
+                                          unaligned: unaligned, aligned: aligned, depth: depth, scale: scale, mode: "full")
+        try OffscreenCheck.require(photography.compositingDepth?.map.values.map(\.bitPattern) == depth.values.map(\.bitPattern),
+                                   "preserve every source auxiliary sample")
+
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let snapshot = PhotoExportSnapshot(frame: frame)
+        let sdrURL = output.appendingPathComponent("d84-transformed.png")
+        let hdrURL = output.appendingPathComponent("d84-transformed.heic")
+        try snapshot.writePNG(to: sdrURL, includeCaptureMetadata: false)
+        try snapshot.writeHDRHEIC(to: hdrURL, includeCaptureMetadata: false)
+        let sdr = try OffscreenCheck.value(CGImageSourceCreateWithURL(sdrURL as CFURL, nil), "open the SDR PNG")
+        let hdr = try OffscreenCheck.value(CGImageSourceCreateWithURL(hdrURL as CFURL, nil), "open the HDR HEIC")
+        let index = CGImageSourceGetPrimaryImageIndex(hdr)
+        let rgb = try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(hdr, index,
+            [kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary), "decode HDR color")
+        let sdrRGB = try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(sdr, 0, nil), "decode SDR color")
+        let map = try OffscreenCheck.value(try PhotoDepthExportCheck.DecodedMap(hdr, index: index), "decode HEIC disparity")
+        let visible = try OffscreenCheck.value(frame.depth, "read the composed depth")
+        try OffscreenCheck.require(rgb.bitsPerComponent == 10 && rgb.colorSpace?.name == CGColorSpace.itur_2100_PQ &&
+                                   rgb.width == width && rgb.height == height && sdrRGB.width == width && sdrRGB.height == height &&
+                                   map.width == width && map.height == height, "read both original-size color renditions and aligned PQ disparity")
+        let peakImage = try LinearPhotoImage(rgb, width: 432, height: 576)
+        let peak = (0..<(432 * 576)).reduce(Float.zero) {
+            max($0, max(peakImage[$1].x, peakImage[$1].y, peakImage[$1].z))
+        }
+        try OffscreenCheck.require(peak > 1, "preserve the actual iPhone HDR headroom after encoding")
+        let linearSDR = try LinearPhotoImage(sdrRGB)
+        let linearHDR = try LinearPhotoImage(rgb)
+        for point in [SIMD2(0.40, 0.72), SIMD2(0.40, 0.50)] {
+            let i = Int(point.y * Double(height)) * width + Int(point.x * Double(width))
+            let colorError = simd_reduce_max(simd_abs(linearHDR[i] - aligned[i]))
+            try OffscreenCheck.require(colorError < 0.075 && abs(map.values[i] - visible.metres[i]) < 0.025 &&
+                                       simd_reduce_max(SIMD3(linearSDR[i].x, linearSDR[i].y, linearSDR[i].z)) > 0,
+                                       "retain encoded color and visible depth at an interior witness")
+            print("D84 witness \(point): HDR color error \(colorError), depth \(visible.metres[i]) -> \(map.values[i])")
+        }
+        print("D84 transformed 14° and 0.92×: \(near) hidden and \(far) visible pixels; \(width)×\(height) SDR and 10-bit PQ disparity; linear HDR peak \(peak)")
     }
 
     private static func checkRealPhotoRegion(x: Range<Double>, y: Range<Double>, hidesObject: Bool, source: LinearPhotoImage,
