@@ -68,11 +68,13 @@ struct PhotoLayerExport: Sendable {
         }
         let names = subjects.map(\.name) + (capture.background == nil ? [] : ["背景落影"])
         for index in names.indices.reversed() {
-            let bounds = rects[index]
+            let subject = index < subjects.count ? subjects[index].id : nil
+            let sourceBounds = subject.flatMap { capture.sources?.bounds[$0] }?.intersection(source)
+            let bounds = sourceBounds.map { rects[index].union($0) } ?? rects[index]
             if index == subjects.count, bounds.isEmpty { continue }
             let owner = Int32(index)
-            let crop = bounds.isEmpty ? PhotoPixelBounds(top: 0, left: 0, bottom: 1, right: 1) : bounds.relative(to: source)
-            layers.append(.init(name: names[index], bounds: crop, hidden: needsLensReplacement, coverage: .mask) { x, y in
+            let layerRect = bounds.isEmpty ? PhotoPixelBounds(top: 0, left: 0, bottom: 1, right: 1) : bounds.relative(to: source)
+            func visiblePixel(x: Int, y: Int) -> SIMD4<Float> {
                 let pixel = sourceIndex(x: x, y: y)
                 if capture.pixels.owners[pixel] == owner {
                     var value = Self.straight(sharp[pixel])
@@ -87,7 +89,41 @@ struct PhotoLayerExport: Sendable {
                 var value = Self.straight(sample.value)
                 value.w = min(1, sample.value.w / max(sample.value.w, 1 - inFront))
                 return value
-            })
+            }
+            var layer = PhotoPSD.Layer(name: names[index], bounds: layerRect, hidden: needsLensReplacement,
+                                       coverage: .mask, pixel: visiblePixel)
+            if let subject, let recovery = capture.sources, let sourceBounds, !sourceBounds.isEmpty {
+                layer.prepareMask = {
+                    // Resolve one projected rectangle at a time. Full visible coverage
+                    // already has its source color and requires no additional rays.
+                    let region = sourceBounds.relative(to: source)
+                    var isolated = PhotoLayerSources.Raster(width: region.width)
+                    for y in region.top..<region.bottom {
+                        try Task.checkCancellation()
+                        for x in region.left..<region.right {
+                            let visibleAlpha = visiblePixel(x: x, y: y).w
+                            guard visibleAlpha < 1 else { continue }
+                            let intrinsic = recovery.pixel(subject, x + source.left, y + source.top)
+                            if Float(Float16(intrinsic.w)) > visibleAlpha {
+                                isolated[x - region.left, y - region.top] = intrinsic
+                            }
+                        }
+                    }
+                    return { x, y in
+                        let visible = visiblePixel(x: x, y: y)
+                        guard visible.w < 1, (region.top..<region.bottom).contains(y), (region.left..<region.right).contains(x) else {
+                            return .init(source: visible, mask: visible.w > 0 ? 1 : 0)
+                        }
+                        let intrinsic = isolated[x - region.left, y - region.top]
+                        var raw = visible.w > 0 ? visible : Self.straight(intrinsic)
+                        // Frozen visible contributions take precedence when optical
+                        // effects or subpixel coverage exceeds the isolated sample.
+                        raw.w = max(visible.w, intrinsic.w)
+                        return .init(source: raw, mask: raw.w > 0 ? visible.w / raw.w : 0)
+                    }
+                }
+            }
+            layers.append(layer)
         }
         if let developed, !lensRect.isEmpty {
             if needsLensReplacement {

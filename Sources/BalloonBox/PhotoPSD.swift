@@ -11,7 +11,13 @@ enum PhotoPSD {
         let bounds: PhotoPixelBounds
         var hidden = false
         var coverage: Coverage = .opaque
+        var prepareMask: (() throws -> ((Int, Int) -> MaskedPixel))? = nil
         let pixel: (Int, Int) -> SIMD4<Float>
+
+        struct MaskedPixel {
+            let source: SIMD4<Float>
+            let mask: Float
+        }
 
         enum Coverage {
             case opaque, transparency, mask
@@ -86,11 +92,19 @@ enum PhotoPSD {
         }
         let zipCode = Data([0, 2])
         for (layer, lengthPositions) in zip(layers, lengthOffsets) {
+            let masked = try layer.prepareMask?()
             for (channel, lengthPosition) in zip(layer.coverage.channels, lengthPositions) {
                 let start = try output.offset()
                 try output.write(contentsOf: zipCode)
-                try zipRows(to: output, channels: [channel], bounds: layer.bounds,
-                            binarySupport: layer.coverage == .mask, pixel: layer.pixel)
+                try zipRows(to: output, channels: [channel], bounds: layer.bounds) { channel, x, y in
+                    let component = channel >= 0 ? Int(channel) : 3
+                    if let masked {
+                        let pixel = masked(x, y)
+                        return channel == -2 ? pixel.mask : pixel.source[component]
+                    }
+                    let value = layer.pixel(x, y)[component]
+                    return layer.coverage == .mask && channel == -1 ? (value > 0 ? 1 : 0) : value
+                }
                 let end = try checkedOffset(output)
                 try patchLength(end - start, at: lengthPosition, output: output, end: end)
             }
@@ -106,7 +120,9 @@ enum PhotoPSD {
 
         try output.write(contentsOf: zipCode)
         let frame = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
-        try zipRows(to: output, channels: hasAlpha ? [0, 1, 2, -1] : [0, 1, 2], bounds: frame, pixel: merged)
+        try zipRows(to: output, channels: hasAlpha ? [0, 1, 2, -1] : [0, 1, 2], bounds: frame) { channel, x, y in
+            merged(x, y)[channel >= 0 ? Int(channel) : 3]
+        }
         _ = try checkedOffset(output)
         try output.close()
         try Task.checkCancellation()
@@ -167,7 +183,7 @@ enum PhotoPSD {
     }
 
     private static func zipRows(to file: FileHandle, channels: [Int16], bounds: PhotoPixelBounds,
-                                binarySupport: Bool = false, pixel: (Int, Int) -> SIMD4<Float>) throws {
+                                sample: (Int16, Int, Int) -> Float) throws {
         var stream = z_stream()
         guard deflateInit_(&stream, Z_BEST_SPEED, zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
             throw PhotoCheckError("无法启动PSD通道压缩。")
@@ -196,15 +212,10 @@ enum PhotoPSD {
 
         var row = [UInt32](repeating: 0, count: bounds.right - bounds.left)
         for channel in channels {
-            let component = channel >= 0 ? Int(channel) : 3
             for y in bounds.top..<bounds.bottom {
                 try Task.checkCancellation()
                 for x in bounds.left..<bounds.right {
-                    let sample = pixel(x, y)[component]
-                    // Pixels with no captured color stay transparent if the user disables
-                    // the mask. Fractional coverage lives only in the editable -2 channel.
-                    let value: Float = binarySupport && channel == -1 ? (sample > 0 ? 1 : 0) : sample
-                    row[x - bounds.left] = value.bitPattern.bigEndian
+                    row[x - bounds.left] = sample(channel, x, y).bitPattern.bigEndian
                 }
                 try row.withUnsafeMutableBytes { bytes in
                     stream.next_in = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)

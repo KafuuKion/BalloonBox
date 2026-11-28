@@ -22,11 +22,57 @@ struct PhotoPixelBounds: Sendable {
         bottom = max(bottom, y + 1)
         right = max(right, x + 1)
     }
+
+    func intersection(_ other: Self) -> Self {
+        .init(top: max(top, other.top), left: max(left, other.left),
+              bottom: min(bottom, other.bottom), right: min(right, other.right))
+    }
+
+    func union(_ other: Self) -> Self {
+        if isEmpty { return other }
+        if other.isEmpty { return self }
+        return .init(top: min(top, other.top), left: min(left, other.left),
+                     bottom: max(bottom, other.bottom), right: max(right, other.right))
+    }
 }
 
 struct PhotoLayerSubject: Sendable {
     let id: UUID
     let name: String
+}
+
+/// Premultiplied source from the same camera with external holdouts removed.
+struct PhotoLayerSources: Sendable {
+    let bounds: [UUID: PhotoPixelBounds]
+    let pixel: @Sendable (UUID, Int, Int) -> SIMD4<Float>
+
+    /// Allocate storage only for tiles with extra source coverage.
+    struct Raster {
+        private static let tileSize = 32
+        private let columns: Int
+        private var tiles: [Int: [SIMD4<Float16>]] = [:]
+
+        init(width: Int) {
+            columns = (width + Self.tileSize - 1) / Self.tileSize
+        }
+
+        subscript(x: Int, y: Int) -> SIMD4<Float> {
+            get {
+                let (key, offset) = location(x: x, y: y)
+                return SIMD4<Float>(tiles[key]?[offset] ?? .zero)
+            }
+            set {
+                guard newValue.w > 0 else { return }
+                let (key, offset) = location(x: x, y: y)
+                tiles[key, default: .init(repeating: .zero, count: Self.tileSize * Self.tileSize)][offset] = SIMD4<Float16>(newValue)
+            }
+        }
+
+        private func location(x: Int, y: Int) -> (Int, Int) {
+            let side = Self.tileSize
+            return (y / side * columns + x / side, y % side * side + x % side)
+        }
+    }
 }
 
 /// A contribution to the observed pixel, before conversion to conditional
@@ -67,6 +113,7 @@ final class PhotoLayerCapture: Sendable {
         let pixels: PhotoLayerPixels
         let background: LinearPhotoImage?
         let depth: PhotoFrameDepth?
+        var sources: PhotoLayerSources? = nil
     }
 
     let subjects: [PhotoLayerSubject]
