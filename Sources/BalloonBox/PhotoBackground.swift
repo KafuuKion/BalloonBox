@@ -98,8 +98,9 @@ final class PhotoBackground {
                                                        width: size.width, height: size.height,
                                                        equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
             let objects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
-            return PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
-                                            size: size, lighting: lighting, photoDepth: photoDepth)
+            return try PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
+                                                size: size, lighting: lighting, photoDepth: photoDepth,
+                                                photoColor: fixedPhoto ? photo.color : nil)
         }
 
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
