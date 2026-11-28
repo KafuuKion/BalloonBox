@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct StaticAssetCatalogSheet: View {
-    let onImport: (URL) -> Void
+    let onImport: @MainActor (StaticAssetCatalog.PreparedAsset) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("balloonbox.staticAssetCatalogBookmark") private var bookmark = Data()
@@ -224,9 +224,9 @@ struct StaticAssetCatalogSheet: View {
 
     private func importFile(_ source: URL, for asset: StaticAssetCatalog.Asset, in catalog: StaticAssetCatalog) async {
         do {
-            let model = try await catalog.prepare(source, for: asset)
+            let prepared = try await catalog.prepare(source, for: asset)
             try Task.checkCancellation()
-            onImport(model)
+            try await onImport(prepared)
             dismiss()
         } catch is CancellationError {
             return

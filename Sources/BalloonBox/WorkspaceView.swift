@@ -348,10 +348,9 @@ struct BalloonWorkspaceView: View {
             Text(importError ?? "")
         }
         .sheet(isPresented: $staticAssetCatalogVisible) {
-            StaticAssetCatalogSheet { url in
-                state.sceneHistory?.startModelImport("从本机资产目录导入", from: url, asBalloon: true) { error in
-                    importError = error.localizedDescription
-                }
+            StaticAssetCatalogSheet { asset in
+                guard let history = state.sceneHistory else { throw PhotoCheckError("当前工作区还未就绪。") }
+                _ = try await history.importCatalogModel(asset)
             }
         }
         .alert("场景文件", isPresented: Binding(

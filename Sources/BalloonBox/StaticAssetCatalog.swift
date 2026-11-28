@@ -61,6 +61,11 @@ struct StaticAssetCatalog: Sendable {
         }
     }
 
+    struct PreparedAsset: Sendable {
+        let url: URL
+        let sha256: String
+    }
+
     enum CatalogError: LocalizedError {
         case archiveUnavailable, unsupportedArchive, assetUnavailable
         case wrongAsset(matches: [String]), usdRequired, pythonRequired, replayFailed(String)
@@ -123,7 +128,7 @@ struct StaticAssetCatalog: Sendable {
         }
     }
 
-    func prepare(_ source: URL, for asset: Asset, library: URL? = nil) async throws -> URL {
+    func prepare(_ source: URL, for asset: Asset, library: URL? = nil) async throws -> PreparedAsset {
         let catalog = self
         return try await Self.background {
             let scoped = source.startAccessingSecurityScopedResource()
@@ -140,7 +145,7 @@ struct StaticAssetCatalog: Sendable {
                 let matches = catalog.assets.filter { $0.accepts(digest, usd: usd) }.map(\.key)
                 throw CatalogError.wrongAsset(matches: matches)
             }
-            if usd { return source }
+            if usd { return PreparedAsset(url: source, sha256: digest) }
             return try Self.withScratchDirectory { scratch in
                 let zip = scratch.appending(path: "catalog.zip")
                 try catalog.archive.write(to: zip, options: .withoutOverwriting)
@@ -175,7 +180,7 @@ struct StaticAssetCatalog: Sendable {
                         throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
                     }
                 }
-                return target
+                return PreparedAsset(url: target, sha256: resultDigest)
             }
         }
     }

@@ -267,6 +267,29 @@ final class ProjectActionHistory {
         }, onError: onError)
     }
 
+    func importCatalogModel(_ asset: StaticAssetCatalog.PreparedAsset) async throws -> UUID {
+        var result: Result<UUID, Error>?
+        let task = startImport(load: {
+            try await ImportedModel.loadReplacement(from: asset.url, expectedSHA256: asset.sha256, allowUnverified: false)
+        }, commit: { history, model in
+            guard let id = history.perform("从本机资产目录导入", {
+                history.scene.placeImportedModel(model, asBalloon: true)
+            }) else {
+                throw PhotoCheckError(history.lastErrorMessage ?? "当前工作区无法导入资产。")
+            }
+            result = .success(id)
+        }, onError: { result = .failure($0) })
+        guard let task else { throw PhotoCheckError("当前工作区正在处理另一项操作。请稍后重试。") }
+
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard let result else { throw CancellationError() }
+        return try result.get()
+    }
+
     @discardableResult
     func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
