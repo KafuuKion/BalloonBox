@@ -118,7 +118,7 @@ struct PhotoDepthEditorView: View {
 
     private var canvas: some View {
         let snapshot = WorkspaceProjectPreview.Photograph(
-            image: canvasImage, source: .photography,
+            sourceID: photoID, image: canvasImage, source: .photography, isDepthEditing: true,
             overlay: tools.displayMode == .overlay ? overlay : nil, overlayOpacity: Self.overlayOpacity
         )
         return GeometryReader { geometry in

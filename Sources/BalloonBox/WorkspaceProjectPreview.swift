@@ -4,13 +4,16 @@ import RealityKit
 @MainActor
 final class WorkspaceProjectPreview {
     struct Photograph: Equatable {
+        let sourceID: UUID
         let image: CGImage
         let source: ProjectPreviewSnapshot.Source
+        var isDepthEditing = false
         var overlay: CGImage? = nil
         var overlayOpacity: CGFloat = 1
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.image === rhs.image && lhs.source == rhs.source &&
+            lhs.sourceID == rhs.sourceID && lhs.image === rhs.image && lhs.source == rhs.source &&
+                lhs.isDepthEditing == rhs.isDepthEditing &&
                 lhs.overlay === rhs.overlay && lhs.overlayOpacity == rhs.overlayOpacity
         }
     }
@@ -26,11 +29,17 @@ final class WorkspaceProjectPreview {
         if photograph?.owner == owner { photograph = nil }
     }
 
-    func capture(prefersPhotography: Bool) async -> ProjectPreviewSnapshot? {
-        if prefersPhotography {
-            guard let photograph = photograph?.value else { return nil }
-            return ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source,
-                                          overlay: photograph.overlay, overlayOpacity: photograph.overlayOpacity)
+    func capture(photography: PhotoBackground) async -> ProjectPreviewSnapshot? {
+        if photography.showsPreview {
+            let editingDepth = photography.photo?.depth != nil && photography.depthTools.isEditing
+            if let photograph = photograph?.value, photograph.sourceID == photography.photoSourceRevision,
+               photograph.isDepthEditing == editingDepth {
+                return ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source,
+                                              overlay: photograph.overlay, overlayOpacity: photograph.overlayOpacity)
+            }
+            // The new canvas shows its source image before a matching frame is registered.
+            guard let image = photography.previewPhoto?.color else { return nil }
+            return ProjectPreviewSnapshot(capturing: image, source: .photography)
         }
         guard let viewport, viewport.window != nil, !viewport.isHiddenOrHasHiddenAncestor,
               viewport.bounds.width > 0, viewport.bounds.height > 0,

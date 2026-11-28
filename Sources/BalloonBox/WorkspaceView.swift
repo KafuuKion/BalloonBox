@@ -457,7 +457,7 @@ struct BalloonWorkspaceView: View {
         }
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
+            let preview = await projectPreview.capture(photography: photography)?.encoded()
             guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
@@ -627,7 +627,7 @@ struct BalloonWorkspaceView: View {
         if response == .alertFirstButtonReturn {
             let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let embeddedOriginal = photography.embeddedOriginal
-            let preview = await projectPreview.capture(prefersPhotography: photography.showsPreview)?.encoded()
+            let preview = await projectPreview.capture(photography: photography)?.encoded()
             guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
             else { return false }
             try Task.checkCancellation()

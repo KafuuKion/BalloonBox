@@ -195,7 +195,7 @@ private struct PhotoPreviewView: View {
             } else {
                 frame == nil ? .photographyPreviousFrame : .photography
             }
-            let snapshot = WorkspaceProjectPreview.Photograph(image: image, source: source)
+            let snapshot = WorkspaceProjectPreview.Photograph(sourceID: revision.source, image: image, source: source)
             VStack(spacing: 0) {
                 photoFrame(image, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
                            photographDepth: visible?.photographDepth)
