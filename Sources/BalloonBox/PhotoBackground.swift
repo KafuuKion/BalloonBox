@@ -967,11 +967,16 @@ final class PhotoBackground {
             case .imported(let model):
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }
+                let surface = importedMembranes[object.id]
                 projection.append(contentsOf: geometry.parts.map { part in
-                    PhotoObject(mesh: importedMembranes[object.id]?.deform(part.mesh) ?? part.mesh,
-                                position: object.position, size: [1, 1, 1],
-                                orientation: object.orientation, color: part.color, objectID: object.id,
-                                opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
+                    if let rounded = surface?.roundPad, let roles = rounded.basis.photoRoles,
+                       part.roundNormalHRoles != nil, part.opaqueFaceRanges.isEmpty {
+                        return PhotoObject(mesh: rounded.displayedMesh(), position: object.position, size: .one,
+                            orientation: object.orientation, color: part.color, objectID: object.id, roundNormalHRoles: roles)
+                    }
+                    return PhotoObject(mesh: surface?.deform(part.mesh) ?? part.mesh,
+                        position: object.position, size: .one, orientation: object.orientation, color: part.color,
+                        objectID: object.id, opaqueFaceRanges: part.opaqueFaceRanges, roundNormalHRoles: part.roundNormalHRoles)
                 })
                 continue
             }

@@ -651,6 +651,46 @@ private struct ObjectInspector: View {
                     }
                     .id(InspectorDraftID.force(object.id))
                 }
+                if state.supportsSurfaceAnchor(on: object.id) {
+                    Section("局部锚点（试验）") {
+                        if let anchor = state.importedSurfaceAnchor(on: object.id) {
+                            Toggle("启用锚点", isOn: Binding(
+                                get: { state.importedSurfaceAnchor(on: object.id)?.isEnabled ?? false },
+                                set: { enabled in
+                                    state.edit(enabled ? "启用局部锚点" : "禁用局部锚点") {
+                                        state.setSurfaceAnchorEnabled(enabled, on: object.id)
+                                    }
+                                }
+                            ))
+                            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                                ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
+                                    guard state.selection == object.id,
+                                          let live = state.importedSurfaceAnchor(on: object.id) else { return }
+                                    var target = live.worldTargetMetres
+                                    target[axis] = value
+                                    guard target != live.worldTargetMetres else { return }
+                                    state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, to: target) }
+                                }
+                                .accessibilityLabel("锚点世界位置 \(name)（米）")
+                            }
+                            .id(object.id)
+                            if !state.canSolveSurfaceAnchor(on: object.id) {
+                                Text("封闭气室或双压具试验期间保留锚点，切回单压具开放膜后恢复固定。")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(anchor.isEnabled ? "拖动锚点可移动固定的局部膜。"
+                                     : "拖动锚点只移动标记。再次启用会把同一块局部膜固定到新位置。")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("移除锚点", role: .destructive) {
+                                state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id) }
+                            }
+                        } else if state.canSolveSurfaceAnchor(on: object.id) {
+                            Text("右键点按气球表面，选择「在此添加局部锚点」。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("位置（米）") {
                     coordinates(for: object, rotation: false)
                 }

@@ -156,6 +156,9 @@ struct ImportedSurfaceForce {
         let aspectRatio: Double  // Local tangent half-axis X / Y; 1 is a circle or square.
         let azimuthRadians: Double
 
+        static let roundPreview = Self(shape: .ellipse, projectedSquareMetres: .pi * 0.010 * 0.010,
+                                       aspectRatio: 1, azimuthRadians: 0)
+
         var halfSpan: SIMD2<Double>? {
             guard projectedSquareMetres.isFinite, projectedSquareMetres > 0,
                   aspectRatio.isFinite, aspectRatio > 0, azimuthRadians.isFinite else { return nil }
@@ -253,6 +256,12 @@ struct ImportedSurfaceForce {
         let bounds: ImportedRigidContact.Bounds
         fileprivate let offsets: [Int: Point]
         fileprivate let vertices: [Int: Vertex]
+    }
+
+    struct RoundAnchorPatch {
+        fileprivate let weights: [Int: Double]
+        fileprivate let vertices: [Int: Vertex]
+        let reach: Double
     }
 
     private struct Patch {
@@ -572,6 +581,65 @@ struct ImportedSurfaceForce {
                                         vertexFor: { patch.vertices[$0] }) else { return nil }
         return DisplacementLayer(surface: surface, bounds: displayedBounds(of: surface) { patch.vertices[$0] },
                                  offsets: offsets, vertices: patch.vertices)
+    }
+
+    /// Use the same connected outer patch and authored inner mates as the Round force preview.
+    func roundAnchorPatch(on anchor: Anchor) -> RoundAnchorPatch? {
+        guard geometryIdentity.isRoundNormalAsset, supportsForceAnchor(anchor),
+              let patch = makePatch(PatchKey(anchor: anchor, footprint: .roundPreview), paired: true) else { return nil }
+        let modes = patch.vertices.mapValues { $0.weightedArea / $0.dualArea }
+        let gain = (0..<3).reduce(0.0) {
+            $0 + anchor.barycentric[$1] * (modes[anchor.corners[$1]] ?? 0)
+        }
+        guard gain.isFinite, gain > 0 else { return nil }
+        var weights: [Int: Double] = [:]
+        var vertices = patch.vertices
+        for (id, vertex) in patch.vertices {
+            guard let inner = vertex.inner, let mode = modes[id] else { return nil }
+            weights[id] = mode / gain
+            weights[inner.index] = mode / gain
+            vertices[inner.index] = inner.normals
+        }
+        return RoundAnchorPatch(weights: weights, vertices: vertices, reach: patch.reach)
+    }
+
+    func roundAnchorSurface(_ patch: RoundAnchorPatch, origin: Point, push: Point,
+                            over base: ImportedMembraneSurface?) -> ImportedMembraneSurface? {
+        var edits: [Int: ImportedMembraneSurface.VertexEdit] = [:]
+        for edit in base?.edits ?? [] { edits[edit.index] = edit }
+        var positions = edits.mapValues(\.position)
+        var changed = false
+        for (id, weight) in patch.weights {
+            let start = positions[id] ?? mesh.positions[id]
+            let moved = SIMD3<Float>(Point(start) + weight * push)
+            guard moved.indices.allSatisfy({ moved[$0].isFinite }) else { return base }
+            if moved != start {
+                positions[id] = moved
+                changed = true
+            }
+        }
+        guard changed, let constrained = makeDisplay(positions, origin: origin, reach: patch.reach,
+                                                      vertexFor: { patch.vertices[$0] }) else { return base }
+        for edit in constrained.edits { edits[edit.index] = edit }
+        return ImportedMembraneSurface(anchor: origin, amplitude: max(constrained.amplitude, base?.amplitude ?? 0),
+            supportRadius: max(patch.reach, base?.supportRadius ?? 0), edits: edits.values.sorted { $0.index < $1.index },
+            authoringLayers: base?.authoringLayers ?? [])
+    }
+
+    func roundContactSurface(over base: ImportedMembraneSurface?, positions: [Int: SIMD3<Float>],
+                             touched: Set<Int>, origin: Point) -> ImportedMembraneSurface? {
+        guard !touched.isEmpty else { return base }
+        let stars = vertexStars(touched)
+        guard let moved = makeDisplay(positions, origin: origin, reach: base?.supportRadius ?? 0,
+                                      vertexFor: { vertex($0, weight: 0, stars: stars, paired: false) }) else {
+            return base
+        }
+        var edits: [Int: ImportedMembraneSurface.VertexEdit] = [:]
+        for prior in base?.edits ?? [] { edits[prior.index] = prior }
+        for edit in moved.edits { edits[edit.index] = edit }
+        return ImportedMembraneSurface(anchor: base?.anchor ?? origin,
+            amplitude: max(moved.amplitude, base?.amplitude ?? 0), supportRadius: base?.supportRadius ?? 0,
+            edits: edits.values.sorted { $0.index < $1.index }, authoringLayers: base?.authoringLayers ?? [])
     }
 
     /// Add the existing force-only display displacement to the authored shape,

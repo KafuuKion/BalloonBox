@@ -18,6 +18,7 @@ enum WorkspaceSurfacePicker {
     private struct Candidate: Sendable {
         let objectID: UUID
         let parts: [PhotoObject]
+        var refinement: RoundPadRefinement.Frame? = nil
     }
 
     @MainActor
@@ -29,7 +30,13 @@ enum WorkspaceSurfacePicker {
         let membranes = scene.membraneSurfaces
         let importedMembranes = scene.importedMembraneSurfaces
         let candidates = scene.objects.compactMap { object -> Candidate? in
-            guard !Task.isCancelled,
+            guard !Task.isCancelled else { return nil }
+            if let refinement = importedMembranes[object.id]?.roundPad {
+                let part = PhotoObject(mesh: refinement.basis.mesh, position: object.position, size: .one,
+                                       orientation: object.orientation, color: .zero, objectID: object.id)
+                return Candidate(objectID: object.id, parts: [part], refinement: refinement)
+            }
+            guard
                   membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
                       from: minimumDistance, to: maximumDistance),
                   let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
@@ -80,6 +87,7 @@ enum WorkspaceSurfacePicker {
         var bestDistance = maximumDistance
         var result: Hit?
         for candidate in candidates {
+            let deformed = candidate.refinement?.positions ?? [:]
             for (partIndex, part) in candidate.parts.enumerated() {
                 let inverse = part.orientation.inverse
                 let localOrigin = SIMD3<Double>(inverse.act(origin - part.position))
@@ -92,15 +100,23 @@ enum WorkspaceSurfacePicker {
                     let bIndex = Int(mesh.indices[face + 1])
                     let cIndex = Int(mesh.indices[face + 2])
                     guard max(aIndex, bIndex, cIndex) < mesh.positions.count else { continue }
-                    let a = SIMD3<Double>(mesh.positions[aIndex]) * scale
-                    let b = SIMD3<Double>(mesh.positions[bIndex]) * scale
-                    let c = SIMD3<Double>(mesh.positions[cIndex]) * scale
+                    let a = SIMD3<Double>(deformed[aIndex] ?? mesh.positions[aIndex]) * scale
+                    let b = SIMD3<Double>(deformed[bIndex] ?? mesh.positions[bIndex]) * scale
+                    let c = SIMD3<Double>(deformed[cIndex] ?? mesh.positions[cIndex]) * scale
                     if let hit = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
                        hit.distance >= minimumDistance, hit.distance < bestDistance {
+                        let material: (Int, SIMD3<Int>, SIMD3<Double>)
+                        if let refinement = candidate.refinement {
+                            guard let bound = refinement.basis.materialSample(face: face / 3, barycentric: hit.barycentric)
+                            else { continue }
+                            material = bound
+                        } else {
+                            material = (face / 3, [aIndex,bIndex,cIndex], hit.barycentric)
+                        }
                         bestDistance = hit.distance
                         result = Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
-                            triangle: .init(sourceFace: face / 3, corners: [aIndex, bIndex, cIndex],
-                                            barycentric: hit.barycentric, partIndex: partIndex))
+                            triangle: .init(sourceFace: material.0, corners: material.1,
+                                            barycentric: material.2, partIndex: partIndex))
                     }
                 }
             }

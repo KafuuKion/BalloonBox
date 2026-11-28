@@ -569,6 +569,11 @@ struct BalloonBoxEntry {
                 }
                 try await SurfaceObservationCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                       output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-surface-anchor-check":
+                guard arguments.count == 3 else {
+                    throw OffscreenCheck(step: "expected --offscreen-surface-anchor-check <Donut.usdz>")
+                }
+                try await SceneViewport.runSurfaceAnchorCheck(asset: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-photo-area-light-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-area-light-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))

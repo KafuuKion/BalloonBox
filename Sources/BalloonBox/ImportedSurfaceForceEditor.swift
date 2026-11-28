@@ -234,9 +234,9 @@ struct ImportedSurfaceForceEditor: View {
         init(pick: SceneState.SurfaceForcePick, roundResponse: Bool, locale: Locale) {
             anchor = pick.anchor
             frame = pick.frame
-            let radius = roundResponse ? 0.010 : 0.003 // Editable examples, not size limits.
-            configure(footprint: .init(shape: .ellipse, projectedSquareMetres: .pi * radius * radius,
-                                       aspectRatio: 1, azimuthRadians: 0),
+            let footprint: ImportedSurfaceForce.Footprint = roundResponse ? .roundPreview :
+                .init(shape: .ellipse, projectedSquareMetres: .pi * 0.003 * 0.003, aspectRatio: 1, azimuthRadians: 0)
+            configure(footprint: footprint,
                       load: roundResponse ? .roundPeakMetres(Self.exampleRoundPeakMetres) : .totalNewtons(0.12),
                       direction: pick.frame.localInward, locale: locale)
         }

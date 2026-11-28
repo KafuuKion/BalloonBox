@@ -66,7 +66,7 @@ final class ImportedMembraneViewportMesh {
     }
 
     func apply(_ surface: ImportedMembraneSurface?) {
-        let edits = surface?.edits.filter { rest.positions.indices.contains($0.index) } ?? []
+        let edits = (surface?.roundPad?.edits ?? surface?.edits ?? []).filter { rest.positions.indices.contains($0.index) }
         guard !edits.isEmpty || !editedIndices.isEmpty else { return }
 
         // A moved or released patch must restore vertices outside its new support.

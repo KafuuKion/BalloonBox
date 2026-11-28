@@ -3,6 +3,7 @@ import simd
 /// Finite supporting faces from the authored, centered rectangular pad mesh.
 struct ImportedFinitePadContact {
     typealias Point = SIMD3<Double>
+    typealias RoundCorrection = (SIMD3<Int>, Point, Point, Double, inout [Int: SIMD3<Float>], inout Set<Int>) -> Bool?
     private struct Plane {
         let normal: Point
         let offset: Double
@@ -184,6 +185,20 @@ struct ImportedFinitePadContact {
                                       obstacleRotation: geometry.orientation, positions: positions)
     }
 
+    func containsInterior(_ point: Point, clearance: Double) -> Bool {
+        let local = pose.rotation.transpose * (point - pose.position)
+        return planes.allSatisfy { $0.gap(local) < -clearance - planeRoundoff(local) }
+    }
+
+    func wideFace(alignedWith inward: Point) -> Int? {
+        guard let face = planes.indices.max(by: { simd_dot(unitAxes[$0], inward) < simd_dot(unitAxes[$1], inward) }),
+              simd_dot(unitAxes[face], inward) > 0,
+              planes.allSatisfy({ $0.offset >= planes[face].offset }) else { return nil }
+        return face
+    }
+
+    func normal(onFace face: Int) -> Point { unitAxes[face] }
+
     func loadedWideFace(along axis: Point, supportedBy witness: ImportedRigidContact.SurfaceContact) -> Int? {
         func closestFace(to normal: Point) -> Int {
             planes.indices.max { simd_dot(unitAxes[$0], normal) < simd_dot(unitAxes[$1], normal) }!
@@ -212,7 +227,8 @@ struct ImportedFinitePadContact {
     /// One nonlinear sweep over real shell triangles and finite pad-face prisms.
     /// A vertex outside the prism is not itself constrained to the supporting plane.
     func correct(index: ImportedRigidContact, mesh: PhotoMesh, positions: inout [Int: SIMD3<Float>],
-                 corrected: inout Set<Int>, captureWitness: Bool = false, continuingFace: Int? = nil)
+                 corrected: inout Set<Int>, captureWitness: Bool = false, continuingFace: Int? = nil,
+                 constrainRound: RoundCorrection? = nil)
         -> (changed: Bool, witness: ImportedRigidContact.SurfaceContact?)? {
         let candidates = potentialFaces(index: index, mesh: mesh, positions: positions)
         let inverse = pose.rotation.transpose
@@ -252,6 +268,13 @@ struct ImportedFinitePadContact {
                     witness = .init(contact: .init(normal: direction, depth: -gap, point: point),
                         restPoint: rest, vertexIndices: corners, usesDeformedTriangle: ids.contains { positions[$0] != nil },
                         supportPoint: rest, supportAxis: direction)
+                }
+                if let constrainRound {
+                    guard let moved = constrainRound(corners, w, direction, -gap, &positions, &corrected)
+                    else { return nil }
+                    changed = changed || moved
+                    points = ids.map { Point(positions[$0] ?? mesh.positions[$0]) }
+                    continue
                 }
                 let multiplier = -gap / simd_length_squared(w)
                 for corner in 0..<3 where w[corner] > 0 {

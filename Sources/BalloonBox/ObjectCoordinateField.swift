@@ -1,12 +1,12 @@
 import SwiftUI
 
-struct ObjectCoordinateField: View {
+struct ObjectCoordinateField<Value: BinaryFloatingPoint>: View {
     let name: String
-    let value: Float
-    let onCommit: (Float) -> Void
+    let value: Value
+    let onCommit: (Value) -> Void
     @Environment(\.locale) private var locale
     @FocusState private var isFocused: Bool
-    @State private var draft = ObjectCoordinateDraft()
+    @State private var draft = ObjectCoordinateDraft<Value>()
 
     var body: some View {
         TextField(name, text: Binding(
@@ -29,26 +29,28 @@ struct ObjectCoordinateField: View {
 }
 
 // The visible rounded summary is never a coordinate edit.
-struct ObjectCoordinateDraft {
+struct ObjectCoordinateDraft<Value: BinaryFloatingPoint> {
     private var input: String?
 
-    func display(_ value: Float, focused: Bool, locale: Locale) -> String {
+    func display(_ value: Value, focused: Bool, locale: Locale) -> String {
         if let input { return input }
-        let style = FloatingPointFormatStyle<Float>(locale: locale)
-        return value.formatted(focused
-            ? style.grouping(.never).precision(.significantDigits(1...9))
-            : style.precision(.fractionLength(0...3)))
+        let style = FloatingPointFormatStyle<Value>(locale: locale)
+        let digits = Value.significandBitCount <= Float.significandBitCount ? 9 : 17
+        return (focused
+            ? style.grouping(.never).precision(.significantDigits(1...digits))
+            : style.precision(.fractionLength(0...3))).format(value)
     }
 
-    mutating func replace(_ text: String, current: Float, locale: Locale) {
+    mutating func replace(_ text: String, current: Value, locale: Locale) {
         guard text != display(current, focused: true, locale: locale) else { return }
         input = text
     }
 
-    mutating func finish(current: Float, locale: Locale) -> Float? {
+    mutating func finish(current: Value, locale: Locale) -> Value? {
         defer { input = nil }
+        let format = FloatingPointFormatStyle<Value>(locale: locale)
         guard let input,
-              let value = try? Float(input, format: .number.locale(locale), lenient: false),
+              let value = try? FloatingPointParseStrategy(format: format, lenient: false).parse(input),
               value.isFinite, value != current else { return nil }
         return value
     }
