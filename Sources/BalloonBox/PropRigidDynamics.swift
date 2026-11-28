@@ -179,6 +179,32 @@ enum PropRigidDynamics {
         var reversed: Self { Self(normal: -normal, depth: depth, point: point) }
     }
 
+    /// Use the same finite colliders and depth tolerance as the rigid step.
+    /// In a paused placement both bodies stay put until the user clears the pair.
+    static func fixedPropPenetrations(in objects: [SceneObject]) -> Set<UUID> {
+        let props = objects.filter { !$0.isBalloon && $0.supportsFixing }
+        let obstacles = props.compactMap { object -> (UUID, Body)? in
+            guard object.fixed, let body = Body(object, isManipulated: false, isCompliant: false) else { return nil }
+            return (object.id, body)
+        }
+        var affected: Set<UUID> = []
+        for object in props where !object.fixed {
+            guard let body = Body(object, isManipulated: false, isCompliant: false) else { continue }
+            for (id, obstacle) in obstacles {
+                guard let hit = contact(body, obstacle) else { continue }
+                // The solver publishes positions as Float. A settled contact
+                // can round just beyond its solved depth at the stored pose.
+                let centres = simd_max(simd_abs(body.position), simd_abs(obstacle.position))
+                let positionResolution = Double(Float(simd_reduce_max(centres)).ulp)
+                let tolerance = min(body.contactTolerance, obstacle.contactTolerance) + positionResolution
+                guard hit.depth > tolerance else { continue }
+                affected.insert(object.id)
+                affected.insert(id)
+            }
+        }
+        return affected
+    }
+
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
                         compliantBalloonIDs: Set<UUID> = []) {
         guard objects.contains(where: { !$0.fixed && !$0.isBalloon && $0.kind != .vrm && $0.id != manipulatedID })

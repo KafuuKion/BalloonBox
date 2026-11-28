@@ -158,8 +158,10 @@ final class SceneState {
 
     private struct RigidPlacement: Equatable {
         let objectID: UUID
-        let modelID: UUID
+        let kind: SceneObject.Kind
         let pose: MembranePose
+        let size: SIMD3<Float>
+        let fixed: Bool
         let isBalloon: Bool
     }
 
@@ -401,13 +403,21 @@ final class SceneState {
         let showsRoundForce = importedSurfaceForces.contains { id, force in
             force.geometryIdentity.isRoundNormalAsset && importedMembraneSurfaces[id] != nil
         }
+        let checksRigidProps = objects.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
         if importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsRoundForce {
-            // Only collidable imports participate in the paused crossing check.
-            // A newly linked mesh has a new model identity even at the same pose.
+            // An imported balloon uses its source mesh. Rigid props additionally
+            // depend on which body is released, even when neither pose changed.
             let inputs = objects.compactMap { object -> RigidPlacement? in
-                guard case let .imported(model) = object.kind, model.rigidContact != nil else { return nil }
-                return RigidPlacement(objectID: object.id, modelID: model.id, pose: MembranePose(object),
-                                      isBalloon: object.importedAsBalloon)
+                let importedCollider: Bool
+                if case .imported(let model) = object.kind {
+                    importedCollider = model.rigidContact != nil
+                } else {
+                    importedCollider = false
+                }
+                guard importedCollider || (checksRigidProps && !object.isBalloon && object.supportsFixing)
+                else { return nil }
+                return RigidPlacement(objectID: object.id, kind: object.kind, pose: MembranePose(object),
+                                      size: object.size, fixed: object.fixed, isBalloon: object.isBalloon)
             }
             guard inputs != validatedRigidPlacement else { return }
             validatedRigidPlacement = inputs
@@ -420,7 +430,7 @@ final class SceneState {
             }
             return (object.id, MembranePose(object), shape)
         }
-        var affected: Set<UUID> = []
+        var affected = checksRigidProps ? PropRigidDynamics.fixedPropPenetrations(in: objects) : []
         if !props.isEmpty {
             for balloon in objects where balloon.importedAsBalloon {
                 guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
