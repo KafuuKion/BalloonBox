@@ -2,8 +2,8 @@
 import Foundation
 import simd
 
-/// Offscreen QA only. Replays one continuous approach and one changed
-/// above-inner support, never the later unpaired or withdrawal case.
+/// Offscreen replay of the paired support, then optionally the original
+/// unpaired sample and a separate lift to verified clearance.
 @MainActor
 enum ObliquePairedWallNativeCheck {
     private typealias F = SIMD3<Float>
@@ -16,6 +16,7 @@ enum ObliquePairedWallNativeCheck {
         struct Support: Decodable { let frac:Double; let actual_outer_support_world_m:[Double] }
         let start_contact:Support
         let moved_contact_still_paired_but_old_contact_released:Support
+        let first_clearly_unpaired_sample:Support?
     }
     private struct Report: Encodable {
         let oldAuthoredSupportOutsideNewCap: Bool
@@ -28,10 +29,26 @@ enum ObliquePairedWallNativeCheck {
         let retainedBothToolsAndBalloon: Bool
         let rejectsPortableSaveWhileArmed: Bool
     }
+    private struct UnpairedReport: Encodable {
+        let sourceTimecode: Double
+        let exteriorSourceFace: Int
+        let exteriorNormal: [Double]
+        let independentInnerContact: Bool
+        let publishedEdits: Int
+        let placementCrossings: Int
+        let rejectsPortableSaveWhileArmed: Bool
+    }
+    private struct ReleaseReport: Encodable {
+        let firstClearPoseM: [Double]
+        let finalExteriorClearanceM: Double
+        let publishedEdits: Int
+        let rejectsPortableSaveWhileArmed: Bool
+    }
     private static func vec(_ a:[Double])->P { P(a[0],a[1],a[2]) }
     private static func arr(_ a:P)->[Double] { [a.x,a.y,a.z] }
 
-    static func run(donut:URL, inputs:URL, slideFolder:URL, output:URL) async throws {
+    static func run(donut:URL, inputs:URL, slideFolder:URL, output:URL,
+                    continueToRelease:Bool = false) async throws {
         let data=try Data(contentsOf:inputs.appendingPathComponent("ObliquePoses.json"))
         let stage=try JSONDecoder().decode(Poses.self,from:data).stages
         try OffscreenCheck.require(stage.map(\.stage)==["01-oblique-clear","02-partial-conformal-near-contact","03-oblique-withdrawn"],
@@ -40,11 +57,10 @@ enum ObliquePairedWallNativeCheck {
         let animation=try String(contentsOf:slideFolder.appendingPathComponent("Slide-On-Original-Contact.usda"),encoding:.utf8)
         let keys=animation.split(separator:"\n").compactMap { line -> (Double,P)? in
             let fields=line.split(whereSeparator:{$0==":" || $0=="(" || $0==")" || $0==","})
-            guard fields.count==4,
-                  let t=Double(fields[0].trimmingCharacters(in:.whitespaces)),
-                  let x=Double(fields[1].trimmingCharacters(in:.whitespaces)),
-                  let y=Double(fields[2].trimmingCharacters(in:.whitespaces)),
-                  let z=Double(fields[3].trimmingCharacters(in:.whitespaces)) else {return nil}
+                .map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+            guard fields.count==4, let t=Double(fields[0]), let x=Double(fields[1]),
+                  let y=Double(fields[2]), let z=Double(fields[3]),
+                  [t,x,y,z].allSatisfy(\.isFinite) else {return nil}
             return (t,P(x,y,z))
         }
         guard keys.count>1, keys.first?.0==0, let last=keys.last,
@@ -73,7 +89,8 @@ enum ObliquePairedWallNativeCheck {
             let to=base+F(point)
             let current=try OffscreenCheck.value(scene.workspaceObject(outer)?.position,"external tool exists")
             let fraction=scene.transformRigidly(translation:P(to)-P(current),axis:[0,1,0],radians:0,for:outer)
-            try OffscreenCheck.require(fraction==1,"same product translation handler")
+            try OffscreenCheck.require(fraction==1 && scene.workspaceObject(outer)?.position==to,
+                "same product translation handler and exact stored tool pose")
             scene.advance(by:1.0/120.0)
             let solver=try OffscreenCheck.value(scene.doublePressPrototype(for:balloon),"oblique solver present")
             guard !scene.isPaused, solver.pairedWallIssue==nil else {
@@ -120,10 +137,12 @@ enum ObliquePairedWallNativeCheck {
         try OffscreenCheck.require(movedOut && same && i.contact.normal.z>0 && o.contact.normal.z<0 &&
             heldDisplay==model.collisionPositions.count && (model.obliqueClearance ?? 0)>0 &&
             scene.revalidatePlacementAfterHistoryRestore().isEmpty, "old support released, new paired reaction, actual geometry clear")
-        var refused=false
-        do { _=try scene.makeDocument(includingCheckpoint:true) }
-        catch { refused=error.localizedDescription.contains("斜向双壁") }
-        try OffscreenCheck.require(refused,"armed physical state never written incompletely")
+        func requiresSaveRefusal() throws -> Bool {
+            do { _=try scene.makeDocument(includingCheckpoint:true) }
+            catch where error.localizedDescription.contains("斜向双壁") { return true }
+            throw OffscreenCheck(step:"armed physical state must refuse incomplete save")
+        }
+        let refused=try requiresSaveRefusal()
         let report=Report(oldAuthoredSupportOutsideNewCap:movedOut,newClippedExteriorSourceFace:shared.sourceFace,
             newClippedExteriorWitnessM:arr(shared.point),actualInnerNormal:arr(i.contact.normal),actualOuterNormal:arr(o.contact.normal),
             filmGapM:model.obliqueClearance ?? 0,sceneEdits:model.collisionPositions.count,
@@ -131,6 +150,60 @@ enum ObliquePairedWallNativeCheck {
         let format=JSONEncoder()
         format.outputFormatting=[.sortedKeys,.prettyPrinted]
         try format.encode(report).write(to:output.appendingPathComponent("oblique-scene-moved-support.json"),options:.atomic)
+
+        guard continueToRelease else { return }
+        let cReference=try OffscreenCheck.value(input.first_clearly_unpaired_sample,"original C input")
+        let cTime=cReference.frac*last.0
+        try OffscreenCheck.require(endpoint<cTime && cTime<=last.0,"ordered authored B and C timecodes")
+        scene.isPaused=false
+        let cPose=travel(cTime)+down
+        var unpaired=model
+        for tick in 1...8 {
+            let time=endpoint+(cTime-endpoint)*Double(tick)/8
+            unpaired=try move(travel(time)+down,label:"B to original C timecode \(time)")
+        }
+        let exterior=try OffscreenCheck.value(unpaired.obliqueWitnesses?[1],"actual exterior finite face at C")
+        scene.isPaused=true
+        let crossings=scene.revalidatePlacementAfterHistoryRestore()
+        let cEdits=scene.importedMembraneSurfaces[balloon]?.edits.count ?? 0
+        try OffscreenCheck.require(unpaired.obliqueSharedExteriorWitness==nil &&
+            unpaired.finiteFaceContacts[outer] != nil && exterior.normal.z<0 &&
+            exterior.rejectedFreeNormalMotionM>0 && cEdits>0 &&
+            cEdits==unpaired.collisionPositions.count && (unpaired.obliqueClearance ?? 0)>0 &&
+            crossings.isEmpty,"C loses paired support while exterior contact and clear placement remain")
+        let cReport=UnpairedReport(sourceTimecode:cTime,exteriorSourceFace:exterior.sourceFace,
+            exteriorNormal:arr(exterior.normal),independentInnerContact:unpaired.finiteFaceContacts[inner] != nil,
+            publishedEdits:cEdits,placementCrossings:crossings.count,rejectsPortableSaveWhileArmed:try requiresSaveRefusal())
+        try format.encode(cReport).write(to:output.appendingPathComponent("oblique-scene-unpaired-C.json"),options:.atomic)
+
+        let withdrawn=vec(stage[2].outside_center_m)
+        let lift=P(cPose.x,cPose.y,withdrawn.z)
+        scene.isPaused=false
+        var firstClear:P?
+        for tick in 1...48 {
+            let point=cPose+(lift-cPose)*Double(tick)/48
+            let released=try move(point,label:"straight lift \(tick)")
+            if firstClear==nil, released.collisionPositions.isEmpty, released.finiteFaceContacts.isEmpty {
+                firstClear=point
+            }
+        }
+        let firstClearPose=try OffscreenCheck.value(firstClear,"rest wall reached during actual lift")
+        let finish=try move(withdrawn,label:"original withdrawn pose after achieving clearance")
+        scene.isPaused=true
+        guard let balloonObject=scene.workspaceObject(balloon), case .imported(let balloonModel)=balloonObject.kind,
+              let shellTop=balloonModel.rigidContact?.nodes.first?.bounds.upper.z,
+              let outerObject=scene.workspaceObject(outer), case .imported(let outerModel)=outerObject.kind,
+              let toolBottom=outerModel.rigidContact?.nodes.first?.bounds.lower.z else {
+            throw OffscreenCheck(step:"true global shell and tool extent at withdrawal")
+        }
+        let separation=Double(outerObject.position.z)+Double(toolBottom)-Double(balloonObject.position.z)-Double(shellTop)
+        try OffscreenCheck.require(separation>0 && finish.collisionPositions.isEmpty && finish.finiteFaceContacts.isEmpty &&
+            scene.importedMembraneSurfaces[balloon]==nil && scene.revalidatePlacementAfterHistoryRestore().isEmpty &&
+            balloonObject.position==base && scene.workspaceObject(inner)?.position==innerPose,
+            "net clearance restores the unedited wall without moving the fixed balloon or inner tool")
+        let released=ReleaseReport(firstClearPoseM:arr(firstClearPose),finalExteriorClearanceM:separation,publishedEdits:0,
+                                   rejectsPortableSaveWhileArmed:try requiresSaveRefusal())
+        try format.encode(released).write(to:output.appendingPathComponent("oblique-scene-withdrawn.json"),options:.atomic)
     }
 }
 #endif

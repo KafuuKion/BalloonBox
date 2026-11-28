@@ -71,9 +71,14 @@ struct ObliquePairedWallRuntime {
                 inner:original[0],outer:original[1],contactNeighborhood:neighborhood)
         }
         let accepted=try candidate.step(exterior:pose.origin)
-        // No abrupt release pretending to be an elastic solution. This
-        // research route accepts held continuation, not full unwinding.
-        if loaded && accepted.positions.isEmpty {throw Constraint.Failure.unloadedContinuationUnavailable}
+        if loaded && accepted.positions.isEmpty {
+            // Clear the edited wall only after a straight pull away from the
+            // same cap footprint has reached an unstrained, valid geometry.
+            guard pose.origin.x == lastAccepted.origin.x, pose.origin.y == lastAccepted.origin.y,
+                  pose.origin.z > lastAccepted.origin.z, accepted.witness.allSatisfy({ $0 == nil })
+            else { throw Constraint.Failure.unloadedContinuationUnavailable }
+            try candidate.verifyUnloaded(exterior: pose.origin)
+        }
         activeChart=candidate
         step=accepted
         lastAccepted=pose
