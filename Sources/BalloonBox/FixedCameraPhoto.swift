@@ -249,6 +249,7 @@ struct PhotoOcclusionSampling: Sendable {
     func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> Guide? {
         guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else {
             return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
+                ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
         }
         guard flags & 0x0F != 0, flags & 0xF0 != 0,
               fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
@@ -289,6 +290,65 @@ struct PhotoOcclusionSampling: Sendable {
                          nearColor: near + adjustment, farColor: far + adjustment, nearCoverage: coverage)
         }
         return fit.guide
+    }
+
+    /// When color cannot locate an edge, integrate a resolved two-surface contour
+    /// over the pixel instead of rounding its visibility to four ray votes.
+    private func depthContourGuide(x: Int, y: Int, plate: SIMD4<Float>) -> Guide? {
+        let lower = SIMD2(Double(x), Double(y)) * mapPerPixel - 0.5
+        let upper = lower + mapPerPixel
+        let cell = SIMD2(floor(lower.x), floor(lower.y))
+        let column = Int(cell.x), row = Int(cell.y)
+        guard column >= 0, row >= 0, column + 1 < map.width, row + 1 < map.height,
+              upper.x <= cell.x + 1, upper.y <= cell.y + 1 else { return nil }
+        let index = row * map.width + column
+        let samples = SIMD4(map.values[index], map.values[index + 1],
+                            map.values[index + map.width], map.values[index + map.width + 1])
+        guard simd_reduce_min(samples) > 0, samples.x.isFinite, samples.y.isFinite,
+              samples.z.isFinite, samples.w.isFinite else { return nil }
+
+        let sorted = [samples.x, samples.y, samples.z, samples.w].sorted()
+        let gaps = SIMD3(sorted[1] - sorted[0], sorted[2] - sorted[1], sorted[3] - sorted[2])
+        let gap = simd_reduce_max(gaps)
+        let split = gap == gaps.x ? 1 : (gap == gaps.y ? 2 : 3)
+        let nearDepth = sorted[0], farDepth = sorted[split]
+        let variation = max(sorted[split - 1] - nearDepth, sorted[3] - farDepth)
+        guard gap > max(Self.depthNoise(at: nearDepth), 2 * variation) else { return nil }
+
+        let lanes = SIMD4<Double>(samples.x < farDepth ? 1 : 0, samples.y < farDepth ? 1 : 0,
+                                  samples.z < farDepth ? 1 : 0, samples.w < farDepth ? 1 : 0)
+        // Opposite occupied corners describe a saddle, with no unique local edge.
+        guard lanes.x + lanes.w != 2 || lanes.y + lanes.z != 0,
+              lanes.y + lanes.z != 2 || lanes.x + lanes.w != 0 else { return nil }
+        let start = lower - cell, end = upper - cell
+        let nearCount = simd_reduce_add(lanes)
+        let coverage: Float
+        if nearCount == 2 {
+            let axis = lanes.x == lanes.y ? 1 : 0
+            guard start[axis] < 0.5, end[axis] > 0.5 else { return nil }
+            let leading = Float((0.5 - start[axis]) / mapPerPixel[axis])
+            coverage = lanes.x == 1 ? leading : 1 - leading
+        } else {
+            // With one exceptional corner, reflect its weight to x*y. Integrate
+            // the part of this pixel where that corner wins the bilinear vote.
+            let corner = nearCount == 1 ? lanes : 1 - lanes
+            let flipX = corner.x == 1 || corner.z == 1
+            let flipY = corner.x == 1 || corner.y == 1
+            let a = SIMD2(flipX ? 1 - end.x : start.x, flipY ? 1 - end.y : start.y)
+            let b = SIMD2(flipX ? 1 - start.x : end.x, flipY ? 1 - start.y : end.y)
+            guard a.x * a.y < 0.5, b.x * b.y > 0.5 else { return nil }
+            let fullStart = 0.5 / a.y
+            let partialStart = max(a.x, 0.5 / b.y)
+            let partialEnd = min(b.x, fullStart)
+            // Integral of b.y - 0.5/x until the whole column is covered.
+            let partialArea = b.y * (partialEnd - partialStart) - 0.5 * log(partialEnd / partialStart)
+            let fullArea = max(0, b.x - fullStart) * (b.y - a.y)
+            let exceptional = Float((partialArea + fullArea) / (mapPerPixel.x * mapPerPixel.y))
+            coverage = nearCount == 1 ? exceptional : 1 - exceptional
+        }
+        guard 0 < coverage, coverage < 1 else { return nil }
+        return Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
+                     nearColor: plate, farColor: plate, nearCoverage: coverage)
     }
 
     private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8,
