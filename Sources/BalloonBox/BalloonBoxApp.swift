@@ -221,6 +221,13 @@ struct BalloonBoxEntry {
                 }
                 try await VRMPhotoCheck.run(fixtures: URL(fileURLWithPath: arguments[2]), output: URL(fileURLWithPath: arguments[3]),
                                              depthPhoto: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-vrm-project-container-check":
+                guard arguments.count == 7 else { throw PhotoCheckError("需要双人物摆姿项目、旧项目、v1 和 v2 姿势及输出目录。") }
+                try await VRMProjectContainerCheck.run(posedProject: URL(fileURLWithPath: arguments[2]),
+                                                       legacyProject: URL(fileURLWithPath: arguments[3]),
+                                                       legacyPose: URL(fileURLWithPath: arguments[4]),
+                                                       priorPlaybackPose: URL(fileURLWithPath: arguments[5]),
+                                                       output: URL(fileURLWithPath: arguments[6]))
             case "--offscreen-vrm-tail-drag-check":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要真实双人物项目和输出目录。") }
                 try await SceneViewport.runSpringTailDragOffscreen(project: URL(fileURLWithPath: arguments[2]),
