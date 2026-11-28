@@ -1382,7 +1382,7 @@ final class VRMPhotoStage {
                 let posed = try playback.sample(elapsed: elapsed, paused: isPaused, refresh: false)
                 character.spring = playback
                 if let posed {
-                    character.unavailableMotion?.checkpoint = nil
+                    // Fallback spring steps leave the authored checkpoint available for relinking.
                     // Checkpoints advance even when the presented skeleton is identical.
                     guard posed != snapshot.springPose else { continue }
                     let penetrations = try snapshot.avatar.penetratingAnchors(character.anchors, skinPose: posed)
