@@ -100,7 +100,7 @@ final class PhotoBackground {
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = photoObjects + (try avatars.flatMap { try $0.photoObjects(photographyEye: camera.eye) })
                 let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
-                    PhotoOcclusionSampling.isUpscaling(map: depth, width: width, height: height) {
+                    PhotoOcclusionSampling.supports(map: depth, width: width, height: height) {
                     previewInputs.cache.occlusionEdges(for: depth, revision: previewInputs.depthRevision)
                 } else {
                     nil

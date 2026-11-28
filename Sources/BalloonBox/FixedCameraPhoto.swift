@@ -176,13 +176,16 @@ struct PhotoOcclusionSampling: Sendable {
     private let columns: [Footprint]
     private let rows: [Footprint]
 
-    static func isUpscaling(map: ScreenDepth, width: Int, height: Int) -> Bool {
-        map.width <= width && map.height <= height && (map.width < width || map.height < height)
+    static func supports(map: ScreenDepth, width: Int, height: Int) -> Bool {
+        // The subpixel footprint remains local while one output pixel spans at most
+        // two source cells per axis. Leave coincident and coarser lattices as measured.
+        (map.width != width || map.height != height) &&
+            width >= (map.width + 1) / 2 && height >= (map.height + 1) / 2
     }
 
     init?(map: ScreenDepth?, scale: Float?, width: Int, height: Int, edges: EdgeFlags?) {
         guard let map, let scale, scale.isFinite, scale > 0,
-              Self.isUpscaling(map: map, width: width, height: height) else { return nil }
+              Self.supports(map: map, width: width, height: height) else { return nil }
         self.map = map
         self.scale = scale
         self.edges = edges ?? EdgeFlags(map)
@@ -193,7 +196,7 @@ struct PhotoOcclusionSampling: Sendable {
 
     private static func footprints(outputSize: Int, mapSize: Int) -> [Footprint] {
         let ratio = Double(mapSize) / Double(outputSize)
-        // On each upscaled axis the four taps use at most three neighboring depth cells.
+        // On a supported lattice the four taps use at most three neighboring depth cells per axis.
         return (0..<outputSize).map { index in
             let first = Int(floor((Double(index) + 0.25) * ratio - 0.5))
             let last = Int(floor((Double(index) + 0.75) * ratio - 0.5)) + 1
@@ -239,7 +242,7 @@ struct PhotoOcclusionSampling: Sendable {
         guard centerDepth > 0, centerDepth.isFinite else { return nil }
         let plate = color[y * color.width + x]
         let target = SIMD3(plate.x, plate.y, plate.z)
-        var best: (distance: Double, guide: Guide)?
+        var best: (distance: Double, separation: Float, guide: Guide)?
         for axis in 0..<2 {
             let stride = axis == 0 ? 1 : map.width
             let perpendicular = 1 - axis
@@ -252,20 +255,24 @@ struct PhotoOcclusionSampling: Sendable {
                 let rowFlags = edges.direct[location]
                 for offset in -2...1 where rowFlags & UInt8(1 << (axis * 4 + offset + 2)) != 0 {
                     let coordinate = center[axis] + offset
-                    let distance = abs(Double(coordinate + 1) - cell[axis]) + 0.5 * Double(abs(rowOffset))
-                    if let best, distance >= best.distance { continue }
+                    // Rank a physical edge once per native cell and keep photo coverage continuous across its output pixels.
+                    let distance = abs(Double(coordinate - center[axis]) + 0.5) + 0.5 * Double(abs(rowOffset))
                     let firstIndex = location + offset * stride
                     let first = map.values[firstIndex], second = map.values[firstIndex + stride]
+                    let separation = abs(first - second)
+                    if let best, distance > best.distance || (distance == best.distance && separation <= best.separation) { continue }
                     let before = map.values[firstIndex - 2 * stride], after = map.values[firstIndex + 3 * stride]
                     // A third measured layer cannot be replaced by this two-surface edge.
                     guard centerDepth >= min(before, first, second, after),
                           centerDepth <= max(before, first, second, after) else { continue }
-                    func colorAtCell(_ index: Int) -> SIMD4<Float> {
-                        var sample = SIMD2(x, y)
-                        sample[axis] = Int((Double(index) + 0.5) / mapPerPixel[axis])
-                        return color[sample.y * color.width + sample.x]
+                    let outputPixel = axis == 0 ? x : y
+                    let leftPixel = Int((Double(coordinate - 2) + 0.5) / mapPerPixel[axis])
+                    let rightPixel = Int((Double(coordinate + 3) + 0.5) / mapPerPixel[axis])
+                    guard leftPixel < outputPixel, outputPixel < rightPixel else { continue }
+                    func colorAtOutput(_ index: Int) -> SIMD4<Float> {
+                        axis == 0 ? color[y * color.width + index] : color[index * color.width + x]
                     }
-                    let left = colorAtCell(coordinate - 2), right = colorAtCell(coordinate + 3)
+                    let left = colorAtOutput(leftPixel), right = colorAtOutput(rightPixel)
                     let start = SIMD3(left.x, left.y, left.z)
                     let direction = SIMD3(right.x, right.y, right.z) - start
                     let contrast = simd_length_squared(direction)
@@ -281,7 +288,7 @@ struct PhotoOcclusionSampling: Sendable {
                                       nearColor: (leftIsNear ? left : right) + residual,
                                       farColor: (leftIsNear ? right : left) + residual,
                                       nearCoverage: leftIsNear ? 1 - rightCoverage : rightCoverage)
-                    best = (distance, value)
+                    best = (distance, separation, value)
                 }
             }
         }
