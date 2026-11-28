@@ -242,7 +242,7 @@ struct BalloonWorkspaceView: View {
                 Menu {
                     Button("导入照片背景…", systemImage: "photo.badge.plus") { choosePhoto() }
                     Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
-                    Toggle(photography.photo == nil ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
+                    Toggle(photography.isStudio ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
                         get: { photography.showsPreview },
                         set: { visible in
                             state.edit("切换摄影预览") {

@@ -379,7 +379,7 @@ final class PhotoBackground {
     }
 
     func presentScene(camera: WorkspaceCamera) {
-        if photo == nil { self.camera = Self.projectionCamera(camera) }
+        if isStudio { self.camera = Self.projectionCamera(camera) }
         showsPreview = true
         refresh()
     }
@@ -737,7 +737,7 @@ final class PhotoBackground {
         }
         membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
         if let configuration {
-            if photo == nil { camera = Self.projectionCamera(configuration.camera.value) }
+            if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
             isPhotorealistic = configuration.isPhotorealistic
         }
@@ -966,7 +966,7 @@ final class PhotoBackground {
     }
 
     func renderingCamera(workspaceCamera: WorkspaceCamera?) -> WorkspaceCamera {
-        Self.projectionCamera(photo == nil ? workspaceCamera ?? camera : camera)
+        Self.projectionCamera(isStudio ? workspaceCamera ?? camera : camera)
     }
 
     func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
