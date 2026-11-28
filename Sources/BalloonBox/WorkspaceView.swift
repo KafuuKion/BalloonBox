@@ -567,10 +567,18 @@ struct BalloonWorkspaceView: View {
                                                                        hasDependentFiles: batch.hasDependentFiles)
                         if !replaced { batch.skipDependentFiles() }
                     case .model:
+                        var needsRole: ImportedModel?
                         let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
-                            fileDrop.modelsNeedingRole.append($0)
+                            needsRole = $0
                         }, onError: reportFailure)
                         await loading?.value
+                        if let model = needsRole {
+                            if batch.hasPendingPose {
+                                try await resolveDroppedModelRole(model, history: history)
+                            } else {
+                                fileDrop.modelsNeedingRole.append(model)
+                            }
+                        }
                     case .vrm:
                         let loading = history.startVRMImport(from: file.url, showPhotography: false,
                                                              preservePhotography: true, onError: reportFailure)
@@ -586,6 +594,17 @@ struct BalloonWorkspaceView: View {
                 }
             }
             history.reportFileImportFailures(failures)
+        }
+    }
+
+    private func resolveDroppedModelRole(_ model: ImportedModel, history: ProjectActionHistory) async throws {
+        let response = await fileDrop.ask("选择「\(model.name)」的导入方式",
+                                          message: "", buttons: ["作为3D物体", "作为气球", "取消"])
+        try Task.checkCancellation()
+        switch response {
+        case .alertFirstButtonReturn?: history.commitDroppedModel(model, asBalloon: false)
+        case .alertSecondButtonReturn?: history.commitDroppedModel(model, asBalloon: true)
+        default: break
         }
     }
 
