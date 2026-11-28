@@ -1783,7 +1783,7 @@ extension SceneState {
                          photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout)
     }
 
-    func makeHistoryDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout) throws -> SceneDocument {
+    func makeHistoryDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout?) throws -> SceneDocument {
         // The full private runtime is carried by HistoryState, not this
         // in-memory configuration/photo/panel comparison representation.
         try assembleDocument(photography: photography.makeDocumentPhotography(), includingCheckpoint: true,
