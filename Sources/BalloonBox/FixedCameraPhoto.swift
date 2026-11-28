@@ -251,6 +251,17 @@ struct PhotoOcclusionSampling: Sendable {
             return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
                 ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
         }
+        // At native photo resolution the auxiliary cell can cross multiple output pixels.
+        // A color fit must keep the local measured near surface when a supported pair includes it.
+        if mapPerPixel.x < 1, mapPerPixel.y < 1,
+           0 < fit.guide.nearCoverage, 0 < fit.guide.farCoverage,
+           let measured = map.value(x: x, y: y, colorWidth: color.width, colorHeight: color.height),
+           fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale,
+           let supported = fitGuide(x: x, y: y, color: color, flags: flags,
+                                    allowLayerVariation: true, measuredNear: measured)?.guide,
+           supported.farDepth >= fit.guide.nearDepth {
+            return supported
+        }
         guard flags & 0x0F != 0, flags & 0xF0 != 0,
               fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
 
@@ -375,7 +386,7 @@ struct PhotoOcclusionSampling: Sendable {
     }
 
     private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8,
-                          allowLayerVariation: Bool = false) -> GuideFit? {
+                          allowLayerVariation: Bool = false, measuredNear: Float? = nil) -> GuideFit? {
         let cell = SIMD2(Double(x) + 0.5, Double(y) + 0.5) * mapPerPixel
         let center = SIMD2(Int(cell.x), Int(cell.y))
         let centerDepth = map.values[center.y * map.width + center.x]
@@ -433,6 +444,7 @@ struct PhotoOcclusionSampling: Sendable {
                     let leftIsNear = first < second
                     let nearDepth = centerDepth < closest ? centerDepth : min(first, second)
                     let farDepth = centerDepth > farthest ? centerDepth : max(first, second)
+                    if let measuredNear, abs(nearDepth - measuredNear) > Self.depthNoise(at: measuredNear) { continue }
                     let value = Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
                                       nearColor: (leftIsNear ? left : right) + residual,
                                       farColor: (leftIsNear ? right : left) + residual,
