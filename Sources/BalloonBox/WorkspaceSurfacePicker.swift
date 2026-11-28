@@ -59,6 +59,21 @@ enum WorkspaceSurfacePicker {
                        minimumDistance: Double(minimum), maximumDistance: Double(maximum)) != nil
     }
 
+    static func staticIndex(for object: SceneObject, deformed: Bool) -> ImportedRigidContact? {
+        guard !deformed, case .imported(let model) = object.kind else { return nil }
+        return model.rigidContact
+    }
+
+    @MainActor
+    static func pickStaticImports(in scene: SceneState, origin: SIMD3<Float>, direction: SIMD3<Float>,
+                                  minimum: Float, maximum: Float, visibleIDs: Set<UUID>) -> Hit? {
+        guard maximum > minimum else { return nil }
+        let candidates = sceneCandidates(in: scene, visibleIDs: visibleIDs, origin: origin, direction: direction,
+                                         minimum: minimum, maximum: maximum)
+        return nearest(in: candidates, origin: origin, direction: direction,
+                       minimumDistance: Double(minimum), maximumDistance: Double(maximum))
+    }
+
     @MainActor
     private static func sceneCandidates(in scene: SceneState, visibleIDs: Set<UUID>?, origin: SIMD3<Float>,
                                         direction: SIMD3<Float>, minimum: Float, maximum: Float) -> [Candidate] {
@@ -75,13 +90,8 @@ enum WorkspaceSurfacePicker {
             }
             guard let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
                                                                   importedMembranes: importedMembranes) else { return nil }
-            let staticIndex: ImportedRigidContact?
-            if minimum >= 0, importedMembranes[object.id] == nil, case .imported(let model) = object.kind {
-                staticIndex = model.rigidContact
-            } else {
-                staticIndex = nil
-            }
-            return Candidate(objectID: object.id, parts: parts, staticIndex: staticIndex)
+            let index = minimum >= 0 ? staticIndex(for: object, deformed: importedMembranes[object.id] != nil) : nil
+            return Candidate(objectID: object.id, parts: parts, staticIndex: index)
         }
     }
 
