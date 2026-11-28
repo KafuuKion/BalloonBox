@@ -13,7 +13,7 @@ struct ProjectHistorySnapshot {
     var isPaused: Bool { document.isPaused }
 
     static func capture(scene: SceneState, photography: PhotoBackground, panels: WorkspacePanelActions) throws -> Self {
-        let document = try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
+        let document = try scene.makeHistoryDocument(photography: photography, panelLayout: panels.layout)
         return Self(document: document, editorCamera: scene.editorCamera, sceneState: scene.historyState(),
                     photoState: photography.historyState(for: document.photography),
                     poseLimb: scene.vrm.selectedPoseLimb)

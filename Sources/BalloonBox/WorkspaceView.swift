@@ -335,24 +335,7 @@ struct BalloonWorkspaceView: View {
             }
         }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
-            switch result {
-            case .success(let url):
-                switch importKind {
-                case .model, .balloon:
-                    let asBalloon = importKind == .balloon
-                    state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
-                        importError = error.localizedDescription
-                    }
-                case .vrm, .vrmPhoto:
-                    state.sceneHistory?.startVRMImport(from: url, showPhotography: importKind == .vrmPhoto) { error in
-                        importError = error.localizedDescription
-                    }
-                }
-            case .failure(let error):
-                if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
-                    importError = error.localizedDescription
-                }
-            }
+            handleFileImport(result)
         }
         .alert("无法导入文件", isPresented: Binding(
             get: { importError != nil },
@@ -422,6 +405,27 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    private func handleFileImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            switch importKind {
+            case .model, .balloon:
+                let asBalloon = importKind == .balloon
+                state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
+                    importError = error.localizedDescription
+                }
+            case .vrm, .vrmPhoto:
+                state.sceneHistory?.startVRMImport(from: url, showPhotography: importKind == .vrmPhoto) { error in
+                    importError = error.localizedDescription
+                }
+            }
+        case .failure(let error):
+            if (error as NSError).domain != NSCocoaErrorDomain || (error as NSError).code != NSUserCancelledError {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
     private func chooseFile(_ kind: ImportKind) {
         guard !editingBusy else { return }
         importKind = kind
@@ -476,7 +480,7 @@ struct BalloonWorkspaceView: View {
         }
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
-            let project = try await WorkspaceFileDrop.readProject(from: url)
+            let project = try await SceneProjectFile.load(from: url)
             try await applySceneProject(project, action: "打开项目")
         } catch is CancellationError {
             return
@@ -577,7 +581,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory, hasDependentFiles: Bool) async throws -> Bool {
-        let project = try await WorkspaceFileDrop.readProject(from: url)
+        let project = try await SceneProjectFile.load(from: url)
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
@@ -1019,6 +1023,46 @@ private struct ObjectInspector: View {
                     }
                     .id(InspectorDraftID.force(object.id))
                 }
+                if state.supportsSurfaceAnchor(on: object.id) {
+                    Section("局部锚点（试验）") {
+                        if let anchor = state.importedSurfaceAnchor(on: object.id) {
+                            Toggle("启用锚点", isOn: Binding(
+                                get: { state.importedSurfaceAnchor(on: object.id)?.isEnabled ?? false },
+                                set: { enabled in
+                                    state.edit(enabled ? "启用局部锚点" : "禁用局部锚点") {
+                                        state.setSurfaceAnchorEnabled(enabled, on: object.id)
+                                    }
+                                }
+                            ))
+                            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                                ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
+                                    guard state.selection == object.id,
+                                          let live = state.importedSurfaceAnchor(on: object.id) else { return }
+                                    var target = live.worldTargetMetres
+                                    target[axis] = value
+                                    guard target != live.worldTargetMetres else { return }
+                                    state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, to: target) }
+                                }
+                                .accessibilityLabel("锚点世界位置 \(name)（米）")
+                            }
+                            .id(object.id)
+                            if !state.canSolveSurfaceAnchor(on: object.id) {
+                                Text("封闭气室或双压具试验期间保留锚点，切回单压具开放膜后恢复固定。")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(anchor.isEnabled ? "拖动锚点可移动固定的局部膜。"
+                                     : "拖动锚点只移动标记。再次启用会把同一块局部膜固定到新位置。")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("移除锚点", role: .destructive) {
+                                state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id) }
+                            }
+                        } else if state.canSolveSurfaceAnchor(on: object.id) {
+                            Text("右键点按气球表面，选择「在此添加局部锚点」。")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("位置（米）") {
                     coordinates(for: object, rotation: false)
                 }
@@ -1092,15 +1136,24 @@ private struct DoublePressTrialSetup: View {
         let assigned = state.doublePressTrialToolIDs(for: balloonID)
         if assigned.count == 2 {
             if let trial = state.doublePressPrototype(for: balloonID) {
-                let mode = trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
+                let mode = trial.usesPairedWallExperiment ? "同片内外双壁（V17 试验）"
+                    : trial.usesJointSealedSupport ? "封闭双压具（V10 试验）"
                     : trial.usesOpenPadSupport ? "开放双压具（V9）" : "双压具（旧版）"
                 LabeledContent("双压具模式", value: mode)
+                if let issue = trial.pairedWallIssue {
+                    Text(issue.message).foregroundStyle(.secondary)
+                }
             }
             ForEach(assigned.indices, id: \.self) { index in
                 boundTool(assigned[index], at: index)
             }
-            Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
-                .foregroundStyle(.secondary)
+            if state.doublePressPrototype(for: balloonID)?.usesPairedWallExperiment == true {
+                Text("本次试验只承接已配对的内外壁与轴向移动。保存会保留两件压具和膜的物理状态，重开后保持暂停。")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("运行物理后，可用移动或旋转手柄压入或移开任一压具。可在持压时用「场景文件」保存，重开后仍暂停。")
+                    .foregroundStyle(.secondary)
+            }
             Button("解除双压具绑定") {
                 let applied = state.edit("解除双压具绑定") { state.removeDoublePressTrial(for: balloonID) }
                 failure = applied == true ? nil : "试验仍在接触。请移开压具后再试。"

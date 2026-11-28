@@ -21,6 +21,15 @@ struct SceneProjectFile: Sendable {
         return Self(document: document, originalPhoto: archive.originalPhoto, isCompressed: archive.isCompressed)
     }
 
+    static func load(from url: URL) async throws -> Self {
+        let reader = Task.detached(priority: .userInitiated) { try read(from: url) }
+        return try await withTaskCancellationHandler {
+            let project = try await reader.value
+            try Task.checkCancellation()
+            return project
+        } onCancel: { reader.cancel() }
+    }
+
     static func write(_ document: SceneDocument, to url: URL, embedPhoto: Bool, compressed: Bool,
                       originalPhoto: ProjectAttachmentArchive.Photo? = nil, preview: Data? = nil) async throws -> ProjectAttachmentArchive.Photo? {
         guard url.isFileURL else { throw SceneDocument.DocumentError.fileURLRequired }

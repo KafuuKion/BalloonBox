@@ -18,6 +18,7 @@ enum WorkspaceSurfacePicker {
     private struct Candidate: Sendable {
         let objectID: UUID
         let parts: [PhotoObject]
+        var refinement: RoundPadRefinement.Frame? = nil
     }
 
     @MainActor
@@ -65,9 +66,14 @@ enum WorkspaceSurfacePicker {
         return scene.objects.compactMap { object -> Candidate? in
             guard !Task.isCancelled, visibleIDs?.contains(object.id) != false,
                   membranes[object.id] != nil || importedMembranes[object.id] != nil || couldIntersect(object, origin: origin, direction: direction,
-                      from: minimum, to: maximum),
-                  let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
-                                                                    importedMembranes: importedMembranes) else { return nil }
+                      from: minimum, to: maximum) else { return nil }
+            if let frame = importedMembranes[object.id]?.roundPad {
+                let surface = PhotoObject(mesh: frame.basis.mesh, position: object.position, size: .one,
+                                          orientation: object.orientation, color: .one)
+                return Candidate(objectID: object.id, parts: [surface], refinement: frame)
+            }
+            guard let (parts, _) = try? PhotoBackground.photoObjects(for: [object], membraneSurfaces: membranes,
+                                                                  importedMembranes: importedMembranes) else { return nil }
             return Candidate(objectID: object.id, parts: parts)
         }
     }
@@ -101,6 +107,7 @@ enum WorkspaceSurfacePicker {
         var bestDistance = maximumDistance
         var result: Hit?
         for candidate in candidates {
+            let deformed = candidate.refinement?.positions ?? [:]
             for (partIndex, part) in candidate.parts.enumerated() {
                 let inverse = part.orientation.inverse
                 let localOrigin = SIMD3<Double>(inverse.act(origin - part.position))
@@ -113,9 +120,9 @@ enum WorkspaceSurfacePicker {
                     let bIndex = Int(mesh.indices[face + 1])
                     let cIndex = Int(mesh.indices[face + 2])
                     guard max(aIndex, bIndex, cIndex) < mesh.positions.count else { continue }
-                    let a = SIMD3<Double>(mesh.positions[aIndex]) * scale
-                    let b = SIMD3<Double>(mesh.positions[bIndex]) * scale
-                    let c = SIMD3<Double>(mesh.positions[cIndex]) * scale
+                    let a = SIMD3<Double>(deformed[aIndex] ?? mesh.positions[aIndex]) * scale
+                    let b = SIMD3<Double>(deformed[bIndex] ?? mesh.positions[bIndex]) * scale
+                    let c = SIMD3<Double>(deformed[cIndex] ?? mesh.positions[cIndex]) * scale
                     if let hit = intersection(origin: localOrigin, direction: localDirection, a: a, b: b, c: c),
                        hit.distance >= minimumDistance, hit.distance < bestDistance {
                         if let material = part.material {
@@ -126,10 +133,18 @@ enum WorkspaceSurfacePicker {
                             guard let sample = material.sample(attributes: attributes, illumination: 1, brightness: 1),
                                   sample.w.isFinite, sample.w > 0 else { continue }
                         }
+                        let source: (Int, SIMD3<Int>, SIMD3<Double>)
+                        if let refinement = candidate.refinement {
+                            guard let bound = refinement.basis.materialSample(face: face / 3, barycentric: hit.barycentric)
+                            else { continue }
+                            source = bound
+                        } else {
+                            source = (face / 3, [aIndex,bIndex,cIndex], hit.barycentric)
+                        }
                         bestDistance = hit.distance
                         result = Hit(objectID: candidate.objectID, point: origin + Float(hit.distance) * direction,
-                            triangle: .init(sourceFace: face / 3, corners: [aIndex, bIndex, cIndex],
-                                            barycentric: hit.barycentric, partIndex: partIndex))
+                            triangle: .init(sourceFace: source.0, corners: source.1,
+                                            barycentric: source.2, partIndex: partIndex))
                     }
                 }
             }

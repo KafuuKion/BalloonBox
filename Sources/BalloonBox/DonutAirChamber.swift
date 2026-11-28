@@ -75,6 +75,8 @@ final class DonutAirChamber: Sendable {
     private let gradients: [VolumeGradient]
     private let sourceIndices: [UInt32]
     private let innerFaceIndices: [Int32]
+    private let outerFaceOrdinals: [Int32]
+    var pairedWallSourceFaces: ([Int32],[Int32]) { (innerFaceIndices,outerFaceOrdinals) }
     private let maximumInnerFaceSpanSquared: Double
     private let capSourceIndices: Set<Int>
     let activeExpansionIndices: [Int]
@@ -86,7 +88,7 @@ final class DonutAirChamber: Sendable {
     private let restMeasurementClosure: [Point]
     private let restMeasurementTerms: [SIMD2<Double>]
 
-    init?(mesh: PhotoMesh) {
+    init?(mesh: PhotoMesh, collectPairedSource: Bool = false) {
         guard mesh.positions.count == 455_618, mesh.indices.count == 911_240 * 3, !mesh.reversesWinding else {
             return nil
         }
@@ -141,12 +143,14 @@ final class DonutAirChamber: Sendable {
         innerFaceIndices.reserveCapacity(426_238)
         var maximumInnerFaceSpanSquared = 0.0
         var outerFaces = 0
+        var outerFaceOrdinals: [Int32] = []
         for ordinal in 0..<faceCount {
             let corners = face(ordinal)
             guard let upper = firstUpper(on: corners) else { continue }
             let root = components.root(of: upper)
             if root == outerRoot {
                 outerFaces += 1
+                if collectPairedSource { outerFaceOrdinals.append(Int32(ordinal)) }
                 continue
             }
             guard root == innerRoot else { return nil }
@@ -244,6 +248,7 @@ final class DonutAirChamber: Sendable {
         self.gradients = gradients
         sourceIndices = mesh.indices
         self.innerFaceIndices = innerFaceIndices
+        self.outerFaceOrdinals = outerFaceOrdinals
         self.maximumInnerFaceSpanSquared = maximumInnerFaceSpanSquared
         capSourceIndices = Set(cutVertices.flatMap { [$0.lower, $0.upper] })
         activeExpansionIndices = active

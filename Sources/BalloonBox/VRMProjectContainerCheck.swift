@@ -5,7 +5,7 @@ import simd
 enum VRMProjectContainerCheck {
     static func run(posedProject: URL, legacyProject: URL, legacyPose: URL, priorPlaybackPose: URL,
                     output: URL) async throws {
-        let source = try await WorkspaceFileDrop.readProject(from: posedProject)
+        let source = try await SceneProjectFile.load(from: posedProject)
         let state = SceneState()
         try await state.open(source.document)
         let photo = PhotoBackground()
@@ -54,7 +54,7 @@ enum VRMProjectContainerCheck {
         }
         try await verifyOriginals(document.avatars)
 
-        let legacy = try await WorkspaceFileDrop.readProject(from: legacyProject)
+        let legacy = try await SceneProjectFile.load(from: legacyProject)
         let legacyState = SceneState()
         try await legacyState.open(legacy.document)
         let oldPose = try VRMPosePreset.read(from: legacyPose)
@@ -78,7 +78,7 @@ enum VRMProjectContainerCheck {
             try await WorkspaceFileDrop.saveProjectCopy(document, using: settings, originalPhoto: nil, preview: preview)
             let kind = try WorkspaceDroppedFile(file).kind
             try OffscreenCheck.require(kind == .project, "the workspace recognises this file extension")
-            let archive = try await WorkspaceFileDrop.readProject(from: file)
+            let archive = try await SceneProjectFile.load(from: file)
             let storedPreview = try ProjectAttachmentArchive.readPreview(from: file)
             try OffscreenCheck.require(archive.isCompressed == compressed && archive.document == document &&
                                        archive.originalPhoto == nil && storedPreview == preview,

@@ -103,7 +103,7 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         let compressed = try file.read(upToCount: 2) == Data([0x1f, 0x8b])
         guard let byteCount = Int64(exactly: try file.seekToEnd()) else { throw ArchiveError.invalidArchive }
         try file.seek(toOffset: 0)
-        let reader = try Reader(file: file)
+        let reader = try Reader(file: file, compressed: compressed)
         guard try reader.read(magic.count) == magic else {
             if compressed { throw ArchiveError.invalidArchive }
             return nil
@@ -168,7 +168,7 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         // Duplicated descriptors share the offset, so reset and use them under one lock.
         try lock.withLock {
             try file.seek(toOffset: 0)
-            return try body(Reader(file: file))
+            return try body(Reader(file: file, compressed: isCompressed))
         }
     }
 
@@ -219,11 +219,16 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
     private final class Reader {
         private let stream: gzFile
 
-        init(file: FileHandle) throws {
+        init(file: FileHandle, compressed: Bool) throws {
             let descriptor = dup(file.fileDescriptor)
             guard descriptor >= 0 else { throw ArchiveError.invalidArchive }
             guard let stream = gzdopen(descriptor, "rb") else {
                 close(descriptor)
+                throw ArchiveError.invalidArchive
+            }
+            // Use the buffered inflate path so an exact-size read still checks the gzip trailer.
+            if compressed, gzbuffer(stream, UInt32(ProjectAttachmentArchive.chunkSize)) != 0 {
+                gzclose_r(stream)
                 throw ArchiveError.invalidArchive
             }
             self.stream = stream

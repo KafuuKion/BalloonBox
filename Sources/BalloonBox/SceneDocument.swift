@@ -22,9 +22,31 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Do not let them silently reopen and re-save a combined scene as V8 contact.
     private static let jointSealedWithSurfaceAuthoringVersion = 16
     private static let multipleAvatarsVersion = 17
+    private static let legacyBalloonAnchorsVersion = 17
+    private static let pairedWallCheckpointVersion = 17
     private static let avatarSpringPauseVersion = 18
+    private static let legacyObliqueWallCheckpointVersion = 18
     private static let avatarSurfaceAnchorsVersion = 19
-    private static let avatarSpringForceVersion = 20
+    // Never emit the old ambiguous V18 header for a new oblique project.
+    // V20 also carries actor spring force and combines earlier wall and actor records.
+    private static let combinedCheckpointVersion = 20
+
+    #if !BALLOONBOX_PAIRED_WALL_QA
+    private struct ObliquePayloadPresence: Decodable {
+        struct Press: Decodable {
+            struct State: Decodable {
+                private enum Keys: String, CodingKey { case obliqueWall }
+                let hasOblique: Bool
+
+                init(from decoder: Decoder) throws {
+                    hasOblique = try decoder.container(keyedBy: Keys.self).contains(.obliqueWall)
+                }
+            }
+            let state: State
+        }
+        let importedDoublePresses: [Press]?
+    }
+    #endif
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -352,13 +374,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let importedDoublePresses: [ImportedDoublePress]?
         let importedSurfaceForces: [ImportedSurfaceForceState]?
         let importedSurfaceSculpts: [ImportedSurfaceSculptState]?
+        let importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]?
+        let roundHeldPads: [RoundHeldPadState]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
              photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
              importedMembranes: [ImportedMembrane]? = nil, importedMembraneProps: [UUID]? = nil,
              importedDoublePresses: [ImportedDoublePress]? = nil,
              importedSurfaceForces: [ImportedSurfaceForceState]? = nil,
-             importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil) {
+             importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil,
+             importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]? = nil,
+             roundHeldPads: [RoundHeldPadState]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -370,6 +396,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.importedDoublePresses = importedDoublePresses
             self.importedSurfaceForces = importedSurfaceForces
             self.importedSurfaceSculpts = importedSurfaceSculpts
+            self.importedSurfaceAnchors = importedSurfaceAnchors
+            self.roundHeldPads = roundHeldPads
         }
 
         var requiredImportedPropIDs: Set<UUID> {
@@ -381,10 +409,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
 
         fileprivate func isValid(for objects: [Object]) -> Bool {
+            guard anchorsMatchSources(in: objects), heldPadsMatchSources(in: objects) else { return false }
             let kinds = Dictionary(uniqueKeysWithValues: objects.map { ($0.id, $0.kind) })
             let freeBodies = Set(objects.filter { !$0.fixed }.map(\.id))
             let imported = importedMembranes ?? []
             let doublePresses = importedDoublePresses ?? []
+            let toolBindings = Dictionary(grouping: doublePresses.flatMap { $0.state.presses.map(\.toolID) }, by: { $0 })
+            #if BALLOONBOX_PAIRED_WALL_QA
+            let resourceDigests = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                object.resource?.sha256.map { (object.id, $0.lowercased()) }
+            })
+            #endif
             let requiredProps = importedMembraneProps ?? []
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
@@ -428,9 +463,21 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 importedIDs.count == imported.count + doublePresses.count &&
                 imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
                 doublePresses.allSatisfy { entry in
-                    eligibleImports.contains(entry.objectID) && entry.state.isValid &&
-                        (entry.state.chamber != nil || entry.state.jointOpen != nil) &&
-                        entry.state.presses.allSatisfy { verifiedFixedProps.contains($0.toolID) }
+                    guard eligibleImports.contains(entry.objectID), entry.state.isValid, entry.state.containsPersistentTrial,
+                          !entry.state.requiresAllSourceMeshes || !sculptIDs.contains(entry.objectID),
+                          entry.state.presses.allSatisfy({
+                              verifiedFixedProps.contains($0.toolID) &&
+                                  (!entry.state.requiresAllSourceMeshes || toolBindings[$0.toolID]?.count == 1)
+                          }) else { return false }
+                    #if BALLOONBOX_PAIRED_WALL_QA
+                    if let oblique = entry.state.obliqueWall {
+                        let hashes = oblique.state.sources
+                        return resourceDigests[entry.objectID] == hashes.balloon &&
+                            resourceDigests[oblique.toolIDs[0]] == hashes.chamberTool &&
+                            resourceDigests[oblique.toolIDs[1]] == hashes.exteriorTool
+                    }
+                    #endif
+                    return true
                 } &&
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
                     entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?
@@ -440,10 +487,37 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 sculptIDs.count == sculpts.count && sculpts.allSatisfy {
                     sculptSources[$0.objectID] == $0.state.geometry.assetSHA256 && $0.state.isValid
                 } &&
-                (requiredProps.isEmpty || !imported.isEmpty) && Set(requiredProps).count == requiredProps.count &&
+                (requiredProps.isEmpty || !imported.isEmpty || doublePresses.contains { $0.state.hasObliqueWall }) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
+        }
+
+        private func heldPadsMatchSources(in objects: [Object]) -> Bool {
+            guard let held = roundHeldPads, !held.isEmpty else { return true }
+            let records = Dictionary(uniqueKeysWithValues: objects.map { ($0.id,$0) })
+            let anchors = Dictionary(uniqueKeysWithValues: (importedSurfaceAnchors ?? []).map { ($0.objectID,$0.state) })
+            var balloonIDs: Set<UUID> = []
+            return held.allSatisfy { item in
+                item.isValid && balloonIDs.insert(item.balloonID).inserted &&
+                    anchors[item.balloonID] == item.anchor &&
+                    records[item.balloonID]?.kind == .usdBalloon &&
+                    records[item.balloonID]?.fixed == true &&
+                    records[item.balloonID]?.resource?.sha256 == item.anchor.geometry.assetSHA256 &&
+                    records[item.toolID]?.kind == .usdProp &&
+                    records[item.toolID]?.resource?.sha256 == item.toolSHA256
+            }
+        }
+
+        private func anchorsMatchSources(in objects: [Object]) -> Bool {
+            guard let anchors = importedSurfaceAnchors, !anchors.isEmpty else { return true }
+            let source = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                guard object.kind == .usdBalloon, let digest = object.resource?.sha256 else { return nil }
+                return (object.id, digest.lowercased())
+            })
+            return Set(anchors.map(\.objectID)).count == anchors.count && anchors.allSatisfy {
+                $0.state.isValid && source[$0.objectID] == $0.state.geometry.assetSHA256
+            }
         }
     }
 
@@ -564,6 +638,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
         guard let checkpoint else { return layoutVersion }
+        if hasObliqueWall(checkpoint) { return combinedCheckpointVersion }
+        if hasPairedWall(checkpoint) { return pairedWallCheckpointVersion }
         let authoring = surfaceAuthoringVersion(for: checkpoint)
         if let presses = checkpoint.importedDoublePresses,
            presses.contains(where: { $0.state.jointSealed != nil }) {
@@ -627,7 +703,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
-                version == Self.avatarSurfaceAnchorsVersion || version == Self.avatarSpringForceVersion else {
+                version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -635,7 +711,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
         camera = try values.decode(Camera.self, forKey: .camera)
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
-        if version >= Self.multipleAvatarsVersion {
+        #if !BALLOONBOX_PAIRED_WALL_QA
+        if try values.decodeIfPresent(ObliquePayloadPresence.self, forKey: .checkpoint)?
+            .importedDoublePresses?.contains(where: { $0.state.hasOblique }) == true {
+            throw DocumentError.unsupportedVersion(version)
+        }
+        #endif
+        checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
+        if Self.usesAvatarArray(version: version, checkpoint: checkpoint) {
             guard !values.contains(.avatar) else { throw DocumentError.invalidContents }
             avatars = try values.decode([Avatar].self, forKey: .avatars)
             activeAvatarID = try values.decodeIfPresent(UUID.self, forKey: .activeAvatarID)
@@ -645,7 +728,6 @@ struct SceneDocument: Codable, Equatable, Sendable {
             avatars = legacyAvatar.map { [$0] } ?? []
             activeAvatarID = nil
         }
-        checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
         cameraViews = try values.decodeIfPresent([CameraView].self, forKey: .cameraViews).flatMap { $0.isEmpty ? nil : $0 }
         try validate()
     }
@@ -659,7 +741,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         try values.encode(isPaused, forKey: .isPaused)
         try values.encode(camera, forKey: .camera)
         try values.encodeIfPresent(photography, forKey: .photography)
-        if version >= Self.multipleAvatarsVersion {
+        if Self.usesAvatarArray(version: version, checkpoint: checkpoint) {
             try values.encode(avatars, forKey: .avatars)
             try values.encodeIfPresent(activeAvatarID, forKey: .activeAvatarID)
         } else {
@@ -687,12 +769,39 @@ struct SceneDocument: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
-    private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
-                                        checkpoint: Checkpoint?) -> Int {
-        if avatars.contains(where: { $0.springForce != nil }) { return avatarSpringForceVersion }
+    private static func hasPairedWall(_ checkpoint: Checkpoint?) -> Bool {
+        checkpoint?.importedDoublePresses?.contains(where: { $0.state.pairedWall != nil }) == true
+    }
+
+    private static func hasObliqueWall(_ checkpoint: Checkpoint?) -> Bool {
+        checkpoint?.importedDoublePresses?.contains(where: { $0.state.hasObliqueWall }) == true
+    }
+
+    private static func usesAvatarArray(version: Int, checkpoint: Checkpoint?) -> Bool {
+        // The legacy physics writers shared version numbers, but used the
+        // single-avatar wire layout. Their actual wall payload disambiguates it.
+        if version == pairedWallCheckpointVersion && hasPairedWall(checkpoint) { return false }
+        if version == legacyBalloonAnchorsVersion, checkpoint?.importedSurfaceAnchors?.isEmpty == false,
+           !hasObliqueWall(checkpoint) { return false }
+        if version == legacyObliqueWallCheckpointVersion && hasObliqueWall(checkpoint) { return false }
+        return version >= multipleAvatarsVersion
+    }
+
+    private static func actorVersion(for avatars: [Avatar]) -> Int? {
+        if avatars.contains(where: { $0.springForce != nil }) { return combinedCheckpointVersion }
         if avatars.contains(where: { $0.anchors?.isEmpty == false }) { return avatarSurfaceAnchorsVersion }
         if avatars.contains(where: { $0.springPaused == true }) { return avatarSpringPauseVersion }
-        if avatars.count > 1 { return multipleAvatarsVersion }
+        return avatars.count > 1 ? multipleAvatarsVersion : nil
+    }
+
+    private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
+                                        checkpoint: Checkpoint?) -> Int {
+        let actor = actorVersion(for: avatars)
+        if hasObliqueWall(checkpoint) || (hasPairedWall(checkpoint) && actor != nil) ||
+            checkpoint?.importedSurfaceAnchors?.isEmpty == false || checkpoint?.roundHeldPads?.isEmpty == false {
+            return combinedCheckpointVersion
+        }
+        if let actor { return actor }
         let checkpointVersion = version(for: checkpoint)
         if checkpointVersion >= sealedDoublePressVersion { return checkpointVersion }
         if objects.contains(where: { !$0.kind.isBalloon && !$0.fixed }) ||
@@ -705,6 +814,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
     private var validVersion: Bool {
         let required = Self.requiredVersion(objects: objects, photography: photography, avatars: avatars, checkpoint: checkpoint)
         if version == required { return true }
+        if version == Self.legacyBalloonAnchorsVersion, checkpoint?.importedSurfaceAnchors?.isEmpty == false,
+           !Self.hasPairedWall(checkpoint), !Self.hasObliqueWall(checkpoint), Self.actorVersion(for: avatars) == nil {
+            return required == Self.combinedCheckpointVersion
+        }
+        if version == Self.legacyObliqueWallCheckpointVersion, Self.hasObliqueWall(checkpoint),
+           Self.actorVersion(for: avatars) == nil {
+            return required == Self.combinedCheckpointVersion
+        }
         // The standalone depth editor already wrote version 4 without sealed gas state.
         return version == Self.sealedAirChamberVersion && required == Self.photoDepthVersion &&
             Self.version(for: checkpoint) < Self.sealedAirChamberVersion

@@ -19,14 +19,16 @@ struct ImportedMembraneSurface: Equatable, Sendable {
     let supportRadius: Double
     let edits: [VertexEdit]
     let authoringLayers: AuthoringLayers
+    let roundPad: RoundPadRefinement.Frame?
 
     init(anchor: SIMD3<Double>, amplitude: Double, supportRadius: Double, edits: [VertexEdit],
-         authoringLayers: AuthoringLayers = []) {
+         authoringLayers: AuthoringLayers = [], roundPad: RoundPadRefinement.Frame? = nil) {
         self.anchor = anchor
         self.amplitude = amplitude
         self.supportRadius = supportRadius
         self.edits = edits
         self.authoringLayers = authoringLayers
+        self.roundPad = roundPad
     }
 
     func deform(_ original: PhotoMesh) -> PhotoMesh {

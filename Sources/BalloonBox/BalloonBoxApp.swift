@@ -7,6 +7,61 @@ struct BalloonBoxEntry {
         let arguments = CommandLine.arguments
         do {
             switch arguments.dropFirst().first {
+            #if BALLOONBOX_PAIRED_WALL_QA
+            case "--offscreen-paired-wall-experiment":
+                guard arguments.count == 6, ["write","read"].contains(arguments[5]) else {
+                    throw PhotoCheckError("需要原 Donut USDZ、确切内外夹具目录、私有输出目录和 write 或 read。")
+                }
+                try await PairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), output: URL(fileURLWithPath: arguments[4]),
+                    phase: arguments[5])
+            case "--offscreen-oblique-wall-project":
+                guard arguments.count == 7, ["write","read"].contains(arguments[6]) else {
+                    throw OffscreenCheck(step:"expected original Donut, fixtures, original slide, private output and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                if arguments[6] == "write" {
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true)
+                } else {
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output)
+                }
+            case "--offscreen-oblique-actors-project":
+                guard arguments.count == 10 else {
+                    throw OffscreenCheck(step: "expected Donut, jaw fixtures, slide, output, actor project, Alicia, Twist and write/read")
+                }
+                let inputs = URL(fileURLWithPath: arguments[3])
+                let output = URL(fileURLWithPath: arguments[5])
+                switch arguments[9] {
+                case "write":
+                    let actorInputs = ObliquePairedWallNativeCheck.ActorInputs(
+                        project: URL(fileURLWithPath: arguments[6]), alicia: URL(fileURLWithPath: arguments[7]),
+                        twist: URL(fileURLWithPath: arguments[8]))
+                    try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]), inputs: inputs,
+                        slideFolder: URL(fileURLWithPath: arguments[4]), output: output, writeProjectProof: true,
+                        actorInputs: actorInputs)
+                case "read":
+                    try await ObliquePairedWallNativeCheck.readProjectProof(inputs: inputs, output: output, requiresActors: true)
+                default:
+                    throw OffscreenCheck(step: "expected write or read")
+                }
+            case "--offscreen-oblique-side-project":
+                guard arguments.count == 7 else {
+                    throw OffscreenCheck(step: "expected original V20, real route, actor evidence, output and write/read")
+                }
+                try await ObliquePairedWallNativeCheck.verifySideProject(input: URL(fileURLWithPath: arguments[2]),
+                    routeFile: URL(fileURLWithPath: arguments[3]), actorReference: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), phase: arguments[6])
+            case "--offscreen-oblique-paired-wall-experiment":
+                let continueToRelease = arguments.count == 7 && arguments[6] == "--unpaired-and-release"
+                guard arguments.count == 6 || continueToRelease else {
+                    throw PhotoCheckError("需要原 Donut USDZ、原斜入夹具目录、真滑移轨迹目录及私有输出目录，可加 --unpaired-and-release。")
+                }
+                try await ObliquePairedWallNativeCheck.run(donut: URL(fileURLWithPath: arguments[2]),
+                    inputs: URL(fileURLWithPath: arguments[3]), slideFolder: URL(fileURLWithPath: arguments[4]),
+                    output: URL(fileURLWithPath: arguments[5]), continueToRelease: continueToRelease)
+            #endif
             case "--offscreen-prop-rigid-interaction-check":
                 try PropRigidInteractionCheck.run()
             case "--offscreen-prop-rod-check":
@@ -540,6 +595,11 @@ struct BalloonBoxEntry {
                 }
                 try await SurfaceObservationCheck.run(asset: URL(fileURLWithPath: arguments[2]),
                                                       output: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-surface-anchor-check":
+                guard arguments.count == 3 else {
+                    throw OffscreenCheck(step: "expected --offscreen-surface-anchor-check <Donut.usdz>")
+                }
+                try await SceneViewport.runSurfaceAnchorCheck(asset: URL(fileURLWithPath: arguments[2]))
             case "--offscreen-photo-area-light-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-area-light-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))

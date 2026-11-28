@@ -10,6 +10,12 @@ enum RoundNormalBodyPairing {
         (0..<rollStart).contains(vertex) ? vertex + innerOffset : nil
     }
 
+    static func outerVertex(forPaired vertex: Int) -> Int? {
+        if (0..<rollStart).contains(vertex) { return vertex }
+        if (innerOffset..<(innerOffset + rollStart)).contains(vertex) { return vertex - innerOffset }
+        return nil
+    }
+
     static func allowsOuterFace(_ corners: SIMD3<Int>) -> Bool {
         (0..<3).allSatisfy { innerVertex(forOuter: corners[$0]) != nil }
     }

@@ -178,15 +178,6 @@ final class WorkspaceFileDrop {
         hasWindow = window != nil
     }
 
-    static func readProject(from url: URL) async throws -> SceneProjectFile {
-        let reader = Task.detached(priority: .userInitiated) { try SceneProjectFile.read(from: url) }
-        return try await withTaskCancellationHandler {
-            let project = try await reader.value
-            try Task.checkCancellation()
-            return project
-        } onCancel: { reader.cancel() }
-    }
-
     static func saveProjectCopy(_ document: SceneDocument, using selection: SceneDocumentPanels.SaveSelection,
                                 originalPhoto: ProjectAttachmentArchive.Photo?, preview: Data?) async throws {
         let destination = selection.url
