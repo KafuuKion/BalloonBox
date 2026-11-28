@@ -2,6 +2,7 @@ import Foundation
 import Metal
 import RealityKit
 import SceneKit.ModelIO
+import simd
 
 @MainActor
 enum ImportedOpacityTextures {
@@ -20,6 +21,7 @@ enum ImportedOpacityTextures {
         let key: PartKey
         let mesh: MeshResource.Part
         let texture: MaterialParameters.Texture?
+        let placement: Placement?
     }
 
     private struct Source {
@@ -28,6 +30,51 @@ enum ImportedOpacityTextures {
         let element: SCNGeometryElement
         let material: SCNMaterialProperty?
         var cutout: MDLTexture? = nil
+        var placement: Placement? = nil
+    }
+
+    private struct Placement {
+        let path: [String]
+        let transform: simd_float4x4
+
+        init?(ancestors: [String], transform: simd_float4x4) {
+            let path = ancestors.reversed().drop(while: \.isEmpty)
+            guard !path.isEmpty, !path.contains(where: \.isEmpty) else { return nil }
+            self.path = Array(path)
+            self.transform = transform
+        }
+
+        func identifies(_ other: Placement) -> Bool {
+            guard path == other.path else { return false }
+            for column in 0..<4 {
+                for row in 0..<4 {
+                    let a = transform[column][row], b = other.transform[column][row]
+                    // The importers concatenate the same USD transforms in different float order.
+                    guard a.isFinite, b.isFinite, abs(a - b) <= 4 * max(a.ulp, b.ulp) else { return false }
+                }
+            }
+            return true
+        }
+    }
+
+    private static func placement(of node: Entity) -> Placement? {
+        var path: [String] = []
+        var current: Entity? = node
+        while let ancestor = current {
+            path.append(ancestor.name)
+            current = ancestor.parent
+        }
+        return Placement(ancestors: path, transform: node.transformMatrix(relativeTo: nil))
+    }
+
+    private static func placement(of node: SCNNode) -> Placement? {
+        var path: [String] = []
+        var current: SCNNode? = node
+        while let ancestor = current {
+            path.append(ancestor.name ?? "")
+            current = ancestor.parent
+        }
+        return Placement(ancestors: path, transform: node.simdWorldTransform)
     }
 
     static func read(from url: URL, model: Entity) async throws -> [PartKey: Coverage] {
@@ -36,6 +83,7 @@ enum ImportedOpacityTextures {
         while let node = pending.popLast() {
             pending.append(contentsOf: node.children)
             guard let component = node.components[ModelComponent.self] else { continue }
+            let placement = placement(of: node)
             for mesh in component.mesh.contents.models {
                 for part in mesh.parts {
                     guard component.materials.indices.contains(part.materialIndex),
@@ -45,14 +93,14 @@ enum ImportedOpacityTextures {
                     let threshold = material.opacityThreshold ?? 0
                     switch material.blending {
                     case .opaque where threshold > 0 && threshold <= 1 && material.baseColor.tint.alphaComponent == 1:
-                        parts.append(Part(key: key, mesh: part, texture: nil))
+                        parts.append(Part(key: key, mesh: part, texture: nil, placement: placement))
                     case .transparent(let opacity) where threshold <= 0:
                         guard let texture = opacity.texture, texture.uvIndex == 0,
                               texture.resource.pixelFormat == .rgba8Unorm else { continue }
                         let swizzle = texture.swizzle
                         guard swizzle.red == .red, swizzle.green == .green,
                               swizzle.blue == .blue, swizzle.alpha == .alpha else { continue }
-                        parts.append(Part(key: key, mesh: part, texture: texture))
+                        parts.append(Part(key: key, mesh: part, texture: texture, placement: placement))
                     default: continue
                     }
                 }
@@ -66,8 +114,10 @@ enum ImportedOpacityTextures {
                   let uv = geometry.sources(for: .texcoord).first,
                   vertices.usesFloatComponents, vertices.bytesPerComponent == 4, vertices.componentsPerVector == 3,
                   uv.usesFloatComponents, uv.bytesPerComponent == 4, uv.componentsPerVector == 2 else { return }
+            let placement = placement(of: node)
             for (element, material) in zip(geometry.elements, geometry.materials) where element.primitiveType == .triangles {
-                sources.append(Source(vertices: vertices, uv: uv, element: element, material: material.transparent))
+                sources.append(Source(vertices: vertices, uv: uv, element: element, material: material.transparent,
+                                      placement: placement))
             }
         }
 
@@ -75,7 +125,12 @@ enum ImportedOpacityTextures {
         var cutouts: [Source]?
         for part in parts {
             try Task.checkCancellation()
-            let matches = sources.filter { matchesGeometry(part.mesh, source: $0) }
+            var matches = sources.filter { matchesGeometry(part.mesh, source: $0) }
+            if matches.count > 1, let placement = part.placement {
+                matches = matches.filter { source in
+                    source.placement.map { placement.identifies($0) } == true
+                }
+            }
             guard matches.count == 1, let material = matches.first?.material,
                   material.contents is URL, material.mappingChannel == 0,
                   SCNMatrix4EqualToMatrix4(material.contentsTransform, SCNMatrix4Identity),
