@@ -190,6 +190,22 @@ final class SceneState {
         let size: SIMD3<Float>
         let fixed: Bool
         let isBalloon: Bool
+
+        init(_ object: SceneObject) {
+            objectID = object.id
+            kind = object.kind
+            pose = MembranePose(object)
+            size = object.size
+            fixed = object.fixed
+            isBalloon = object.isBalloon
+        }
+    }
+
+    private struct RunningRoundPlacement {
+        let shell: RigidPlacement
+        let basePositions: [Int: SIMD3<Float>]
+        let display: ImportedMembraneSurface?
+        var props: [UUID: (placement: RigidPlacement, penetrates: Bool)] = [:]
     }
 
     fileprivate struct RoundPadSupport: Equatable {
@@ -230,6 +246,7 @@ final class SceneState {
     @ObservationIgnored private var roundPadSupports: [UUID: RoundPadSupport] = [:]
     private var unresolvedRoundHeldPads: [UUID: RoundHeldPadState] = [:]
     @ObservationIgnored private var validatedRigidPlacement: [RigidPlacement]?
+    @ObservationIgnored private var runningRoundPlacements: [UUID: RunningRoundPlacement] = [:]
     @ObservationIgnored private var documentOperationDepth = 0
     @ObservationIgnored private var preservesRestoredStep = false
     @ObservationIgnored private var simulationRemainder: Float = 0
@@ -532,6 +549,8 @@ final class SceneState {
     }
 
     private func refreshPlacementPenetrations(for balloons: Set<UUID>? = nil) {
+        let previousRoundPlacements = runningRoundPlacements
+        runningRoundPlacements.removeAll()
         let showsRoundForce = importedSurfaceForces.contains { id, force in
             force.geometryIdentity.isRoundNormalAsset && importedMembraneSurfaces[id] != nil
         }
@@ -554,38 +573,50 @@ final class SceneState {
                 guard importedCollider || previewIDs.contains(object.id) || (checksImportedBalloons && object.kind == .box) ||
                         (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
-                return RigidPlacement(objectID: object.id, kind: object.kind, pose: MembranePose(object),
-                                      size: object.size, fixed: object.fixed, isBalloon: object.isBalloon)
+                return RigidPlacement(object)
             }
             guard inputs != validatedRigidPlacement else { return }
             validatedRigidPlacement = inputs
         } else {
             validatedRigidPlacement = nil
         }
-        let props: [(id: UUID, pose: MembranePose, shape: ImportedRigidContact, isBox: Bool)] =
+        let props: [(placement: RigidPlacement, shape: ImportedRigidContact, isBox: Bool)] =
             checksImportedBalloons || !previewBalloons.isEmpty ? objects.compactMap { object in
                 let isBox = object.kind == .box
                 guard !object.isBalloon, checksImportedBalloons || !isBox,
                       let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
-                return (object.id, MembranePose(object), shape, isBox)
+                return (RigidPlacement(object), shape, isBox)
             } : []
         var affected = checksRigidProps ? PropRigidDynamics.propPenetrations(in: objects) : []
         for balloon in previewBalloons {
             for prop in props where !prop.isBox {
-                let center = prop.pose.local(MembranePoint(balloon.position))
+                let center = prop.placement.pose.local(MembranePoint(balloon.position))
                 if prop.shape.hasPlacementPenetration(at: center, sphereRadius: Double(balloon.collisionRadius)) {
                     affected.insert(balloon.id)
-                    affected.insert(prop.id)
+                    affected.insert(prop.placement.objectID)
                 }
             }
         }
         if checksImportedBalloons && !props.isEmpty {
             for balloon in objects where balloon.importedAsBalloon && (balloons?.contains(balloon.id) ?? true) {
                 guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
-                let frame = MembranePose(balloon)
-                var positions = importedDoublePresses[balloon.id]?.collisionPositions ??
+                let display = importedMembraneSurfaces[balloon.id]
+                let basePositions = importedDoublePresses[balloon.id]?.collisionPositions ??
                     importedMembranes[balloon.id]?.collisionPositions ?? [:]
-                if let displayed = importedMembraneSurfaces[balloon.id] {
+                let placement = RigidPlacement(balloon)
+                let frame = placement.pose
+                var tested = RunningRoundPlacement(shell: placement, basePositions: basePositions, display: display)
+                // Dragging one tool can leave other tools in expensive steady contact.
+                // A model, pose or deformation change makes the old pair result inapplicable.
+                let previousProps: [UUID: (placement: RigidPlacement, penetrates: Bool)]
+                if balloons != nil, let previous = previousRoundPlacements[balloon.id],
+                   previous.shell == placement, previous.basePositions == basePositions, previous.display == display {
+                    previousProps = previous.props
+                } else {
+                    previousProps = [:]
+                }
+                var positions = basePositions
+                if let displayed = display {
                     let isRoundForce = importedSurfaceForces[balloon.id]?.geometryIdentity.isRoundNormalAsset == true
                     let combinesOpenPressure = importedDoublePresses[balloon.id] == nil &&
                         importedMembranes[balloon.id]?.surface.map { displayed.edits.count > $0.edits.count } == true
@@ -597,17 +628,27 @@ final class SceneState {
                         for edit in displayed.edits { positions[edit.index] = edit.position }
                     }
                 }
-                let refinement = importedMembraneSurfaces[balloon.id]?.roundPad
+                let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
                 for prop in props {
-                    if displayedIndex.hasPlacementPenetration(with: prop.shape, obstacleOrigin: frame.local(prop.pose.origin),
-                                                               obstacleRotation: frame.rotation.inverse * prop.pose.rotation,
-                                                               positions: displayedPositions) {
+                    let id = prop.placement.objectID
+                    let penetrates: Bool
+                    if let previous = previousProps[id], previous.placement == prop.placement {
+                        penetrates = previous.penetrates
+                    } else {
+                        let pose = prop.placement.pose
+                        penetrates = displayedIndex.hasPlacementPenetration(with: prop.shape,
+                            obstacleOrigin: frame.local(pose.origin), obstacleRotation: frame.rotation.inverse * pose.rotation,
+                            positions: displayedPositions)
+                    }
+                    if balloons != nil { tested.props[id] = (prop.placement, penetrates) }
+                    if penetrates {
                         affected.insert(balloon.id)
-                        affected.insert(prop.id)
+                        affected.insert(id)
                     }
                 }
+                if balloons != nil { runningRoundPlacements[balloon.id] = tested }
             }
         }
         if placementPenetrationIDs != affected { placementPenetrationIDs = affected }
