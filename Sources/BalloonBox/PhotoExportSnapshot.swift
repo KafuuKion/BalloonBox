@@ -22,16 +22,27 @@ struct PhotoExportSnapshot: Sendable {
         sourceResource = frame.sourceResource
     }
 
-    func writeHDRHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata) throws {
+    func writeHDRHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
+                      quality: Double = 0.97) throws {
         try write(to: url) {
-            try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil, projection: projection)
+            try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil,
+                                       projection: projection, quality: quality)
         }
     }
 
-    func writePNG(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata) throws {
+    func writeJPEG(to url: URL, includeCaptureMetadata: Bool, quality: Double) throws {
         try write(to: url) {
-            let encoded = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else {
+            try PhotoOutput.jpegData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil,
+                                     projection: projection, quality: quality)
+        }
+    }
+
+    func writePNG(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
+                  compression: PhotoPNGCompression = .balanced) throws {
+        try write(to: url) {
+            let nativePNG = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: nativePNG) }
+            guard let destination = CGImageDestinationCreateWithURL(nativePNG as CFURL, UTType.png.identifier as CFString, 1, nil) else {
                 throw PhotoCheckError("无法开始编码PNG。")
             }
             let properties = includeCaptureMetadata ? captureMetadata?.imageProperties : nil
@@ -39,7 +50,8 @@ struct PhotoExportSnapshot: Sendable {
             CGImageDestinationAddImageAndMetadata(destination, try PhotoOutput.sdrPNGImage(image), metadata,
                                                   properties as CFDictionary?)
             guard CGImageDestinationFinalize(destination) else { throw PhotoCheckError("无法完成PNG编码。") }
-            return encoded as Data
+            let encoded = try Data(contentsOf: nativePNG, options: .alwaysMapped)
+            return try compression.recompress(encoded)
         }
     }
 
@@ -57,6 +69,9 @@ struct PhotoExportSnapshot: Sendable {
                 throw PhotoCheckError("请选择其他文件名，保留导入的照片原件。")
             }
         }
-        try encode().write(to: url, options: .atomic)
+        try Task.checkCancellation()
+        let encoded = try encode()
+        try Task.checkCancellation()
+        try encoded.write(to: url, options: .atomic)
     }
 }

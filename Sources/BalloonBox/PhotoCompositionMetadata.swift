@@ -32,20 +32,19 @@ struct PhotoCompositionMetadata: Sendable {
         return metadata
     }
 
-    /// Merge XMP after Core Image has written the PQ primary and the new scene depth.
-    /// ImageIO copies the encoded image items without a second HEVC encode.
-    static func add(_ metadata: CGImageMetadata, toHEIC encoded: Data) throws -> Data {
+    /// Merge XMP into the encoded image without re-encoding the primary or its auxiliary images.
+    static func add(_ metadata: CGImageMetadata, to encoded: Data, format: String) throws -> Data {
         let output = NSMutableData()
         guard let source = CGImageSourceCreateWithData(encoded as CFData, nil),
               let type = CGImageSourceGetType(source),
               let destination = CGImageDestinationCreateWithData(output, type, CGImageSourceGetCount(source), nil) else {
-            throw PhotoCheckError("无法打开成品HEIC以记录取景。")
+            throw PhotoCheckError("无法打开成品\(format)以记录取景。")
         }
         let options: [CFString: Any] = [kCGImageDestinationMetadata: metadata, kCGImageDestinationMergeMetadata: true]
         var error: Unmanaged<CFError>?
         guard CGImageDestinationCopyImageSource(destination, source, options as CFDictionary, &error) else {
             if let error { throw error.takeRetainedValue() as Error }
-            throw PhotoCheckError("无法将取景信息写入成品HEIC。")
+            throw PhotoCheckError("无法将取景信息写入成品\(format)。")
         }
         return output as Data
     }

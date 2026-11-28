@@ -37,18 +37,6 @@ struct WorkspaceViewport: View {
 }
 
 private struct PhotoPreviewView: View {
-    private enum ExportFormat: String {
-        case heic, png
-
-        func label(hasDepth: Bool?) -> String {
-            switch self {
-            case .heic: hasDepth.map { $0 ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）" } ?? "HDR HEIC"
-            case .png: "SDR PNG"
-            }
-        }
-        var type: UTType { self == .heic ? .heic : .png }
-    }
-
     private struct ReceiverDraft {
         let photoID: UUID
         var first: SIMD2<Double>?
@@ -86,6 +74,7 @@ private struct PhotoPreviewView: View {
     @State private var referenceMetres: Double?
     @State private var rendering = false
     @State private var exporting = false
+    @State private var pngExportTask: Task<Void, Never>?
     @State private var showsVRMControls = false
     private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
@@ -279,9 +268,15 @@ private struct PhotoPreviewView: View {
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存照片")
+                            if let pngExportTask {
+                                Button("取消保存") {
+                                    pngExportTask.cancel()
+                                    self.pngExportTask = nil
+                                }
+                            }
                         }
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
-                            ForEach([ExportFormat.heic, .png], id: \.self) { format in
+                            ForEach(PhotoExportFormat.allCases, id: \.self) { format in
                                 Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
                                     guard scene.sceneHistory?.holdsPhotographyPreview != true,
                                           revision == renderRevision, let frame = delivery.finished(for: revision),
@@ -418,7 +413,7 @@ private struct PhotoPreviewView: View {
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
-    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: ExportFormat) {
+    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: PhotoExportFormat) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
@@ -427,8 +422,8 @@ private struct PhotoPreviewView: View {
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        let metadataOption = PhotoExportMetadataOption(hasMetadata: frame.captureMetadata != nil)
-        panel.accessoryView = metadataOption
+        let options = PhotoExportOptions(format: format, hasMetadata: frame.captureMetadata != nil)
+        panel.accessoryView = options
         panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.rawValue)"
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
@@ -436,21 +431,38 @@ private struct PhotoPreviewView: View {
                 exporting = false
                 return
             }
-            let includeMetadata = metadataOption.state == .on
-            Task { @MainActor in
-                defer { exporting = false }
+            let includeMetadata = options.includesCaptureMetadata
+            let encoding = options.encoding
+            let saveTask = Task { @MainActor in
+                defer {
+                    pngExportTask = nil
+                    exporting = false
+                }
                 do {
                     let snapshot = try await output.snapshot()
-                    try await Task.detached(priority: .userInitiated) {
-                        switch format {
-                        case .heic: try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata)
-                        case .png: try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata)
+                    try Task.checkCancellation()
+                    let encoder = Task.detached(priority: .userInitiated) {
+                        switch encoding {
+                        case .heic(let quality):
+                            try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                        case .jpeg(let quality):
+                            try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                        case .png(let compression):
+                            try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
                         }
-                    }.value
+                    }
+                    try await withTaskCancellationHandler {
+                        try await encoder.value
+                    } onCancel: {
+                        encoder.cancel()
+                    }
+                } catch is CancellationError {
+                    return
                 } catch {
                     exportError = error.localizedDescription
                 }
             }
+            if case .png = encoding { pngExportTask = saveTask }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)
@@ -839,7 +851,8 @@ private struct PhotoLightingControls: View {
             var lightWithNewDirection = previous
             lightWithNewDirection?.groundDirection = lighting.groundDirection
             if lightWithNewDirection == lighting {
-                draft.groundDirection = lighting.groundDirection
+                // A pending manual horizontal move must still override ground calibration on Apply.
+                draft.groundDirection = draft.source.x == lighting.source.x ? lighting.groundDirection : nil
             } else {
                 draft = lighting
             }
