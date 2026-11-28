@@ -63,6 +63,33 @@ struct PhotoObjectLayerRenderer: Sendable {
     }
 
     func render(_ ids: Set<UUID>, includesDepth: Bool = false) throws -> PhotoObjectLayer {
+        let result = try composite(ids, includesDepth: includesDepth)
+        let bounds = result.bounds.map { CGRect(x: $0.left, y: $0.top, width: $0.width, height: $0.height) }
+        return try PhotoObjectLayer(image: result.color.cgImage(), visibleBounds: bounds, visibleDepth: result.depth)
+    }
+
+    func writePSD(_ subjects: [PhotoLayerSubject], framing: ObjectExportFraming, to url: URL) throws {
+        if framing == .canvas { try PhotoPSD.checkCanvas(width: size.width, height: size.height) }
+        let indices = Dictionary(uniqueKeysWithValues: subjects.enumerated().map { ($0.element.id, Int32($0.offset)) })
+        let result = try composite(Set(indices.keys), includesDepth: true, indices: indices)
+        let crop: PhotoPixelBounds?
+        switch framing {
+        case .canvas: crop = nil
+        case .tight:
+            guard let bounds = result.bounds else { throw PhotoObjectLayerError.noVisiblePixels }
+            crop = bounds
+        }
+        guard let pixels = result.pixels else { throw PhotoCheckError("无法获取所选物体的PSD图层。") }
+        let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: size.width, height: size.height)
+        let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
+                                         center: SIMD2<Float>(geometry.center / geometry.dimensions))
+        let capture = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: result.depth)
+        let export = PhotoLayerExport(subjects: subjects, capture: capture, sharp: result.color, hasLens: false)
+        try export.writePSD(to: url, projection: projection, crop: crop)
+    }
+
+    private func composite(_ ids: Set<UUID>, includesDepth: Bool, indices: [UUID: Int32]? = nil) throws
+        -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?, pixels: PhotoLayerPixels?) {
         let (width, height) = (size.width, size.height)
         let (selected, others) = objects.reduce(into: (selected: [PhotoObject](), others: [PhotoObject]())) { groups, object in
             if let id = object.objectID, ids.contains(id) { groups.selected.append(object) }
@@ -72,12 +99,14 @@ struct PhotoObjectLayerRenderer: Sendable {
         guard !ids.isEmpty, renderedIDs == ids else { throw PhotoCheckError("部分所选物体没有可用的摄影网格。") }
 
         let foreground = try projectPhotoObjects(selected, camera: camera, intrinsics: intrinsics,
-                                                 width: width, height: height, lighting: lighting)
+                                                 width: width, height: height, lighting: lighting, ownersByID: indices)
         let occluders = others.isEmpty ? nil : try projectPhotoObjects(others, camera: camera, intrinsics: intrinsics,
                                                                       width: width, height: height, lighting: lighting)
         var result = LinearPhotoImage(width: width, height: height)
         var depth = includesDepth ? [Float](repeating: .infinity, count: width * height) : []
-        var minX = width, minY = height, maxX = -1, maxY = -1
+        var bounds = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
+        var pixels = indices.map { _ in PhotoLayerPixels(count: width * height) }
+        var contributions: [PhotoLayerContribution] = []
 
         for y in 0..<height {
             try Task.checkCancellation()
@@ -89,15 +118,22 @@ struct PhotoObjectLayerRenderer: Sendable {
                 let externalOpaque = occluders?.cameraDepth[index] ?? .infinity
                 let opaqueLimit = min(objectDepth, externalOpaque)
                 let fragments = ((transparent ?? []) + (occluders?.fragments[index] ?? []))
-                    .filter { $0.depth > 0 && $0.depth < opaqueLimit }.sorted(by: Self.fartherFirst)
-                func composite(plateDepth: Float) -> (color: SIMD4<Float>, depth: Float) {
+                    .filter { $0.depth > 0 && $0.depth < opaqueLimit }.sorted(by: ProjectedFragment.fartherFirst)
+                contributions.removeAll(keepingCapacity: true)
+                func composite(plateDepth: Float, weight: Float) -> (color: SIMD4<Float>, depth: Float) {
                     let opaqueSelected = objectDepth < min(externalOpaque, plateDepth)
                     var color: SIMD4<Float> = opaqueSelected ? foreground.color[index] : .zero
+                    if let indices {
+                        let owner = opaqueSelected ? foreground.owners[index] : PhotoLayerPixels.plate
+                        contributions.addVisible(fragments: fragments, before: plateDepth, indices: indices,
+                                                 opaqueOwner: owner, opaqueColor: color, weight: weight)
+                    }
                     var depth: Float = opaqueSelected ? objectDepth : .infinity
                     // Only selected fragments contribute color. Other translucent meshes are holdouts.
                     for fragment in fragments where fragment.depth < plateDepth {
                         let alpha = fragment.color.w
                         color *= 1 - alpha
+                        if alpha == 1 { depth = .infinity }
                         if let id = fragment.objectID, ids.contains(id), alpha > 0 {
                             color += PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
                             depth = min(depth, fragment.depth)
@@ -109,24 +145,21 @@ struct PhotoObjectLayerRenderer: Sendable {
                 let center = photoDepth?.cameraDepth(x: x, y: y, width: width, height: height) ?? .infinity
                 let covered = edgePixel(x: x, y: y, center: center, opaqueDepth: objectDepth,
                                         fragments: transparent, composite: composite)
-                    ?? composite(plateDepth: center)
+                    ?? composite(plateDepth: center, weight: 1)
                 guard Float16(covered.color.w) > 0 else { continue }
                 result[index] = covered.color
                 if includesDepth { depth[index] = covered.depth }
-                minX = min(minX, x)
-                minY = min(minY, y)
-                maxX = max(maxX, x)
-                maxY = max(maxY, y)
+                bounds.include(x: x, y: y)
+                pixels?.record(index, contributions: contributions)
             }
         }
 
-        let bounds = maxX >= minX ? CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1) : nil
-        return try PhotoObjectLayer(image: result.cgImage(), visibleBounds: bounds,
-                                    visibleDepth: includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil)
+        return (result, bounds.isEmpty ? nil : bounds,
+                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels)
     }
 
     private func edgePixel(x: Int, y: Int, center: Float, opaqueDepth: Float, fragments: [ProjectedFragment]?,
-                           composite: (Float) -> (color: SIMD4<Float>, depth: Float))
+                           composite: (Float, Float) -> (color: SIMD4<Float>, depth: Float))
         -> (color: SIMD4<Float>, depth: Float)? {
         guard let occlusion, let occlusionPlate, center.isFinite else { return nil }
         let flags = occlusion.flags(x: x, y: y)
@@ -140,10 +173,10 @@ struct PhotoObjectLayerRenderer: Sendable {
         else { return nil }
 
         if let guide {
-            if guide.nearCoverage == 1 { return composite(guide.nearDepth) }
-            if guide.farCoverage == 1 { return composite(guide.farDepth) }
-            let front = composite(guide.nearDepth)
-            let back = composite(guide.farDepth)
+            if guide.nearCoverage == 1 { return composite(guide.nearDepth, 1) }
+            if guide.farCoverage == 1 { return composite(guide.farDepth, 1) }
+            let front = composite(guide.nearDepth, guide.nearCoverage)
+            let back = composite(guide.farDepth, guide.farCoverage)
             return (front.color * guide.nearCoverage + back.color * guide.farCoverage, min(front.depth, back.depth))
         }
 
@@ -151,17 +184,10 @@ struct PhotoObjectLayerRenderer: Sendable {
         var color = SIMD4<Float>.zero
         var depth = Float.infinity
         for offset in PhotoOcclusionSampling.offsets {
-            let sample = composite(occlusion.depth(at: point + offset, fallback: center))
+            let sample = composite(occlusion.depth(at: point + offset, fallback: center), 0.25)
             color += sample.color
             depth = min(depth, sample.depth)
         }
         return (color / Float(PhotoOcclusionSampling.offsets.count), depth)
-    }
-
-    private static func fartherFirst(_ lhs: ProjectedFragment, _ rhs: ProjectedFragment) -> Bool {
-        if lhs.depth != rhs.depth { return lhs.depth > rhs.depth }
-        let left = lhs.objectID?.uuidString ?? ""
-        let right = rhs.objectID?.uuidString ?? ""
-        return left == right ? lhs.surfaceIndex < rhs.surfaceIndex : left < right
     }
 }

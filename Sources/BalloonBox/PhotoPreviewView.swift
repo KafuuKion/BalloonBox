@@ -82,7 +82,7 @@ private struct PhotoPreviewView: View {
     @State private var referenceMetres: Double?
     @State private var rendering = false
     @State private var exporting = false
-    @State private var pngExportTask: Task<Void, Never>?
+    @State private var cancellableExportTask: Task<Void, Never>?
     @State private var showsVRMControls = false
     private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
@@ -286,10 +286,10 @@ private struct PhotoPreviewView: View {
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存照片")
-                            if let pngExportTask {
+                            if let cancellableExportTask {
                                 Button("取消保存") {
-                                    pngExportTask.cancel()
-                                    self.pngExportTask = nil
+                                    cancellableExportTask.cancel()
+                                    self.cancellableExportTask = nil
                                 }
                             }
                         }
@@ -521,11 +521,11 @@ private struct PhotoPreviewView: View {
             let encoding = options.encoding
             let saveTask = Task { @MainActor in
                 defer {
-                    pngExportTask = nil
+                    cancellableExportTask = nil
                     exporting = false
                 }
                 do {
-                    let snapshot = try await output.snapshot()
+                    let snapshot = try await output.snapshot(captureLayers: format == .psd)
                     try Task.checkCancellation()
                     let encoder = Task.detached(priority: .userInitiated) {
                         switch encoding {
@@ -535,6 +535,8 @@ private struct PhotoPreviewView: View {
                             try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .png(let compression):
                             try snapshot.writePNG(to: url, includeCaptureMetadata: includeMetadata, compression: compression)
+                        case .psd:
+                            try snapshot.writePSD(to: url, includeCaptureMetadata: includeMetadata)
                         }
                     }
                     try await withTaskCancellationHandler {
@@ -548,7 +550,7 @@ private struct PhotoPreviewView: View {
                     exportError = error.localizedDescription
                 }
             }
-            if case .png = encoding { pngExportTask = saveTask }
+            if format == .png || format == .psd { cancellableExportTask = saveTask }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)

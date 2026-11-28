@@ -866,14 +866,8 @@ private struct SceneObjectList: View {
 
     @ViewBuilder
     private func exportFormats(_ ids: Set<UUID>, layout: ObjectExportLayout) -> some View {
-        let formats = ObjectExportFormat.allCases
-        if formats.count == 1, let format = formats.first {
-            exportFrames(ids, layout: layout, format: format, showsFormat: true)
-        } else {
-            ForEach(formats, id: \.self) { format in
-                Menu(format.label) { exportFrames(ids, layout: layout, format: format, showsFormat: false) }
-            }
-        }
+        exportFrames(ids, layout: layout, format: .png, showsFormat: true)
+        Menu(ObjectExportFormat.psd.label) { exportFrames(ids, layout: layout, format: .psd, showsFormat: false) }
     }
 
     private func exportFrames(_ ids: Set<UUID>, layout: ObjectExportLayout, format: ObjectExportFormat,

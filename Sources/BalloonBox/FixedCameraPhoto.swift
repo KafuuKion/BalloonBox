@@ -466,11 +466,14 @@ struct ProjectedSurface: Sendable {
     // Linear camera depths in the same scale as the photo's registered map.
     let cameraDepth: [Float]
     let fragments: [Int: [ProjectedFragment]]
+    let owners: [Int32]
 
-    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:]) {
+    init(color: LinearPhotoImage, cameraDepth: [Float], fragments: [Int: [ProjectedFragment]] = [:],
+         owners: [Int32] = []) {
         self.color = color
         self.cameraDepth = cameraDepth
         self.fragments = fragments
+        self.owners = owners
     }
 
     // Older offscreen fixtures describe their virtual surfaces with sRGB8 swatches.
@@ -484,20 +487,22 @@ struct ProjectedSurface: Sendable {
 }
 
 func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
-                      background: LinearPhotoImage?, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
+                      background: LinearPhotoImage?, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
+                      layerCapture: PhotoLayerCapture? = nil) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     if let depthScale, !depthScale.isFinite || depthScale <= 0 {
         throw PhotoCheckError("无法使用当前的照片深度比例。")
     }
     let aligned = depthScale != nil && photo.depth != nil
     let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
-                                     alignedDepthSurface: aligned ? surface : nil, depthEdges: depthEdges)
+                                     alignedDepthSurface: aligned ? surface : nil, depthEdges: depthEdges,
+                                     layerCapture: layerCapture)
     if aligned { return result }
     return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
 }
 
 private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
                              background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil,
-                             depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil
+                             depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil, layerCapture: PhotoLayerCapture? = nil
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
@@ -508,6 +513,8 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     let recordsDepth = alignedDepthSurface != nil
     let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
     let backgroundForOcclusion = occlusion == nil ? nil : color
+    let plate = layerCapture == nil ? nil : color
+    var layerPixels = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }
     var visibleDepth = alignedDepthSurface?.cameraDepth ?? []
     var hasDepth = false
 
@@ -525,7 +532,9 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                   ?? surfaces.contains(where: { $0.cameraDepth[pixel].isFinite })),
                case let flags = occlusion.flags(x: x, y: y), flags != 0,
                let edge = occlusionEdge(occlusion, flags: flags, x: x, y: y, pixel: pixel, center: nearest,
-                                        raster: plateRaster, surfaces: surfaces, layers: layers) {
+                                        raster: plateRaster, surfaces: surfaces, layers: layers,
+                                        layerCapture: layerCapture) {
+                layerPixels?.record(pixel, contributions: edge.contributions)
                 color[pixel] = edge.color
                 if recordsDepth {
                     visibleDepth[pixel] = edge.depth
@@ -545,6 +554,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 hasDepth = hasDepth || visible.isFinite
             }
             var destination = color[pixel]
+            var opaqueOwner = PhotoLayerPixels.plate
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
                 let objectDepth = surface.cameraDepth[pixel]
@@ -552,15 +562,23 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 if objectColor.w == 1, objectDepth > 0, objectDepth < nearest {
                     destination = objectColor
                     nearest = objectDepth
+                    if layerCapture != nil { opaqueOwner = surface.owners[pixel] }
                 }
             }
             guard !layers.isEmpty else {
                 color[pixel] = destination
+                if opaqueOwner >= 0 { layerPixels?.owners[pixel] = opaqueOwner }
                 continue
             }
             let fragments = layers
                 .filter { $0.depth > 0 && $0.depth < nearest }
-                .sorted(by: photoPainterOrder)
+                .sorted(by: ProjectedFragment.fartherFirst)
+            if let layerCapture {
+                var contributions: [PhotoLayerContribution] = []
+                contributions.addVisible(fragments: fragments, before: nearest, indices: layerCapture.indices,
+                                         opaqueOwner: opaqueOwner, opaqueColor: destination)
+                layerPixels?.record(pixel, contributions: contributions)
+            }
             for fragment in fragments {
                 let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
                 destination = source + destination * (1 - source.w)
@@ -570,13 +588,18 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     }
     let depth = hasDepth ? PhotoFrameDepth(width: width, height: height, metres: visibleDepth,
                                            isRelative: photo.depth?.accuracy == .relative) : nil
+    if let layerCapture, let layerPixels, let plate, let surface = surfaces.first {
+        let registered = try depth ?? PhotoFrameDepth.preview(photo: photo, depthScale: depthScale,
+                                                              surface: surface, retainVirtualDepth: true)
+        layerCapture.result.withLock { $0 = .init(pixels: layerPixels, background: plate, depth: registered) }
+    }
     return (color, depth)
 }
 
 private func occlusionEdge(
     _ sampling: PhotoOcclusionSampling, flags: UInt8, x: Int, y: Int, pixel: Int, center: Float, raster: LinearPhotoImage,
-    surfaces: [ProjectedSurface], layers: [ProjectedFragment]
-) -> (color: SIMD4<Float>, depth: Float)? {
+    surfaces: [ProjectedSurface], layers: [ProjectedFragment], layerCapture: PhotoLayerCapture?
+) -> (color: SIMD4<Float>, depth: Float, contributions: [PhotoLayerContribution])? {
     let guide = sampling.guide(x: x, y: y, color: raster, flags: flags)
     let range = if let guide { guide.nearDepth...guide.farDepth } else { sampling.depthRange(x: x, y: y) }
     let near = min(range.lowerBound, center, guide?.nearDepth ?? center)
@@ -588,38 +611,49 @@ private func occlusionEdge(
 
     var opaqueDepth = Float.infinity
     var opaqueColor = SIMD4<Float>.zero
+    var opaqueOwner = PhotoLayerPixels.plate
     for surface in surfaces {
         let source = surface.color[pixel], depth = surface.cameraDepth[pixel]
         if source.w == 1, depth > 0, depth < opaqueDepth {
             opaqueDepth = depth
             opaqueColor = source
+            if layerCapture != nil { opaqueOwner = surface.owners[pixel] }
         }
     }
     let fragments = layers
         .filter { $0.color.w > 0 && $0.depth > 0 && $0.depth < opaqueDepth }
-        .sorted(by: photoPainterOrder)
-    func composite(photoDepth: Float, plate: SIMD4<Float>) -> (SIMD4<Float>, Float) {
+        .sorted(by: ProjectedFragment.fartherFirst)
+    let plate = raster[pixel]
+    var contributions: [PhotoLayerContribution] = []
+    func composite(photoDepth: Float, input: SIMD4<Float>, weight: Float) -> (SIMD4<Float>, Float) {
         let limit = min(opaqueDepth, photoDepth)
-        var color = opaqueDepth < photoDepth ? opaqueColor : plate
+        let seesOpaque = opaqueDepth < photoDepth
+        var color = seesOpaque ? opaqueColor : input
+        if let layerCapture {
+            contributions.addVisible(fragments: fragments, before: limit, indices: layerCapture.indices,
+                                     opaqueOwner: seesOpaque ? opaqueOwner : PhotoLayerPixels.plate, opaqueColor: opaqueColor,
+                                     weight: weight, colorOffset: SIMD3(plate.x - input.x, plate.y - input.y, plate.z - input.z))
+        }
         for fragment in fragments where fragment.depth < limit {
             let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
             color = source + color * (1 - source.w)
         }
         return (color, min(limit, fragments.last?.depth ?? .infinity))
     }
-    let plate = raster[pixel]
     if let guide {
         if guide.nearCoverage == 1 {
-            return composite(photoDepth: guide.nearDepth, plate: plate)
+            let sample = composite(photoDepth: guide.nearDepth, input: plate, weight: 1)
+            return (sample.0, sample.1, contributions)
         }
         if guide.farCoverage == 1 {
-            return composite(photoDepth: guide.farDepth, plate: plate)
+            let sample = composite(photoDepth: guide.farDepth, input: plate, weight: 1)
+            return (sample.0, sample.1, contributions)
         }
-        let visibleNear = composite(photoDepth: guide.nearDepth, plate: guide.nearColor)
-        let visibleFar = composite(photoDepth: guide.farDepth, plate: guide.farColor)
+        let visibleNear = composite(photoDepth: guide.nearDepth, input: guide.nearColor, weight: guide.nearCoverage)
+        let visibleFar = composite(photoDepth: guide.farDepth, input: guide.farColor, weight: guide.farCoverage)
         let color = plate + guide.nearCoverage * (visibleNear.0 - guide.nearColor)
                           + guide.farCoverage * (visibleFar.0 - guide.farColor)
-        return (color, min(visibleNear.1, visibleFar.1))
+        return (color, min(visibleNear.1, visibleFar.1), contributions)
     }
 
     let point = SIMD2(Double(x), Double(y))
@@ -627,18 +661,11 @@ private func occlusionEdge(
     var firstVisible = Float.infinity
     for offset in PhotoOcclusionSampling.offsets {
         let photoDepth = sampling.depth(at: point + offset, fallback: center)
-        let sample = composite(photoDepth: photoDepth, plate: plate)
+        let sample = composite(photoDepth: photoDepth, input: plate, weight: 0.25)
         color += sample.0
         firstVisible = min(firstVisible, sample.1)
     }
-    return (color * 0.25, firstVisible)
-}
-
-private func photoPainterOrder(_ left: ProjectedFragment, _ right: ProjectedFragment) -> Bool {
-    if left.depth != right.depth { return left.depth > right.depth }
-    let leftID = left.objectID?.uuidString ?? "", rightID = right.objectID?.uuidString ?? ""
-    if leftID != rightID { return leftID < rightID }
-    return left.surfaceIndex < right.surfaceIndex
+    return (color * 0.25, firstVisible, contributions)
 }
 
 // Explicit SDR result for the standalone legacy occlusion fixture.

@@ -9,11 +9,13 @@ struct PhotoExportSnapshot: Sendable {
     let depth: PhotoFrameDepth?
     let captureMetadata: PhotoCaptureMetadata?
     private let projection: PhotoIntrinsics?
+    private let layers: PhotoLayerExport?
     private let sourceURL: URL?
     private let sourceResource: SceneDocument.Resource?
 
     init(frame: PhotoBackground.Frame) {
         projection = frame.projectionIntrinsics
+        layers = frame.layerExport
         image = frame.image
         mode = frame.mode
         depth = frame.depth
@@ -55,7 +57,24 @@ struct PhotoExportSnapshot: Sendable {
         }
     }
 
+    func writePSD(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata) throws {
+        guard let layers else { throw PhotoCheckError("当前摄影帧未采集PSD图层。") }
+        try withDestination(url) {
+            try layers.writePSD(to: url, master: image, projection: projection,
+                                captureMetadata: includeCaptureMetadata ? captureMetadata : nil)
+        }
+    }
+
     private func write(to url: URL, encode: () throws -> Data) throws {
+        try withDestination(url) {
+            try Task.checkCancellation()
+            let encoded = try encode()
+            try Task.checkCancellation()
+            try encoded.write(to: url, options: .atomic)
+        }
+    }
+
+    private func withDestination(_ url: URL, write: () throws -> Void) throws {
         guard url.isFileURL else { throw PhotoCheckError("请选择本地保存位置。") }
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
@@ -69,9 +88,6 @@ struct PhotoExportSnapshot: Sendable {
                 throw PhotoCheckError("请选择其他文件名，保留导入的照片原件。")
             }
         }
-        try Task.checkCancellation()
-        let encoded = try encode()
-        try Task.checkCancellation()
-        try encoded.write(to: url, options: .atomic)
+        try write()
     }
 }

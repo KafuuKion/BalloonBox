@@ -75,21 +75,25 @@ enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
 /// Capture the pose and photographic settings seen when Save was chosen. For a
 /// simplified editing frame, run the same request with full optics and sampling.
 enum PhotoPreviewOutput: Sendable {
-    case ready(PhotoExportSnapshot)
+    case ready(PhotoExportSnapshot, PhotoBackground.RenderRequest)
     case render(PhotoBackground.RenderRequest)
 
     var knownDepth: Bool? {
-        if case .ready(let frame) = self { return frame.depth != nil }
+        if case .ready(let frame, _) = self { return frame.depth != nil }
         return nil
     }
 
-    func snapshot() async throws -> PhotoExportSnapshot {
+    func snapshot(captureLayers: Bool = false) async throws -> PhotoExportSnapshot {
+        let request: PhotoBackground.RenderRequest
         switch self {
-        case .ready(let frame): return frame
-        case .render(let request):
-            let frame = try await request.render()
-            return PhotoExportSnapshot(frame: frame)
+        case .ready(let frame, let original):
+            if !captureLayers { return frame }
+            request = original
+        case .render(let original):
+            request = original
         }
+        let frame = try await request.render(captureLayers: captureLayers)
+        return PhotoExportSnapshot(frame: frame)
     }
 }
 
@@ -249,7 +253,7 @@ final class PhotoPreviewDelivery {
         guard isCurrent() else { throw CancellationError() }
         // An editing frame can match the output dimensions and still have simplified optics.
         let output: PhotoPreviewOutput = quality == .standard && size == request.nativeSize
-            ? .ready(PhotoExportSnapshot(frame: frame))
+            ? .ready(PhotoExportSnapshot(frame: frame), request)
             : .render(request)
         let completed = (revision: revision, presentation: Presentation.complete(frame, output))
         lastCompleted = completed

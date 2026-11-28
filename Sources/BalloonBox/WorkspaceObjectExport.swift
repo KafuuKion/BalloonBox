@@ -8,10 +8,21 @@ enum ObjectExportLayout: Sendable {
 }
 
 enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
-    case png
+    case png, psd
 
-    var label: String { "透明 PNG" }
-    var contentType: UTType { .png }
+    var label: String {
+        switch self {
+        case .png: "透明 PNG"
+        case .psd: "分图层 PSD"
+        }
+    }
+
+    var contentType: UTType {
+        switch self {
+        case .png: .png
+        case .psd: UTType(importedAs: "com.adobe.photoshop-image")
+        }
+    }
 
     func encode(_ objects: [WorkspaceObjectExport.Object], from renderer: PhotoObjectLayerRenderer,
                 framing: ObjectExportFraming, to url: URL) throws {
@@ -23,6 +34,9 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
             CGImageDestinationAddImage(encoder, image, nil)
             guard CGImageDestinationFinalize(encoder) else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
+        case .psd:
+            let subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
+            try renderer.writePSD(subjects, framing: framing, to: url)
         }
     }
 }
@@ -101,6 +115,11 @@ struct WorkspaceObjectExport: Sendable {
         switch layout {
         case .merged:
             try request.checkObjectExportDestination(destination)
+            if format == .psd {
+                // The streaming PSD writer already stages and publishes atomically.
+                try format.encode(objects, from: renderer, framing: framing, to: destination)
+                return Result(files: [destination], items: [])
+            }
             let staging = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try files.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? files.removeItem(at: staging) }
