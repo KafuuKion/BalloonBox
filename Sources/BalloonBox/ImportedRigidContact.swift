@@ -529,6 +529,18 @@ struct ImportedRigidContact: Sendable {
         return result ?? containedContact(with: obstacle, pose: pose)
     }
 
+    /// The rigid preview balloon has the same sphere proxy as the running solver.
+    func hasPlacementPenetration(at center: Point, sphereRadius: Double) -> Bool {
+        guard let bounds = nodes.first?.bounds, let hit = sphereContact(at: center, radius: sphereRadius) else { return false }
+        let scale = max(sphereRadius, simd_reduce_max(simd_abs(center)),
+                        Double(simd_reduce_max(simd_max(simd_abs(bounds.lower), simd_abs(bounds.upper)))))
+        return hit.depth > Self.placementTolerance(at: scale)
+    }
+
+    private static func placementTolerance(at scale: Double) -> Double {
+        8 * Double(Float(scale).ulp)
+    }
+
     /// Detects an actual surface crossing or interior overlap at a stored pose.
     /// Sparse positions replace the edited membrane vertices in every narrow-phase query.
     func hasPlacementPenetration(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
@@ -548,7 +560,7 @@ struct ImportedRigidContact: Sendable {
                         Double(simd_reduce_max(simd_max(simd_abs(root.lower), simd_abs(root.upper)))),
                         Double(simd_reduce_max(simd_max(simd_abs(otherRoot.lower), simd_abs(otherRoot.upper)))),
                         simd_reduce_max(padding))
-        let tolerance = 8 * Double(Float(scale).ulp)
+        let tolerance = Self.placementTolerance(at: scale)
         func inObstacle(_ point: Point) -> Bool {
             obstacle.strictlyEncloses(inverse * (point - pose.position), clearance: tolerance)
         }

@@ -537,6 +537,8 @@ final class SceneState {
         }
         let checksRigidProps = objects.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
         let checksImportedBalloons = objects.contains(where: \.importedAsBalloon)
+        let previewBalloons = balloons == nil ? objects.filter { $0.kind == .balloon && membranes[$0.id] == nil } : []
+        let previewIDs = Set(previewBalloons.map(\.id))
         let showsAnchor = importedSurfaceAnchors.contains { id, anchor in
             anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id)
         }
@@ -549,7 +551,7 @@ final class SceneState {
                 } else {
                     importedCollider = false
                 }
-                guard importedCollider || (checksImportedBalloons && object.kind == .box) ||
+                guard importedCollider || previewIDs.contains(object.id) || (checksImportedBalloons && object.kind == .box) ||
                         (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
                 return RigidPlacement(objectID: object.id, kind: object.kind, pose: MembranePose(object),
@@ -560,12 +562,24 @@ final class SceneState {
         } else {
             validatedRigidPlacement = nil
         }
-        let props: [(UUID, MembranePose, ImportedRigidContact)] = checksImportedBalloons ? objects.compactMap { object in
-            guard !object.isBalloon, let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
-            return (object.id, MembranePose(object), shape)
-        } : []
+        let props: [(id: UUID, pose: MembranePose, shape: ImportedRigidContact, isBox: Bool)] =
+            checksImportedBalloons || !previewBalloons.isEmpty ? objects.compactMap { object in
+                let isBox = object.kind == .box
+                guard !object.isBalloon, checksImportedBalloons || !isBox,
+                      let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
+                return (object.id, MembranePose(object), shape, isBox)
+            } : []
         var affected = checksRigidProps ? PropRigidDynamics.fixedPropPenetrations(in: objects) : []
-        if !props.isEmpty {
+        for balloon in previewBalloons {
+            for prop in props where !prop.isBox {
+                let center = prop.pose.local(MembranePoint(balloon.position))
+                if prop.shape.hasPlacementPenetration(at: center, sphereRadius: Double(balloon.collisionRadius)) {
+                    affected.insert(balloon.id)
+                    affected.insert(prop.id)
+                }
+            }
+        }
+        if checksImportedBalloons && !props.isEmpty {
             for balloon in objects where balloon.importedAsBalloon && (balloons?.contains(balloon.id) ?? true) {
                 guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
                 let frame = MembranePose(balloon)
@@ -586,12 +600,12 @@ final class SceneState {
                 let refinement = importedMembraneSurfaces[balloon.id]?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
-                for (id, prop, shape) in props {
-                    if displayedIndex.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(prop.origin),
-                                                               obstacleRotation: frame.rotation.inverse * prop.rotation,
+                for prop in props {
+                    if displayedIndex.hasPlacementPenetration(with: prop.shape, obstacleOrigin: frame.local(prop.pose.origin),
+                                                               obstacleRotation: frame.rotation.inverse * prop.pose.rotation,
                                                                positions: displayedPositions) {
                         affected.insert(balloon.id)
-                        affected.insert(id)
+                        affected.insert(prop.id)
                     }
                 }
             }
@@ -1806,6 +1820,7 @@ final class SceneState {
         if enabled { clearImportedSurfaceSculptPick(on: id) }
         if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
         membraneMembershipRevision = UUID()
+        schedulePlacementValidation()
     }
 
     private func prepareMembranePlatform(_ object: SceneObject, model: ImportedModel) {
