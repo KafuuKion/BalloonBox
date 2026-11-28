@@ -16,8 +16,8 @@ struct PhotoDepthCanvasLayout {
                             width: width, height: height)
     }
 
-    func normalized(viewportPoint point: CGPoint) -> SIMD2<Float>? {
-        guard point.x.isFinite, point.y.isFinite else { return nil }
+    func normalized(viewportPoint point: CGPoint, clampOutside: Bool = true) -> SIMD2<Float>? {
+        guard point.x.isFinite, point.y.isFinite, clampOutside || imageFrame.contains(point) else { return nil }
         let x = (point.x - imageFrame.minX) / imageFrame.width
         let y = (point.y - imageFrame.minY) / imageFrame.height
         return SIMD2(clamp(x), clamp(y))
@@ -29,7 +29,7 @@ struct PhotoDepthCanvasLayout {
     }
 
     func depthSamplePoint(at location: CGPoint, depth: ScreenDepth, displayedRaster: SIMD2<Int>?) -> SIMD2<Float>? {
-        guard imageFrame.contains(location), let point = normalized(viewportPoint: location) else { return nil }
+        guard let point = normalized(viewportPoint: location, clampOutside: false) else { return nil }
         guard let displayedRaster else { return point }
         return depth.sampleCenter(at: point, colorWidth: displayedRaster.x, colorHeight: displayedRaster.y)
     }

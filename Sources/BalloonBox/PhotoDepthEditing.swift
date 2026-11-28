@@ -258,7 +258,7 @@ struct PhotoDepthEditing {
 
     private struct Hit {
         let index: Int
-        let distanceFromStart: Float
+        let distanceToAnchor: Float
         let coverage: Float
     }
 
@@ -266,7 +266,7 @@ struct PhotoDepthEditing {
         let brush: PhotoDepthBrush
         let boundary: DepthSelectionBoundary?
         let edge: PhotoDepthBrushEdge
-        var lastPoint: SIMD2<Float>
+        var lastPoint: SIMD2<Float>?
         var depthOffset: Float?
         var touched: [Int: Sample] = [:]
 
@@ -308,21 +308,22 @@ struct PhotoDepthEditing {
     var strokeChangesDepth: Bool { stroke?.touched.isEmpty == false }
 
     mutating func begin(_ brush: PhotoDepthBrush, at point: SIMD2<Float>, source: ScreenDepth,
-                        selection: PhotoDepthSelection?, edge: PhotoDepthBrushEdge) -> Bool {
+                        selection: PhotoDepthSelection?, edge: PhotoDepthBrushEdge,
+                        offsetAnchor: SIMD2<Float>? = nil) -> Bool {
         finish()
         guard brush.isValid, edge.isValid, Self.contains(point) else { return false }
         let size = SIMD2(Float(source.width), Float(source.height))
         let boundary = selection.map { DepthSelectionBoundary($0, size: size) }
         stroke = Stroke(brush: brush, boundary: boundary, edge: edge, lastPoint: point)
-        _ = move(to: point, source: source)
+        _ = move(to: point, source: source, offsetAnchor: offsetAnchor)
         return true
     }
 
     @discardableResult
-    mutating func move(to point: SIMD2<Float>, source: ScreenDepth) -> Bool {
+    mutating func move(to point: SIMD2<Float>, source: ScreenDepth, offsetAnchor: SIMD2<Float>? = nil) -> Bool {
         guard var stroke, Self.contains(point) else { return false }
         let size = SIMD2(Float(source.width), Float(source.height))
-        let start = stroke.lastPoint * size
+        let start = (stroke.lastPoint ?? point) * size
         let end = point * size
         let radius = max(1, stroke.brush.radius * min(size.x, size.y))
         let feather = radius * stroke.edge.softness
@@ -335,6 +336,9 @@ struct PhotoDepthEditing {
         let path = DepthBrushSegment(from: start, to: end)
         let radiusSquared = radius * radius
         let needsOffset = stroke.edge.preservesGradient && stroke.depthOffset == nil && stroke.brush.paintDepth != nil
+        // The preview may sample a neighboring source cell. Use that sample to pin the correction,
+        // while keeping the brush footprint at the pointer and respecting the active selection.
+        let anchor = offsetAnchor.map { $0 * size } ?? start
         var hits: [Hit] = []
         for y in top...bottom {
             for x in left...right {
@@ -345,18 +349,17 @@ struct PhotoDepthEditing {
                 let coverage = rim * (stroke.boundary?.weight(at: center, feather: feather) ?? 1)
                 let index = y * source.width + x
                 guard coverage > (stroke.touched[index]?.coverage ?? 0) else { continue }
-                hits.append(Hit(index: index, distanceFromStart: needsOffset ? simd_distance_squared(center, start) : 0,
+                hits.append(Hit(index: index, distanceToAnchor: needsOffset ? simd_distance_squared(center, anchor) : 0,
                                 coverage: coverage))
             }
         }
 
         if needsOffset, let target = stroke.brush.paintDepth {
-            // Pin the correction once to the nearest valid sample covered when the stroke starts.
             var nearest = Float.infinity
-            for hit in hits where hit.distanceFromStart < nearest {
+            for hit in hits where hit.distanceToAnchor < nearest {
                 let before = stroke.touched[hit.index]?.before ?? edited?.values[hit.index] ?? source.values[hit.index]
                 guard before.isFinite, before > 0 else { continue }
-                nearest = hit.distanceFromStart
+                nearest = hit.distanceToAnchor
                 stroke.depthOffset = target - before
             }
         }
@@ -377,6 +380,9 @@ struct PhotoDepthEditing {
         self.stroke = stroke
         return changed
     }
+
+    /// Keep the stroke's undo entry without drawing a segment across the space outside the image.
+    mutating func breakStrokePath() { stroke?.lastPoint = nil }
 
     mutating func finish() {
         defer { stroke = nil }
