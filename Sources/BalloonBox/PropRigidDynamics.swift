@@ -179,6 +179,17 @@ enum PropRigidDynamics {
         var reversed: Self { Self(normal: -normal, depth: depth, point: point) }
     }
 
+    static func finitePlacementMesh(for object: SceneObject) -> ImportedRigidContact? {
+        switch object.kind {
+        case .imported(let model):
+            return model.rigidContact
+        case .box:
+            return Box(center: .zero, half: Point(object.size) / 2).mesh()
+        default:
+            return nil
+        }
+    }
+
     /// Use the same finite colliders and depth tolerance as the rigid step.
     /// In a paused placement both bodies stay put until the user clears the pair.
     static func fixedPropPenetrations(in objects: [SceneObject]) -> Set<UUID> {
