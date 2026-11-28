@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -28,12 +29,18 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
                 framing: ObjectExportFraming, to url: URL) throws {
         switch self {
         case .png:
-            let layer = try renderer.render(Set(objects.map(\.id)))
-            let image = try layer.pngImage(framing: framing)
+            let image = try renderer.render(Set(objects.map(\.id))).pngImage(framing: framing)
+            try Task.checkCancellation()
+            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                throw PhotoCheckError("无法创建透明 PNG 暂存文件。")
+            }
             guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, contentType.identifier as CFString, 1, nil)
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
             CGImageDestinationAddImage(encoder, image, nil)
-            guard CGImageDestinationFinalize(encoder) else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
+            try Task.checkCancellation()
+            let finished = CGImageDestinationFinalize(encoder)
+            try Task.checkCancellation()
+            guard finished else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
         case .psd:
             let subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
             try renderer.writePSD(subjects, framing: framing, to: url)
@@ -113,8 +120,6 @@ struct WorkspaceObjectExport: Sendable {
         let access = destination.startAccessingSecurityScopedResource()
         defer { if access { destination.stopAccessingSecurityScopedResource() } }
         let renderer = try request.objectLayerRenderer()
-        let files = FileManager.default
-
         switch layout {
         case .merged:
             try request.checkObjectExportDestination(destination)
@@ -123,13 +128,14 @@ struct WorkspaceObjectExport: Sendable {
                 try format.encode(objects, from: renderer, framing: framing, to: destination)
                 return Result(files: [destination], items: [])
             }
-            let staging = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try files.createDirectory(at: staging, withIntermediateDirectories: false)
-            defer { try? files.removeItem(at: staging) }
-            let file = staging.appendingPathComponent("output." + format.rawValue)
+            let file = destination.deletingLastPathComponent().appendingPathComponent(".BalloonBox-\(UUID()).png")
+            defer { try? FileManager.default.removeItem(at: file) }
             try format.encode(objects, from: renderer, framing: framing, to: file)
             try Task.checkCancellation()
-            try Data(contentsOf: file, options: .mappedIfSafe).write(to: destination, options: .atomic)
+            let status = file.withUnsafeFileSystemRepresentation { source in
+                destination.withUnsafeFileSystemRepresentation { target in Darwin.rename(source, target) }
+            }
+            guard status == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
             return Result(files: [destination], items: [])
         case .separate:
             return try writeBatch(using: renderer, in: destination)

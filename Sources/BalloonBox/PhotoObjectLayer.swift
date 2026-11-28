@@ -8,22 +8,33 @@ struct PhotoObjectLayer: Sendable {
     let visibleDepth: PhotoFrameDepth?
 
     func pngImage(framing: ObjectExportFraming) throws -> CGImage {
+        try Task.checkCancellation()
         guard framing == .tight else { return try PhotoOutput.sdrPNGImage(image) }
         guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
 
         // Render only the float-alpha bounds, then trim any margins that vanish in 8-bit alpha.
         let sdr = try PhotoOutput.sdrPNGImage(image, croppingTo: visibleBounds)
-        let raster = try RGBAImage(sdr)
-        var bounds = PhotoPixelBounds(top: raster.height, left: raster.width, bottom: 0, right: 0)
-        for y in 0..<raster.height {
-            try Task.checkCancellation()
-            let row = y * raster.width * 4
-            for x in 0..<raster.width where raster.bytes[row + x * 4 + 3] != 0 {
-                bounds.include(x: x, y: y)
+        try Task.checkCancellation()
+        guard let alpha = CGContext(data: nil, width: sdr.width, height: sdr.height, bitsPerComponent: 8,
+                                    bytesPerRow: 0, space: nil, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)),
+              let data = alpha.data else {
+            throw PhotoCheckError("无法读取导出图像的透明度。")
+        }
+        alpha.setBlendMode(.copy)
+        alpha.draw(sdr, in: CGRect(x: 0, y: 0, width: sdr.width, height: sdr.height))
+        var bounds = PhotoPixelBounds(top: sdr.height, left: sdr.width, bottom: 0, right: 0)
+        try withExtendedLifetime(alpha) {
+            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<sdr.height {
+                try Task.checkCancellation()
+                let row = y * alpha.bytesPerRow
+                for x in 0..<sdr.width where bytes[row + x] != 0 {
+                    bounds.include(x: x, y: y)
+                }
             }
         }
         guard !bounds.isEmpty else { throw PhotoObjectLayerError.noVisiblePixels }
-        if bounds.width == raster.width && bounds.height == raster.height { return sdr }
+        if bounds.width == sdr.width && bounds.height == sdr.height { return sdr }
         return try crop(sdr, to: CGRect(x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height))
     }
 
