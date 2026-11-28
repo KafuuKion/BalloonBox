@@ -251,16 +251,21 @@ struct PhotoOcclusionSampling: Sendable {
             return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
                 ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
         }
-        // At native photo resolution the auxiliary cell can cross multiple output pixels.
-        // A color fit must keep the local measured near surface when a supported pair includes it.
         if mapPerPixel.x < 1, mapPerPixel.y < 1,
            0 < fit.guide.nearCoverage, 0 < fit.guide.farCoverage,
-           let measured = map.value(x: x, y: y, colorWidth: color.width, colorHeight: color.height),
-           fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale,
-           let supported = fitGuide(x: x, y: y, color: color, flags: flags,
-                                    allowLayerVariation: true, measuredNear: measured)?.guide,
-           supported.farDepth >= fit.guide.nearDepth {
-            return supported
+           let measured = map.value(x: x, y: y, colorWidth: color.width, colorHeight: color.height) {
+            // Keep the local measured near surface when a supported pair includes it.
+            if fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale,
+               let supported = fitGuide(x: x, y: y, color: color, flags: flags,
+                                        allowLayerVariation: true, measuredNear: measured)?.guide,
+               supported.farDepth >= fit.guide.nearDepth {
+                return supported
+            }
+            if measured * scale > fit.guide.farDepth, let far = continuedFarDepth(at: fit, x: x, y: y) {
+                return Guide(nearDepth: fit.guide.nearDepth, farDepth: far,
+                             nearColor: fit.guide.nearColor, farColor: fit.guide.farColor,
+                             nearCoverage: fit.guide.nearCoverage)
+            }
         }
         guard flags & 0x0F != 0, flags & 0xF0 != 0,
               fit.guide.nearCoverage > 0, fit.guide.farCoverage > 0 else { return fit.guide }
@@ -309,6 +314,32 @@ struct PhotoOcclusionSampling: Sendable {
                          nearColor: near + adjustment, farColor: far + adjustment, nearCoverage: coverage)
         }
         return fit.guide
+    }
+
+    private func continuedFarDepth(at fit: GuideFit, x: Int, y: Int) -> Float? {
+        let horizontal = fit.axis == 0
+        let stride = horizontal ? 1 : map.width
+        let first = fit.sourceIndex
+        let firstCell = horizontal ? first % map.width : first / map.width
+        let center = horizontal ? columns[x].center : rows[y].center
+        let farFollows = map.values[first] < map.values[first + stride]
+        guard farFollows ? center > firstCell + 1 : center < firstCell else { return nil }
+        // The color fit already uses an outer sample on this side of the edge.
+        let outer = map.values[first + (farFollows ? 3 : -2) * stride] * scale
+        let start = SIMD2(Double(x), Double(y))
+        let end = start + 1
+        let border = (floor(end * mapPerPixel - 0.5) + 0.5) / mapPerPixel
+        let columns = start.x < border.x && border.x < end.x ? [start.x, border.x, end.x] : [start.x, end.x]
+        let rows = start.y < border.y && border.y < end.y ? [start.y, border.y, end.y] : [start.y, end.y]
+        // The bilinear vote for any depth reaches its extrema at each cell's corners.
+        // Include the interior grid border when this output pixel crosses a cell.
+        var nearest = Float.infinity
+        for row in rows {
+            for column in columns {
+                nearest = min(nearest, depth(at: [column, row], fallback: 0))
+            }
+        }
+        return fit.guide.farDepth < nearest && nearest <= outer ? nearest : nil
     }
 
     private func tangentFarDepth(at current: Guide, before: Guide, after: Guide) -> Float? {
