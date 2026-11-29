@@ -61,7 +61,7 @@ USDZ读取和碰撞索引准备完成后，模型入场才新增一项历史。�
 
 ## 物理恢复接点
 
-历史恢复先装入目标物体的姿态、膜面和固定步余量，再调用`SceneState.revalidatePlacementAfterHistoryRestore()`。返回的物体ID供场景与视口标记。检测到穿模时，原姿态和固定步余量保留，物理保持暂停。目标为运行态且无穿模时直接恢复运行，不再重复判定。调用完成后再恢复仿真的步进调度。
+历史恢复先装入目标物体的姿态、膜面和固定步余量，再调用`SceneState.revalidatePlacementAfterHistoryRestore()`。返回的物体ID供场景与视口标记。检测到穿模时，原姿态和固定步余量保留，物理保持暂停。Round与WidePad的粗投影持压只在压垫仍停在运行中推压到达的位姿时，等细化基底再判定；暂停中摆入的位姿按暂停摆位判定，撤回、重做、跳转和保存重开后结果与实时相同。目标为运行态且无穿模时直接恢复运行，不再重复判定。调用完成后再恢复仿真的步进调度。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-donut-history-placement-check "$donut" "$rod"
