@@ -381,6 +381,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let importedSurfaceSculpts: [ImportedSurfaceSculptState]?
         let importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]?
         let roundHeldPads: [RoundHeldPadState]?
+        /// Local forces kept, not acting, while their balloon is free or its local membrane is off.
+        /// Optional: older files have none, and older apps ignore the key.
+        let parkedSurfaceForces: [ImportedSurfaceForceState]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
              photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
@@ -389,7 +392,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
              importedSurfaceForces: [ImportedSurfaceForceState]? = nil,
              importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil,
              importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]? = nil,
-             roundHeldPads: [RoundHeldPadState]? = nil) {
+             roundHeldPads: [RoundHeldPadState]? = nil,
+             parkedSurfaceForces: [ImportedSurfaceForceState]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -403,6 +407,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.importedSurfaceSculpts = importedSurfaceSculpts
             self.importedSurfaceAnchors = importedSurfaceAnchors
             self.roundHeldPads = roundHeldPads
+            self.parkedSurfaceForces = parkedSurfaceForces
         }
 
         var requiredImportedPropIDs: Set<UUID> {
@@ -429,6 +434,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
             let forceIDs = Set(surfaceForces.map(\.objectID))
+            let parked = parkedSurfaceForces ?? []
+            let parkedIDs = Set(parked.map(\.objectID))
+            let balloonDigests = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
+                guard object.kind == .usdBalloon, let digest = object.resource?.sha256?.lowercased() else { return nil }
+                return (object.id, digest)
+            })
             let sculpts = importedSurfaceSculpts ?? []
             let sculptIDs = Set(sculpts.map(\.objectID))
             // An authored shape is allowed to remain parked while its object is temporarily free.
@@ -483,6 +494,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     }
                     #endif
                     return true
+                } &&
+                parkedIDs.count == parked.count && parkedIDs.isDisjoint(with: forceIDs) && parked.allSatisfy { entry in
+                    entry.state.isValid && entry.state.definition != nil && entry.state.motions.isEmpty &&
+                        entry.state.lastFootprint == nil && balloonDigests[entry.objectID] != nil
                 } &&
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
                     entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?

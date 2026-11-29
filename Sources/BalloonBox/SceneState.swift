@@ -350,6 +350,8 @@ final class SceneState {
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
     @ObservationIgnored private var importedSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
+    /// Authored local forces kept, not acting, while their balloon is free or its local membrane is off.
+    private(set) var parkedImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var importedSurfaceSculpts: [UUID: ImportedSurfaceSculpt] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint] = [:]
@@ -1370,13 +1372,15 @@ final class SceneState {
                     // A held pad belongs to the fixed centre, including while its source is offline.
                     roundPadSupports.removeValue(forKey: id)
                     unresolvedRoundHeldPads.removeValue(forKey: id)
-                    discardImportedSurfaceForce(for: id)
+                    parkImportedSurfaceForce(for: id)
                     importedMembraneSurfaces[id] = displayImportedSurface(on: id)
                     membraneGeometryRevision = UUID()
                 }
                 setImportedMembrane(false, for: id)
             }
             clearImportedSurfaceSculptPick(on: id)
+        } else {
+            restoreParkedImportedSurfaceForce(for: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
     }
@@ -1433,10 +1437,11 @@ final class SceneState {
                   case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
                   let index = model.rigidContact else { return }
             importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
+            restoreParkedImportedSurfaceForce(for: id)
         } else {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
-            discardImportedSurfaceForce(for: id)
+            parkImportedSurfaceForce(for: id)
             importedMembraneSurfaces[id] = displayImportedSurface(on: id)
             membraneGeometryRevision = UUID()
         }
@@ -1755,8 +1760,33 @@ final class SceneState {
     private func discardImportedSurfaceForce(for id: UUID) {
         let removed = importedSurfaceForces.removeValue(forKey: id) != nil
         let removedUnavailable = unavailableImportedSurfaceForces.removeValue(forKey: id) != nil
+        let removedParked = parkedImportedSurfaceForces.removeValue(forKey: id) != nil
         clearImportedSurfaceForcePick(on: id)
-        if removed || removedUnavailable { importedSurfaceForceRevision = UUID() }
+        if removed || removedUnavailable || removedParked { importedSurfaceForceRevision = UUID() }
+    }
+
+    /// Unfixing a balloon or turning its local membrane off keeps the authored force without its
+    /// motion. It does not act while parked and returns once the balloon can carry it again.
+    private func parkImportedSurfaceForce(for id: UUID) {
+        guard let force = importedSurfaceForces.removeValue(forKey: id) else { return }
+        if let saved = force.checkpoint, saved.definition != nil {
+            parkedImportedSurfaceForces[id] = ImportedSurfaceForce.Checkpoint(geometry: saved.geometry,
+                definition: saved.definition, lastFootprint: nil, motions: [])
+        }
+        clearImportedSurfaceForcePick(on: id)
+        importedSurfaceForceRevision = UUID()
+    }
+
+    private func restoreParkedImportedSurfaceForce(for id: UUID) {
+        guard importedSurfaceForces[id] == nil, let saved = parkedImportedSurfaceForces[id],
+              let object = workspaceObject(id), surfaceForceModel(for: object) != nil,
+              case .imported(let model) = object.kind,
+              let force = Self.restoreImportedSurfaceForce(saved, model: model) else { return }
+        parkedImportedSurfaceForces.removeValue(forKey: id)
+        importedSurfaceForces[id] = force
+        importedSurfaceForceRevision = UUID()
+        importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+        membraneGeometryRevision = UUID()
     }
 
     /// Authored intent only. In pause this leaves the exact displayed surface frozen,
@@ -2442,6 +2472,7 @@ extension SceneState {
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
         fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
+        fileprivate let parkedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
         fileprivate let surfaceAnchors: [UUID: ImportedSurfaceAnchor]
         fileprivate let roundPadSupports: [UUID: RoundPadSupport]
@@ -2460,7 +2491,7 @@ extension SceneState {
                 missingSelection == other.missingSelection && tool == other.tool &&
                 avatars.hasSameRuntimeDisposition(as: other.avatars) && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
-                missingSurfaceForces == other.missingSurfaceForces &&
+                missingSurfaceForces == other.missingSurfaceForces && parkedSurfaceForces == other.parkedSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 missingSurfaceAnchors == other.missingSurfaceAnchors &&
                 surfaceAnchors.mapValues(\.checkpoint) == other.surfaceAnchors.mapValues(\.checkpoint) &&
@@ -2487,7 +2518,8 @@ extension SceneState {
                      selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
                      tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
-                     surfaceForces: importedSurfaceForces, surfaceSculpts: importedSurfaceSculpts,
+                     surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
+                     surfaceSculpts: importedSurfaceSculpts,
                      surfaceAnchors: importedSurfaceAnchors, roundPadSupports: roundPadSupports,
                      unresolvedRoundHeldPads: unresolvedRoundHeldPads,
                      solids: membraneSolids, platforms: membranePlatformPoses,
@@ -2528,6 +2560,7 @@ extension SceneState {
         importedDoublePresses = state.doublePresses
         pendingSurfaceForcePick = nil
         importedSurfaceForces = state.surfaceForces
+        parkedImportedSurfaceForces = state.parkedSurfaceForces
         unavailableImportedSurfaceForces = state.missingSurfaceForces
         importedSurfaceSculpts = state.surfaceSculpts
         unavailableImportedSurfaceSculpts = state.missingSurfaceSculpts
@@ -2680,6 +2713,9 @@ extension SceneState {
             else { return nil }
             return .init(objectID: record.id, state: saved)
         }
+        let parked = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceForceState? in
+            parkedImportedSurfaceForces[record.id].map { .init(objectID: record.id, state: $0) }
+        }
         let sculpts = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceSculptState? in
             guard let saved = importedSurfaceSculpts[record.id]?.checkpoint ?? unavailableImportedSurfaceSculpts[record.id]
             else { return nil }
@@ -2702,7 +2738,8 @@ extension SceneState {
             importedSurfaceForces: surfaceForces.isEmpty ? nil : surfaceForces,
             importedSurfaceSculpts: sculpts.isEmpty ? nil : sculpts,
             importedSurfaceAnchors: anchors.isEmpty ? nil : anchors,
-            roundHeldPads: heldPads.isEmpty ? nil : heldPads)
+            roundHeldPads: heldPads.isEmpty ? nil : heldPads,
+            parkedSurfaceForces: parked.isEmpty ? nil : parked)
     }
 
     private func makeRoundHeldPadStates() -> [RoundHeldPadState] {
@@ -2913,6 +2950,8 @@ extension SceneState {
         importedDoublePresses = restoredDoublePresses
         pendingSurfaceForcePick = nil
         importedSurfaceForces = restoredSurfaceForces
+        parkedImportedSurfaceForces = Dictionary((checkpoint?.parkedSurfaceForces ?? []).map { ($0.objectID, $0.state) },
+                                                 uniquingKeysWith: { first, _ in first })
         importedSurfaceSculpts = restoredSculpts
         importedSurfaceAnchors = restoredSurfaceAnchors
         discardRoundPadPreparations()

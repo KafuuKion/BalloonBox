@@ -1091,6 +1091,12 @@ private struct ObjectInspector: View {
                         ImportedSurfaceForceEditor(scene: state, objectID: object.id)
                     }
                     .id(InspectorDraftID.force(object.id))
+                } else if state.parkedImportedSurfaceForces[object.id] != nil {
+                    Section("局部持续施力（试验）") {
+                        Label("已停放，暂不作用。重新固定气球，需要时开启局部试验膜，即恢复原设置。",
+                              systemImage: "parkingsign.circle")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if state.supportsSurfaceAnchor(on: object.id) {
                     Section("局部锚点（试验）") {
