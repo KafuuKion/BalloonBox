@@ -370,10 +370,14 @@ struct BalloonWorkspaceView: View {
     private func runSimulation() async {
         let clock = ContinuousClock()
         var lastFrame = clock.now
+        var deadline = lastFrame
         var revision = state.simulationClockRevision
         while !Task.isCancelled {
+            // Keep a 60 Hz cadence: the step's own work no longer adds to the wait.
+            // After a long step, leave the main actor a short gap for input and drawing.
+            deadline = max(deadline + .nanoseconds(16_666_667), clock.now + .milliseconds(2))
             do {
-                try await clock.sleep(for: .milliseconds(16))
+                try await clock.sleep(until: deadline, tolerance: .milliseconds(1))
             } catch {
                 return
             }
