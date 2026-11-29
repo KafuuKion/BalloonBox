@@ -24,12 +24,8 @@ struct WorkspaceDroppedFile {
     init(_ url: URL) throws {
         guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         let name = url.lastPathComponent.lowercased()
-        if let dedicatedKind = Self.dedicatedDocumentKind(for: name) {
-            kind = dedicatedKind
-        } else if name.hasSuffix(".balloonbox.json") {
-            kind = .project
-        } else if name.hasSuffix(".balloonbox-pose.json") {
-            kind = .pose
+        if let documentKind = Self.documentKind(for: name) {
+            kind = documentKind
         } else if name.hasSuffix(".usdz") || name.hasSuffix(".gltf") {
             kind = .model
         } else if name.hasSuffix(".glb") {
@@ -58,14 +54,16 @@ struct WorkspaceDroppedFile {
 
     init?(systemURL: URL) {
         guard systemURL.isFileURL, !systemURL.hasDirectoryPath,
-              let kind = Self.dedicatedDocumentKind(for: systemURL.lastPathComponent.lowercased()) else { return nil }
+              let kind = Self.documentKind(for: systemURL.lastPathComponent.lowercased()) else { return nil }
         self.url = systemURL
         self.kind = kind
     }
 
-    private static func dedicatedDocumentKind(for name: String) -> Kind? {
-        if name.hasSuffix(".bbproj") || name.hasSuffix(".bbprojgz") { return .project }
-        if name.hasSuffix(".bbpose") { return .pose }
+    private static func documentKind(for name: String) -> Kind? {
+        if name.hasSuffix(".bbproj") || name.hasSuffix(".bbprojgz") || name.hasSuffix(".balloonbox.json") {
+            return .project
+        }
+        if name.hasSuffix(".bbpose") || name.hasSuffix(".balloonbox-pose.json") { return .pose }
         return nil
     }
 
@@ -159,6 +157,8 @@ struct WorkspacePoseDropPlan {
         let needsSourceChoice = !matches.isEmpty && matches.count + missingMatches.count > 1
         unavailableMatchExplanation = if needsSourceChoice, !missingMatches.isEmpty {
             "同源人物「\(missingMatches.map(\.resource.filename).joined(separator: "、"))」暂不可用。可先从场景层级重新关联，或选择仍可用的人物。"
+        } else if let missingSource, matches.isEmpty, preset.playback == nil {
+            "此姿势的来源人物「\(missingSource.resource.filename)」暂不可用。可先从场景层级重新关联，或选择兼容人物。"
         } else {
             nil
         }

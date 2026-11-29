@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// Pixel dimensions of the photography canvas. Viewport geometry is measured separately in points.
-struct PhotoPreviewSize: Hashable, Sendable {
+struct PhotoPreviewSize: Codable, Hashable, Sendable {
     let width: Int
     let height: Int
 

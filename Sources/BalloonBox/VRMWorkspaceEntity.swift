@@ -51,8 +51,6 @@ final class VRMWorkspaceEntity {
     }
 
     struct PreparedFrame: Sendable {
-        fileprivate let position: SIMD3<Float>
-        fileprivate let orientation: simd_quatf
         fileprivate let vertices: [Vertex]
         fileprivate let draws: [Draw]
         fileprivate let bounds: [Bounds]
@@ -72,6 +70,7 @@ final class VRMWorkspaceEntity {
     private var mesh: LowLevelMesh?
     private var draws: [Draw] = []
     private var bounds: [Bounds] = []
+    private var pickingShapes: [ShapeResource] = []
     private var colors: [SIMD4<UInt8>] = []
     private var materials: [PhotoMaterial?] = []
     private var materialUVSets: [[Int]] = []
@@ -238,19 +237,25 @@ final class VRMWorkspaceEntity {
                 // to UV0 for this primitive without changing the shared mesh.
                 uvRemap[sourceSet] = 0
             }
-            vertices.append(contentsOf: positions.indices.map { vertex in
-                let remappedSet = uvRemap.first(where: { $0.value == 0 })?.key
-                return Vertex(position: positions[vertex], normal: normals[vertex],
-                       color: source.vertexColors?[vertex] ?? .one,
-                       uv0: nativeUV(source.texcoords[0]?[vertex] ?? remappedSet.flatMap { source.texcoords[$0]?[vertex] }),
-                       uv1: nativeUV(source.texcoords[1]?[vertex]),
-                       uv2: nativeUV(source.texcoords[2]?[vertex]),
-                       uv3: nativeUV(source.texcoords[3]?[vertex]),
-                       uv4: nativeUV(source.texcoords[4]?[vertex]),
-                       uv5: nativeUV(source.texcoords[5]?[vertex]),
-                       uv6: nativeUV(source.texcoords[6]?[vertex]),
-                       uv7: nativeUV(source.texcoords[7]?[vertex]))
-            })
+            // Select the source channels once per primitive, before packing its vertices.
+            let remappedSet = uvRemap.first(where: { $0.value == 0 })?.key
+            let uv0 = source.texcoords[0] ?? remappedSet.flatMap { source.texcoords[$0] }
+            let uv1 = source.texcoords[1]
+            let uv2 = source.texcoords[2]
+            let uv3 = source.texcoords[3]
+            let uv4 = source.texcoords[4]
+            let uv5 = source.texcoords[5]
+            let uv6 = source.texcoords[6]
+            let uv7 = source.texcoords[7]
+            let vertexColors = source.vertexColors
+            for vertex in positions.indices {
+                vertices.append(Vertex(
+                    position: positions[vertex], normal: normals[vertex], color: vertexColors?[vertex] ?? .one,
+                    uv0: nativeUV(uv0?[vertex]), uv1: nativeUV(uv1?[vertex]),
+                    uv2: nativeUV(uv2?[vertex]), uv3: nativeUV(uv3?[vertex]),
+                    uv4: nativeUV(uv4?[vertex]), uv5: nativeUV(uv5?[vertex]),
+                    uv6: nativeUV(uv6?[vertex]), uv7: nativeUV(uv7?[vertex])))
+            }
             draws.append(Draw(vertexRange: range, indices: source.indices, indexOffset: indexOffset, reverseWinding: reversed))
             bounds.append(Bounds(lower: low, upper: high))
             colors.append(part.color)
@@ -259,12 +264,12 @@ final class VRMWorkspaceEntity {
             nativeUVRemaps.append(uvRemap)
             indexOffset += source.indices.count
         }
-        return PreparedFrame(position: first.position, orientation: orientation, vertices: vertices, draws: draws,
-                             bounds: bounds, colors: colors, materials: materials,
+        return PreparedFrame(vertices: vertices, draws: draws, bounds: bounds, colors: colors, materials: materials,
                              materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps)
     }
 
-    func apply(_ frame: PreparedFrame) throws {
+    /// Deliver local geometry independently of the root's current workspace placement.
+    func applyGeometry(_ frame: PreparedFrame) throws {
         if let mesh, let model, draws == frame.draws {
             writeVertices(frame.vertices, to: mesh)
             if frame.colors != colors || frame.materials != materials || frame.materialUVSets != materialUVSets ||
@@ -320,21 +325,26 @@ final class VRMWorkspaceEntity {
             mesh = fresh
             draws = frame.draws
         }
-        if frame.bounds != bounds {
-            let shapes = frame.bounds.map { part in
-                let extent = part.upper - part.lower
-                let center = part.lower + extent / 2
-                return ShapeResource.generateBox(size: simd_max(extent, .init(repeating: 0.002))).offsetBy(translation: center)
-            }
-            root.components.set(CollisionComponent(shapes: shapes))
-            bounds = frame.bounds
-        }
+        updatePickingBounds(frame.bounds)
         colors = frame.colors
         materials = frame.materials
         materialUVSets = frame.materialUVSets
         nativeUVRemaps = frame.nativeUVRemaps
-        root.position = frame.position
-        root.orientation = frame.orientation
+    }
+
+    private func updatePickingBounds(_ newBounds: [Bounds]) {
+        guard newBounds != bounds else { return }
+        let shapes = newBounds.enumerated().map { index, part in
+            if bounds.indices.contains(index), bounds[index] == part {
+                return pickingShapes[index]
+            }
+            let extent = part.upper - part.lower
+            let center = part.lower + extent / 2
+            return ShapeResource.generateBox(size: simd_max(extent, .init(repeating: 0.002))).offsetBy(translation: center)
+        }
+        root.components.set(CollisionComponent(shapes: shapes))
+        pickingShapes = shapes
+        bounds = newBounds
     }
 
     /// Reads the rendered buffers themselves. Parts retain root-local vertices and part-local indexes.

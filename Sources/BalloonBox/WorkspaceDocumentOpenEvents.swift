@@ -5,15 +5,25 @@ import Observation
 @MainActor
 @Observable
 final class WorkspaceDocumentOpenEvents: NSObject, NSApplicationDelegate {
-    private var batches: [[WorkspaceDroppedFile]] = []
+    typealias Batch = (files: [WorkspaceDroppedFile], failures: [String])
+
+    private var batches: [Batch] = []
     var pendingBatchCount: Int { batches.count }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let documents = urls.compactMap(WorkspaceDroppedFile.init(systemURL:))
-        if !documents.isEmpty { batches.append(documents) }
+        let localFiles = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
+        guard !localFiles.isEmpty else { return }
+        let batch = localFiles.reduce(into: Batch(files: [], failures: [])) { batch, url in
+            if let document = WorkspaceDroppedFile(systemURL: url) {
+                batch.files.append(document)
+            } else {
+                batch.failures.append("「\(url.lastPathComponent)」\n文件扩展名不受支持。请恢复项目或姿势文件原来的扩展名（如 .bbproj、.bbprojgz 或 .bbpose），然后重新打开。")
+            }
+        }
+        batches.append(batch)
     }
 
-    func takeNextBatch(ifReady ready: Bool) -> [WorkspaceDroppedFile]? {
+    func takeNextBatch(ifReady ready: Bool) -> Batch? {
         guard ready, !batches.isEmpty else { return nil }
         return batches.removeFirst()
     }

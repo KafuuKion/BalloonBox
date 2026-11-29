@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -9,12 +10,14 @@ struct PhotoExportSnapshot: Sendable {
     let depth: PhotoFrameDepth?
     let captureMetadata: PhotoCaptureMetadata?
     private let projection: PhotoIntrinsics?
+    private let usesBackgroundDepthRaster: Bool
     private let layers: PhotoLayerExport?
     private let sourceURL: URL?
     private let sourceResource: SceneDocument.Resource?
 
     init(frame: PhotoBackground.Frame) {
         projection = frame.projectionIntrinsics
+        usesBackgroundDepthRaster = false
         layers = frame.layerExport
         image = frame.image
         mode = frame.mode
@@ -24,11 +27,25 @@ struct PhotoExportSnapshot: Sendable {
         sourceResource = frame.sourceResource
     }
 
+    init(editedBackground image: CGImage, depth: PhotoFrameDepth, captureMetadata: PhotoCaptureMetadata?,
+         projection: PhotoIntrinsics, sourceURL: URL?, sourceResource: SceneDocument.Resource?) {
+        self.image = image
+        self.depth = depth
+        self.captureMetadata = captureMetadata
+        self.projection = projection
+        usesBackgroundDepthRaster = true
+        self.sourceURL = sourceURL
+        self.sourceResource = sourceResource
+        mode = .preview
+        layers = nil
+    }
+
     func writeHDRHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
                       quality: Double = 0.97) throws {
         try write(to: url) {
             try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil,
-                                       projection: projection, quality: quality)
+                                       projection: projection, usesBackgroundDepthRaster: usesBackgroundDepthRaster,
+                                       quality: quality)
         }
     }
 
@@ -71,7 +88,20 @@ struct PhotoExportSnapshot: Sendable {
             try Task.checkCancellation()
             let encoded = try encode()
             try Task.checkCancellation()
-            try encoded.write(to: url, options: .atomic)
+            let files = FileManager.default
+            let directory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                          appropriateFor: url, create: true)
+            defer { try? files.removeItem(at: directory) }
+            let staged = directory.appending(path: "Photo")
+            try encoded.write(to: staged, options: .withoutOverwriting)
+            // Stage the synchronous write so cancellation can still stop publication.
+            let status = try staged.withUnsafeFileSystemRepresentation { source in
+                try url.withUnsafeFileSystemRepresentation { destination in
+                    try Task.checkCancellation()
+                    return Darwin.rename(source, destination)
+                }
+            }
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
     }
 

@@ -16,6 +16,9 @@ struct PhotoDepthEditorView: View {
     let photography: PhotoBackground
     let projectPreview: WorkspaceProjectPreview
     let renderOcclusion: @MainActor () async throws -> CGImage
+    let saveBackground: () -> Void
+    let isSavingBackground: Bool
+    let backgroundSaveError: String?
     let showOcclusion: () -> Void
 
     private var tools: PhotoDepthToolSession { photography.depthTools }
@@ -296,6 +299,16 @@ struct PhotoDepthEditorView: View {
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
+                if isSavingBackground {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("正在保存背景…")
+                }
+                Button("保存背景…") {
+                    finishStroke()
+                    saveBackground()
+                }
+                .disabled(isSavingBackground || strokeActive || isDrawingSelection)
+                .help("将照片和当前修正的深度保存为原尺寸HDR HEIC。")
                 Button(photography.depthScale == nil ? "返回并对齐深度" : "完成编辑") {
                     finishStroke()
                     cancelTransientSelection()
@@ -329,6 +342,9 @@ struct PhotoDepthEditorView: View {
                     editMessage = nil
                 }
                 .disabled(strokeActive || !photography.canUndoDepthStroke)
+            }
+            if let backgroundSaveError {
+                Text("保存背景失败。\(backgroundSaveError)").foregroundStyle(.secondary)
             }
             selectionControls
             if tools.tool == .gradient { gradientControls }
@@ -645,7 +661,9 @@ struct PhotoDepthEditorView: View {
 
     private func depthSamplePoint(at location: CGPoint, using layout: PhotoDepthCanvasLayout) -> SIMD2<Float>? {
         guard let depth = photo.depth else { return nil }
-        let displayedRaster = tools.displayMode == .occlusion ? occlusionImage.map { SIMD2($0.width, $0.height) } : nil
+        let image = canvasImage
+        // The overlay already shows the auxiliary depth cells directly.
+        let displayedRaster = tools.displayMode == .overlay ? nil : SIMD2(image.width, image.height)
         return layout.depthSamplePoint(at: location, depth: depth, displayedRaster: displayedRaster)
     }
 

@@ -310,6 +310,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var usesRecordedLensScale: Bool? = nil
         var manualPhotoFraming: Bool? = nil
         var editingPreviewQuality: PhotoPreviewQuality? = nil
+        var editingPreviewSize: PhotoPreviewSize? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)

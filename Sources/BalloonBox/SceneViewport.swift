@@ -257,6 +257,7 @@ final class WorkspaceARView: ARView {
         let topology: UUID?
         let originalNode: Entity
         let originalModel: ModelComponent
+        let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
         var surface: ImportedMembraneSurface?
     }
 
@@ -270,6 +271,7 @@ final class WorkspaceARView: ARView {
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private var preparedRoundPadVisuals: [UUID: (id: UUID, bridge: ImportedMembraneViewportMesh)] = [:]
     private var originalMembraneBridges: [UUID: ImportedMembraneViewportMesh] = [:]
+    private var preparingMembraneViewport: (identity: ImportedSurfaceForce.GeometryIdentity, task: Task<Void, Never>)?
     private var avatarFrames: [UUID: WorkspaceAvatarFrames] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
@@ -360,6 +362,10 @@ final class WorkspaceARView: ARView {
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
+            if self.state !== state {
+                preparingMembraneViewport?.task.cancel()
+                preparingMembraneViewport = nil
+            }
             finishInteractions()
             self.cameraRevision = revision
             self.state = state
@@ -380,7 +386,7 @@ final class WorkspaceARView: ARView {
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
-            importedMembraneVisuals.removeValue(forKey: id)
+            removeImportedMembraneVisual(for: id, restoringOriginal: false)
             originalMembraneBridges.removeValue(forKey: id)
         }
         preparedRoundPadVisuals = preparedRoundPadVisuals.filter { preparedRoundPads[$0.key]?.id == $0.value.id }
@@ -420,6 +426,7 @@ final class WorkspaceARView: ARView {
             }
         }
 
+        prepareSelectedMembraneViewport(in: state)
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
@@ -516,10 +523,7 @@ final class WorkspaceARView: ARView {
     private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
                                         object: SceneObject) {
         if !enabled {
-            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
-                visual.bridge.entity.removeFromParent()
-                visual.originalNode.components.set(visual.originalModel)
-            }
+            removeImportedMembraneVisual(for: object.id)
             return
         }
         let topology = surface?.roundPad?.basis.id
@@ -533,18 +537,25 @@ final class WorkspaceARView: ARView {
             return
         }
         guard let surface else {
-            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
-                visual.bridge.entity.removeFromParent()
-                visual.originalNode.components.set(visual.originalModel)
-            }
+            removeImportedMembraneVisual(for: object.id)
             return
         }
         guard let original = previous.map({ ($0.originalNode, $0.originalModel) }) ?? Self.firstModel(in: root) else { return }
+        let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
+        if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind {
+            recyclableIdentity = model.membraneViewportIdentity
+        } else {
+            recyclableIdentity = nil
+        }
         let bridge: ImportedMembraneViewportMesh
         if let topology, let prepared = preparedRoundPadVisuals[object.id], prepared.id == topology {
             bridge = prepared.bridge
         } else if topology == nil, let baseline = originalMembraneBridges[object.id] {
             bridge = baseline
+        } else if let recyclableIdentity, state?.selection == object.id,
+                  let prepared = state?.takeMembraneViewport(for: recyclableIdentity) {
+            prepared.entity.model?.materials = original.1.materials
+            bridge = prepared
         } else {
             guard let basis = surface.roundPad?.basis.mesh ?? Self.authoringMesh(for: object)?.mesh,
                   let created = try? ImportedMembraneViewportMesh(part: basis, materials: original.1.materials) else { return }
@@ -561,7 +572,38 @@ final class WorkspaceARView: ARView {
         root.addChild(bridge.entity)
         if previous == nil { original.0.components.remove(ModelComponent.self) }
         importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, topology: topology,
-            originalNode: original.0, originalModel: original.1, surface: surface)
+            originalNode: original.0, originalModel: original.1, recyclableIdentity: recyclableIdentity, surface: surface)
+    }
+
+    private func removeImportedMembraneVisual(for id: UUID, restoringOriginal: Bool = true) {
+        guard let visual = importedMembraneVisuals.removeValue(forKey: id) else { return }
+        visual.bridge.entity.removeFromParent()
+        if restoringOriginal { visual.originalNode.components.set(visual.originalModel) }
+        if let state, let selected = state.selection, importedMembraneVisuals[selected] == nil,
+           let identity = visual.recyclableIdentity {
+            state.offerMembraneViewport(.init(identity: identity, bridge: visual.bridge))
+        }
+    }
+
+    private func prepareSelectedMembraneViewport(in state: SceneState) {
+        guard navigationEnabled, let selection = state.selection, importedMembraneVisuals[selection] == nil,
+              let model = state.selectedMembraneViewportModel, let identity = model.membraneViewportIdentity,
+              !state.hasReadyMembraneViewport(for: identity) else {
+            preparingMembraneViewport?.task.cancel()
+            preparingMembraneViewport = nil
+            return
+        }
+        if preparingMembraneViewport?.identity == identity { return }
+        preparingMembraneViewport?.task.cancel()
+        let task = Task { [weak self, weak state] in
+            let ready = try? await model.prepareMembraneViewport()
+            guard !Task.isCancelled, let self, let state, self.state === state else { return }
+            self.preparingMembraneViewport = nil
+            if let ready, let selected = state.selection, self.importedMembraneVisuals[selected] == nil {
+                state.offerMembraneViewport(ready)
+            }
+        }
+        preparingMembraneViewport = (identity, task)
     }
 
     private static func authoringMesh(for object: SceneObject) -> (mesh: PhotoMesh, modelID: UUID)? {
@@ -799,8 +841,13 @@ final class WorkspaceARView: ARView {
     private func updateSurfaceMarkers() {
         updateSpringTailHandle()
         updateVRMAnchorMarkers()
+        var showsForceArrow = false
+        defer {
+            if !showsForceArrow, let arrow = vrmForceArrow, arrow.isEnabled {
+                arrow.isEnabled = false
+            }
+        }
         guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
-            vrmForceArrow?.isEnabled = false
             fixedPointMarker?.isEnabled = false
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
@@ -824,16 +871,13 @@ final class WorkspaceARView: ARView {
                 if let direction = localSpringForce.unitDirection, let marker = surfaceMarkers[.force], marker.isEnabled {
                     updateVRMForceArrow(at: marker, direction: object.orientation.act(direction),
                                         active: state?.vrmForceDraft?.actor != object.id && localSpringForce.isEnabled && localSpringForce.magnitude > 0)
-                } else {
-                    vrmForceArrow?.isEnabled = false
+                    showsForceArrow = true
                 }
             } else {
-                vrmForceArrow?.isEnabled = false
                 surfaceMarkers[.force]?.isEnabled = false
             }
             return
         }
-        vrmForceArrow?.isEnabled = false
         guard let anchors = authoringAnchors, object.id == anchors.objectID else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             fixedPointMarker?.isEnabled = false
@@ -966,10 +1010,14 @@ final class WorkspaceARView: ARView {
             }
             vrmForceArrowActive = active
         }
-        arrow.position = marker.position
-        arrow.orientation = simd_quatf(from: [0, 1, 0], to: direction)
-        arrow.scale = marker.scale * 0.60
-        arrow.isEnabled = true
+        let position = marker.position
+        let rotation = simd_quatf(from: [0, 1, 0], to: direction)
+        let scale = marker.scale * 0.60
+        let placement = arrow.transform
+        if placement.translation != position || placement.rotation.vector != rotation.vector || placement.scale != scale {
+            arrow.transform = Transform(scale: scale, rotation: rotation, translation: position)
+        }
+        if !arrow.isEnabled { arrow.isEnabled = true }
     }
 
     private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
@@ -1275,7 +1323,8 @@ final class WorkspaceARView: ARView {
         let dragsObjectOrAnchor = pointerAction.objectID != nil || pointerAction.isFixedPointDrag
         let editsPhotographedObject = pointerAction.isSpringTail || pointerAction.isVRMAnchor ||
             (dragsObjectOrAnchor && onObjectTransformEnded != nil)
-        let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag
+        let dragsCombinedHandle = if case .handle = pointerAction { combinesMoveAndRotate } else { false }
+        let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag || dragsCombinedHandle
         let finish: () -> Void = { [weak self] in
             self?.finishDrag()
         }
@@ -1390,6 +1439,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            preparingMembraneViewport?.task.cancel()
+            preparingMembraneViewport = nil
+        }
         finishInteractions()
         if let window {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
@@ -1961,23 +2014,22 @@ final class WorkspaceARView: ARView {
         let ringRadius = radius * rotationHandleScale
         for tool in TransformTool.allCases where showsHandles(for: tool) {
             let segments = tool == .move ? 1 : 48
+            let angularStep = 2 * Float.pi / Float(segments)
             for axis in Axis.allCases {
-                for index in 0..<segments {
-                    let worldStart: SIMD3<Float>
-                    let worldEnd: SIMD3<Float>
-                    if tool == .move {
-                        worldStart = object.position + axis.direction * radius * 0.34
-                        worldEnd = object.position + axis.direction * radius * 1.1
-                    } else {
-                        let angularStep = 2 * Float.pi / Float(segments)
-                        worldStart = object.position + axis.circlePoint(angle: Float(index) * angularStep) * ringRadius
-                        worldEnd = object.position + axis.circlePoint(angle: Float(index + 1) * angularStep) * ringRadius
-                    }
-
-                    let projectedStart = project(worldStart)
+                var worldStart = tool == .move ? object.position + axis.direction * radius * 0.34
+                    : object.position + axis.circlePoint(angle: 0) * ringRadius
+                var projectedStart = project(worldStart)
+                for index in 1...segments {
+                    let worldEnd = tool == .move ? object.position + axis.direction * radius * 1.1
+                        : object.position + axis.circlePoint(angle: Float(index) * angularStep) * ringRadius
                     let projectedEnd = project(worldEnd)
-                    guard let projectedStart, let projectedEnd else { continue }
-                    let start = SIMD2<Float>(Float(projectedStart.x), Float(projectedStart.y))
+                    // Keep the shared endpoint even if this segment is clipped or misses.
+                    defer {
+                        worldStart = worldEnd
+                        projectedStart = projectedEnd
+                    }
+                    guard let startPoint = projectedStart, let projectedEnd else { continue }
+                    let start = SIMD2<Float>(Float(startPoint.x), Float(startPoint.y))
                     let delta = SIMD2<Float>(Float(projectedEnd.x), Float(projectedEnd.y)) - start
                     let length = simd_length(delta)
                     guard length > 1.5 else { continue }
@@ -2285,10 +2337,8 @@ private final class WorkspaceAvatarFrames {
     }
 
     private func display(_ frame: VRMPhotoSubject.WorkspaceFrame, poseID: UUID, on bridge: VRMWorkspaceEntity) throws {
-        // Keep any placement changes made while skinning was in flight.
-        let placement = bridge.root.transform
-        try bridge.apply(frame.mesh)
-        bridge.root.transform = placement
+        // The submit path owns placement, including edits made while skinning is in flight.
+        try bridge.applyGeometry(frame.mesh)
         appliedPose = poseID
         displayedParts = frame.parts
         error = nil

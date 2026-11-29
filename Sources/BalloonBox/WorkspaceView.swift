@@ -461,13 +461,12 @@ struct BalloonWorkspaceView: View {
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let preview = await projectPreview.capture(photography: photography)?.encoded()
-            guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
+            guard let selection = await chooseProjectSave(for: document) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
             photography.retainEmbeddedOriginal(embeddedOriginal)
-            if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
-            compressProjectFile = selection.compressed
+            rememberProjectSave(selection, hasPhoto: document.photography != nil)
         } catch is CancellationError {
             return
         } catch {
@@ -475,10 +474,15 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private func chooseProjectSave(for document: SceneDocument, embedPhoto: Bool) async -> SceneDocumentPanels.SaveSelection? {
+    private func rememberProjectSave(_ selection: SceneDocumentPanels.SaveSelection, hasPhoto: Bool) {
+        if hasPhoto { embedProjectPhoto = selection.embedPhoto }
+        compressProjectFile = selection.compressed
+    }
+
+    private func chooseProjectSave(for document: SceneDocument) async -> SceneDocumentPanels.SaveSelection? {
         await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
             canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
-            embedPhoto: embedPhoto, compressed: compressProjectFile, window: fileDrop.window)
+            embedPhoto: embedProjectPhoto, compressed: compressProjectFile, window: fileDrop.window)
     }
 
     private func openScene() async {
@@ -493,7 +497,7 @@ struct BalloonWorkspaceView: View {
         do {
             let project = try await SceneProjectFile.load(from: url)
             try await resolvePendingModelRolesBeforeOpeningProject()
-            try await applySceneProject(project, action: "打开项目")
+            try await applySceneProject(project, from: url, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
@@ -502,7 +506,7 @@ struct BalloonWorkspaceView: View {
     }
 
     @discardableResult
-    private func applySceneProject(_ project: SceneProjectFile, action: String) async throws -> Bool {
+    private func applySceneProject(_ project: SceneProjectFile, from url: URL, action: String) async throws -> Bool {
         let document = project.document
         let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
                                                                                embeddedOriginal: project.originalPhoto)
@@ -513,7 +517,7 @@ struct BalloonWorkspaceView: View {
         let opensPhotoPreview = document.checkpoint?.photoConfiguration?.showsPreview
             ?? document.photography?.showsPreview ?? false
         let applied = try await state.asyncEdit(action) {
-            try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview)
+            try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview, projectURL: url)
             photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
                                                  configuration: document.checkpoint?.photoConfiguration)
             if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
@@ -554,8 +558,8 @@ struct BalloonWorkspaceView: View {
     private func drainSystemOpenQueue() {
         guard let history = state.sceneHistory, let window = fileDrop.window else { return }
         let ready = canReceiveFileBatch && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
-        guard let documents = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
-        startFileBatch(history: history) { (documents, []) }
+        guard let batch = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
+        startFileBatch(history: history) { batch }
     }
 
     private func startFileBatch(history: ProjectActionHistory,
@@ -658,16 +662,17 @@ struct BalloonWorkspaceView: View {
             let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let embeddedOriginal = photography.embeddedOriginal
             let preview = await projectPreview.capture(photography: photography)?.encoded()
-            guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
+            guard let selection = await chooseProjectSave(for: copy)
             else { return false }
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
                                                      preview: preview)
+            rememberProjectSave(selection, hasPhoto: copy.photography != nil)
         } else if response != .alertSecondButtonReturn || !canKeepInHistory {
             return false
         }
         try Task.checkCancellation()
-        return try await applySceneProject(project, action: "替换当前项目")
+        return try await applySceneProject(project, from: url, action: "替换当前项目")
     }
 
     private func replaceDroppedPose(_ url: URL) async throws {

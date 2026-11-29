@@ -113,6 +113,31 @@ final class PhotoBackground {
                                        equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
         }
 
+        /// The depth editor delivers the fixed plate itself at native size, without scene optics.
+        func editedBackgroundSnapshot() async throws -> PhotoExportSnapshot {
+            guard fixedPhoto, let photoDepth else { throw PhotoCheckError("当前照片没有可保存的深度。") }
+            let size = nativeSize
+            let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics(for: size),
+                                                   width: size.width, height: size.height)
+            let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
+                                             center: SIMD2<Float>(geometry.center / geometry.dimensions))
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                // Keep the camera's auxiliary grid for a reusable background. Expanding
+                // it to the color raster hides its sample boundaries from the reimport's renderer.
+                let map = photoDepth.map
+                let empty = [Float](repeating: .infinity, count: map.values.count)
+                guard let depth = try PhotoFrameDepth.composited(photo: photo, depthScale: photoDepth.scale,
+                    width: map.width, height: map.height, virtualDepth: empty) else {
+                    throw PhotoCheckError("当前照片没有可保存的深度。")
+                }
+                return PhotoExportSnapshot(editedBackground: photo.color, depth: depth,
+                                           captureMetadata: photo.captureMetadata, projection: projection,
+                                           sourceURL: sourceURL, sourceResource: sourceResource)
+            }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        }
+
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
@@ -148,6 +173,14 @@ final class PhotoBackground {
                 } else {
                     nil
                 }
+                // Share the small editing plate between raster and ray previews.
+                // Native and explicit large frames avoid retaining a second full image.
+                let background: LinearPhotoImage? = if editingQuality != .standard,
+                    size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
+                    try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                } else {
+                    nil
+                }
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -158,12 +191,6 @@ final class PhotoBackground {
                                                           width: width, height: height, lighting: lighting,
                                                           ownersByID: layerCapture?.indices)
                     try Task.checkCancellation()
-                    // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
-                    let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
-                        try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
-                    } else {
-                        nil as LinearPhotoImage?
-                    }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: background, depthEdges: depthEdges, layerCapture: layerCapture,
                                                           recordsVisibleDepth: recordsPreviewDepth ||
@@ -176,7 +203,7 @@ final class PhotoBackground {
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
                         intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
-                        depthEdges: depthEdges, layerCapture: layerCapture
+                        depthEdges: depthEdges, layerCapture: layerCapture, preparedBackground: background
                     )
                 }
                 try Task.checkCancellation()
@@ -291,6 +318,7 @@ final class PhotoBackground {
             if editingPreviewQuality != oldValue { refresh() }
         }
     }
+    private(set) var editingPreviewSize: PhotoPreviewSize?
     var showsPreview = false
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -624,7 +652,14 @@ final class PhotoBackground {
                                                 importedCameraAdjustment: (photoResource ?? unavailableDocumentPhotography?.resource)?.sha256 != nil ? importedCameraAdjustment : nil,
                                                 usesRecordedLensScale: usesRecordedLensScale ? true : nil,
                                                 manualPhotoFraming: manualPhotoFraming ? true : nil,
-                                                editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality)
+                                                editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality,
+                                                editingPreviewSize: editingPreviewSize)
+    }
+
+    func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
+        guard size == nil || size?.renderStorageBytes != nil else { return }
+        editingPreviewSize = size
+        refresh()
     }
 
     func setLensSettings(_ settings: CameraLensSettings) {
@@ -750,11 +785,15 @@ final class PhotoBackground {
             if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
             isPhotorealistic = configuration.isPhotorealistic
+            if let size = configuration.editingPreviewSize, size.renderStorageBytes != nil {
+                editingPreviewSize = size
+            }
         }
         refresh()
     }
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
+        editingPreviewSize = nil
         depthTools = PhotoDepthToolSession()
         importedCameraAdjustment = nil
         manualPhotoFraming = false

@@ -160,3 +160,7 @@ joint_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-integration.XXXXXXXX")"
 输出包括修正前后的PNG、深度HEIC、带及不带EXIF的对比文件，以及`photo-integration.json`。
 
 取样后写入一块区域的交互参考Phocus。深度叠加和可调画笔的交互参考Adobe的镜头模糊工具。BalloonBox直接保存修正的深度数值供摄影使用。[Phocus功能说明](https://apps.apple.com/us/app/phocus-dslr-portrait-camera/id1211807807) · [Adobe操作说明](https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/lens-blur.html)
+
+### 保存修正后的背景照片
+
+在深度编辑器点「保存背景…」，可以直接保存原尺寸的 HDR HEIC。背景副本保留照片的画面、高光、辅助深度原有的采样网格、当前深度修正和已有的场景距离对齐。带虚拟物体、灯光和镜头虚化的成片可从摄影预览的保存菜单导出。保存面板可选择是否携带原拍摄 EXIF。源照片可继续使用，项目会保留可继续编辑的深度修正。尚未对齐的照片按相对深度保存，回到场景使用时可再选点对齐。

@@ -133,10 +133,15 @@ final class SceneState {
     private(set) var membraneMembershipRevision = UUID()
     @ObservationIgnored private(set) var membraneGeometryRevision = UUID()
     @ObservationIgnored private(set) var simulationClockRevision = UUID()
+    // Ready, detached render buffers are workspace state, independent of undo snapshots.
+    @ObservationIgnored private var readyMembraneViewport: ImportedModel.PreparedMembraneViewport?
     private(set) var listSelectionIDs: Set<UUID> = []
     var selection: UUID? {
         didSet {
             listSelectionIDs = selection.map { [$0] } ?? []
+            if let ready = readyMembraneViewport, ready.identity != selectedMembraneViewportModel?.membraneViewportIdentity {
+                readyMembraneViewport = nil
+            }
             if oldValue != selection {
                 if let selection { vrm.selectSubject(selection) }
                 pendingSurfaceForcePick = nil
@@ -313,6 +318,29 @@ final class SceneState {
         selection.flatMap(workspaceObject)
     }
 
+    var selectedMembraneViewportModel: ImportedModel? {
+        guard let object = selectedObject, object.importedAsBalloon,
+              case .imported(let model) = object.kind else { return nil }
+        return model
+    }
+
+    func hasReadyMembraneViewport(for identity: ImportedSurfaceForce.GeometryIdentity) -> Bool {
+        readyMembraneViewport?.identity == identity
+    }
+
+    func offerMembraneViewport(_ ready: ImportedModel.PreparedMembraneViewport) {
+        guard readyMembraneViewport == nil,
+              selectedMembraneViewportModel?.membraneViewportIdentity == ready.identity else { return }
+        readyMembraneViewport = ready
+    }
+
+    func takeMembraneViewport(for identity: ImportedSurfaceForce.GeometryIdentity) -> ImportedMembraneViewportMesh? {
+        guard hasReadyMembraneViewport(for: identity) else { return nil }
+        let bridge = readyMembraneViewport?.bridge
+        readyMembraneViewport = nil
+        return bridge
+    }
+
     func selectWorkspaceRows(_ ids: Set<UUID>) {
         let selected = workspaceRows.compactMap { row -> UUID? in
             guard case .object(let object) = row, ids.contains(object.id) else { return nil }
@@ -380,18 +408,22 @@ final class SceneState {
     @discardableResult
     func importModel(from url: URL, asBalloon: Bool = false) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
+        let ready = asBalloon ? try await model.prepareMembraneViewport() : nil
         try Task.checkCancellation()
-        return placeImportedModel(model, asBalloon: asBalloon)
+        return placeImportedModel(model, asBalloon: asBalloon, ready: ready)
     }
 
     @discardableResult
-    func placeImportedModel(_ model: ImportedModel, asBalloon: Bool) -> UUID {
+    func placeImportedModel(_ model: ImportedModel, asBalloon: Bool,
+                            ready: ImportedModel.PreparedMembraneViewport? = nil) -> UUID {
         let rightEdge = max(propRightEdge, vrm.rightEdge)
         let height = asBalloon ? max(1.15, simd_reduce_max(model.size) / 2) : model.size.y / 2
         let position = SIMD3(rightEdge + 0.2 + model.size.x / 2, height, 0)
         var object = SceneObject(kind: .imported(model), name: model.name, position: position, size: model.size)
         object.importedAsBalloon = asBalloon
-        return insert(object)
+        let id = insert(object)
+        if let ready { offerMembraneViewport(ready) }
+        return id
     }
 
     func importVRM(from url: URL) async throws {
@@ -2594,7 +2626,7 @@ extension SceneState {
                      refined: restored.frame, coarseBase: restored.coarseBase)
     }
 
-    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false) async throws {
+    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false, projectURL: URL? = nil) async throws {
         try document.validate()
         let checkpoint = document.checkpoint
         let roundHeldPads = checkpoint?.roundHeldPads ?? []
@@ -2635,7 +2667,7 @@ extension SceneState {
             case .usdProp, .usdBalloon:
                 guard let asset = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
-                    let model = try await ImportedModel.load(from: asset.resolve(), sceneResource: asset)
+                    let model = try await ImportedModel.restoreProjectResource(asset, projectURL: projectURL)
                     if model.rigidContact == nil && (importedProps.contains(record.id) || (record.kind == .usdProp && !record.fixed)) {
                         missing.append(record)
                         continue
@@ -2736,8 +2768,16 @@ extension SceneState {
             restoredPads[balloon.id] = try await Self.restoreRoundHeldPad(state, balloon: balloon, tool: tool,
                                                                         anchor: restoredSurfaceAnchors[balloon.id])
         }
+        let ready: ImportedModel.PreparedMembraneViewport?
+        if let id = document.selectedID, let selected = restoredObjects[id], selected.importedAsBalloon,
+           case .imported(let model) = selected.kind {
+            ready = try await model.prepareMembraneViewport()
+        } else {
+            ready = nil
+        }
         await initialWorkspaceFrames
         try Task.checkCancellation()
+        readyMembraneViewport = nil
         objects = restored
         unavailableResources = missing
         let missingIDs = Set(missing.map(\.id))
@@ -2760,6 +2800,7 @@ extension SceneState {
         selection = document.selectedID.flatMap { id in
             restored.contains(where: { $0.id == id }) || vrm.subject(withID: id) != nil ? id : nil
         }
+        if let ready { offerMembraneViewport(ready) }
         unavailableSelection = selection == nil ? document.selectedID : nil
         manipulatedID = nil
         preservesRestoredStep = false

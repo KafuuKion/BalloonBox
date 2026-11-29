@@ -159,6 +159,58 @@ struct ImportedModel: Equatable {
     }
 
     @MainActor
+    static func restoreProjectResource(_ reference: SceneDocument.Resource, projectURL: URL?) async throws -> Self {
+        let bookmarkedURL = try reference.resolve()
+        do {
+            return try await load(from: bookmarkedURL, sceneResource: reference)
+        } catch SceneDocument.DocumentError.identityMismatch {
+            // The old path can resolve to a different USDZ after a folder move.
+            guard (reference.filename as NSString).pathExtension.lowercased() == "usdz",
+                  let projectURL, let expected = reference.sha256?.lowercased(),
+                  let candidate = try await uniqueAdjacentProjectResource(of: bookmarkedURL, filename: reference.filename,
+                                                                         projectURL: projectURL, expected: expected) else {
+                throw SceneDocument.DocumentError.identityMismatch
+            }
+            let scoped = candidate.startAccessingSecurityScopedResource()
+            defer { if scoped { candidate.stopAccessingSecurityScopedResource() } }
+            return try await loadAccessible(from: candidate, sceneResource: nil, expectedSHA256: expected,
+                                            requiresNewReference: true, verifiedDigest: expected)
+        }
+    }
+
+    private static func uniqueAdjacentProjectResource(of bookmarkedURL: URL, filename: String,
+                                                      projectURL: URL, expected: String) async throws -> URL? {
+        let directory = projectURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        let previous = bookmarkedURL.resolvingSymlinksInPath()
+        let previousFolderName = previous.deletingLastPathComponent().lastPathComponent
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .volumeIdentifierKey]
+        guard let volume = (try? directory.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier) as? NSObject else {
+            return nil
+        }
+
+        // The adjacent file or the original containing folder beside the project can travel with it.
+        // Derive these two paths from the saved reference and do not search other folders.
+        let direct = directory.appendingPathComponent(filename)
+        let sibling = directory.appendingPathComponent(previousFolderName, isDirectory: true).appendingPathComponent(filename)
+        var match: URL?
+        for candidate in direct == sibling ? [direct] : [direct, sibling] {
+            try Task.checkCancellation()
+            let location = candidate.standardizedFileURL
+            guard location != previous, location.resolvingSymlinksInPath() == location,
+                  let values = try? location.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  (values.volumeIdentifier as? NSObject) == volume else { continue }
+            let scoped = location.startAccessingSecurityScopedResource()
+            defer { if scoped { location.stopAccessingSecurityScopedResource() } }
+            let fingerprint = try? await SceneDocument.Resource.fingerprint(of: location)
+            try Task.checkCancellation()
+            guard fingerprint == expected else { continue }
+            guard match == nil else { return nil }
+            match = location
+        }
+        return match
+    }
+
+    @MainActor
     static func loadReplacement(from url: URL, expectedSHA256: String?, allowUnverified: Bool) async throws -> Self {
         guard expectedSHA256 != nil || allowUnverified else { throw SceneDocument.DocumentError.identityUnverified }
         guard url.isFileURL, acceptsFilename(url.lastPathComponent) else { throw LoadError.unsupportedFile }
@@ -170,7 +222,8 @@ struct ImportedModel: Equatable {
 
     @MainActor
     private static func loadAccessible(from url: URL, sceneResource: SceneDocument.Resource?,
-                                       expectedSHA256: String?, requiresNewReference: Bool = false) async throws -> Self {
+                                       expectedSHA256: String?, requiresNewReference: Bool = false,
+                                       verifiedDigest: String? = nil) async throws -> Self {
         let format = url.pathExtension.lowercased()
         let separate: (model: StaticGLTF, sha256: String)?
         let digest: String?
@@ -254,11 +307,40 @@ struct ImportedModel: Equatable {
             try Task.checkCancellation()
             if !contact.isEmpty { imported.rigidContact = contact }
         }
+        if let mesh = imported.localSurfaceForceMesh, let hash = resource?.sha256?.lowercased() {
+            // Authoring can authenticate the mesh before the first pointer edit.
+            let worker = Task.detached(priority: .userInitiated) {
+                ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh)
+            }
+            let identity = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            cache.bx33GeometryIdentity = identity
+        }
         return imported
     }
 
     @MainActor
     func makeEntity() -> Entity { content.clone(recursive: true) }
+
+    struct PreparedMembraneViewport {
+        let identity: ImportedSurfaceForce.GeometryIdentity
+        let bridge: ImportedMembraneViewportMesh
+    }
+
+    @MainActor
+    var membraneViewportIdentity: ImportedSurfaceForce.GeometryIdentity? {
+        guard let identity = photoPartsCache.bx33GeometryIdentity,
+              identity.assetSHA256 == Self.localMembraneSourceSHA256 else { return nil }
+        return identity
+    }
+
+    @MainActor
+    func prepareMembraneViewport() async throws -> PreparedMembraneViewport? {
+        guard let identity = membraneViewportIdentity, let mesh = localMembraneMesh else { return nil }
+        let bridge = try? await ImportedMembraneViewportMesh.prepare(part: mesh)
+        try Task.checkCancellation()
+        return bridge.map { PreparedMembraneViewport(identity: identity, bridge: $0) }
+    }
 
     @MainActor
     var supportsRoundNormalH: Bool {

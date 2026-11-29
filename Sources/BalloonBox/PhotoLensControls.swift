@@ -14,6 +14,8 @@ struct PhotoLensControls: View {
     private enum NumberField: CaseIterable {
         case aperture, focalLength, sensorWidth, sensorHeight, focus, nearClear, farClear
 
+        static let metricFocusFields: [Self] = [.focus, .nearClear, .farClear]
+
         var key: WritableKeyPath<CameraLensSettings, Double> {
             switch self {
             case .aperture: \.fNumber
@@ -65,6 +67,7 @@ struct PhotoLensControls: View {
     let sliderEditingChanged: (Bool) -> Void
     @State private var draft: CameraLensSettings
     @State private var numbers: [NumberField: String]
+    @State private var synchronizedSettings: CameraLensSettings
     @State private var showsMetricFocus = false
     @State private var showsOptics = false
     @State private var showsBokeh = false
@@ -78,6 +81,7 @@ struct PhotoLensControls: View {
         let settings = photography.lensSettings
         _draft = State(initialValue: settings)
         _numbers = State(initialValue: NumberField.strings(for: settings))
+        _synchronizedSettings = State(initialValue: settings)
     }
 
     var body: some View {
@@ -101,8 +105,7 @@ struct PhotoLensControls: View {
                 Spacer()
                 Button("应用景深") {
                     guard let candidate else { return }
-                    scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
-                    replaceDraft(with: settings)
+                    applyDraft(candidate)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(candidate == nil || candidate == settings)
@@ -110,12 +113,12 @@ struct PhotoLensControls: View {
         }
         .padding(16)
         .frame(width: 380)
-        .onChange(of: settings) { replaceDraft(with: settings) }
+        .onChange(of: settings) { synchronizeDraft() }
     }
 
     private var cameraAndLensEditor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PhotoCameraAngleControls(photography: photography, scene: scene)
+            PhotoCameraAngleControls(photography: photography, scene: scene, changeImportedCamera: changeImportedCamera)
             Divider()
             Toggle("启用景深", isOn: $draft.isEnabled)
                 .font(.headline)
@@ -270,27 +273,71 @@ struct PhotoLensControls: View {
             disabled.isEnabled = false
             return disabled
         }
-        var result = draft
-        let editsMetricFocus = !usesRelativeFocus || context == .unalignedRelativePhoto
+        let opticalFields = NumberField.allCases.filter { !NumberField.metricFocusFields.contains($0) }
+        guard let optics = applyingNumbers(opticalFields, to: draft) else { return nil }
+        let metric = validMetricFocus(in: optics)
+        if !usesRelativeFocus || context == .unalignedRelativePhoto { return metric }
+        return metric ?? (optics.isValid ? optics : nil)
+    }
+
+    private func applyingNumbers(_ fields: [NumberField], to settings: CameraLensSettings) -> CameraLensSettings? {
+        var result = settings
         let decimalSeparator = Locale.current.decimalSeparator ?? "."
-        for field in NumberField.allCases {
-            if !editsMetricFocus, [.focus, .nearClear, .farClear].contains(field) { continue }
+        for field in fields {
             guard let string = numbers[field],
                   let value = Double(string.trimmingCharacters(in: .whitespacesAndNewlines)
                     .replacingOccurrences(of: decimalSeparator, with: ".")),
                   value.isFinite, value >= field.minimum else { return nil }
             result[keyPath: field.key] = value
         }
-        if editsMetricFocus {
-            guard result.focusDistanceMeters >= result.focalLengthMM * 0.00101,
-                  (result.focusDistanceMeters + result.farClearMeters).isFinite else { return nil }
-        }
-        return result.isValid ? result : nil
+        return result
+    }
+
+    private func validMetricFocus(in settings: CameraLensSettings) -> CameraLensSettings? {
+        guard let result = applyingNumbers(NumberField.metricFocusFields, to: settings),
+              result.focusDistanceMeters >= result.focalLengthMM * 0.00101,
+              (result.focusDistanceMeters + result.farClearMeters).isFinite,
+              result.isValid else { return nil }
+        return result
+    }
+
+    private func applyDraft(_ candidate: CameraLensSettings) {
+        // Incomplete metric input can stay pending while the relative basis is applied.
+        let keepMetricDraft = candidate.isEnabled && context == .alignedRelativePhoto && usesRelativeFocus &&
+            validMetricFocus(in: candidate) == nil
+        let pending = keepMetricDraft ? numbers.filter { NumberField.metricFocusFields.contains($0.key) } : [:]
+        scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
+        replaceDraft(with: settings)
+        numbers.merge(pending) { _, typed in typed }
+        synchronizedSettings = settings
     }
 
     private func replaceDraft(with settings: CameraLensSettings) {
         draft = settings
         numbers = NumberField.strings(for: settings)
+    }
+
+    private func synchronizeDraft() {
+        guard settings != synchronizedSettings else { return }
+        replaceDraft(with: settings)
+        synchronizedSettings = settings
+    }
+
+    private func changeImportedCamera(undo: Bool) {
+        synchronizeDraft()
+        let label = undo ? "撤回本次EXIF相机调整" : "重做本次EXIF相机调整"
+        guard scene.edit(label, {
+            undo ? photography.undoImportedCameraAdjustment() : photography.redoImportedCameraAdjustment()
+        }) == true else { return }
+
+        // Keep pending edits to fields outside this EXIF operation.
+        let updated = settings
+        let displayed = NumberField.strings(for: updated)
+        for field in NumberField.allCases where synchronizedSettings[keyPath: field.key] != updated[keyPath: field.key] {
+            draft[keyPath: field.key] = updated[keyPath: field.key]
+            numbers[field] = displayed[field]
+        }
+        synchronizedSettings = updated
     }
 }
 
@@ -299,6 +346,7 @@ private struct PhotoCameraAngleControls: View {
 
     let photography: PhotoBackground
     let scene: SceneState
+    let changeImportedCamera: (_ undo: Bool) -> Void
     @State private var unit = EntryUnit.focalLength
     @State private var input = ""
     // Preserve the value behind rounded display text while changing entry units.
@@ -368,12 +416,12 @@ private struct PhotoCameraAngleControls: View {
             }
             if photography.canUndoImportedCameraAdjustment {
                 Button("撤回本次EXIF相机调整") {
-                    scene.edit("撤回本次EXIF相机调整") { photography.undoImportedCameraAdjustment() }
+                    changeImportedCamera(true)
                     syncInput()
                 }
             } else if photography.canRedoImportedCameraAdjustment {
                 Button("重做本次EXIF相机调整") {
-                    scene.edit("重做本次EXIF相机调整") { photography.redoImportedCameraAdjustment() }
+                    changeImportedCamera(false)
                     syncInput()
                 }
             }
