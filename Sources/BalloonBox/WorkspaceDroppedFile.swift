@@ -159,6 +159,8 @@ struct WorkspacePoseDropPlan {
         let needsSourceChoice = !matches.isEmpty && matches.count + missingMatches.count > 1
         unavailableMatchExplanation = if needsSourceChoice, !missingMatches.isEmpty {
             "同源人物「\(missingMatches.map(\.resource.filename).joined(separator: "、"))」暂不可用。可先从场景层级重新关联，或选择仍可用的人物。"
+        } else if let missingSource, matches.isEmpty, preset.playback == nil {
+            "此姿势的来源人物「\(missingSource.resource.filename)」暂不可用。可先从场景层级重新关联，或选择兼容人物。"
         } else {
             nil
         }
