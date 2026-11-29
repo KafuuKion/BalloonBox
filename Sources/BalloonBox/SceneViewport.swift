@@ -2285,10 +2285,8 @@ private final class WorkspaceAvatarFrames {
     }
 
     private func display(_ frame: VRMPhotoSubject.WorkspaceFrame, poseID: UUID, on bridge: VRMWorkspaceEntity) throws {
-        // Keep any placement changes made while skinning was in flight.
-        let placement = bridge.root.transform
-        try bridge.apply(frame.mesh)
-        bridge.root.transform = placement
+        // The submit path owns placement, including edits made while skinning is in flight.
+        try bridge.applyGeometry(frame.mesh)
         appliedPose = poseID
         displayedParts = frame.parts
         error = nil

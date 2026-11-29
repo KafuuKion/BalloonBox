@@ -51,8 +51,6 @@ final class VRMWorkspaceEntity {
     }
 
     struct PreparedFrame: Sendable {
-        fileprivate let position: SIMD3<Float>
-        fileprivate let orientation: simd_quatf
         fileprivate let vertices: [Vertex]
         fileprivate let draws: [Draw]
         fileprivate let bounds: [Bounds]
@@ -259,12 +257,12 @@ final class VRMWorkspaceEntity {
             nativeUVRemaps.append(uvRemap)
             indexOffset += source.indices.count
         }
-        return PreparedFrame(position: first.position, orientation: orientation, vertices: vertices, draws: draws,
-                             bounds: bounds, colors: colors, materials: materials,
+        return PreparedFrame(vertices: vertices, draws: draws, bounds: bounds, colors: colors, materials: materials,
                              materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps)
     }
 
-    func apply(_ frame: PreparedFrame) throws {
+    /// Deliver local geometry independently of the root's current workspace placement.
+    func applyGeometry(_ frame: PreparedFrame) throws {
         if let mesh, let model, draws == frame.draws {
             writeVertices(frame.vertices, to: mesh)
             if frame.colors != colors || frame.materials != materials || frame.materialUVSets != materialUVSets ||
@@ -333,8 +331,6 @@ final class VRMWorkspaceEntity {
         materials = frame.materials
         materialUVSets = frame.materialUVSets
         nativeUVRemaps = frame.nativeUVRemaps
-        root.position = frame.position
-        root.orientation = frame.orientation
     }
 
     /// Reads the rendered buffers themselves. Parts retain root-local vertices and part-local indexes.
