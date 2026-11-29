@@ -132,6 +132,7 @@ struct PhotoOcclusionSampling: Sendable {
     struct EdgeFlags: Sendable {
         let direct: [UInt8]
         let support: [UInt8]
+        let continuous: [Bool]
 
         init(_ map: ScreenDepth) {
             var marks = [UInt8](repeating: 0, count: map.values.count)
@@ -167,6 +168,33 @@ struct PhotoOcclusionSampling: Sendable {
             }
             direct = marks
             support = neighbors
+            var sheets = [Bool](repeating: false, count: marks.count)
+
+            // Certify continuation on both sides of each fitted cell. An isolated
+            // extremum (for example a cable or a narrow opening) keeps discrete depth.
+            func continues(_ p: Float, _ a: Float, _ b: Float, _ q: Float) -> Bool {
+                p.isFinite && q.isFinite && p > 0 && q > 0 &&
+                    (p <= a && a <= b && b <= q || p >= a && a >= b && b >= q)
+            }
+            if map.width >= 4, map.height >= 4 {
+                let w = map.width
+                let samples = map.values
+                for y in 1..<(map.height - 2) {
+                    for x in 1..<(w - 2) {
+                        let i = y * w + x
+                        guard neighbors[i] == 0, neighbors[i + 1] == 0,
+                              neighbors[i + w] == 0, neighbors[i + w + 1] == 0 else { continue }
+                        let a = samples[i], b = samples[i + 1], c = samples[i + w], d = samples[i + w + 1]
+                        guard !(a == b && a == c && a == d),
+                              continues(samples[i - 1], a, b, samples[i + 2]),
+                              continues(samples[i + w - 1], c, d, samples[i + w + 2]),
+                              continues(samples[i - w], a, c, samples[i + 2 * w]),
+                              continues(samples[i + 1 - w], b, d, samples[i + 1 + 2 * w]) else { continue }
+                        sheets[i] = true
+                    }
+                }
+            }
+            continuous = sheets
         }
     }
 
@@ -236,7 +264,21 @@ struct PhotoOcclusionSampling: Sendable {
         var farCoverage: Float { 1 - nearCoverage }
     }
 
-    func flags(x: Int, y: Int) -> UInt8 {
+    private static let continuousFlag: UInt16 = 1 << 8
+
+    func flags(x: Int, y: Int) -> UInt16 {
+        let flags = edgeFlags(x: x, y: y)
+        guard flags == 0, mapPerPixel.x < 1, mapPerPixel.y < 1 else { return UInt16(flags) }
+        let columns = columns[x].cells
+        for row in rows[y].cells.dropLast() {
+            for column in columns.dropLast() where edges.continuous[row * map.width + column] {
+                return Self.continuousFlag
+            }
+        }
+        return 0
+    }
+
+    private func edgeFlags(x: Int, y: Int) -> UInt8 {
         edges.support[rows[y].center * map.width + columns[x].center]
     }
 
@@ -246,7 +288,9 @@ struct PhotoOcclusionSampling: Sendable {
         let guide: Guide
     }
 
-    func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8) -> Guide? {
+    func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt16) -> Guide? {
+        guard flags != Self.continuousFlag else { return nil }
+        let flags = UInt8(flags)
         guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else {
             return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
                 ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
@@ -279,8 +323,8 @@ struct PhotoOcclusionSampling: Sendable {
             step[axis] = 1
             let before = center &- step, after = center &+ step
             guard before.x >= 0, before.y >= 0, after.x < color.width, after.y < color.height,
-                  let previous = fitGuide(x: before.x, y: before.y, color: color, flags: self.flags(x: before.x, y: before.y)),
-                  let next = fitGuide(x: after.x, y: after.y, color: color, flags: self.flags(x: after.x, y: after.y)),
+                  let previous = fitGuide(x: before.x, y: before.y, color: color, flags: edgeFlags(x: before.x, y: before.y)),
+                  let next = fitGuide(x: after.x, y: after.y, color: color, flags: edgeFlags(x: after.x, y: after.y)),
                   next.axis == previous.axis,
                   0 < previous.guide.nearCoverage, previous.guide.nearCoverage < 1,
                   0 < next.guide.nearCoverage, next.guide.nearCoverage < 1 else { continue }
@@ -336,7 +380,7 @@ struct PhotoOcclusionSampling: Sendable {
         var nearest = Float.infinity
         for row in rows {
             for column in columns {
-                nearest = min(nearest, depth(at: [column, row], fallback: 0))
+                nearest = min(nearest, depth(at: [column, row], fallback: 0, interpolateContinuous: false))
             }
         }
         return fit.guide.farDepth < nearest && nearest <= outer ? nearest : nil
@@ -487,7 +531,7 @@ struct PhotoOcclusionSampling: Sendable {
         return best?.fit
     }
 
-    func depth(at pixel: SIMD2<Double>, fallback: Float) -> Float {
+    func depth(at pixel: SIMD2<Double>, fallback: Float, interpolateContinuous: Bool = true) -> Float {
         guard fallback.isFinite else { return fallback }
         let cell = pixel * mapPerPixel - 0.5
         let lower = SIMD2(floor(cell.x), floor(cell.y))
@@ -504,6 +548,13 @@ struct PhotoOcclusionSampling: Sendable {
         // Do not use missing sensor samples to extend or erode a measured surface.
         guard a.depth.isFinite, a.depth > 0, b.depth.isFinite, b.depth > 0,
               c.depth.isFinite, c.depth > 0, d.depth.isFinite, d.depth > 0 else { return fallback }
+
+        // A continuous surface is affine in inverse camera depth under perspective.
+        if interpolateContinuous, left < right, top < bottom, edges.continuous[top * map.width + left] {
+            let disparity = a.weight / Double(a.depth) + b.weight / Double(b.depth)
+                + c.weight / Double(c.depth) + d.weight / Double(d.depth)
+            return scale / Float(disparity)
+        }
 
         // The weighted median chooses an observed surface. For any proposed object Z,
         // this is the majority vote of the four bilinearly weighted depth comparisons.
@@ -806,7 +857,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
 }
 
 private func occlusionEdge(
-    _ sampling: PhotoOcclusionSampling, flags: UInt8, x: Int, y: Int, pixel: Int, center: Float, raster: LinearPhotoImage,
+    _ sampling: PhotoOcclusionSampling, flags: UInt16, x: Int, y: Int, pixel: Int, center: Float, raster: LinearPhotoImage,
     surfaces: [ProjectedSurface], layers: [ProjectedFragment], layerCapture: PhotoLayerCapture?
 ) -> (color: SIMD4<Float>, depth: Float, contributions: [PhotoLayerContribution])? {
     let guide = sampling.guide(x: x, y: y, color: raster, flags: flags)
