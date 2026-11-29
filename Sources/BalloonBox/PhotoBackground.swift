@@ -113,6 +113,28 @@ final class PhotoBackground {
                                        equivalentFocalLengthMM: camera.equivalentFocalLengthMM)
         }
 
+        /// The depth editor delivers the fixed plate itself at native size, without scene optics.
+        func editedBackgroundSnapshot() async throws -> PhotoExportSnapshot {
+            guard fixedPhoto, let photoDepth else { throw PhotoCheckError("当前照片没有可保存的深度。") }
+            let size = nativeSize
+            let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics(for: size),
+                                                   width: size.width, height: size.height)
+            let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
+                                             center: SIMD2<Float>(geometry.center / geometry.dimensions))
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let empty = [Float](repeating: .infinity, count: size.width * size.height)
+                guard let depth = try PhotoFrameDepth.composited(photo: photo, depthScale: photoDepth.scale,
+                    width: size.width, height: size.height, virtualDepth: empty) else {
+                    throw PhotoCheckError("当前照片没有可保存的深度。")
+                }
+                return PhotoExportSnapshot(editedBackground: photo.color, depth: depth,
+                                           captureMetadata: photo.captureMetadata, projection: projection,
+                                           sourceURL: sourceURL, sourceResource: sourceResource)
+            }
+            return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        }
+
         func render(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,

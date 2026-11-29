@@ -24,6 +24,18 @@ struct PhotoExportSnapshot: Sendable {
         sourceResource = frame.sourceResource
     }
 
+    init(editedBackground image: CGImage, depth: PhotoFrameDepth, captureMetadata: PhotoCaptureMetadata?,
+         projection: PhotoIntrinsics, sourceURL: URL?, sourceResource: SceneDocument.Resource?) {
+        self.image = image
+        self.depth = depth
+        self.captureMetadata = captureMetadata
+        self.projection = projection
+        self.sourceURL = sourceURL
+        self.sourceResource = sourceResource
+        mode = .preview
+        layers = nil
+    }
+
     func writeHDRHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
                       quality: Double = 0.97) throws {
         try write(to: url) {

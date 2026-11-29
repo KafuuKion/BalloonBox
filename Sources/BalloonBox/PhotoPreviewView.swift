@@ -156,7 +156,9 @@ private struct PhotoPreviewView: View {
         if isEditingDepth, let photo = photography.photo {
             let sourceID = photography.photoSourceRevision
             PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
-                                 photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion) {
+                                 photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion,
+                                 saveBackground: { saveEditedBackground(sourceID: sourceID) },
+                                 isSavingBackground: exporting, backgroundSaveError: exportError) {
                 photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
                     $0.isEditing = false
                 }
@@ -531,6 +533,7 @@ private struct PhotoPreviewView: View {
 
     private func beginDepthEdit() {
         guard canEditDepth, !isSelectingOnPhoto else { return }
+        exportError = nil
         showsLensControls = false
         showsLightingControls = false
         showsVRMControls = false
@@ -538,18 +541,40 @@ private struct PhotoPreviewView: View {
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
+    private func saveEditedBackground(sourceID: UUID) {
+        guard photography.photoSourceRevision == sourceID, let photo = photography.photo, !exporting else { return }
+        do {
+            let request = try photography.prepareRender(objects: [])
+            savePhoto(format: .heic, title: "保存修正的背景 · HDR HEIC", filename: "BalloonBox-深度修正版.heic",
+                      hasMetadata: photo.captureMetadata != nil) {
+                try await request.editedBackgroundSnapshot()
+            }
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
     private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: PhotoExportFormat) {
+        savePhoto(format: format, title: "保存\(frame.mode.label) · \(format.label(hasDepth: output.knownDepth))",
+                  filename: "BalloonBox-\(frame.mode.label).\(format.filenameExtension)",
+                  hasMetadata: frame.captureMetadata != nil) {
+            try await output.snapshot(captureLayers: format == .psd)
+        }
+    }
+
+    private func savePhoto(format: PhotoExportFormat, title: String, filename: String, hasMetadata: Bool,
+                           makeSnapshot: @escaping @MainActor () async throws -> PhotoExportSnapshot) {
         exportError = nil
         exporting = true
         let panel = NSSavePanel()
-        panel.title = "保存\(frame.mode.label) · \(format.label(hasDepth: output.knownDepth))"
+        panel.title = title
         panel.allowedContentTypes = [format.type]
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        let options = PhotoExportOptions(format: format, hasMetadata: frame.captureMetadata != nil)
+        let options = PhotoExportOptions(format: format, hasMetadata: hasMetadata)
         panel.accessoryView = options
-        panel.nameFieldStringValue = "BalloonBox-\(frame.mode.label).\(format.filenameExtension)"
+        panel.nameFieldStringValue = filename
 
         let complete: @MainActor (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
@@ -564,7 +589,7 @@ private struct PhotoPreviewView: View {
                     exporting = false
                 }
                 do {
-                    let snapshot = try await output.snapshot(captureLayers: format == .psd)
+                    let snapshot = try await makeSnapshot()
                     try Task.checkCancellation()
                     let encoder = Task.detached(priority: .userInitiated) {
                         switch encoding {
