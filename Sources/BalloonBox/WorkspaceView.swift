@@ -466,13 +466,17 @@ struct BalloonWorkspaceView: View {
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
             photography.retainEmbeddedOriginal(embeddedOriginal)
-            if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
-            compressProjectFile = selection.compressed
+            rememberProjectSave(selection, hasPhoto: document.photography != nil)
         } catch is CancellationError {
             return
         } catch {
             sceneFileMessage = "无法保存项目。\n\(error.localizedDescription)"
         }
+    }
+
+    private func rememberProjectSave(_ selection: SceneDocumentPanels.SaveSelection, hasPhoto: Bool) {
+        if hasPhoto { embedProjectPhoto = selection.embedPhoto }
+        compressProjectFile = selection.compressed
     }
 
     private func chooseProjectSave(for document: SceneDocument) async -> SceneDocumentPanels.SaveSelection? {
@@ -663,6 +667,7 @@ struct BalloonWorkspaceView: View {
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
                                                      preview: preview)
+            rememberProjectSave(selection, hasPhoto: copy.photography != nil)
         } else if response != .alertSecondButtonReturn || !canKeepInHistory {
             return false
         }
