@@ -307,6 +307,15 @@ struct ImportedModel: Equatable {
             try Task.checkCancellation()
             if !contact.isEmpty { imported.rigidContact = contact }
         }
+        if let mesh = imported.localSurfaceForceMesh, let hash = resource?.sha256?.lowercased() {
+            // Authoring can authenticate the mesh before the first pointer edit.
+            let worker = Task.detached(priority: .userInitiated) {
+                ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh)
+            }
+            let identity = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            try Task.checkCancellation()
+            cache.bx33GeometryIdentity = identity
+        }
         return imported
     }
 
