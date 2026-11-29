@@ -377,8 +377,8 @@ struct BalloonWorkspaceView: View {
         var revision = state.simulationClockRevision
         while !Task.isCancelled {
             // Keep a 60 Hz cadence: the step's own work no longer adds to the wait.
-            // After a long step, leave the main actor a short gap for input and drawing.
-            deadline = max(deadline + .nanoseconds(16_666_667), clock.now + .milliseconds(2))
+            // After a long step, still leave the main actor half a frame for input and drawing.
+            deadline = max(deadline + .nanoseconds(16_666_667), clock.now + .milliseconds(8))
             do {
                 try await clock.sleep(until: deadline, tolerance: .milliseconds(1))
             } catch {
