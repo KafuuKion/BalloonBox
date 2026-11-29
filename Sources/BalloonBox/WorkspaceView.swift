@@ -493,7 +493,7 @@ struct BalloonWorkspaceView: View {
         do {
             let project = try await SceneProjectFile.load(from: url)
             try await resolvePendingModelRolesBeforeOpeningProject()
-            try await applySceneProject(project, action: "打开项目")
+            try await applySceneProject(project, from: url, action: "打开项目")
         } catch is CancellationError {
             return
         } catch {
@@ -502,7 +502,7 @@ struct BalloonWorkspaceView: View {
     }
 
     @discardableResult
-    private func applySceneProject(_ project: SceneProjectFile, action: String) async throws -> Bool {
+    private func applySceneProject(_ project: SceneProjectFile, from url: URL, action: String) async throws -> Bool {
         let document = project.document
         let background = try await PhotoBackground.prepareDocumentPhotography(document.photography,
                                                                                embeddedOriginal: project.originalPhoto)
@@ -513,7 +513,7 @@ struct BalloonWorkspaceView: View {
         let opensPhotoPreview = document.checkpoint?.photoConfiguration?.showsPreview
             ?? document.photography?.showsPreview ?? false
         let applied = try await state.asyncEdit(action) {
-            try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview)
+            try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview, projectURL: url)
             photography.applyDocumentPhotography(background, workspaceCamera: state.editorCamera,
                                                  configuration: document.checkpoint?.photoConfiguration)
             if let layout = document.checkpoint?.panelLayout { panelActions.restoreLayout(layout) }
@@ -667,7 +667,7 @@ struct BalloonWorkspaceView: View {
             return false
         }
         try Task.checkCancellation()
-        return try await applySceneProject(project, action: "替换当前项目")
+        return try await applySceneProject(project, from: url, action: "替换当前项目")
     }
 
     private func replaceDroppedPose(_ url: URL) async throws {

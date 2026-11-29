@@ -2531,7 +2531,7 @@ extension SceneState {
                      refined: restored.frame, coarseBase: restored.coarseBase)
     }
 
-    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false) async throws {
+    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false, projectURL: URL? = nil) async throws {
         try document.validate()
         let checkpoint = document.checkpoint
         let roundHeldPads = checkpoint?.roundHeldPads ?? []
@@ -2572,7 +2572,7 @@ extension SceneState {
             case .usdProp, .usdBalloon:
                 guard let asset = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
-                    let model = try await ImportedModel.load(from: asset.resolve(), sceneResource: asset)
+                    let model = try await ImportedModel.restoreProjectResource(asset, projectURL: projectURL)
                     if model.rigidContact == nil && (importedProps.contains(record.id) || (record.kind == .usdProp && !record.fixed)) {
                         missing.append(record)
                         continue
