@@ -264,10 +264,12 @@ final class ProjectActionHistory {
     func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {
         startImport(load: {
             let model = try await ImportedModel.load(from: url)
-            if asBalloon { try await model.prepareMembraneViewport() }
-            return model
-        }, commit: { history, model in
-            history.perform(title) { history.scene.placeImportedModel(model, asBalloon: asBalloon) }
+            let ready = asBalloon ? try await model.prepareMembraneViewport() : nil
+            return (model: model, ready: ready)
+        }, commit: { history, imported in
+            history.perform(title) {
+                history.scene.placeImportedModel(imported.model, asBalloon: asBalloon, ready: imported.ready)
+            }
         }, onError: onError)
     }
 
@@ -275,11 +277,10 @@ final class ProjectActionHistory {
         var result: Result<UUID, Error>?
         let task = startImport(load: {
             let model = try await ImportedModel.loadReplacement(from: asset.url, expectedSHA256: asset.sha256, allowUnverified: false)
-            try await model.prepareMembraneViewport()
-            return model
-        }, commit: { history, model in
+            return (model: model, ready: try await model.prepareMembraneViewport())
+        }, commit: { history, imported in
             guard let id = history.perform("从本机资产目录导入", {
-                history.scene.placeImportedModel(model, asBalloon: true)
+                history.scene.placeImportedModel(imported.model, asBalloon: true, ready: imported.ready)
             }) else {
                 throw PhotoCheckError(history.lastErrorMessage ?? "当前工作区无法导入资产。")
             }
@@ -301,15 +302,16 @@ final class ProjectActionHistory {
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: {
             let model = try await ImportedModel.load(from: url)
-            if model.isKnownBalloonAsset { try await model.prepareMembraneViewport() }
-            return model
-        }, commit: { history, model in
+            let ready = model.isKnownBalloonAsset ? try await model.prepareMembraneViewport() : nil
+            return (model: model, ready: ready)
+        }, commit: { history, imported in
+            let (model, ready) = imported
             if ["glb", "gltf"].contains(url.pathExtension.lowercased()) {
                 history.commitDroppedModel(model, asBalloon: false)
                 return
             }
             if model.isKnownBalloonAsset {
-                history.commitDroppedModel(model, asBalloon: true)
+                history.commitDroppedModel(model, asBalloon: true, ready: ready)
                 return
             }
             let roles = Set(history.scene.objects.compactMap { object -> Bool? in
@@ -324,9 +326,10 @@ final class ProjectActionHistory {
         }, onError: onError)
     }
 
-    func commitDroppedModel(_ model: ImportedModel, asBalloon: Bool) {
+    func commitDroppedModel(_ model: ImportedModel, asBalloon: Bool,
+                            ready: ImportedModel.PreparedMembraneViewport? = nil) {
         perform(asBalloon ? "导入USDZ气球" : "导入3D物体") {
-            scene.placeImportedModel(model, asBalloon: asBalloon)
+            scene.placeImportedModel(model, asBalloon: asBalloon, ready: ready)
         }
     }
 

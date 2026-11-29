@@ -257,6 +257,7 @@ final class WorkspaceARView: ARView {
         let topology: UUID?
         let originalNode: Entity
         let originalModel: ModelComponent
+        let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
         var surface: ImportedMembraneSurface?
     }
 
@@ -270,6 +271,7 @@ final class WorkspaceARView: ARView {
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private var preparedRoundPadVisuals: [UUID: (id: UUID, bridge: ImportedMembraneViewportMesh)] = [:]
     private var originalMembraneBridges: [UUID: ImportedMembraneViewportMesh] = [:]
+    private var preparingMembraneViewport: (identity: ImportedSurfaceForce.GeometryIdentity, task: Task<Void, Never>)?
     private var avatarFrames: [UUID: WorkspaceAvatarFrames] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
@@ -360,6 +362,10 @@ final class WorkspaceARView: ARView {
     ) {
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
+            if self.state !== state {
+                preparingMembraneViewport?.task.cancel()
+                preparingMembraneViewport = nil
+            }
             finishInteractions()
             self.cameraRevision = revision
             self.state = state
@@ -380,7 +386,7 @@ final class WorkspaceARView: ARView {
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
-            importedMembraneVisuals.removeValue(forKey: id)
+            removeImportedMembraneVisual(for: id, restoringOriginal: false)
             originalMembraneBridges.removeValue(forKey: id)
         }
         preparedRoundPadVisuals = preparedRoundPadVisuals.filter { preparedRoundPads[$0.key]?.id == $0.value.id }
@@ -420,6 +426,7 @@ final class WorkspaceARView: ARView {
             }
         }
 
+        prepareSelectedMembraneViewport(in: state)
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
@@ -516,10 +523,7 @@ final class WorkspaceARView: ARView {
     private func updateImportedMembrane(_ surface: ImportedMembraneSurface?, enabled: Bool, on root: Entity,
                                         object: SceneObject) {
         if !enabled {
-            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
-                visual.bridge.entity.removeFromParent()
-                visual.originalNode.components.set(visual.originalModel)
-            }
+            removeImportedMembraneVisual(for: object.id)
             return
         }
         let topology = surface?.roundPad?.basis.id
@@ -533,22 +537,24 @@ final class WorkspaceARView: ARView {
             return
         }
         guard let surface else {
-            if let visual = importedMembraneVisuals.removeValue(forKey: object.id) {
-                visual.bridge.entity.removeFromParent()
-                visual.originalNode.components.set(visual.originalModel)
-            }
+            removeImportedMembraneVisual(for: object.id)
             return
         }
         guard let original = previous.map({ ($0.originalNode, $0.originalModel) }) ?? Self.firstModel(in: root) else { return }
+        let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
+        if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind {
+            recyclableIdentity = model.membraneViewportIdentity
+        } else {
+            recyclableIdentity = nil
+        }
         let bridge: ImportedMembraneViewportMesh
         if let topology, let prepared = preparedRoundPadVisuals[object.id], prepared.id == topology {
             bridge = prepared.bridge
         } else if topology == nil, let baseline = originalMembraneBridges[object.id] {
             bridge = baseline
-        } else if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind,
-                  let prepared = model.takeInitialMembraneViewport() {
+        } else if let recyclableIdentity, state?.selection == object.id,
+                  let prepared = state?.takeMembraneViewport(for: recyclableIdentity) {
             prepared.entity.model?.materials = original.1.materials
-            originalMembraneBridges[object.id] = prepared
             bridge = prepared
         } else {
             guard let basis = surface.roundPad?.basis.mesh ?? Self.authoringMesh(for: object)?.mesh,
@@ -566,7 +572,38 @@ final class WorkspaceARView: ARView {
         root.addChild(bridge.entity)
         if previous == nil { original.0.components.remove(ModelComponent.self) }
         importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, topology: topology,
-            originalNode: original.0, originalModel: original.1, surface: surface)
+            originalNode: original.0, originalModel: original.1, recyclableIdentity: recyclableIdentity, surface: surface)
+    }
+
+    private func removeImportedMembraneVisual(for id: UUID, restoringOriginal: Bool = true) {
+        guard let visual = importedMembraneVisuals.removeValue(forKey: id) else { return }
+        visual.bridge.entity.removeFromParent()
+        if restoringOriginal { visual.originalNode.components.set(visual.originalModel) }
+        if let state, let selected = state.selection, importedMembraneVisuals[selected] == nil,
+           let identity = visual.recyclableIdentity {
+            state.offerMembraneViewport(.init(identity: identity, bridge: visual.bridge))
+        }
+    }
+
+    private func prepareSelectedMembraneViewport(in state: SceneState) {
+        guard navigationEnabled, let selection = state.selection, importedMembraneVisuals[selection] == nil,
+              let model = state.selectedMembraneViewportModel, let identity = model.membraneViewportIdentity,
+              !state.hasReadyMembraneViewport(for: identity) else {
+            preparingMembraneViewport?.task.cancel()
+            preparingMembraneViewport = nil
+            return
+        }
+        if preparingMembraneViewport?.identity == identity { return }
+        preparingMembraneViewport?.task.cancel()
+        let task = Task { [weak self, weak state] in
+            let ready = try? await model.prepareMembraneViewport()
+            guard !Task.isCancelled, let self, let state, self.state === state else { return }
+            self.preparingMembraneViewport = nil
+            if let ready, let selected = state.selection, self.importedMembraneVisuals[selected] == nil {
+                state.offerMembraneViewport(ready)
+            }
+        }
+        preparingMembraneViewport = (identity, task)
     }
 
     private static func authoringMesh(for object: SceneObject) -> (mesh: PhotoMesh, modelID: UUID)? {
@@ -1402,6 +1439,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            preparingMembraneViewport?.task.cancel()
+            preparingMembraneViewport = nil
+        }
         finishInteractions()
         if let window {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
