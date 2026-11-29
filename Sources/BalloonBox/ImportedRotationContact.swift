@@ -84,6 +84,7 @@ enum ImportedRotationContact {
                            upper: simd_max(centre + extent, centre + extent + translation) + padding)
             }
             var movingBoxes: [Int: Box] = [:]
+            var movingFaces: [Int: (box: Box, face: LinearTriangle)] = [:]
             var stack = [SIMD2(0, 0)]
             var earliest: Double?
             var touchesStart = false
@@ -106,11 +107,20 @@ enum ImportedRotationContact {
                     stack.append([pair.x, children.y])
                 } else {
                     for a in mover.range {
-                        let faceBox = swept(moving.triangles[a].bounds)
-                        let face = moving[a].transformed(by: start)
-                        for b in fixed.range where faceBox.overlaps(stationary.triangles[b].bounds) {
-                            let result = LinearFeatures(moving: face, stationary: stationary[b], translation: translation)
-                                .firstTime(upTo: earliest ?? 1)
+                        let prepared: (box: Box, face: LinearTriangle)
+                        if let cached = movingFaces[a] {
+                            prepared = cached
+                        } else {
+                            prepared = (swept(moving.triangles[a].bounds), LinearTriangle(moving[a].transformed(by: start)))
+                            movingFaces[a] = prepared
+                        }
+                        for b in fixed.range where prepared.box.overlaps(stationary.triangles[b].bounds) {
+                            let other = LinearTriangle(stationary[b])
+                            let features = LinearFeatures(moving: prepared.face, stationary: other, translation: translation)
+                            // Conservative: a pair kept apart by either face's plane for the
+                            // whole move can neither touch nor cross, so it adds no event.
+                            guard !features.staysApart() else { continue }
+                            let result = features.firstTime(upTo: earliest ?? 1)
                             touchesStart = touchesStart || result.touchesStart
                             if let time = result.time { earliest = time }
                         }
@@ -121,21 +131,68 @@ enum ImportedRotationContact {
         }
     }
 
+    /// A triangle without heap storage, for the many pairs of one straight sweep.
+    private struct LinearTriangle {
+        let a: Point
+        let b: Point
+        let c: Point
+        let normal: Point
+
+        init(_ triangle: Triangle) {
+            a = triangle.a
+            b = triangle.b
+            c = triangle.c
+            normal = triangle.normal
+        }
+
+        func vertex(_ index: Int) -> Point { index == 0 ? a : index == 1 ? b : c }
+        func edge(_ index: Int) -> Edge { index == 0 ? Edge(a, b) : index == 1 ? Edge(b, c) : Edge(c, a) }
+
+        /// Same test as `Face.contains`.
+        func contains(_ point: Point, roundoff: Double) -> Bool {
+            guard abs(simd_dot(normal, point - a)) <= roundoff else { return false }
+            for index in 0..<3 {
+                let edge = edge(index)
+                let side = simd_dot(simd_cross(edge.direction, point - edge.start), normal)
+                if side < -roundoff * simd_length(edge.direction) { return false }
+            }
+            return true
+        }
+    }
+
     /// Vertex-face and edge-edge contact times of two triangles under one straight
     /// relative move. Every supporting equation is linear in the move fraction.
     private struct LinearFeatures {
-        let moving: Face
-        let stationary: Face
+        let moving: LinearTriangle
+        let stationary: LinearTriangle
         let translation: Point
         let roundoff: Double
         private static let timeError = 64 * Double.ulpOfOne
 
-        init(moving: Triangle, stationary: Triangle, translation: Point) {
-            self.moving = Face(moving)
-            self.stationary = Face(stationary)
+        init(moving: LinearTriangle, stationary: LinearTriangle, translation: Point) {
+            self.moving = moving
+            self.stationary = stationary
             self.translation = translation
-            let coordinateScale = (self.moving.vertices + self.stationary.vertices).map(simd_length).max() ?? 0
+            let coordinateScale = max(simd_length(moving.a), simd_length(moving.b), simd_length(moving.c),
+                                      simd_length(stationary.a), simd_length(stationary.b), simd_length(stationary.c))
             roundoff = 256 * Double.ulpOfOne * (coordinateScale + simd_length(translation))
+        }
+
+        /// Either face's plane keeps the other triangle strictly on one side at both ends of
+        /// the move, and so throughout it. The margin is wider than every contact tolerance below.
+        func staysApart() -> Bool {
+            let margin = 2 * roundoff
+            func apart(_ s0: Double, _ s1: Double, _ s2: Double, shift: Double) -> Bool {
+                let low = min(s0, s1, s2) + min(0, shift)
+                let high = max(s0, s1, s2) + max(0, shift)
+                return low > margin || high < -margin
+            }
+            let n = moving.normal
+            if apart(simd_dot(n, stationary.a - moving.a), simd_dot(n, stationary.b - moving.a),
+                     simd_dot(n, stationary.c - moving.a), shift: -simd_dot(n, translation)) { return true }
+            let m = stationary.normal
+            return apart(simd_dot(m, moving.a - stationary.a), simd_dot(m, moving.b - stationary.a),
+                         simd_dot(m, moving.c - stationary.a), shift: simd_dot(m, translation))
         }
 
         func firstTime(upTo limit: Double) -> (time: Double?, touchesStart: Bool) {
@@ -146,25 +203,30 @@ enum ImportedRotationContact {
             func consider(_ time: Double?) {
                 if let time, time <= (earliest ?? limit) { earliest = time }
             }
-            for vertex in moving.vertices {
-                consider(vertexTime(vertex, velocity: translation, against: stationary,
+            for index in 0..<3 {
+                consider(vertexTime(moving.vertex(index), velocity: translation, against: stationary,
                                     upTo: earliest ?? limit, sliding: touching))
             }
-            for vertex in stationary.vertices {
-                consider(vertexTime(vertex, velocity: -translation, against: moving,
+            for index in 0..<3 {
+                consider(vertexTime(stationary.vertex(index), velocity: -translation, against: moving,
                                     upTo: earliest ?? limit, sliding: touching))
             }
-            for edge in moving.edges {
-                for fixed in stationary.edges { consider(edgeTime(edge, against: fixed, upTo: earliest ?? limit)) }
+            for first in 0..<3 {
+                let edge = moving.edge(first)
+                for second in 0..<3 {
+                    consider(edgeTime(edge, against: stationary.edge(second), upTo: earliest ?? limit))
+                }
             }
             return (earliest, touching)
         }
 
         private func touchesAtStart() -> Bool {
-            for vertex in moving.vertices where touches(vertex, stationary) { return true }
-            for vertex in stationary.vertices where touches(vertex, moving) { return true }
-            for edge in moving.edges {
-                for fixed in stationary.edges {
+            for index in 0..<3 where touches(moving.vertex(index), stationary) { return true }
+            for index in 0..<3 where touches(stationary.vertex(index), moving) { return true }
+            for first in 0..<3 {
+                let edge = moving.edge(first)
+                for second in 0..<3 {
+                    let fixed = stationary.edge(second)
                     let cross = simd_cross(edge.direction, fixed.direction)
                     let planeError = roundoff * simd_length(edge.direction) * simd_length(fixed.direction)
                     if abs(simd_dot(fixed.start - edge.start, cross)) <= planeError,
@@ -174,17 +236,17 @@ enum ImportedRotationContact {
             return false
         }
 
-        private func touches(_ vertex: Point, _ face: Face) -> Bool {
-            abs(simd_dot(face.normal, vertex - face.vertices[0])) <= roundoff * simd_length(face.normal) &&
+        private func touches(_ vertex: Point, _ face: LinearTriangle) -> Bool {
+            abs(simd_dot(face.normal, vertex - face.a)) <= roundoff * simd_length(face.normal) &&
                 face.contains(vertex, roundoff: roundoff)
         }
 
-        private func vertexTime(_ vertex: Point, velocity: Point, against face: Face,
+        private func vertexTime(_ vertex: Point, velocity: Point, against face: LinearTriangle,
                                 upTo limit: Double, sliding: Bool) -> Double? {
             if touches(vertex, face) { return nil }
             let scale = simd_length(face.normal)
             guard scale > 0 else { return nil }
-            let gap = simd_dot(face.normal, vertex - face.vertices[0])
+            let gap = simd_dot(face.normal, vertex - face.a)
             let rate = simd_dot(face.normal, velocity)
             func verified(_ time: Double) -> Double? {
                 guard time > Self.timeError, time <= limit + Self.timeError else { return nil }
@@ -194,7 +256,8 @@ enum ImportedRotationContact {
             // Moving within the face's plane: a new touch can only enter through a side.
             guard !sliding, abs(gap) <= roundoff * scale else { return nil }
             var earliest: Double?
-            for edge in face.edges {
+            for index in 0..<3 {
+                let edge = face.edge(index)
                 let normal = simd_cross(edge.direction, face.normal)
                 let sideRate = simd_dot(normal, velocity)
                 guard abs(sideRate) > roundoff * simd_length(normal) else { continue }
