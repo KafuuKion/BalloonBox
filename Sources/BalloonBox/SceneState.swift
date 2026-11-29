@@ -804,6 +804,7 @@ final class SceneState {
     @discardableResult
     func revalidatePlacementAfterHistoryRestore() -> Set<UUID> {
         refreshPlacementPenetrations()
+        if settleRestoredRoundPadCrossings() { refreshPlacementPenetrations() }
         if !placementPenetrationIDs.isEmpty, !paused {
             // Freeze the restored state without clearing its saved step remainder.
             paused = true
@@ -811,6 +812,32 @@ final class SceneState {
             vrm.setPaused(true)
         }
         return placementPenetrationIDs
+    }
+
+    /// A restored or reopened pad pose keeps the surface drawn when it was recorded. When a
+    /// running press of that pad left the coarse projection drawn, judge the crossing as the
+    /// running drag would: a ready refinement solves the pose now; a preparing one leaves the
+    /// pair unknown until it arrives, fails or reaches the wait cap.
+    /// shortcut: only a recorded coarse press qualifies, so a first running event that already
+    /// passed the coarse projection (no press recorded) is still judged coarse on restore; record
+    /// the unknown pairs in the history state and the checkpoint if that case shows up in use.
+    private func settleRestoredRoundPadCrossings() -> Bool {
+        var changed = false
+        for (id, item) in roundPadPreparations where !deferredRoundPadChecks.contains(id) &&
+            roundPadSupports[id].map({ $0.toolID == item.key.toolID && $0.refined == nil }) == true &&
+            runningRoundPlacements[id]?.props[item.key.toolID]?.penetrates == true {
+            if item.basis != nil {
+                deferredRoundPadChecks.insert(id)
+                finishDeferredRoundPadCheck(on: id)
+                changed = true
+            } else if roundRefinementPending(on: id) {
+                deferredRoundPadChecks.insert(id)
+                // Running physics checks the pair again each step, so the wait cap still applies.
+                pendingRoundAnchorPlacement.insert(id)
+                changed = true
+            }
+        }
+        return changed
     }
 
     func setViewCamera(_ camera: WorkspaceCamera) {
@@ -1007,10 +1034,13 @@ final class SceneState {
     /// Build the source topology as soon as an anchored Round and the original
     /// pad are placed near the same footprint. Normal drag frames consume only
     /// a ready snapshot and keep the existing solver while one is preparing.
-    private func prepareRoundPadRefinement(for tool: SceneObject, only balloonID: UUID? = nil) {
+    /// Returns the Rounds this pad is placed against, whether their preparation is kept or started.
+    @discardableResult
+    private func prepareRoundPadRefinement(for tool: SceneObject, only balloonID: UUID? = nil) -> Set<UUID> {
         guard tool.fixed, !tool.isBalloon, case .imported(let padModel) = tool.kind,
               padModel.sceneResource?.sha256 == RoundPadRefinement.widePadSHA256,
-              let bounds = padModel.rigidContact?.nodes.first?.bounds else { return }
+              let bounds = padModel.rigidContact?.nodes.first?.bounds else { return [] }
+        var placed: Set<UUID> = []
         let pose = MembranePose(tool)
         for ball in objects where ball.fixed && (balloonID == nil || ball.id == balloonID) {
             guard let anchor = importedSurfaceAnchors[ball.id], anchor.checkpoint.isEnabled,
@@ -1028,8 +1058,11 @@ final class SceneState {
                   gap <= simd_reduce_max(span) else { continue }
             let key = RoundPadPreparationKey(toolID: tool.id, balloonModel: model.id, toolModel: padModel.id,
                 center: footprint, side: local.z >= 0 ? 1 : -1, anchor: anchor.checkpoint, target: target)
-            guard roundPadPreparations[ball.id]?.key != key,
-                  let part = model.photoParts().parts.first, let roles = part.roundNormalHRoles else { continue }
+            if roundPadPreparations[ball.id]?.key == key {
+                placed.insert(ball.id)
+                continue
+            }
+            guard let part = model.photoParts().parts.first, let roles = part.roundNormalHRoles else { continue }
             let mesh = part.mesh
             let original = anchor.surface(over: unanchoredImportedSurface(on: ball.id), localTarget: target)
             let owner = ball.id
@@ -1044,7 +1077,9 @@ final class SceneState {
                 await self?.publishRoundPadPreparation(basis, for: owner, request: request)
             }
             roundPadPreparations[owner] = .init(id: request, key: key, started: .now, basis: nil, work: work)
+            placed.insert(owner)
         }
+        return placed
     }
 
     private func publishRoundPadPreparation(_ basis: RoundPadRefinement.Basis?, for id: UUID, request: UUID) {
@@ -2541,7 +2576,6 @@ extension SceneState {
         importedSurfaceSculpts = state.surfaceSculpts
         unavailableImportedSurfaceSculpts = state.missingSurfaceSculpts
         importedSurfaceAnchors = state.surfaceAnchors
-        discardRoundPadPreparations()
         roundPadSupports = state.roundPadSupports
         unresolvedRoundHeldPads = state.unresolvedRoundHeldPads
         unavailableImportedSurfaceAnchors = state.missingSurfaceAnchors
@@ -2559,7 +2593,10 @@ extension SceneState {
         membraneGeometryRevision = UUID()
         simulationClockRevision = UUID()
         setViewCamera(camera)
-        for object in objects { prepareRoundPadRefinement(for: object) }
+        // A refinement for the same Round, pad, footprint and anchor stays valid across undo and redo.
+        var placed: Set<UUID> = []
+        for object in objects { placed.formUnion(prepareRoundPadRefinement(for: object)) }
+        for id in roundPadPreparations.keys where !placed.contains(id) { discardRoundPadPreparations(involving: id) }
     }
 
     func finishHistoryRestore(_ state: HistoryState, requestedPause: Bool, placementBlocked: Bool) {
@@ -2970,8 +3007,9 @@ extension SceneState {
             }
             preservesRestoredStep = true
         }
-        revalidatePlacementAfterHistoryRestore()
+        // Start the refinements first, so a pad pose saved over the coarse projection is judged like a running drag.
         for object in restored { prepareRoundPadRefinement(for: object) }
+        revalidatePlacementAfterHistoryRestore()
     }
 
     private static func restoreImportedMembrane(_ saved: ImportedLocalMembrane.Checkpoint,

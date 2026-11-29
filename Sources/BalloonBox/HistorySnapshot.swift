@@ -9,6 +9,8 @@ struct ProjectHistorySnapshot {
     private let sceneState: SceneState.HistoryState
     private let photoState: PhotoBackground.HistoryState
     private let poseLimb: VRMLimbPose.Limb?
+    /// The photography camera while no background photo is set; a camera-only row restores it with the view.
+    let studioCamera: WorkspaceCamera?
 
     var isPaused: Bool { document.isPaused }
     var camera: WorkspaceCamera { editorCamera }
@@ -18,13 +20,17 @@ struct ProjectHistorySnapshot {
         let document = try scene.makeHistoryDocument(photography: photography, panelLayout: panels.layout)
         return Self(document: document, editorCamera: scene.editorCamera, sceneState: scene.historyState(),
                     photoState: photography.historyState(for: document.photography),
-                    poseLimb: scene.vrm.selectedPoseLimb)
+                    poseLimb: scene.vrm.selectedPoseLimb, studioCamera: photography.isStudio ? photography.camera : nil)
     }
 
     func hasSameState(as other: Self) -> Bool {
         document == other.document && editorCamera == other.editorCamera && poseLimb == other.poseLimb &&
             sceneState.hasSameRuntimeDisposition(as: other.sceneState) &&
             photoState.hasSameEditingState(as: other.photoState)
+    }
+
+    func hasSamePhotoEditing(as other: Self) -> Bool {
+        (studioCamera == nil) == (other.studioCamera == nil) && photoState.hasSameEditingState(as: other.photoState)
     }
 
     /// Everything is already resident. There is no suspension, live-file reread
