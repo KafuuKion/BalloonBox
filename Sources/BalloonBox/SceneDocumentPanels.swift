@@ -54,6 +54,26 @@ enum SceneDocumentPanels {
         }
     }
 
+    /// When several missing actors share a file name, the pose picker's person number
+    /// (scene list order) and saved position tell them apart; nil keeps the file name alone.
+    static func unavailableAvatarDetail(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String? {
+        let name = record.resource.filename
+        guard stage.unavailableDocumentAvatars.count(where: { $0.resource.filename == name }) > 1,
+              let index = stage.characterIDs.firstIndex(of: record.id) else { return nil }
+        let coordinates = [record.position.x, record.position.y, record.position.z].map {
+            $0.formatted(.number.precision(.fractionLength(2)))
+        }
+        return "人物 \(index + 1) · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
+    }
+
+    static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
+        record.resource.filename + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "")
+    }
+
+    static func relinkAvatarTitle(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
+        "重新关联「\(record.resource.filename)」" + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "") + "…"
+    }
+
     /// Name without the project suffix, for a panel that adds the chosen format's suffix.
     static func basename(of url: URL) -> String {
         let name = url.lastPathComponent

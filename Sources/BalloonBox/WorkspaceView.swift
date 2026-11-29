@@ -296,7 +296,7 @@ struct BalloonWorkspaceView: View {
                         }
                     }
                     ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
-                        Button("重新关联「\(missing.resource.filename)」…", systemImage: "link") {
+                        Button(SceneDocumentPanels.relinkAvatarTitle(missing, in: vrm), systemImage: "link") {
                             Task { await relinkAvatar(missing) }
                         }
                     }
@@ -935,7 +935,8 @@ private struct SceneObjectList: View {
                 case .unavailable(let record):
                     unavailableRow(record.name, id: record.id, canRelink: true) { relink(record) }
                 case .unavailableAvatar(let record):
-                    unavailableRow(record.resource.filename, id: record.id, canRelink: record.resource.sha256 != nil) {
+                    unavailableRow(SceneDocumentPanels.unavailableAvatarName(record, in: state.vrm), id: record.id,
+                                   canRelink: record.resource.sha256 != nil) {
                         relinkAvatar(record)
                     }
                 }
