@@ -201,10 +201,13 @@ final class SceneState {
         }
     }
 
+    /// Pair results of the last shell check, paused or running. A pair is
+    /// reused only when the shell, its tested vertices and the prop all match.
     private struct RunningRoundPlacement {
         let shell: RigidPlacement
         let basePositions: [Int: SIMD3<Float>]
         let display: ImportedMembraneSurface?
+        let appliesDisplay: Bool
         var props: [UUID: (placement: RigidPlacement, penetrates: Bool)] = [:]
     }
 
@@ -605,17 +608,8 @@ final class SceneState {
                     importedMembranes[balloon.id]?.collisionPositions ?? [:]
                 let placement = RigidPlacement(balloon)
                 let frame = placement.pose
-                var tested = RunningRoundPlacement(shell: placement, basePositions: basePositions, display: display)
-                // Dragging one tool can leave other tools in expensive steady contact.
-                // A model, pose or deformation change makes the old pair result inapplicable.
-                let previousProps: [UUID: (placement: RigidPlacement, penetrates: Bool)]
-                if balloons != nil, let previous = previousRoundPlacements[balloon.id],
-                   previous.shell == placement, previous.basePositions == basePositions, previous.display == display {
-                    previousProps = previous.props
-                } else {
-                    previousProps = [:]
-                }
                 var positions = basePositions
+                var appliesDisplay = false
                 if let displayed = display {
                     let isRoundForce = importedSurfaceForces[balloon.id]?.geometryIdentity.isRoundNormalAsset == true
                     let combinesOpenPressure = importedDoublePresses[balloon.id] == nil &&
@@ -625,8 +619,21 @@ final class SceneState {
                     if balloons != nil || isRoundForce || combinesOpenPressure ||
                         (importedSurfaceAnchors[balloon.id]?.checkpoint.isEnabled == true &&
                          canSolveSurfaceAnchor(on: balloon.id)) {
+                        appliesDisplay = true
                         for edit in displayed.edits { positions[edit.index] = edit.position }
                     }
+                }
+                var tested = RunningRoundPlacement(shell: placement, basePositions: basePositions, display: display,
+                                                   appliesDisplay: appliesDisplay)
+                // Dragging one object, paused or running, can leave other tools in expensive
+                // steady contact. A model, pose or deformation change makes the old pair result inapplicable.
+                let previousProps: [UUID: (placement: RigidPlacement, penetrates: Bool)]
+                if let previous = previousRoundPlacements[balloon.id], previous.shell == placement,
+                   previous.basePositions == basePositions, previous.display == display,
+                   previous.appliesDisplay == appliesDisplay {
+                    previousProps = previous.props
+                } else {
+                    previousProps = [:]
                 }
                 let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
@@ -642,13 +649,13 @@ final class SceneState {
                             obstacleOrigin: frame.local(pose.origin), obstacleRotation: frame.rotation.inverse * pose.rotation,
                             positions: displayedPositions)
                     }
-                    if balloons != nil { tested.props[id] = (prop.placement, penetrates) }
+                    tested.props[id] = (prop.placement, penetrates)
                     if penetrates {
                         affected.insert(balloon.id)
                         affected.insert(id)
                     }
                 }
-                if balloons != nil { runningRoundPlacements[balloon.id] = tested }
+                runningRoundPlacements[balloon.id] = tested
             }
         }
         if placementPenetrationIDs != affected { placementPenetrationIDs = affected }
@@ -1913,7 +1920,16 @@ final class SceneState {
     }
 
     func endManipulation(for id: UUID) {
-        if manipulatedID == id { manipulatedID = nil }
+        guard manipulatedID == id else { return }
+        manipulatedID = nil
+        // Drag frames reuse unchanged pair results. Judge the released pose once without them.
+        if paused { recheckPlacementWithoutReuse() }
+    }
+
+    func recheckPlacementWithoutReuse() {
+        runningRoundPlacements.removeAll()
+        validatedRigidPlacement = nil
+        refreshPlacementPenetrations()
     }
 
     func advance(by delta: Float) {
