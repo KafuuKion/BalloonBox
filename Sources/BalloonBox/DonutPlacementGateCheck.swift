@@ -45,6 +45,8 @@ enum DonutPlacementGateCheck {
         try checkFiniteControls()
         let scene = SceneState()
         scene.isPaused = true
+        // Keep only the tested pair: the default Heart shares the Donut origin (see ba062bb).
+        scene.removeObjectFromScene(try OffscreenCheck.value(scene.selection, "read the default Heart"))
         let balloonID = try await scene.importModel(from: donut, asBalloon: true)
         let rodID = try await scene.importModel(from: rod)
         try verify(scene, id: balloonID, sha: donutSHA, triangles: 911_240)
@@ -151,6 +153,8 @@ enum DonutPlacementGateCheck {
     static func runHistoryPlacement(donut: URL, rod: URL) async throws {
         let scene = SceneState()
         scene.isPaused = true
+        // Keep only the tested pair: the default Heart shares the Donut origin (see ba062bb).
+        scene.removeObjectFromScene(try OffscreenCheck.value(scene.selection, "read the default Heart"))
         let balloonID = try await scene.importModel(from: donut, asBalloon: true)
         let rodID = try await scene.importModel(from: rod)
         try verify(scene, id: balloonID, sha: donutSHA, triangles: 911_240)

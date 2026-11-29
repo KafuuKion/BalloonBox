@@ -37,6 +37,10 @@ enum DonutComponentContainmentCheck {
     static func run(donut: URL, fixture: URL, output: URL) async throws {
         let scene = SceneState()
         scene.isPaused = true
+        // The new scene's default Heart sits at the Donut's origin. Its sphere proxy
+        // also counts as a balloon since ba062bb, so keep only the two tested assets.
+        let defaultHeart = try OffscreenCheck.value(scene.selection, "read the default Heart")
+        scene.removeObjectFromScene(defaultHeart)
         let donutID = try await scene.importModel(from: donut, asBalloon: true)
         let fixtureID = try await scene.importModel(from: fixture)
         let donutTriangles = try verify(scene, id: donutID, sha: donutSHA, expected: 911_240)
