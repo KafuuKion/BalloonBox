@@ -109,6 +109,7 @@ struct WorkspaceFileBatch {
     }
 
     var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
+    var hasPendingProject: Bool { remaining.contains { $0.kind == .project } }
     var hasPendingPose: Bool { remaining.contains { $0.kind == .pose } }
 
     mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }

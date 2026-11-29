@@ -559,6 +559,7 @@ struct BalloonWorkspaceView: View {
             let (files, loadFailures) = await load()
             var failures = loadFailures
             var batch = WorkspaceFileBatch(files)
+            var didReplaceProject = false
             while let file = batch.next() {
                 guard !Task.isCancelled else { return }
                 let reportFailure: (Error) -> Void = { error in
@@ -569,7 +570,11 @@ struct BalloonWorkspaceView: View {
                     case .project:
                         let replaced = try await replaceDroppedProject(file.url, history: history,
                                                                        hasDependentFiles: batch.hasDependentFiles)
-                        if !replaced { batch.skipDependentFiles() }
+                        if replaced {
+                            didReplaceProject = true
+                        } else {
+                            batch.skipDependentFiles()
+                        }
                     case .model, .glb:
                         var needsRole: ImportedModel?
                         let loading = history.startDroppedModelImport(from: file.url, onAmbiguous: {
@@ -594,7 +599,9 @@ struct BalloonWorkspaceView: View {
                     return
                 } catch {
                     reportFailure(error)
-                    if file.kind == .project { batch.skipDependentFiles() }
+                    if file.kind == .project, !didReplaceProject, !batch.hasPendingProject {
+                        batch.skipDependentFiles()
+                    }
                 }
             }
             history.reportFileImportFailures(failures)
