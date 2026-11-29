@@ -6,6 +6,7 @@ import ImageIO
 struct PhotoCompositionMetadata: Sendable {
     let intrinsics: PhotoIntrinsics?
     var relativeDepthIsInSceneMetres = false
+    var backgroundDepthRaster: SIMD2<Int>? = nil
 
     private static let namespace = "urn:balloonbox:photography:1.0"
     private static let name = "RenderedFrame"
@@ -18,14 +19,17 @@ struct PhotoCompositionMetadata: Sendable {
         let focal: SIMD2<Float>?
         let center: SIMD2<Float>?
         let relativeDepthIsInSceneMetres: Bool?
+        let backgroundDepthRaster: SIMD2<Int>?
     }
 
     static func make(projection: PhotoIntrinsics?, width: Int, height: Int,
                      psdDepth: PhotoLayerExport.DepthEncoding? = nil,
-                     relativeDepthIsInSceneMetres: Bool = false) throws -> CGImageMetadata {
+                     relativeDepthIsInSceneMetres: Bool = false,
+                     backgroundDepthRaster: SIMD2<Int>? = nil) throws -> CGImageMetadata {
         let record = Record(version: 1, width: width, height: height, focal: projection?.focal,
                             center: projection?.center,
-                            relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres ? true : nil)
+                            relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres ? true : nil,
+                            backgroundDepthRaster: backgroundDepthRaster)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = String(decoding: try encoder.encode(record), as: UTF8.self)
@@ -93,7 +97,9 @@ struct PhotoCompositionMetadata: Sendable {
         case .left: center = [c.y, 1 - c.x]
         @unknown default: return uncalibrated
         }
+        let backgroundRaster = record.backgroundDepthRaster.map { swapsAxes ? SIMD2($0.y, $0.x) : $0 }
         return Self(intrinsics: PhotoIntrinsics(focal: swapsAxes ? [f.y, f.x] : f, center: center),
-                    relativeDepthIsInSceneMetres: record.relativeDepthIsInSceneMetres == true)
+                    relativeDepthIsInSceneMetres: record.relativeDepthIsInSceneMetres == true,
+                    backgroundDepthRaster: backgroundRaster)
     }
 }
