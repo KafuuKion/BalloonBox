@@ -491,6 +491,7 @@ struct BalloonWorkspaceView: View {
         guard let url = await SceneDocumentPanels.chooseOpen() else { return }
         do {
             let project = try await SceneProjectFile.load(from: url)
+            try await resolvePendingModelRolesBeforeOpeningProject()
             try await applySceneProject(project, action: "打开项目")
         } catch is CancellationError {
             return
@@ -600,9 +601,19 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private func resolveDroppedModelRole(_ model: ImportedModel, history: ProjectActionHistory) async throws {
+    private func resolvePendingModelRolesBeforeOpeningProject() async throws {
+        guard let history = state.sceneHistory else { return }
+        while let model = fileDrop.modelsNeedingRole.first {
+            try await resolveDroppedModelRole(model, history: history,
+                                               message: "此文件已拖入当前项目。选定导入方式或取消后，将继续打开新项目。")
+            fileDrop.modelsNeedingRole.removeFirst()
+        }
+    }
+
+    private func resolveDroppedModelRole(_ model: ImportedModel, history: ProjectActionHistory,
+                                         message: String = "") async throws {
         let response = await fileDrop.ask("选择「\(model.name)」的导入方式",
-                                          message: "", buttons: ["作为3D物体", "作为气球", "取消"])
+                                          message: message, buttons: ["作为3D物体", "作为气球", "取消"])
         try Task.checkCancellation()
         switch response {
         case .alertFirstButtonReturn?: history.commitDroppedModel(model, asBalloon: false)
@@ -620,6 +631,7 @@ struct BalloonWorkspaceView: View {
             sceneFileBusy = false
         }
 
+        try await resolvePendingModelRolesBeforeOpeningProject()
         let canKeepInHistory = history.limit > 0
         let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
         var message = canKeepInHistory
