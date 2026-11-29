@@ -1961,23 +1961,22 @@ final class WorkspaceARView: ARView {
         let ringRadius = radius * rotationHandleScale
         for tool in TransformTool.allCases where showsHandles(for: tool) {
             let segments = tool == .move ? 1 : 48
+            let angularStep = 2 * Float.pi / Float(segments)
             for axis in Axis.allCases {
-                for index in 0..<segments {
-                    let worldStart: SIMD3<Float>
-                    let worldEnd: SIMD3<Float>
-                    if tool == .move {
-                        worldStart = object.position + axis.direction * radius * 0.34
-                        worldEnd = object.position + axis.direction * radius * 1.1
-                    } else {
-                        let angularStep = 2 * Float.pi / Float(segments)
-                        worldStart = object.position + axis.circlePoint(angle: Float(index) * angularStep) * ringRadius
-                        worldEnd = object.position + axis.circlePoint(angle: Float(index + 1) * angularStep) * ringRadius
-                    }
-
-                    let projectedStart = project(worldStart)
+                var worldStart = tool == .move ? object.position + axis.direction * radius * 0.34
+                    : object.position + axis.circlePoint(angle: 0) * ringRadius
+                var projectedStart = project(worldStart)
+                for index in 1...segments {
+                    let worldEnd = tool == .move ? object.position + axis.direction * radius * 1.1
+                        : object.position + axis.circlePoint(angle: Float(index) * angularStep) * ringRadius
                     let projectedEnd = project(worldEnd)
-                    guard let projectedStart, let projectedEnd else { continue }
-                    let start = SIMD2<Float>(Float(projectedStart.x), Float(projectedStart.y))
+                    // Keep the shared endpoint even if this segment is clipped or misses.
+                    defer {
+                        worldStart = worldEnd
+                        projectedStart = projectedEnd
+                    }
+                    guard let startPoint = projectedStart, let projectedEnd else { continue }
+                    let start = SIMD2<Float>(Float(startPoint.x), Float(startPoint.y))
                     let delta = SIMD2<Float>(Float(projectedEnd.x), Float(projectedEnd.y)) - start
                     let length = simd_length(delta)
                     guard length > 1.5 else { continue }
