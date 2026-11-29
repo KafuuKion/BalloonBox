@@ -184,8 +184,8 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
                                                      appropriateFor: url, create: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let draft = directory.appending(path: "Project")
-        guard FileManager.default.createFile(atPath: draft.path, contents: nil,
-                                              attributes: [.posixPermissions: 0o600]) else { throw ArchiveError.writeFailed }
+        // Default creation mode is 0o666 masked by umask, like any newly saved document.
+        guard FileManager.default.createFile(atPath: draft.path, contents: nil) else { throw ArchiveError.writeFailed }
         let output = try Writer(url: draft, compressed: compressed)
 
         func writeSections(photoBytes: Int64) throws {
@@ -217,8 +217,14 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         }
         try output.finish()
         try Task.checkCancellation()
-        // The replacement directory is on the destination volume, so rename publishes in one operation.
-        guard rename(draft.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        // The replacement directory is on the destination volume, so either path publishes in one operation.
+        var existing = stat()
+        if lstat(url.path, &existing) == 0, existing.st_mode & S_IFMT == S_IFREG {
+            // Overwriting keeps the file's permissions, Finder tags and creation date.
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: draft)
+        } else {
+            guard rename(draft.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
     }
 
     private final class Reader {

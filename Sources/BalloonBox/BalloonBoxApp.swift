@@ -777,6 +777,7 @@ struct BalloonBoxApp: App {
         .commands {
             WorkspaceUndoCommands()
             WorkspaceFocusCommands()
+            WorkspaceProjectFileCommands()
         }
 
         Settings {

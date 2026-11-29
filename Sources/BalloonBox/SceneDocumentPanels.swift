@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 @MainActor
@@ -19,6 +20,45 @@ enum SceneDocumentPanels {
         let url: URL
         let embedPhoto: Bool
         let compressed: Bool
+    }
+
+    /// The project file a workspace window opened or last saved, with the file identity it had then.
+    struct ProjectFile {
+        let url: URL
+        private let identity: (any NSCopying & NSSecureCoding & NSObjectProtocol)?
+
+        init(_ url: URL) {
+            self.url = url
+            identity = Self.identity(of: url)
+        }
+
+        /// A Finder move or rename, deletion, another file at the same path, or a read-only file
+        /// or folder all send the save back to the panel.
+        var acceptsInPlaceSave: Bool {
+            guard let identity, let current = Self.identity(of: url), identity.isEqual(current) else { return false }
+            return FileManager.default.isWritableFile(atPath: url.path) &&
+                FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+        }
+
+        /// Whether writing with these options keeps the file's extension and container format.
+        func matches(compressed: Bool) -> Bool {
+            url.lastPathComponent.lowercased().hasSuffix((compressed ? Format.gzip : Format.project).suffix)
+        }
+
+        private static func identity(of url: URL) -> (any NSCopying & NSSecureCoding & NSObjectProtocol)? {
+            // A fresh URL avoids resource values cached before the file moved.
+            let fresh = URL(fileURLWithPath: url.path)
+            guard let values = try? fresh.resourceValues(forKeys: [.fileResourceIdentifierKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { return nil }
+            return values.fileResourceIdentifier
+        }
+    }
+
+    /// Name without the project suffix, for a panel that adds the chosen format's suffix.
+    static func basename(of url: URL) -> String {
+        let name = url.lastPathComponent
+        let suffixes = Format.allCases.map(\.suffix) + [".balloonbox.json", ".json"]
+        return suffixes.first { name.lowercased().hasSuffix($0) }.map { String(name.dropLast($0.count)) } ?? name
     }
 
     static func chooseOpen() async -> URL? {
@@ -58,14 +98,16 @@ enum SceneDocumentPanels {
         return await selectedURL(from: panel)
     }
 
+    /// `current` is the window's project file; the panel starts in its folder with its name.
     static func chooseSave(hasPhoto: Bool, canEmbedPhoto: Bool, embedPhoto: Bool, compressed: Bool,
-                           window: NSWindow? = nil) async -> SaveSelection? {
+                           current: URL? = nil, window: NSWindow? = nil) async -> SaveSelection? {
         let panel = NSSavePanel()
         panel.title = "保存项目"
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "未命名"
+        panel.nameFieldStringValue = current.map(basename) ?? "未命名"
+        if let current { panel.directoryURL = current.deletingLastPathComponent() }
         let options = SaveAccessory(panel: panel, hasPhoto: hasPhoto, canEmbedPhoto: canEmbedPhoto,
                                     embedPhoto: embedPhoto, compressed: compressed)
         guard let url = await selectedURL(from: panel, window: window) else { return nil }
@@ -129,5 +171,37 @@ enum SceneDocumentPanels {
             response = await panel.begin()
         }
         return response == .OK ? panel.url : nil
+    }
+}
+
+/// Save actions of the focused workspace window; nil while it is busy or a picker is open.
+struct WorkspaceProjectSaveActions {
+    let save: @MainActor () -> Void
+    let saveAs: @MainActor () -> Void
+}
+
+private struct WorkspaceProjectSaveKey: FocusedValueKey {
+    typealias Value = WorkspaceProjectSaveActions
+}
+
+extension FocusedValues {
+    var workspaceProjectSave: WorkspaceProjectSaveActions? {
+        get { self[WorkspaceProjectSaveKey.self] }
+        set { self[WorkspaceProjectSaveKey.self] = newValue }
+    }
+}
+
+struct WorkspaceProjectFileCommands: Commands {
+    @FocusedValue(\.workspaceProjectSave) private var actions
+
+    var body: some Commands {
+        CommandGroup(replacing: .saveItem) {
+            Button("保存项目") { actions?.save() }
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(actions == nil)
+            Button("另存项目…") { actions?.saveAs() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(actions == nil)
+        }
     }
 }

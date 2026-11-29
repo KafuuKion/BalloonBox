@@ -34,6 +34,8 @@ struct BalloonWorkspaceView: View {
     @State private var fileDropTargeted = false
     @State private var embedProjectPhoto = false
     @State private var compressProjectFile = false
+    /// The file ⌘S writes over in this window.
+    @State private var projectFile: SceneDocumentPanels.ProjectFile?
     @State private var objectExportTask: Task<Void, Never>?
     @State private var objectExportIsWriting = false
     @State private var objectExportError: String?
@@ -94,6 +96,7 @@ struct BalloonWorkspaceView: View {
 
     private var fileDropWindow: some View {
         WorkspaceDropWindow(drop: fileDrop)
+            .focusedSceneValue(\.workspaceProjectSave, projectSaveActions)
             .onReceive(Self.systemOpenReadiness) { _ in
                 Task { @MainActor in updateFileReadiness() }
             }
@@ -233,15 +236,7 @@ struct BalloonWorkspaceView: View {
                 }
                 .disabled(editingBusy)
             }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("打开项目…", systemImage: "folder") { Task { await openScene() } }
-                    Button("保存项目…", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
-                } label: {
-                    Label("场景文件", systemImage: "doc")
-                }
-                .disabled(editingBusy || filePickerVisible)
-            }
+            ToolbarItem(placement: .primaryAction) { projectFileMenu }
             ToolbarItem(placement: .primaryAction) {
                 WorkspaceCameraViewsMenu(scene: state)
                     .disabled(editingBusy || filePickerVisible || (photography.showsPreview && !photography.isStudio))
@@ -450,7 +445,25 @@ struct BalloonWorkspaceView: View {
         filePickerVisible = true
     }
 
-    private func saveScene() async {
+    private var projectFileMenu: some View {
+        Menu {
+            Button("打开项目…", systemImage: "folder") { Task { await openScene() } }
+            Button("保存项目", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
+            Button("另存项目…", systemImage: "square.and.arrow.down.on.square") { Task { await saveScene(choosingFile: true) } }
+        } label: {
+            Label("场景文件", systemImage: "doc")
+        }
+        .disabled(editingBusy || filePickerVisible)
+    }
+
+    private var projectSaveActions: WorkspaceProjectSaveActions? {
+        guard !editingBusy, !filePickerVisible else { return nil }
+        return WorkspaceProjectSaveActions(save: { Task { await saveScene() } },
+                                           saveAs: { Task { await saveScene(choosingFile: true) } })
+    }
+
+    /// ⌘S writes over this window's project file; ⇧⌘S, or a file that can no longer take the save, opens the panel.
+    private func saveScene(choosingFile: Bool = false) async {
         guard !editingBusy else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
@@ -461,7 +474,9 @@ struct BalloonWorkspaceView: View {
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let preview = await projectPreview.capture(photography: photography)?.encoded()
-            guard let selection = await chooseProjectSave(for: document) else { return }
+            var chosen = choosingFile ? nil : inPlaceProjectSave(for: document)
+            if chosen == nil { chosen = await chooseProjectSave(for: document) }
+            guard let selection = chosen else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
@@ -477,12 +492,28 @@ struct BalloonWorkspaceView: View {
     private func rememberProjectSave(_ selection: SceneDocumentPanels.SaveSelection, hasPhoto: Bool) {
         if hasPhoto { embedProjectPhoto = selection.embedPhoto }
         compressProjectFile = selection.compressed
+        projectFile = SceneDocumentPanels.ProjectFile(selection.url)
+    }
+
+    private func canEmbedProjectPhoto(_ document: SceneDocument) -> Bool {
+        photography.photo != nil && document.photography?.resource.sha256 != nil
+    }
+
+    /// The same options the panel would start with, when they keep the current file's format.
+    private func inPlaceProjectSave(for document: SceneDocument) -> SceneDocumentPanels.SaveSelection? {
+        guard let projectFile, projectFile.acceptsInPlaceSave, projectFile.matches(compressed: compressProjectFile) else { return nil }
+        let hasPhoto = document.photography != nil
+        // An embedded original that can no longer be embedded changes what the file holds.
+        guard !hasPhoto || !embedProjectPhoto || canEmbedProjectPhoto(document) else { return nil }
+        return SceneDocumentPanels.SaveSelection(url: projectFile.url, embedPhoto: hasPhoto && embedProjectPhoto,
+                                                 compressed: compressProjectFile)
     }
 
     private func chooseProjectSave(for document: SceneDocument) async -> SceneDocumentPanels.SaveSelection? {
         await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
-            canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
-            embedPhoto: embedProjectPhoto, compressed: compressProjectFile, window: fileDrop.window)
+            canEmbedPhoto: canEmbedProjectPhoto(document),
+            embedPhoto: embedProjectPhoto, compressed: compressProjectFile, current: projectFile?.url,
+            window: fileDrop.window)
     }
 
     private func openScene() async {
@@ -527,6 +558,7 @@ struct BalloonWorkspaceView: View {
         if applied {
             embedProjectPhoto = photography.embeddedOriginal != nil
             compressProjectFile = project.isCompressed
+            projectFile = SceneDocumentPanels.ProjectFile(url)
         }
         return applied
     }
