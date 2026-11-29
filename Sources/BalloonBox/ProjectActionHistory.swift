@@ -12,16 +12,32 @@ final class ProjectActionHistory {
     private enum Boundary {
         case project(ProjectHistorySnapshot)
         case layout(WorkspacePanelActions.Layout)
+        /// A view change only. Restoring it leaves objects, membranes, springs and physics running on.
+        case camera(WorkspaceCamera)
 
         var projectSnapshot: ProjectHistorySnapshot? {
             guard case let .project(snapshot) = self else { return nil }
             return snapshot
         }
 
+        var isLayout: Bool {
+            guard case .layout = self else { return false }
+            return true
+        }
+
+        @MainActor var camera: WorkspaceCamera? {
+            switch self {
+            case let .project(snapshot): snapshot.camera
+            case .layout: nil
+            case let .camera(camera): camera
+            }
+        }
+
         @MainActor var panelLayout: WorkspacePanelActions.Layout? {
             switch self {
             case let .project(snapshot): snapshot.document.checkpoint?.panelLayout
             case let .layout(layout): layout
+            case .camera: nil
             }
         }
     }
@@ -29,7 +45,17 @@ final class ProjectActionHistory {
     private struct Boundaries {
         let before: Boundary
         let after: Boundary
+        var mergesNavigation = false
     }
+
+    /// Camera-only rows by title. Viewport navigation merges consecutive rows, so a long
+    /// look-around cannot push placements out of the limit; explicit camera edits stay one row each.
+    private static let navigationTitles: Set<String> = [
+        WorkspaceCameraAction.pan.rawValue, WorkspaceCameraAction.zoom.rawValue, WorkspaceCameraAction.orbit.rawValue,
+        "调整视口", "环绕相机"]
+    private static let cameraEditTitles: Set<String> = [
+        WorkspaceCameraAction.frame.rawValue, WorkspaceCameraAction.fieldOfView.rawValue,
+        WorkspaceCameraAction.observationCenter.rawValue, "聚焦选中物体"]
 
     struct PhotoObjectDrag {
         let token: UUID
@@ -102,7 +128,22 @@ final class ProjectActionHistory {
         switch boundary {
         case let .project(snapshot): try restore(project: snapshot)
         case let .layout(layout): try restore(project: nil, namedLayout: layout)
+        case let .camera(camera): restore(camera: camera)
         }
+    }
+
+    private func restore(camera: WorkspaceCamera) {
+        isRestoring = true
+        defer { isRestoring = false }
+        scene.setViewCamera(camera)
+    }
+
+    /// The view at a history position: the latest recorded camera at or before it.
+    private func viewCamera(at position: Int) -> WorkspaceCamera? {
+        for index in stride(from: position - 1, through: 0, by: -1) {
+            if let camera = boundaries[index].after.camera { return camera }
+        }
+        return boundaries.lazy.compactMap(\.before.camera).first
     }
 
     func owns(_ token: UUID?) -> Bool { token != nil && edit?.row.id == token && !isBusy }
@@ -166,7 +207,12 @@ final class ProjectActionHistory {
         do {
             if limit > 0, let before = current.before {
                 let after = try snapshot()
-                if !before.hasSameState(as: after) {
+                let title = current.row.title
+                let navigation = Self.navigationTitles.contains(title)
+                if navigation || Self.cameraEditTitles.contains(title), before.camera != after.camera,
+                   before.selection == after.selection {
+                    appendCamera(current.row, before: before.camera, after: after.camera, navigation: navigation)
+                } else if !before.hasSameState(as: after) {
                     append(current.row, before: .project(before), after: .project(after))
                 }
             }
@@ -412,15 +458,26 @@ final class ProjectActionHistory {
         trim()
     }
 
-    private func append(_ row: Row, before: Boundary, after: Boundary) {
+    private func append(_ row: Row, before: Boundary, after: Boundary, mergesNavigation: Bool = false) {
         if cursor < rows.count {
             rows.removeSubrange(cursor...)
             boundaries.removeSubrange(cursor...)
         }
-        boundaries.append(Boundaries(before: before, after: after))
+        boundaries.append(Boundaries(before: before, after: after, mergesNavigation: mergesNavigation))
         rows.append(row)
         cursor = rows.count
         trim()
+    }
+
+    /// Consecutive navigation extends the newest navigation row; any other row breaks the run.
+    private func appendCamera(_ row: Row, before: WorkspaceCamera, after: WorkspaceCamera, navigation: Bool) {
+        if navigation, cursor == rows.count, cursor > 0, boundaries[cursor - 1].mergesNavigation,
+           case .camera = boundaries[cursor - 1].after {
+            boundaries[cursor - 1] = Boundaries(before: boundaries[cursor - 1].before, after: .camera(after),
+                                                mergesNavigation: true)
+            return
+        }
+        append(row, before: .camera(before), after: .camera(after), mergesNavigation: navigation)
     }
 
     private func trim() {
@@ -481,16 +538,21 @@ final class ProjectActionHistory {
             let firstUndone = crossed.lazy.compactMap { $0.before.projectSnapshot }.first
             project = firstUndone.map { target.projectSnapshot ?? $0 }
         }
-        // Layout rows keep no physical checkpoint. Restore at most one project boundary,
-        // then apply the destination layout.
-        let crossedLayout = crossed.contains { $0.before.projectSnapshot == nil }
+        // Layout and camera rows keep no physical checkpoint. Restore at most one project
+        // boundary, then apply the destination layout and view.
+        let crossedLayout = crossed.contains { $0.before.isLayout }
         let namedLayout: WorkspacePanelActions.Layout?
-        if crossedLayout || target.projectSnapshot == nil {
+        if crossedLayout || target.isLayout {
             namedLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
         } else {
             namedLayout = nil
         }
         try restore(project: project, namedLayout: namedLayout)
+        let crossesCamera = crossed.contains { boundary in
+            if case .camera = boundary.before { return true }
+            return false
+        }
+        if crossesCamera, let camera = viewCamera(at: position) { restore(camera: camera) }
         cursor = position
     }
 }
