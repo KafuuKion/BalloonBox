@@ -99,6 +99,10 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
     }
 
     static func open(at url: URL) throws -> ProjectAttachmentArchive? {
+        try open(at: url, requiresCompleteArchive: true)
+    }
+
+    private static func open(at url: URL, requiresCompleteArchive: Bool) throws -> ProjectAttachmentArchive? {
         let file = try FileHandle(forReadingFrom: url)
         let compressed = try file.read(upToCount: 2) == Data([0x1f, 0x8b])
         guard let byteCount = Int64(exactly: try file.seekToEnd()) else { throw ArchiveError.invalidArchive }
@@ -119,7 +123,7 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         guard preview <= maximumPreviewBytes, scene > 0,
               scene <= UInt64(Int64.max) - UInt64(headerSize) - preview,
               photo <= UInt64(Int64.max) - UInt64(headerSize) - preview - scene,
-              compressed || UInt64(byteCount) == UInt64(headerSize) + preview + scene + photo else {
+              compressed || !requiresCompleteArchive || UInt64(byteCount) == UInt64(headerSize) + preview + scene + photo else {
             throw ArchiveError.invalidArchive
         }
         return ProjectAttachmentArchive(file: file, previewBytes: Int64(preview), sceneBytes: Int64(scene),
@@ -130,7 +134,8 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
     static func readPreview(from url: URL) throws -> Data? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let archive = try open(at: url), archive.previewBytes > 0 else { return nil }
+        // The saved image precedes the scene and photo attachment in both container variants.
+        guard let archive = try open(at: url, requiresCompleteArchive: false), archive.previewBytes > 0 else { return nil }
         return try archive.withReader { reader in
             try reader.seek(to: Int64(headerSize))
             return try reader.readSection(count: archive.previewBytes)
