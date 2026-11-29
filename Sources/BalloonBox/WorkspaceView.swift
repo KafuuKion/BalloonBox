@@ -461,7 +461,7 @@ struct BalloonWorkspaceView: View {
         do {
             let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let preview = await projectPreview.capture(photography: photography)?.encoded()
-            guard let selection = await chooseProjectSave(for: document, embedPhoto: embedProjectPhoto) else { return }
+            guard let selection = await chooseProjectSave(for: document) else { return }
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
@@ -475,10 +475,10 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private func chooseProjectSave(for document: SceneDocument, embedPhoto: Bool) async -> SceneDocumentPanels.SaveSelection? {
+    private func chooseProjectSave(for document: SceneDocument) async -> SceneDocumentPanels.SaveSelection? {
         await SceneDocumentPanels.chooseSave(hasPhoto: document.photography != nil,
             canEmbedPhoto: photography.photo != nil && document.photography?.resource.sha256 != nil,
-            embedPhoto: embedPhoto, compressed: compressProjectFile, window: fileDrop.window)
+            embedPhoto: embedProjectPhoto, compressed: compressProjectFile, window: fileDrop.window)
     }
 
     private func openScene() async {
@@ -658,7 +658,7 @@ struct BalloonWorkspaceView: View {
             let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
             let embeddedOriginal = photography.embeddedOriginal
             let preview = await projectPreview.capture(photography: photography)?.encoded()
-            guard let selection = await chooseProjectSave(for: copy, embedPhoto: embeddedOriginal != nil || embedProjectPhoto)
+            guard let selection = await chooseProjectSave(for: copy)
             else { return false }
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
