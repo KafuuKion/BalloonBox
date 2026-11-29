@@ -1281,7 +1281,8 @@ final class WorkspaceARView: ARView {
         let dragsObjectOrAnchor = pointerAction.objectID != nil || pointerAction.isFixedPointDrag
         let editsPhotographedObject = pointerAction.isSpringTail || pointerAction.isVRMAnchor ||
             (dragsObjectOrAnchor && onObjectTransformEnded != nil)
-        let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag
+        let dragsCombinedHandle = if case .handle = pointerAction { combinesMoveAndRotate } else { false }
+        let cancellable = editsPhotographedObject || pointerAction.isFixedPointDrag || dragsCombinedHandle
         let finish: () -> Void = { [weak self] in
             self?.finishDrag()
         }
