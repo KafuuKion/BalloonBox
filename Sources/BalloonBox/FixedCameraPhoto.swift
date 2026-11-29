@@ -310,11 +310,23 @@ struct PhotoOcclusionSampling: Sendable {
            0 < fit.guide.nearCoverage, 0 < fit.guide.farCoverage,
            let measured = map.value(x: x, y: y, colorWidth: color.width, colorHeight: color.height) {
             // Keep the local measured near surface when a supported pair includes it.
-            if fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale,
-               let supported = fitGuide(x: x, y: y, color: color, flags: flags,
-                                        allowLayerVariation: true, measuredNear: measured)?.guide,
-               supported.farDepth >= fit.guide.nearDepth {
-                return supported
+            if fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale {
+                if let supported = fitGuide(x: x, y: y, color: color, flags: flags,
+                                            allowLayerVariation: true, measuredNear: measured)?.guide,
+                   supported.farDepth >= fit.guide.nearDepth {
+                    return supported
+                }
+                // When every local tap sees the measured near surface, keep it even
+                // if the color fit found the same edge from farther source cells.
+                // An unknown tap returns the fitted depth and cannot confirm this.
+                let point = SIMD2(Double(x), Double(y))
+                if Self.offsets.allSatisfy({
+                    depth(at: point + $0, fallback: fit.guide.nearDepth, interpolateContinuous: false) < fit.guide.nearDepth
+                }) {
+                    return Guide(nearDepth: measured * scale, farDepth: fit.guide.farDepth,
+                                 nearColor: fit.guide.nearColor, farColor: fit.guide.farColor,
+                                 nearCoverage: fit.guide.nearCoverage)
+                }
             }
             if measured * scale > fit.guide.farDepth, let far = continuedFarDepth(at: fit, x: x, y: y) {
                 return Guide(nearDepth: fit.guide.nearDepth, farDepth: far,
