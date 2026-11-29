@@ -527,6 +527,12 @@ private struct PhotoPreviewView: View {
     }
 
     private func requestOutputSize() {
+        let revision = renderRevision
+        let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
+        if delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: true) {
+            outputSizeRevision = revision
+            return
+        }
         photography.refresh()
         outputSizeRevision = renderRevision
     }
