@@ -799,8 +799,13 @@ final class WorkspaceARView: ARView {
     private func updateSurfaceMarkers() {
         updateSpringTailHandle()
         updateVRMAnchorMarkers()
+        var showsForceArrow = false
+        defer {
+            if !showsForceArrow, let arrow = vrmForceArrow, arrow.isEnabled {
+                arrow.isEnabled = false
+            }
+        }
         guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
-            vrmForceArrow?.isEnabled = false
             fixedPointMarker?.isEnabled = false
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
@@ -824,16 +829,13 @@ final class WorkspaceARView: ARView {
                 if let direction = localSpringForce.unitDirection, let marker = surfaceMarkers[.force], marker.isEnabled {
                     updateVRMForceArrow(at: marker, direction: object.orientation.act(direction),
                                         active: state?.vrmForceDraft?.actor != object.id && localSpringForce.isEnabled && localSpringForce.magnitude > 0)
-                } else {
-                    vrmForceArrow?.isEnabled = false
+                    showsForceArrow = true
                 }
             } else {
-                vrmForceArrow?.isEnabled = false
                 surfaceMarkers[.force]?.isEnabled = false
             }
             return
         }
-        vrmForceArrow?.isEnabled = false
         guard let anchors = authoringAnchors, object.id == anchors.objectID else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             fixedPointMarker?.isEnabled = false
@@ -966,10 +968,14 @@ final class WorkspaceARView: ARView {
             }
             vrmForceArrowActive = active
         }
-        arrow.position = marker.position
-        arrow.orientation = simd_quatf(from: [0, 1, 0], to: direction)
-        arrow.scale = marker.scale * 0.60
-        arrow.isEnabled = true
+        let position = marker.position
+        let rotation = simd_quatf(from: [0, 1, 0], to: direction)
+        let scale = marker.scale * 0.60
+        let placement = arrow.transform
+        if placement.translation != position || placement.rotation.vector != rotation.vector || placement.scale != scale {
+            arrow.transform = Transform(scale: scale, rotation: rotation, translation: position)
+        }
+        if !arrow.isEnabled { arrow.isEnabled = true }
     }
 
     private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
