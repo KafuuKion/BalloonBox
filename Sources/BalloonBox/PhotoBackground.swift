@@ -148,6 +148,14 @@ final class PhotoBackground {
                 } else {
                     nil
                 }
+                // Share the small editing plate between raster and ray previews.
+                // Native and explicit large frames avoid retaining a second full image.
+                let background: LinearPhotoImage? = if editingQuality != .standard,
+                    size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
+                    try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
+                } else {
+                    nil
+                }
                 let image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
@@ -158,12 +166,6 @@ final class PhotoBackground {
                                                           width: width, height: height, lighting: lighting,
                                                           ownersByID: layerCapture?.indices)
                     try Task.checkCancellation()
-                    // Reuse the small editing plate. Native and explicit large frames render without retaining an extra plate.
-                    let background = if editingQuality != .standard, size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
-                        try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
-                    } else {
-                        nil as LinearPhotoImage?
-                    }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: background, depthEdges: depthEdges, layerCapture: layerCapture,
                                                           recordsVisibleDepth: recordsPreviewDepth ||
@@ -176,7 +178,7 @@ final class PhotoBackground {
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
                         intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
-                        depthEdges: depthEdges, layerCapture: layerCapture
+                        depthEdges: depthEdges, layerCapture: layerCapture, preparedBackground: background
                     )
                 }
                 try Task.checkCancellation()

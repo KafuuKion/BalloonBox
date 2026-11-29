@@ -1149,7 +1149,7 @@ func renderPhotoTransmission(
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
     captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard,
     sceneCache: PhotoRaySceneCache? = nil, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
-    layerCapture: PhotoLayerCapture? = nil
+    layerCapture: PhotoLayerCapture? = nil, preparedBackground: LinearPhotoImage? = nil
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
@@ -1158,7 +1158,7 @@ func renderPhotoTransmission(
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
                                 keyLightArea: keyLightArea, focus: Point(camera.focus))
-    let background = try LinearPhotoImage(photo.color, width: width, height: height)
+    let background = try preparedBackground ?? LinearPhotoImage(photo.color, width: width, height: height)
     let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
     // Restrict where preview rays start. Each traced sample can still follow
     // reflections, transmissions, and finite light rays throughout the scene.
