@@ -202,6 +202,7 @@ struct PhotoOcclusionSampling: Sendable {
     private let scale: Float
     private let edges: EdgeFlags
     private let mapPerPixel: SIMD2<Double>
+    private let hasCoincidentSamples: Bool
     private struct Footprint: Sendable {
         let center: Int
         let cells: ClosedRange<Int>
@@ -211,9 +212,8 @@ struct PhotoOcclusionSampling: Sendable {
 
     static func supports(map: ScreenDepth, width: Int, height: Int) -> Bool {
         // The subpixel footprint remains local while one output pixel spans at most
-        // two source cells per axis. Leave coincident and coarser lattices as measured.
-        (map.width != width || map.height != height) &&
-            width >= (map.width + 1) / 2 && height >= (map.height + 1) / 2
+        // two source cells per axis.
+        width >= (map.width + 1) / 2 && height >= (map.height + 1) / 2
     }
 
     init?(map: ScreenDepth?, scale: Float?, width: Int, height: Int, edges: EdgeFlags?) {
@@ -222,6 +222,7 @@ struct PhotoOcclusionSampling: Sendable {
         self.map = map
         self.scale = scale
         self.edges = edges ?? EdgeFlags(map)
+        hasCoincidentSamples = map.width == width && map.height == height
         mapPerPixel = SIMD2(Double(map.width) / Double(width), Double(map.height) / Double(height))
         columns = Self.footprints(outputSize: width, mapSize: map.width)
         rows = Self.footprints(outputSize: height, mapSize: map.height)
@@ -279,7 +280,10 @@ struct PhotoOcclusionSampling: Sendable {
     }
 
     private func edgeFlags(x: Int, y: Int) -> UInt8 {
-        edges.support[rows[y].center * map.width + columns[x].center]
+        let center = rows[y].center * map.width + columns[x].center
+        // At coincident pixel centers, only a step touching that sample can
+        // split its coverage. The middle two bits encode offsets -1 and 0 on each axis.
+        return hasCoincidentSamples ? edges.direct[center] & 0b0110_0110 : edges.support[center]
     }
 
     private struct GuideFit {
@@ -291,6 +295,13 @@ struct PhotoOcclusionSampling: Sendable {
     func guide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt16) -> Guide? {
         guard flags != Self.continuousFlag else { return nil }
         let flags = UInt8(flags)
+        if hasCoincidentSamples {
+            // Color can resolve mixed coverage at a measured break even when the
+            // depth and image share a lattice. Retain the sample on either side.
+            guard let guide = fitGuide(x: x, y: y, color: color, flags: flags)?.guide,
+                  guide.nearCoverage > 0, guide.farCoverage > 0 else { return nil }
+            return guide
+        }
         guard let fit = fitGuide(x: x, y: y, color: color, flags: flags) else {
             return fitGuide(x: x, y: y, color: color, flags: flags, allowLayerVariation: true)?.guide
                 ?? depthContourGuide(x: x, y: y, plate: color[y * color.width + x])
@@ -299,11 +310,23 @@ struct PhotoOcclusionSampling: Sendable {
            0 < fit.guide.nearCoverage, 0 < fit.guide.farCoverage,
            let measured = map.value(x: x, y: y, colorWidth: color.width, colorHeight: color.height) {
             // Keep the local measured near surface when a supported pair includes it.
-            if fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale,
-               let supported = fitGuide(x: x, y: y, color: color, flags: flags,
-                                        allowLayerVariation: true, measuredNear: measured)?.guide,
-               supported.farDepth >= fit.guide.nearDepth {
-                return supported
+            if fit.guide.nearDepth > (measured + Self.depthNoise(at: measured)) * scale {
+                if let supported = fitGuide(x: x, y: y, color: color, flags: flags,
+                                            allowLayerVariation: true, measuredNear: measured)?.guide,
+                   supported.farDepth >= fit.guide.nearDepth {
+                    return supported
+                }
+                // When every local tap sees the measured near surface, keep it even
+                // if the color fit found the same edge from farther source cells.
+                // An unknown tap returns the fitted depth and cannot confirm this.
+                let point = SIMD2(Double(x), Double(y))
+                if Self.offsets.allSatisfy({
+                    depth(at: point + $0, fallback: fit.guide.nearDepth, interpolateContinuous: false) < fit.guide.nearDepth
+                }) {
+                    return Guide(nearDepth: measured * scale, farDepth: fit.guide.farDepth,
+                                 nearColor: fit.guide.nearColor, farColor: fit.guide.farColor,
+                                 nearCoverage: fit.guide.nearCoverage)
+                }
             }
             if measured * scale > fit.guide.farDepth, let far = continuedFarDepth(at: fit, x: x, y: y) {
                 return Guide(nearDepth: fit.guide.nearDepth, farDepth: far,
@@ -476,9 +499,10 @@ struct PhotoOcclusionSampling: Sendable {
             let crossStride = axis == 0 ? map.width : 1
             let axisFlags: UInt8 = axis == 0 ? 0x0F : 0xF0
             guard flags & axisFlags != 0 else { continue }
-            for rowOffset in [0, -1, 1] where (0..<across).contains(center[perpendicular] + rowOffset) {
+            for rowOffset in [0, -1, 1] where (!hasCoincidentSamples || rowOffset == 0) &&
+                (0..<across).contains(center[perpendicular] + rowOffset) {
                 let location = center.y * map.width + center.x + rowOffset * crossStride
-                let rowFlags = edges.direct[location]
+                let rowFlags = hasCoincidentSamples ? flags : edges.direct[location]
                 for offset in -2...1 where rowFlags & UInt8(1 << (axis * 4 + offset + 2)) != 0 {
                     let coordinate = center[axis] + offset
                     // Rank a physical edge once per native cell and keep photo coverage continuous across its output pixels.
@@ -532,7 +556,7 @@ struct PhotoOcclusionSampling: Sendable {
     }
 
     func depth(at pixel: SIMD2<Double>, fallback: Float, interpolateContinuous: Bool = true) -> Float {
-        guard fallback.isFinite else { return fallback }
+        guard fallback.isFinite, !hasCoincidentSamples else { return fallback }
         let cell = pixel * mapPerPixel - 0.5
         let lower = SIMD2(floor(cell.x), floor(cell.y))
         let fraction = cell - lower
