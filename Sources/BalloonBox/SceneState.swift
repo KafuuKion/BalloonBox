@@ -3056,20 +3056,38 @@ extension SceneState {
         }.map(\.id))
     }
 
+    /// The chosen file is checked against the actor's saved SHA-256. Other missing actors that saved the
+    /// same SHA-256 come back from that file in the same history row; a matching file name alone relinks no one.
     func relinkAvatar(id: UUID, to url: URL) async throws {
         guard let saved = vrm.unavailableAvatar(withID: id) else {
             throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
         }
         let revision = openedDocumentRevision
         let restored = try await VRMPhotoStage.prepareRelinkedAvatar(saved, to: url, paused: isPaused)
+        let digest = saved.resource.sha256?.lowercased()
+        var siblings: [(saved: SceneDocument.Avatar, restored: VRMPhotoStage.DocumentAvatarRestore)] = []
+        for sibling in vrm.unavailableDocumentAvatars where digest != nil && sibling.id != id &&
+            sibling.resource.sha256?.lowercased() == digest {
+            // shortcut: each same-file actor reads and hashes the file again; share one read if many copies of a large VRM appear.
+            do {
+                siblings.append((sibling, try await VRMPhotoStage.prepareRelinkedAvatar(sibling, to: url, paused: isPaused)))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue // A same-file actor whose saved pose no longer fits stays missing; the chosen one still relinks.
+            }
+        }
         try Task.checkCancellation()
         guard revision == openedDocumentRevision, vrm.unavailableAvatar(withID: id) == saved else {
             throw PhotoCheckError("人物原件已更新，请从当前项目重新选择。")
         }
 
         vrm.applyRelinkedAvatar(restored)
-        if unavailableSelection == id {
-            if selection == nil { selection = id }
+        for sibling in siblings where vrm.unavailableAvatar(withID: sibling.saved.id) == sibling.saved {
+            vrm.applyRelinkedAvatar(sibling.restored)
+        }
+        if let missing = unavailableSelection, vrm.subject(withID: missing) != nil {
+            if selection == nil { selection = missing }
             unavailableSelection = nil
         }
     }
