@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -87,7 +88,20 @@ struct PhotoExportSnapshot: Sendable {
             try Task.checkCancellation()
             let encoded = try encode()
             try Task.checkCancellation()
-            try encoded.write(to: url, options: .atomic)
+            let files = FileManager.default
+            let directory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                          appropriateFor: url, create: true)
+            defer { try? files.removeItem(at: directory) }
+            let staged = directory.appending(path: "Photo")
+            try encoded.write(to: staged, options: .withoutOverwriting)
+            // Stage the synchronous write so cancellation can still stop publication.
+            let status = try staged.withUnsafeFileSystemRepresentation { source in
+                try url.withUnsafeFileSystemRepresentation { destination in
+                    try Task.checkCancellation()
+                    return Darwin.rename(source, destination)
+                }
+            }
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
     }
 
