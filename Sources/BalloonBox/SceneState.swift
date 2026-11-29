@@ -841,8 +841,17 @@ final class SceneState {
             let drawnIndex = rendered?.roundPad?.basis.collision ?? shell
             let drawnPositions = rendered?.roundPad?.positions ??
                 Dictionary((rendered?.edits ?? []).map { ($0.index, $0.position) }, uniquingKeysWith: { _, last in last })
-            guard !drawnIndex.hasPlacementPenetration(with: padMesh, obstacleOrigin: frame.local(oldPad.origin),
-                                                     obstacleRotation: orientation, positions: drawnPositions) else { continue }
+            // The previous event's running check already judged this exact pad pose
+            // against this drawn surface; reuse it when every input still matches.
+            let judged = runningRoundPlacements[round.id].flatMap { checked -> Bool? in
+                guard checked.shell == RigidPlacement(round), checked.display == rendered, checked.appliesDisplay,
+                      checked.basePositions.isEmpty, previous.rotationDegrees == moved.rotationDegrees,
+                      let pair = checked.props[previous.id], pair.placement == RigidPlacement(previous) else { return nil }
+                return pair.penetrates
+            }
+            guard !(judged ?? drawnIndex.hasPlacementPenetration(with: padMesh, obstacleOrigin: frame.local(oldPad.origin),
+                                                                  obstacleRotation: orientation, positions: drawnPositions))
+            else { continue }
             let target = frame.local(anchor.checkpoint.worldTargetMetres)
             let base = anchor.surface(over: unanchoredImportedSurface(on: round.id, at: placements), localTarget: target)
             let prepared = roundPadPreparations[round.id]
