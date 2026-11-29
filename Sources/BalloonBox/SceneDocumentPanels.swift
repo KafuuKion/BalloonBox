@@ -54,16 +54,23 @@ enum SceneDocumentPanels {
         }
     }
 
-    /// When several missing actors share a file name, the pose picker's person number
-    /// (scene list order) and saved position tell them apart; nil keeps the file name alone.
+    /// When several missing actors share a file name, the saved position tells them apart; nil keeps the file name alone.
+    /// The pose picker numbers available people differently, so no person number is shown here. Same-named
+    /// actors whose rounded positions also match get a missing-list sequence number such as「#1」.
     static func unavailableAvatarDetail(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String? {
         let name = record.resource.filename
-        guard stage.unavailableDocumentAvatars.count(where: { $0.resource.filename == name }) > 1,
-              let index = stage.characterIDs.firstIndex(of: record.id) else { return nil }
-        let coordinates = [record.position.x, record.position.y, record.position.z].map {
+        let namesakes = stage.unavailableDocumentAvatars.filter { $0.resource.filename == name }
+        guard namesakes.count > 1 else { return nil }
+        let position = roundedPosition(record)
+        let samePlace = namesakes.filter { roundedPosition($0) == position }
+        let sequence = samePlace.count > 1 ? samePlace.firstIndex(where: { $0.id == record.id }).map { " · #\($0 + 1)" } : nil
+        return "X \(position[0]) Y \(position[1]) Z \(position[2]) 米" + (sequence ?? "")
+    }
+
+    private static func roundedPosition(_ record: SceneDocument.Avatar) -> [String] {
+        [record.position.x, record.position.y, record.position.z].map {
             $0.formatted(.number.precision(.fractionLength(2)))
         }
-        return "人物 \(index + 1) · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
     }
 
     static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
