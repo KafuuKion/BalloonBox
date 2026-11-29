@@ -13,7 +13,8 @@ final class ProjectActionHistory {
         case project(ProjectHistorySnapshot)
         case layout(WorkspacePanelActions.Layout)
         /// A view change only. Restoring it leaves objects, membranes, springs and physics running on.
-        case camera(WorkspaceCamera)
+        /// Without a background photo the studio projection camera follows the view, so it is kept alongside.
+        case camera(WorkspaceCamera, studio: WorkspaceCamera?)
 
         var projectSnapshot: ProjectHistorySnapshot? {
             guard case let .project(snapshot) = self else { return nil }
@@ -29,7 +30,15 @@ final class ProjectActionHistory {
             switch self {
             case let .project(snapshot): snapshot.camera
             case .layout: nil
-            case let .camera(camera): camera
+            case let .camera(camera, _): camera
+            }
+        }
+
+        @MainActor var studioCamera: WorkspaceCamera? {
+            switch self {
+            case let .project(snapshot): snapshot.studioCamera
+            case .layout: nil
+            case let .camera(_, studio): studio
             }
         }
 
@@ -128,22 +137,23 @@ final class ProjectActionHistory {
         switch boundary {
         case let .project(snapshot): try restore(project: snapshot)
         case let .layout(layout): try restore(project: nil, namedLayout: layout)
-        case let .camera(camera): restore(camera: camera)
+        case let .camera(camera, studio): restore(camera: camera, studio: studio)
         }
     }
 
-    private func restore(camera: WorkspaceCamera) {
+    private func restore(camera: WorkspaceCamera, studio: WorkspaceCamera?) {
         isRestoring = true
         defer { isRestoring = false }
         scene.setViewCamera(camera)
+        if let studio { photography.restoreStudioCamera(studio) }
     }
 
     /// The view at a history position: the latest recorded camera at or before it.
-    private func viewCamera(at position: Int) -> WorkspaceCamera? {
-        for index in stride(from: position - 1, through: 0, by: -1) {
-            if let camera = boundaries[index].after.camera { return camera }
+    private func viewBoundary(at position: Int) -> Boundary? {
+        for index in stride(from: position - 1, through: 0, by: -1) where boundaries[index].after.camera != nil {
+            return boundaries[index].after
         }
-        return boundaries.lazy.compactMap(\.before.camera).first
+        return boundaries.lazy.map(\.before).first { $0.camera != nil }
     }
 
     func owns(_ token: UUID?) -> Bool { token != nil && edit?.row.id == token && !isBusy }
@@ -209,9 +219,11 @@ final class ProjectActionHistory {
                 let after = try snapshot()
                 let title = current.row.title
                 let navigation = Self.navigationTitles.contains(title)
+                // A camera row restores the view and the studio projection camera only, so any
+                // other photography change (such as a background photo's framing) needs a project row.
                 if navigation || Self.cameraEditTitles.contains(title), before.camera != after.camera,
-                   before.selection == after.selection {
-                    appendCamera(current.row, before: before.camera, after: after.camera, navigation: navigation)
+                   before.selection == after.selection, before.hasSamePhotoEditing(as: after) {
+                    appendCamera(current.row, before: before, after: after, navigation: navigation)
                 } else if !before.hasSameState(as: after) {
                     append(current.row, before: .project(before), after: .project(after))
                 }
@@ -470,14 +482,15 @@ final class ProjectActionHistory {
     }
 
     /// Consecutive navigation extends the newest navigation row; any other row breaks the run.
-    private func appendCamera(_ row: Row, before: WorkspaceCamera, after: WorkspaceCamera, navigation: Bool) {
+    private func appendCamera(_ row: Row, before: ProjectHistorySnapshot, after: ProjectHistorySnapshot, navigation: Bool) {
+        let end = Boundary.camera(after.camera, studio: after.studioCamera)
         if navigation, cursor == rows.count, cursor > 0, boundaries[cursor - 1].mergesNavigation,
            case .camera = boundaries[cursor - 1].after {
-            boundaries[cursor - 1] = Boundaries(before: boundaries[cursor - 1].before, after: .camera(after),
+            boundaries[cursor - 1] = Boundaries(before: boundaries[cursor - 1].before, after: end,
                                                 mergesNavigation: true)
             return
         }
-        append(row, before: .camera(before), after: .camera(after), mergesNavigation: navigation)
+        append(row, before: .camera(before.camera, studio: before.studioCamera), after: end, mergesNavigation: navigation)
     }
 
     private func trim() {
@@ -552,7 +565,9 @@ final class ProjectActionHistory {
             if case .camera = boundary.before { return true }
             return false
         }
-        if crossesCamera, let camera = viewCamera(at: position) { restore(camera: camera) }
+        if crossesCamera, let view = viewBoundary(at: position), let camera = view.camera {
+            restore(camera: camera, studio: view.studioCamera)
+        }
         cursor = position
     }
 }

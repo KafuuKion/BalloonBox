@@ -658,6 +658,13 @@ final class PhotoBackground {
         return isStudio ? "工作区相机" : "导入时的相机"
     }
 
+    /// A camera-only history row puts the studio projection camera back with the view.
+    func restoreStudioCamera(_ studio: WorkspaceCamera) {
+        guard isStudio, camera != studio else { return }
+        camera = studio
+        refresh()
+    }
+
     @discardableResult
     func setEquivalentFocalLengthMM(_ value: Double?) -> Bool {
         guard registeredCameraIntrinsics == nil, value.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
