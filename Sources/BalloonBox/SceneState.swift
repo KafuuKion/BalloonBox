@@ -786,6 +786,8 @@ final class SceneState {
         moved.position = position
         moved.velocity = .zero
         moved.angularVelocity = .zero
+        // A drag event that projects to the same pose has nothing to publish or validate.
+        guard moved != previous else { return }
         let changedSupports = prepareRoundPadTranslation(from: previous, to: moved, at: index)
         if moved.isBalloon, moved.position != previous.position {
             roundPadSupports.removeValue(forKey: id)
@@ -973,7 +975,8 @@ final class SceneState {
         }
         guard let index = objects.firstIndex(where: { $0.id == id }) else { return }
         var object = objects[index]
-        let stopsMotion = manipulatedID == id
+        // Any user rotation is placement, like setPosition: it also ends the body's motion.
+        let stopsMotion = manipulatedID == id || object.rotationDegrees != rotationDegrees
         let hasMomentum = object.velocity != .zero || object.angularVelocity != .zero
         if object.rotationDegrees != rotationDegrees || (stopsMotion && hasMomentum) {
             if object.isBalloon, object.rotationDegrees != rotationDegrees {
