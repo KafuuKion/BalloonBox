@@ -253,6 +253,21 @@ final class SceneState {
         let amplitude: Double
         let refined: RoundPadRefinement.Frame?
         var coarseBase: [ImportedMembraneSurface.VertexEdit]? = nil
+        /// The pad pose the last running drag event reached. Past the coarse projection's limit the
+        /// solved pose stops following the pad, so this keeps the pose a running press actually reached.
+        /// Nil for a support read from a file written before it was kept; `solvedToolPose` stands in.
+        var runningToolPose: MembranePose? = nil
+
+        /// Whether `pose` was reached by a running press of this pad rather than placed while paused.
+        /// Tolerance 1 µm: a running drag moves the pad 0.1 mm or more per event and a paused push of
+        /// 0.05 mm already crosses V20's Round, while a Float coordinate near 2.5 m (one ulp 0.24 µm)
+        /// comes back from a project file unchanged.
+        func reachedWhileRunning(_ pose: MembranePose?) -> Bool {
+            guard let pose else { return false }
+            let record = runningToolPose ?? solvedToolPose
+            return simd_distance(record.origin, pose.origin) <= 1e-6 &&
+                abs(simd_dot(record.rotation.vector, pose.rotation.vector)) >= 1 - 1e-12
+        }
     }
 
     private struct RoundPadPreparationKey: Equatable {
@@ -317,6 +332,9 @@ final class SceneState {
         guard held == nil || held?.toolID == tool.id else { return }
         let frame = MembranePose(round)
         let padPose = MembranePose(tool)
+        // Invariant: this solves the pad's current pose, so it runs only while that pose is the one
+        // its running press reached. A pad moved or turned while paused is judged as a paused placement.
+        guard held?.reachedWhileRunning(padPose) != false else { return }
         let orientation = frame.rotation.inverse * padPose.rotation
         let localOrigin = frame.local(padPose.origin)
         guard simd_length_squared(orientation.imag) <= Double.ulpOfOne,
@@ -654,6 +672,8 @@ final class SceneState {
             if self.paused {
                 self.pendingRoundAnchorPlacement.removeAll()
                 self.refreshPlacementPenetrations()
+                // A pad put back exactly where its running press left it is judged like that press.
+                if self.settleRestoredRoundPadCrossings() { self.refreshPlacementPenetrations() }
             } else {
                 self.validateRunningRoundAnchorPlacement()
             }
@@ -774,7 +794,9 @@ final class SceneState {
                 let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
-                let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id)
+                // The pair stays unknown only while the pad stands where its running press left it.
+                let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id) &&
+                    roundPadSupports[balloon.id].map({ $0.reachedWhileRunning(workspaceObject($0.toolID).map(MembranePose.init)) }) != false
                     ? roundPadPreparations[balloon.id]?.key.toolID : nil
                 for prop in props {
                     let id = prop.placement.objectID
@@ -818,13 +840,16 @@ final class SceneState {
     /// running press of that pad left the coarse projection drawn, judge the crossing as the
     /// running drag would: a ready refinement solves the pose now; a preparing one leaves the
     /// pair unknown until it arrives, fails or reaches the wait cap.
+    /// The pad must still stand where its running press left it: a pad moved or turned while paused
+    /// is a paused placement and stays judged as one (BX-23), saved or not.
     /// shortcut: only a recorded coarse press qualifies, so a first running event that already
     /// passed the coarse projection (no press recorded) is still judged coarse on restore; record
     /// the unknown pairs in the history state and the checkpoint if that case shows up in use.
     private func settleRestoredRoundPadCrossings() -> Bool {
         var changed = false
         for (id, item) in roundPadPreparations where !deferredRoundPadChecks.contains(id) &&
-            roundPadSupports[id].map({ $0.toolID == item.key.toolID && $0.refined == nil }) == true &&
+            roundPadSupports[id].map({ $0.toolID == item.key.toolID && $0.refined == nil &&
+                $0.reachedWhileRunning(workspaceObject(item.key.toolID).map(MembranePose.init)) }) == true &&
             runningRoundPlacements[id]?.props[item.key.toolID]?.penetrates == true {
             if item.basis != nil {
                 deferredRoundPadChecks.insert(id)
@@ -960,6 +985,7 @@ final class SceneState {
                   case .imported(let model) = round.kind, let shell = model.rigidContact else { continue }
             let held = roundPadSupports[round.id]
             guard held == nil || held?.toolID == previous.id else { continue }
+            if held != nil { roundPadSupports[round.id]?.runningToolPose = newPad }
             let frame = MembranePose(round)
             let orientation = frame.rotation.inverse * newPad.rotation
             let motion = frame.rotation.inverse.act(newPad.origin - oldPad.origin)
@@ -1022,7 +1048,7 @@ final class SceneState {
                 let correction = surface.edits.filter { $0 != previous[$0.index] }
                 roundPadSupports[round.id] = .init(toolID: moved.id, solvedToolPose: newPad, inward: inward,
                                                   edits: correction, amplitude: surface.amplitude, refined: nil,
-                                                  coarseBase: base?.edits ?? [])
+                                                  coarseBase: base?.edits ?? [], runningToolPose: newPad)
                 changed.append(round.id)
             case .pinInsidePad, .unresolved:
                 break
@@ -2774,7 +2800,8 @@ extension SceneState {
             }
             records[id] = .init(balloonID: id, toolID: support.toolID, anchor: anchor.checkpoint, balloonPose: pose,
                 solvedToolPose: support.solvedToolPose, inward: support.inward,
-                amplitude: support.amplitude, pressure: pressure)
+                amplitude: support.amplitude, pressure: pressure,
+                runningToolPose: support.runningToolPose == support.solvedToolPose ? nil : support.runningToolPose)
         }
         return records.values.sorted { $0.balloonID.uuidString < $1.balloonID.uuidString }
     }
@@ -2785,7 +2812,7 @@ extension SceneState {
         let restored = try await state.restore(balloon: balloon, tool: tool, boundAnchor: anchor)
         return .init(toolID: state.toolID, solvedToolPose: restored.toolPose, inward: state.inward,
                      edits: restored.corrections, amplitude: state.amplitude,
-                     refined: restored.frame, coarseBase: restored.coarseBase)
+                     refined: restored.frame, coarseBase: restored.coarseBase, runningToolPose: restored.runningToolPose)
     }
 
     func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false, projectURL: URL? = nil) async throws {

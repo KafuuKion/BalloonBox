@@ -57,6 +57,9 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
     let baseAtPreparation: [BaseEdit]
     let coarsePressure: [BaseEdit]?
     let pressureSHA256: String
+    /// The pad pose a running drag last reached, when it went past `solvedToolPose`.
+    /// Older files omit it; their running pose is `solvedToolPose`.
+    let runningToolPose: Pose?
 
     enum Pressure {
         case refined(RoundPadRefinement.Frame)
@@ -64,7 +67,8 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
     }
 
     init(balloonID: UUID, toolID: UUID, anchor: ImportedSurfaceAnchor.Checkpoint, balloonPose: MembranePose,
-         solvedToolPose: MembranePose, inward: SIMD3<Double>, amplitude: Double, pressure: Pressure) {
+         solvedToolPose: MembranePose, inward: SIMD3<Double>, amplitude: Double, pressure: Pressure,
+         runningToolPose: MembranePose? = nil) {
         self.balloonID = balloonID
         self.toolID = toolID
         toolSHA256 = RoundPadRefinement.widePadSHA256
@@ -73,6 +77,7 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
         self.solvedToolPose = Pose(solvedToolPose)
         self.inward = inward
         self.amplitude = amplitude
+        self.runningToolPose = runningToolPose.map(Pose.init)
         switch pressure {
         case .refined(let frame):
             representation = Self.refinedRepresentation
@@ -97,6 +102,7 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
         return correctRepresentation && balloonID != toolID &&
             toolSHA256 == RoundPadRefinement.widePadSHA256 && anchor.isValid && anchor.isEnabled &&
             anchor.geometry.isRoundNormalAsset && balloonPose.value != nil && solvedToolPose.value != nil &&
+            (runningToolPose.map { $0.value != nil } ?? true) &&
             inward.indices.allSatisfy({ inward[$0].isFinite }) &&
             abs(simd_length_squared(inward) - 1) <= 16 * Double.ulpOfOne &&
             amplitude.isFinite && amplitude >= 0 &&
@@ -117,6 +123,7 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
         let coarseBase: [ImportedMembraneSurface.VertexEdit]?
         let corrections: [ImportedMembraneSurface.VertexEdit]
         let toolPose: MembranePose
+        let runningToolPose: MembranePose?
     }
 
     @MainActor func restore(balloon: SceneObject, tool: SceneObject, boundAnchor: ImportedSurfaceAnchor)
@@ -155,7 +162,8 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
             guard reproduced.edits.filter({ $0 != prior[$0.index] }) == corrections else {
                 throw SceneDocument.DocumentError.invalidContents
             }
-            return .init(frame: nil, coarseBase: edits, corrections: corrections, toolPose: solved)
+            return .init(frame: nil, coarseBase: edits, corrections: corrections, toolPose: solved,
+                         runningToolPose: runningToolPose?.value)
         }
 
         let worker = Task.detached(priority: .utility) { () throws -> RoundPadRefinement.Frame in
@@ -173,7 +181,8 @@ struct RoundHeldPadState: Codable, Equatable, Sendable {
             return refined
         }
         let frame = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return .init(frame: frame, coarseBase: nil, corrections: [], toolPose: solved)
+        return .init(frame: frame, coarseBase: nil, corrections: [], toolPose: solved,
+                     runningToolPose: runningToolPose?.value)
     }
 
     private static func fingerprint(_ frame: RoundPadRefinement.Frame) -> String {
