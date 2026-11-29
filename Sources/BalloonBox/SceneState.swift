@@ -864,11 +864,6 @@ final class SceneState {
         moved.position = position
         moved.velocity = .zero
         moved.angularVelocity = .zero
-        // A running drag stops at its first new contact, like the accepted running rotation
-        // and combined moves; paused placement and coordinate fields move freely.
-        if !paused, manipulatedID == id, moved.position != previous.position {
-            moved.position = translationStop(of: previous, toward: moved.position)
-        }
         // A drag event that projects to the same pose has nothing to publish or validate.
         guard moved != previous else { return }
         let changedSupports = prepareRoundPadTranslation(from: previous, to: moved, at: index)
@@ -884,35 +879,6 @@ final class SceneState {
         if !paused, !moved.isBalloon, moved.position != previous.position, changedSupports.isEmpty {
             releaseClearRoundPadSupports(toolID: id)
         }
-    }
-
-    /// The position a running drag of a USDZ part reaches before its first new contact with
-    /// an opposite USDZ part. Surfaces that deform under a fixed tool (a local membrane, a
-    /// paired press, an anchored Round pad) keep their pressing paths and are not stopped.
-    private func translationStop(of object: SceneObject, toward destination: SIMD3<Float>) -> SIMD3<Float> {
-        guard case .imported(let model) = object.kind, let moving = model.rigidContact else { return destination }
-        let start = MembranePose(object)
-        let translation = SIMD3<Double>(destination) - start.origin
-        var first: Double?
-        for obstacle in objects where obstacle.id != object.id && obstacle.isBalloon != object.isBalloon {
-            let balloonID = object.isBalloon ? object.id : obstacle.id
-            guard importedMembranes[balloonID] == nil, importedDoublePresses[balloonID] == nil,
-                  importedSurfaceAnchors[balloonID]?.checkpoint.isEnabled != true,
-                  case .imported(let other) = obstacle.kind, let stationary = other.rigidContact else { continue }
-            let frame = MembranePose(obstacle)
-            let inverse = frame.rotation.inverse
-            guard let fraction = Self.linearMotionLimit(moving: moving, stationary: stationary,
-                                                        origin: frame.local(start.origin),
-                                                        orientation: inverse * start.rotation,
-                                                        translation: inverse.act(translation)) else { continue }
-            first = min(first ?? fraction, fraction)
-            if first == 0 { break }
-        }
-        guard let first else { return destination }
-        // Stop short of the contact by the Float storage error of the stored position.
-        let coordinate = max(simd_reduce_max(simd_abs(object.position)), simd_reduce_max(simd_abs(destination)))
-        let margin = 8 * Double(coordinate.ulp) / max(simd_length(translation), Double.leastNormalMagnitude)
-        return SIMD3<Float>(start.origin + max(0, first - margin) * translation)
     }
 
     /// The existing viewport starts manipulation before a drag. Plain coordinate
@@ -1275,32 +1241,10 @@ final class SceneState {
         8 * Double(Float.ulpOfOne) * max(1, angle)
     }
 
-    /// A straight move at a fixed orientation stops at its first new contact. From a touching
-    /// start it may leave or slide, but not press deeper into the existing contact.
-    private static func linearMotionLimit(moving: ImportedRigidContact, stationary: ImportedRigidContact,
-                                          origin: SIMD3<Double>, orientation: simd_quatd,
-                                          translation: SIMD3<Double>) -> Double? {
-        guard translation != .zero else { return nil }
-        let sweep = ImportedRotationContact.linearSweep(moving: moving, stationary: stationary, origin: origin,
-                                                       orientation: orientation, translation: translation)
-        guard sweep.beganAtContact else { return sweep.blockingFraction }
-        let before = stationary.contact(with: moving, obstacleOrigin: origin, obstacleRotation: orientation)?.depth ?? 0
-        let after = stationary.contact(with: moving, obstacleOrigin: origin + translation,
-                                       obstacleRotation: orientation)?.depth ?? 0
-        let scale = max(simd_reduce_max(simd_abs(origin)), simd_reduce_max(simd_abs(origin + translation)), 1)
-        return after > before + 8 * Double(Float(scale).ulp) ? 0 : sweep.blockingFraction
-    }
-
     private static func rigidMotionLimit(moving: ImportedRigidContact, stationary: ImportedRigidContact,
                                          pivot: SIMD3<Double>, orientation: simd_quatd,
                                          axis: SIMD3<Double>, radians: Double,
                                          translation: SIMD3<Double> = .zero, storageFraction: Double? = nil) -> Double? {
-        // No turn: the angle-parametrised sweep below does not apply (its margin divides by
-        // the angle). No turn and no move passes; a pure move uses the straight sweep.
-        if radians == 0 {
-            return linearMotionLimit(moving: moving, stationary: stationary, origin: pivot,
-                                     orientation: orientation, translation: translation)
-        }
         func pose(at fraction: Double) -> MembranePose {
             MembranePose(origin: pivot + fraction * translation,
                          rotation: simd_quatd(angle: fraction * radians, axis: axis) * orientation)
