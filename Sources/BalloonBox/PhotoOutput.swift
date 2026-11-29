@@ -107,22 +107,29 @@ enum PhotoOutput {
 
     static func hdrHEICData(_ master: CGImage, depth: PhotoFrameDepth? = nil,
                             exif: PhotoCaptureMetadata? = nil, projection: PhotoIntrinsics? = nil,
-                            quality: Double = 0.97) throws -> Data {
+                            usesBackgroundDepthRaster: Bool = false, quality: Double = 0.97) throws -> Data {
         var image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
         if let exif { image = image.settingProperties(exif.imageProperties) }
         var options: [CIImageRepresentationOption: Any] = [compressionQuality: quality]
-        if let depth { options[.avDepthData] = try exportDisparity(depth, matching: master) }
+        let backgroundDepthRaster = usesBackgroundDepthRaster ? depth.map { SIMD2($0.width, $0.height) } : nil
+        if let depth {
+            options[.avDepthData] = try exportDisparity(depth, matching: master, usesBackgroundDepthRaster: usesBackgroundDepthRaster)
+        }
         let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
         let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height,
-            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true)
+            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true, backgroundDepthRaster: backgroundDepthRaster)
         let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "HEIC")
         try depth?.verifyHEICDisparity(in: result)
         return result
     }
 
-    private static func exportDisparity(_ depth: PhotoFrameDepth, matching master: CGImage) throws -> AVDepthData {
-        guard depth.width == master.width, depth.height == master.height,
-              depth.metres.count == depth.width * depth.height else {
+    private static func exportDisparity(_ depth: PhotoFrameDepth, matching master: CGImage,
+                                        usesBackgroundDepthRaster: Bool = false) throws -> AVDepthData {
+        let (count, overflow) = depth.width.multipliedReportingOverflow(by: depth.height)
+        let matches = usesBackgroundDepthRaster
+            ? FixedCameraPhoto.isRegisteredDepthRaster(width: depth.width, height: depth.height, color: master)
+            : depth.width == master.width && depth.height == master.height
+        guard matches, !overflow, depth.metres.count == count else {
             throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
         }
         return try depth.exportDisparity()

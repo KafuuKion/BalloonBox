@@ -9,12 +9,14 @@ struct PhotoExportSnapshot: Sendable {
     let depth: PhotoFrameDepth?
     let captureMetadata: PhotoCaptureMetadata?
     private let projection: PhotoIntrinsics?
+    private let usesBackgroundDepthRaster: Bool
     private let layers: PhotoLayerExport?
     private let sourceURL: URL?
     private let sourceResource: SceneDocument.Resource?
 
     init(frame: PhotoBackground.Frame) {
         projection = frame.projectionIntrinsics
+        usesBackgroundDepthRaster = false
         layers = frame.layerExport
         image = frame.image
         mode = frame.mode
@@ -30,6 +32,7 @@ struct PhotoExportSnapshot: Sendable {
         self.depth = depth
         self.captureMetadata = captureMetadata
         self.projection = projection
+        usesBackgroundDepthRaster = true
         self.sourceURL = sourceURL
         self.sourceResource = sourceResource
         mode = .preview
@@ -40,7 +43,8 @@ struct PhotoExportSnapshot: Sendable {
                       quality: Double = 0.97) throws {
         try write(to: url) {
             try PhotoOutput.hdrHEICData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil,
-                                       projection: projection, quality: quality)
+                                       projection: projection, usesBackgroundDepthRaster: usesBackgroundDepthRaster,
+                                       quality: quality)
         }
     }
 

@@ -599,6 +599,12 @@ struct FixedCameraPhoto: Sendable {
         .cacheIntermediates: false,
     ])
 
+    static func isRegisteredDepthRaster(width: Int, height: Int, color: CGImage) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let registeredWidth = Double(color.width) * Double(height) / Double(color.height)
+        return abs(registeredWidth - Double(width)) <= 1
+    }
+
     static func load(from url: URL) throws -> Self {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
@@ -637,10 +643,10 @@ struct FixedCameraPhoto: Sendable {
                 auxiliaryUnavailable = true
                 if let original = try? AVDepthData(fromDictionaryRepresentation: data),
                    let depth = try? ScreenDepth(original.applyingExifOrientation(orientation)) {
-                    let registeredWidth = Double(color.width) * Double(depth.height) / Double(color.height)
-                    if abs(registeredWidth - Double(depth.width)) <= 1 {
+                    if isRegisteredDepthRaster(width: depth.width, height: depth.height, color: color) {
+                        let expectedRaster = composition?.backgroundDepthRaster ?? SIMD2(color.width, color.height)
                         let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
-                            depth.accuracy == .relative && depth.width == color.width && depth.height == color.height
+                            depth.accuracy == .relative && SIMD2(depth.width, depth.height) == expectedRaster
                         return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
                                     auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
                                     isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
