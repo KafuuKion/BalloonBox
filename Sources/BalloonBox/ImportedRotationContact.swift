@@ -60,7 +60,6 @@ enum ImportedRotationContact {
         let origin: Point
         let orientation: simd_quatd
         let translation: Point
-        private static let perFaceQueryLimit = 512
 
         private struct Box {
             let lower: Point
@@ -84,46 +83,11 @@ enum ImportedRotationContact {
                 return Box(lower: simd_min(centre - extent, centre - extent + translation) - padding,
                            upper: simd_max(centre + extent, centre + extent + translation) + padding)
             }
-            var earliest: Double?
-            var touchesStart = false
-            func visit(_ face: LinearTriangle, _ other: LinearTriangle) {
-                let features = LinearFeatures(moving: face, stationary: other, translation: translation)
-                // Conservative: a pair kept apart by either face's plane for the
-                // whole move can neither touch nor cross, so it adds no event.
-                guard !features.staysApart() else { return }
-                let result = features.firstTime(upTo: earliest ?? 1)
-                touchesStart = touchesStart || result.touchesStart
-                if let time = result.time { earliest = time }
-            }
-            // A small moving mesh queries the stationary tree once per face, with that face's
-            // own swept box, so only the pairs those boxes reach are visited.
-            if moving.triangles.count <= Self.perFaceQueryLimit {
-                guard let root = stationary.nodes.first else { return Result(blockingFraction: nil, beganAtContact: false) }
-                var nodes: [Int] = []
-                for a in moving.triangles.indices {
-                    let box = swept(moving.triangles[a].bounds)
-                    guard box.overlaps(root.bounds) else { continue }
-                    let face = LinearTriangle(moving[a].transformed(by: start))
-                    nodes.removeAll(keepingCapacity: true)
-                    nodes.append(0)
-                    while let index = nodes.popLast() {
-                        let fixed = stationary.nodes[index]
-                        guard box.overlaps(fixed.bounds) else { continue }
-                        if let children = fixed.children {
-                            nodes.append(children.x)
-                            nodes.append(children.y)
-                        } else {
-                            for b in fixed.range where box.overlaps(stationary.triangles[b].bounds) {
-                                visit(face, LinearTriangle(stationary[b]))
-                            }
-                        }
-                    }
-                }
-                return Result(blockingFraction: earliest, beganAtContact: touchesStart)
-            }
             var movingBoxes: [Int: Box] = [:]
             var movingFaces: [Int: (box: Box, face: LinearTriangle)] = [:]
             var stack = [SIMD2(0, 0)]
+            var earliest: Double?
+            var touchesStart = false
             while let pair = stack.popLast() {
                 let mover = moving.nodes[pair.x]
                 let fixed = stationary.nodes[pair.y]
@@ -151,7 +115,14 @@ enum ImportedRotationContact {
                             movingFaces[a] = prepared
                         }
                         for b in fixed.range where prepared.box.overlaps(stationary.triangles[b].bounds) {
-                            visit(prepared.face, LinearTriangle(stationary[b]))
+                            let other = LinearTriangle(stationary[b])
+                            let features = LinearFeatures(moving: prepared.face, stationary: other, translation: translation)
+                            // Conservative: a pair kept apart by either face's plane for the
+                            // whole move can neither touch nor cross, so it adds no event.
+                            guard !features.staysApart() else { continue }
+                            let result = features.firstTime(upTo: earliest ?? 1)
+                            touchesStart = touchesStart || result.touchesStart
+                            if let time = result.time { earliest = time }
                         }
                     }
                 }
