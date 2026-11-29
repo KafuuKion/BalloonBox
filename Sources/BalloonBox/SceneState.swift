@@ -271,9 +271,9 @@ final class SceneState {
     /// Rounds whose pad move fell back to the coarse projection while their
     /// refinement was still being prepared. Their pad pair is unknown, not crossing.
     @ObservationIgnored private var deferredRoundPadChecks: Set<UUID> = []
-    /// shortcut: a fixed cap on how long a pad pair may stay unknown; measured
-    /// preparation times are in P1b-RESULT. Raise it if real assets prepare slower.
-    private static let roundRefinementWait: Duration = .seconds(3)
+    /// shortcut: a fixed cap on how long a pad pair may stay unknown. Optimized builds
+    /// prepared V20's refinement in 0.55-4.1 s over 40 cold opens; raise it if real assets prepare slower.
+    private static let roundRefinementWait: Duration = .seconds(10)
 
     private func roundRefinementPending(on id: UUID) -> Bool {
         guard let item = roundPadPreparations[id], item.basis == nil, item.work != nil else { return false }
