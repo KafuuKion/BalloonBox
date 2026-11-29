@@ -558,8 +558,8 @@ struct BalloonWorkspaceView: View {
     private func drainSystemOpenQueue() {
         guard let history = state.sceneHistory, let window = fileDrop.window else { return }
         let ready = canReceiveFileBatch && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
-        guard let documents = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
-        startFileBatch(history: history) { (documents, []) }
+        guard let batch = documentOpenEvents.takeNextBatch(ifReady: ready) else { return }
+        startFileBatch(history: history) { batch }
     }
 
     private func startFileBatch(history: ProjectActionHistory,
