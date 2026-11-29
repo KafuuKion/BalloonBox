@@ -149,25 +149,30 @@ final class SceneState {
     var isPaused: Bool {
         get { paused }
         set {
-            guard newValue != paused, newValue || physicsResumeBlockers.isEmpty else { return }
+            guard newValue != paused else { return }
             if !newValue {
                 refreshPlacementPenetrations()
-                guard placementPenetrationIDs.isEmpty else { return }
-                validatedRigidPlacement = nil
+                guard physicsHold?.blocksResume != true else { return }
             }
-            paused = newValue
-            if newValue { schedulePlacementValidation() }
-            else { releaseClearRoundPadSupports(toolID: nil) }
-            simulationClockRevision = UUID()
-            if !isPaused && preservesRestoredStep {
-                preservesRestoredStep = false
-                vrm.setPaused(false)
-                return
-            }
-            if isPaused { simulationRemainder = 0 }
-            vrm.setPaused(isPaused)
-            if !membranes.isEmpty { rememberMembranePlatformPoses() }
+            applyPause(newValue)
         }
+    }
+
+    /// Side effects of an accepted pause change. Callers have already judged placement.
+    private func applyPause(_ newValue: Bool) {
+        if !newValue { validatedRigidPlacement = nil }
+        paused = newValue
+        if newValue { schedulePlacementValidation() }
+        else { releaseClearRoundPadSupports(toolID: nil) }
+        simulationClockRevision = UUID()
+        if !isPaused && preservesRestoredStep {
+            preservesRestoredStep = false
+            vrm.setPaused(false)
+            return
+        }
+        if isPaused { simulationRemainder = 0 }
+        vrm.setPaused(isPaused)
+        if !membranes.isEmpty { rememberMembranePlatformPoses() }
     }
     private var paused = false
     private var requiredPhysicsResources: Set<UUID> = []
@@ -175,6 +180,30 @@ final class SceneState {
     var physicsResumeBlockers: [SceneDocument.Object] {
         let heldResources = Set(unresolvedRoundHeldPads.values.flatMap { [$0.balloonID, $0.toolID] })
         return unavailableResources.filter { requiredPhysicsResources.contains($0.id) || heldResources.contains($0.id) }
+    }
+
+    struct PhysicsHold: Equatable {
+        let message: String
+        /// False when another step may succeed, so the user can retry it.
+        let blocksResume: Bool
+    }
+
+    /// The one reason the whole scene holds still. It clears by itself once the
+    /// user separates the objects, relinks the resource, or a paired-wall step succeeds.
+    var physicsHold: PhysicsHold? {
+        if !placementPenetrationIDs.isEmpty {
+            return PhysicsHold(message: "高亮的物体互相穿入。移开后即可继续物理。", blocksResume: true)
+        }
+        let blockers = physicsResumeBlockers
+        if !blockers.isEmpty {
+            return PhysicsHold(message: "物理保持暂停。请在场景层级中重新关联参与物理计算的模型原件：" +
+                               blockers.map(\.name).joined(separator: "、"), blocksResume: true)
+        }
+        // A paired-wall step is only retried while running; blocking here could never clear.
+        if let issue = importedDoublePresses.values.lazy.compactMap(\.pairedWallIssue).first {
+            return PhysicsHold(message: "双压具试验已暂停：" + issue.message, blocksResume: false)
+        }
+        return nil
     }
 
     func unavailableResourceNames(photography: PhotoBackground, avatarStage: VRMPhotoStage) -> [String] {
@@ -2364,11 +2393,12 @@ extension SceneState {
     }
 
     func finishHistoryRestore(_ state: HistoryState, requestedPause: Bool, placementBlocked: Bool) {
-        guard !placementBlocked && physicsResumeBlockers.isEmpty else { return }
+        // revalidatePlacementAfterHistoryRestore has just judged this pose; do not judge it again.
+        guard !placementBlocked && physicsHold?.blocksResume != true else { return }
         if requestedPause {
             preservesRestoredStep = state.retainsStep
-        } else {
-            isPaused = false
+        } else if paused {
+            applyPause(false)
         }
     }
 

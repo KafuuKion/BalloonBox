@@ -137,6 +137,12 @@ struct BalloonWorkspaceView: View {
                         .padding(8)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
                 }
+                if state.isPaused, let hold = state.physicsHold {
+                    Label(hold.message, systemImage: "pause.circle")
+                        .font(.callout)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                }
                 if !affected.isEmpty {
                     let names = affected.map { $0.avatar.name }.joined(separator: "、")
                     Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
@@ -310,20 +316,17 @@ struct BalloonWorkspaceView: View {
                 .disabled(editingBusy)
             }
             ToolbarItem(placement: .primaryAction) {
+                let hold = state.isPaused ? state.physicsHold : nil
                 Button {
-                    if state.isPaused, let message = physicsResumeMessage {
-                        sceneFileMessage = message
-                    } else {
-                        state.edit(state.isPaused ? "继续物理" : "暂停物理") { state.isPaused.toggle() }
-                    }
+                    state.edit(state.isPaused ? "继续物理" : "暂停物理") { state.isPaused.toggle() }
                 } label: {
                     Label(
                         state.isPaused ? "继续物理" : "暂停物理",
                         systemImage: state.isPaused ? "play.fill" : "pause.fill"
                     )
                 }
-                .disabled(editingBusy || (state.isPaused && !state.placementPenetrationIDs.isEmpty))
-                .help(physicsResumeMessage ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
+                .disabled(editingBusy || hold?.blocksResume == true)
+                .help(hold?.message ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
             }
             ToolbarItem(placement: .primaryAction) {
                 WorkspaceLayoutMenu(actions: panelActions, presets: .shared)
@@ -445,13 +448,6 @@ struct BalloonWorkspaceView: View {
         guard !editingBusy else { return }
         importKind = kind
         filePickerVisible = true
-    }
-
-    private var physicsResumeMessage: String? {
-        let blockers = state.physicsResumeBlockers
-        guard !blockers.isEmpty else { return nil }
-        let names = blockers.map(\.name).joined(separator: "、")
-        return "物理保持暂停。请在场景层级中重新关联参与物理计算的模型原件。\n\(names)"
     }
 
     private func saveScene() async {
