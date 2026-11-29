@@ -318,6 +318,7 @@ final class PhotoBackground {
             if editingPreviewQuality != oldValue { refresh() }
         }
     }
+    private(set) var editingPreviewSize: PhotoPreviewSize?
     var showsPreview = false
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -651,7 +652,14 @@ final class PhotoBackground {
                                                 importedCameraAdjustment: (photoResource ?? unavailableDocumentPhotography?.resource)?.sha256 != nil ? importedCameraAdjustment : nil,
                                                 usesRecordedLensScale: usesRecordedLensScale ? true : nil,
                                                 manualPhotoFraming: manualPhotoFraming ? true : nil,
-                                                editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality)
+                                                editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality,
+                                                editingPreviewSize: editingPreviewSize)
+    }
+
+    func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
+        guard size == nil || size?.renderStorageBytes != nil else { return }
+        editingPreviewSize = size
+        refresh()
     }
 
     func setLensSettings(_ settings: CameraLensSettings) {
@@ -777,11 +785,15 @@ final class PhotoBackground {
             if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
             isPhotorealistic = configuration.isPhotorealistic
+            if let size = configuration.editingPreviewSize, size.renderStorageBytes != nil {
+                editingPreviewSize = size
+            }
         }
         refresh()
     }
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
+        editingPreviewSize = nil
         depthTools = PhotoDepthToolSession()
         importedCameraAdjustment = nil
         manualPhotoFraming = false

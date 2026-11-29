@@ -86,7 +86,6 @@ private struct PhotoPreviewView: View {
     @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
     @Environment(\.displayScale) private var displayScale
-    @State private var customPreview: (source: UUID, size: PhotoPreviewSize)?
     @State private var initialStudioPreview: (source: UUID, size: PhotoPreviewSize)?
     @State private var windowPreviewSize: PhotoPreviewSize?
     @State private var showsPreviewSize = false
@@ -132,10 +131,9 @@ private struct PhotoPreviewView: View {
 
     private var renderRevision: PhotoPreviewDelivery.Revision {
         let source = photography.photoSourceRevision
-        let manual = customPreview?.source == source ? customPreview?.size : nil
         let studio = photography.isStudio && photography.editingPreviewQuality == .standard &&
             initialStudioPreview?.source == source ? initialStudioPreview?.size : nil
-        return .init(scene: scene, photography: photography, vrm: vrm, previewSize: manual ?? studio)
+        return .init(scene: scene, photography: photography, vrm: vrm, previewSize: photography.editingPreviewSize ?? studio)
     }
 
     var body: some View {
@@ -520,10 +518,9 @@ private struct PhotoPreviewView: View {
     }
 
     private func applyPreviewSize(_ size: PhotoPreviewSize?) {
-        customPreview = size.map { (photography.photoSourceRevision, $0) }
         outputSizeRevision = nil
         showsPreviewSize = false
-        photography.refresh()
+        photography.setEditingPreviewSize(size)
     }
 
     private func requestOutputSize() {
