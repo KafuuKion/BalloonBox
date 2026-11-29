@@ -268,8 +268,69 @@ final class SceneState {
     private struct RoundPadPreparation {
         let id: UUID
         let key: RoundPadPreparationKey
+        let started: ContinuousClock.Instant
         var basis: RoundPadRefinement.Basis?
         var work: Task<Void, Never>?
+    }
+
+    /// Rounds whose pad move fell back to the coarse projection while their
+    /// refinement was still being prepared. Their pad pair is unknown, not crossing.
+    @ObservationIgnored private var deferredRoundPadChecks: Set<UUID> = []
+    /// shortcut: a fixed cap on how long a pad pair may stay unknown. Optimized builds
+    /// prepared V20's refinement in 0.55-4.1 s over 40 cold opens; raise it if real assets prepare slower.
+    private static let roundRefinementWait: Duration = .seconds(10)
+
+    private func roundRefinementPending(on id: UUID) -> Bool {
+        guard let item = roundPadPreparations[id], item.basis == nil, item.work != nil else { return false }
+        return ContinuousClock.now - item.started < Self.roundRefinementWait
+    }
+
+    private enum RefinedPadSolve { case cleared(changed: Bool), pressed, unsolved }
+
+    /// Press the source surface with a ready refinement at the pad's given pose.
+    private func solveRoundPad(_ basis: RoundPadRefinement.Basis, on roundID: UUID, shell: ImportedRigidContact,
+                               toolID: UUID, padPose: MembranePose, pad: ImportedFinitePadContact,
+                               inward: SIMD3<Double>, localOrigin: SIMD3<Double>,
+                               base: ImportedMembraneSurface?) -> RefinedPadSolve {
+        let sourceEdits = base?.edits ?? []
+        let sourcePositions = Dictionary(sourceEdits.map { ($0.index, $0.position) }, uniquingKeysWith: { _, last in last })
+        guard pad.penetrates(shell, positions: sourcePositions) else {
+            return .cleared(changed: roundPadSupports.removeValue(forKey: roundID) != nil)
+        }
+        guard let refined = basis.pressure(at: localOrigin, over: sourceEdits, pad: pad) else { return .unsolved }
+        roundPadSupports[roundID] = .init(toolID: toolID, solvedToolPose: padPose, inward: inward, edits: [],
+                                          amplitude: base?.amplitude ?? 0, refined: refined)
+        return .pressed
+    }
+
+    /// Finish a deferred pad check: solve the pad's current pose with the refinement
+    /// if it arrived, then let the ordinary check judge the result.
+    private func finishDeferredRoundPadCheck(on roundID: UUID) {
+        guard deferredRoundPadChecks.remove(roundID) != nil,
+              let item = roundPadPreparations[roundID], let basis = item.basis,
+              let round = workspaceObject(roundID), round.fixed, case .imported(let model) = round.kind,
+              model.id == item.key.balloonModel, let shell = model.rigidContact,
+              let anchor = importedSurfaceAnchors[roundID], canSolveSurfaceAnchor(on: roundID),
+              let tool = workspaceObject(item.key.toolID), tool.fixed, case .imported(let toolModel) = tool.kind,
+              toolModel.id == item.key.toolModel, let padMesh = toolModel.rigidContact else { return }
+        let held = roundPadSupports[roundID]
+        guard held == nil || held?.toolID == tool.id else { return }
+        let frame = MembranePose(round)
+        let padPose = MembranePose(tool)
+        let orientation = frame.rotation.inverse * padPose.rotation
+        let localOrigin = frame.local(padPose.origin)
+        guard simd_length_squared(orientation.imag) <= Double.ulpOfOne,
+              let pad = ImportedFinitePadContact(.init(mesh: padMesh, origin: localOrigin, orientation: orientation)),
+              let face = pad.wideFace(alignedWith: held?.inward ?? SIMD3(0, 0, -basis.side)) else { return }
+        let inward = pad.normal(onFace: face)
+        let target = frame.local(anchor.checkpoint.worldTargetMetres)
+        guard basis.target == target, basis.matches(origin: localOrigin, inward: inward) else { return }
+        let base = anchor.surface(over: unanchoredImportedSurface(on: roundID), localTarget: target)
+        switch solveRoundPad(basis, on: roundID, shell: shell, toolID: tool.id, padPose: padPose, pad: pad,
+                             inward: inward, localOrigin: localOrigin, base: base) {
+        case .pressed, .cleared(changed: true): refreshSurfaceAnchorAfterPoseEdit(on: roundID)
+        case .cleared(changed: false), .unsolved: break
+        }
     }
 
     @ObservationIgnored private var roundPadPreparations: [UUID: RoundPadPreparation] = [:]
@@ -294,6 +355,8 @@ final class SceneState {
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
     @ObservationIgnored private var importedSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
+    /// Authored local forces kept, not acting, while their balloon is free or its local membrane is off.
+    private(set) var parkedImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var importedSurfaceSculpts: [UUID: ImportedSurfaceSculpt] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint] = [:]
@@ -605,8 +668,19 @@ final class SceneState {
 
     private func validateRunningRoundAnchorPlacement() {
         guard !pendingRoundAnchorPlacement.isEmpty else { return }
-        let candidates = pendingRoundAnchorPlacement
+        var candidates = pendingRoundAnchorPlacement
         pendingRoundAnchorPlacement.removeAll()
+        // A pad move that waits for its refinement is not judged yet. It is judged
+        // once the refinement arrives (and solves the current pose), fails or times out.
+        for id in candidates where deferredRoundPadChecks.contains(id) {
+            if roundRefinementPending(on: id) {
+                pendingRoundAnchorPlacement.insert(id)
+                candidates.remove(id)
+            } else {
+                finishDeferredRoundPadCheck(on: id)
+            }
+        }
+        guard !candidates.isEmpty else { return }
         // Check the edited shell before another step. A touching pad alone
         // does not satisfy the same narrow-phase crossing predicate.
         refreshPlacementPenetrations(for: candidates)
@@ -700,8 +774,11 @@ final class SceneState {
                 let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
+                let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id)
+                    ? roundPadPreparations[balloon.id]?.key.toolID : nil
                 for prop in props {
                     let id = prop.placement.objectID
+                    if id == unknownTool { continue }
                     let penetrates: Bool
                     if let previous = previousProps[id], previous.placement == prop.placement {
                         penetrates = previous.penetrates
@@ -895,19 +972,21 @@ final class SceneState {
             let cached = ready ?? held?.refined?.basis
             if simd_length_squared(orientation.imag) <= Double.ulpOfOne,
                let cached, cached.target == target, cached.matches(origin: localOrigin, inward: inward) {
-                let sourceEdits = base?.edits ?? []
-                let sourcePositions = Dictionary(sourceEdits.map { ($0.index, $0.position) }, uniquingKeysWith: { _, last in last })
-                guard pad.penetrates(shell, positions: sourcePositions) else {
-                    if roundPadSupports.removeValue(forKey: round.id) != nil { changed.append(round.id) }
+                switch solveRoundPad(cached, on: round.id, shell: shell, toolID: moved.id, padPose: newPad, pad: pad,
+                                     inward: inward, localOrigin: localOrigin, base: base) {
+                case .cleared(let removed):
+                    if removed { changed.append(round.id) }
                     continue
-                }
-                if let refined = cached.pressure(at: localOrigin, over: sourceEdits, pad: pad) {
-                    roundPadSupports[round.id] = .init(toolID: moved.id, solvedToolPose: newPad, inward: inward, edits: [],
-                                                      amplitude: base?.amplitude ?? 0, refined: refined)
+                case .pressed:
                     changed.append(round.id)
                     continue
+                case .unsolved:
+                    break
                 }
             }
+            // The coarse projection stands in until the refinement is ready; its
+            // shortcomings are not crossings, so the pad pair waits to be judged.
+            if roundRefinementPending(on: round.id) { deferredRoundPadChecks.insert(round.id) }
             switch anchor.projectRoundPad(index: shell, over: base, localTarget: target, pad: pad, inward: inward) {
             case .clear:
                 if roundPadSupports.removeValue(forKey: round.id) != nil { changed.append(round.id) }
@@ -964,7 +1043,7 @@ final class SceneState {
                 guard !Task.isCancelled else { return }
                 await self?.publishRoundPadPreparation(basis, for: owner, request: request)
             }
-            roundPadPreparations[owner] = .init(id: request, key: key, basis: nil, work: work)
+            roundPadPreparations[owner] = .init(id: request, key: key, started: .now, basis: nil, work: work)
         }
     }
 
@@ -974,6 +1053,14 @@ final class SceneState {
         item.work = nil
         roundPadPreparations[id] = item
         if basis != nil { roundPadPreparationRevision = UUID() }
+        guard deferredRoundPadChecks.contains(id) else { return }
+        if paused {
+            // Complete the move made while running, then judge it like any paused placement.
+            finishDeferredRoundPadCheck(on: id)
+            schedulePlacementValidation()
+        } else {
+            schedulePlacementValidation(roundAnchors: [id])
+        }
     }
 
     private func discardRoundPadPreparations(involving objectID: UUID? = nil) {
@@ -981,6 +1068,8 @@ final class SceneState {
             if item.basis != nil { roundPadPreparationRevision = UUID() }
             item.work?.cancel()
             roundPadPreparations.removeValue(forKey: id)
+            // Without a refinement coming, judge the pad pair with the coarse surface.
+            if deferredRoundPadChecks.remove(id) != nil { schedulePlacementValidation(roundAnchors: [id]) }
         }
     }
 
@@ -1259,13 +1348,15 @@ final class SceneState {
                     // A held pad belongs to the fixed centre, including while its source is offline.
                     roundPadSupports.removeValue(forKey: id)
                     unresolvedRoundHeldPads.removeValue(forKey: id)
-                    discardImportedSurfaceForce(for: id)
+                    parkImportedSurfaceForce(for: id)
                     importedMembraneSurfaces[id] = displayImportedSurface(on: id)
                     membraneGeometryRevision = UUID()
                 }
                 setImportedMembrane(false, for: id)
             }
             clearImportedSurfaceSculptPick(on: id)
+        } else {
+            restoreParkedImportedSurfaceForce(for: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
     }
@@ -1322,10 +1413,11 @@ final class SceneState {
                   case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
                   let index = model.rigidContact else { return }
             importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
+            restoreParkedImportedSurfaceForce(for: id)
         } else {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
-            discardImportedSurfaceForce(for: id)
+            parkImportedSurfaceForce(for: id)
             importedMembraneSurfaces[id] = displayImportedSurface(on: id)
             membraneGeometryRevision = UUID()
         }
@@ -1644,8 +1736,33 @@ final class SceneState {
     private func discardImportedSurfaceForce(for id: UUID) {
         let removed = importedSurfaceForces.removeValue(forKey: id) != nil
         let removedUnavailable = unavailableImportedSurfaceForces.removeValue(forKey: id) != nil
+        let removedParked = parkedImportedSurfaceForces.removeValue(forKey: id) != nil
         clearImportedSurfaceForcePick(on: id)
-        if removed || removedUnavailable { importedSurfaceForceRevision = UUID() }
+        if removed || removedUnavailable || removedParked { importedSurfaceForceRevision = UUID() }
+    }
+
+    /// Unfixing a balloon or turning its local membrane off keeps the authored force without its
+    /// motion. It does not act while parked and returns once the balloon can carry it again.
+    private func parkImportedSurfaceForce(for id: UUID) {
+        guard let force = importedSurfaceForces.removeValue(forKey: id) else { return }
+        if let saved = force.checkpoint, saved.definition != nil {
+            parkedImportedSurfaceForces[id] = ImportedSurfaceForce.Checkpoint(geometry: saved.geometry,
+                definition: saved.definition, lastFootprint: nil, motions: [])
+        }
+        clearImportedSurfaceForcePick(on: id)
+        importedSurfaceForceRevision = UUID()
+    }
+
+    private func restoreParkedImportedSurfaceForce(for id: UUID) {
+        guard importedSurfaceForces[id] == nil, let saved = parkedImportedSurfaceForces[id],
+              let object = workspaceObject(id), surfaceForceModel(for: object) != nil,
+              case .imported(let model) = object.kind,
+              let force = Self.restoreImportedSurfaceForce(saved, model: model) else { return }
+        parkedImportedSurfaceForces.removeValue(forKey: id)
+        importedSurfaceForces[id] = force
+        importedSurfaceForceRevision = UUID()
+        importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+        membraneGeometryRevision = UUID()
     }
 
     /// Authored intent only. In pause this leaves the exact displayed surface frozen,
@@ -2331,6 +2448,7 @@ extension SceneState {
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
         fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
+        fileprivate let parkedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
         fileprivate let surfaceAnchors: [UUID: ImportedSurfaceAnchor]
         fileprivate let roundPadSupports: [UUID: RoundPadSupport]
@@ -2349,7 +2467,7 @@ extension SceneState {
                 missingSelection == other.missingSelection && tool == other.tool &&
                 avatars.hasSameRuntimeDisposition(as: other.avatars) && retainsStep == other.retainsStep &&
                 missingDoublePresses == other.missingDoublePresses &&
-                missingSurfaceForces == other.missingSurfaceForces &&
+                missingSurfaceForces == other.missingSurfaceForces && parkedSurfaceForces == other.parkedSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 missingSurfaceAnchors == other.missingSurfaceAnchors &&
                 surfaceAnchors.mapValues(\.checkpoint) == other.surfaceAnchors.mapValues(\.checkpoint) &&
@@ -2376,7 +2494,8 @@ extension SceneState {
                      selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
                      tool: transformTool, cameraViews: cameraViews,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
-                     surfaceForces: importedSurfaceForces, surfaceSculpts: importedSurfaceSculpts,
+                     surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
+                     surfaceSculpts: importedSurfaceSculpts,
                      surfaceAnchors: importedSurfaceAnchors, roundPadSupports: roundPadSupports,
                      unresolvedRoundHeldPads: unresolvedRoundHeldPads,
                      solids: membraneSolids, platforms: membranePlatformPoses,
@@ -2385,6 +2504,7 @@ extension SceneState {
     }
 
     func restoreHistory(_ state: HistoryState, camera: WorkspaceCamera) {
+        deferredRoundPadChecks.removeAll()
         vrmForceDraft = nil
         // Enter the same paused boundary used to reopen a physical checkpoint. The
         // ordinary pause setter intentionally resets timing and collision sweeps.
@@ -2416,6 +2536,7 @@ extension SceneState {
         importedDoublePresses = state.doublePresses
         pendingSurfaceForcePick = nil
         importedSurfaceForces = state.surfaceForces
+        parkedImportedSurfaceForces = state.parkedSurfaceForces
         unavailableImportedSurfaceForces = state.missingSurfaceForces
         importedSurfaceSculpts = state.surfaceSculpts
         unavailableImportedSurfaceSculpts = state.missingSurfaceSculpts
@@ -2568,6 +2689,9 @@ extension SceneState {
             else { return nil }
             return .init(objectID: record.id, state: saved)
         }
+        let parked = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceForceState? in
+            parkedImportedSurfaceForces[record.id].map { .init(objectID: record.id, state: $0) }
+        }
         let sculpts = records.compactMap { record -> SceneDocument.Checkpoint.ImportedSurfaceSculptState? in
             guard let saved = importedSurfaceSculpts[record.id]?.checkpoint ?? unavailableImportedSurfaceSculpts[record.id]
             else { return nil }
@@ -2590,7 +2714,8 @@ extension SceneState {
             importedSurfaceForces: surfaceForces.isEmpty ? nil : surfaceForces,
             importedSurfaceSculpts: sculpts.isEmpty ? nil : sculpts,
             importedSurfaceAnchors: anchors.isEmpty ? nil : anchors,
-            roundHeldPads: heldPads.isEmpty ? nil : heldPads)
+            roundHeldPads: heldPads.isEmpty ? nil : heldPads,
+            parkedSurfaceForces: parked.isEmpty ? nil : parked)
     }
 
     private func makeRoundHeldPadStates() -> [RoundHeldPadState] {
@@ -2628,6 +2753,7 @@ extension SceneState {
 
     func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false, projectURL: URL? = nil) async throws {
         try document.validate()
+        deferredRoundPadChecks.removeAll()
         let checkpoint = document.checkpoint
         let roundHeldPads = checkpoint?.roundHeldPads ?? []
         let paused = checkpoint != nil || document.isPaused
@@ -2809,6 +2935,8 @@ extension SceneState {
         importedDoublePresses = restoredDoublePresses
         pendingSurfaceForcePick = nil
         importedSurfaceForces = restoredSurfaceForces
+        parkedImportedSurfaceForces = Dictionary((checkpoint?.parkedSurfaceForces ?? []).map { ($0.objectID, $0.state) },
+                                                 uniquingKeysWith: { first, _ in first })
         importedSurfaceSculpts = restoredSculpts
         importedSurfaceAnchors = restoredSurfaceAnchors
         discardRoundPadPreparations()

@@ -11,6 +11,8 @@ struct ProjectHistorySnapshot {
     private let poseLimb: VRMLimbPose.Limb?
 
     var isPaused: Bool { document.isPaused }
+    var camera: WorkspaceCamera { editorCamera }
+    var selection: UUID? { document.selectedID }
 
     static func capture(scene: SceneState, photography: PhotoBackground, panels: WorkspacePanelActions) throws -> Self {
         let document = try scene.makeHistoryDocument(photography: photography, panelLayout: panels.layout)
