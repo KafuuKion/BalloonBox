@@ -262,7 +262,11 @@ final class ProjectActionHistory {
     }
 
     func startModelImport(_ title: String, from url: URL, asBalloon: Bool, onError: @escaping (Error) -> Void) {
-        startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
+        startImport(load: {
+            let model = try await ImportedModel.load(from: url)
+            if asBalloon { try await model.prepareMembraneViewport() }
+            return model
+        }, commit: { history, model in
             history.perform(title) { history.scene.placeImportedModel(model, asBalloon: asBalloon) }
         }, onError: onError)
     }
@@ -270,7 +274,9 @@ final class ProjectActionHistory {
     func importCatalogModel(_ asset: StaticAssetCatalog.PreparedAsset) async throws -> UUID {
         var result: Result<UUID, Error>?
         let task = startImport(load: {
-            try await ImportedModel.loadReplacement(from: asset.url, expectedSHA256: asset.sha256, allowUnverified: false)
+            let model = try await ImportedModel.loadReplacement(from: asset.url, expectedSHA256: asset.sha256, allowUnverified: false)
+            try await model.prepareMembraneViewport()
+            return model
         }, commit: { history, model in
             guard let id = history.perform("从本机资产目录导入", {
                 history.scene.placeImportedModel(model, asBalloon: true)
@@ -293,7 +299,11 @@ final class ProjectActionHistory {
     @discardableResult
     func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
-        startImport(load: { try await ImportedModel.load(from: url) }, commit: { history, model in
+        startImport(load: {
+            let model = try await ImportedModel.load(from: url)
+            if model.isKnownBalloonAsset { try await model.prepareMembraneViewport() }
+            return model
+        }, commit: { history, model in
             if ["glb", "gltf"].contains(url.pathExtension.lowercased()) {
                 history.commitDroppedModel(model, asBalloon: false)
                 return

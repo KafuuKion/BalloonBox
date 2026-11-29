@@ -30,6 +30,7 @@ struct ImportedModel: Equatable {
         var coverage: [ImportedOpacityTextures.PartKey: ImportedOpacityTextures.Coverage] = [:]
         var airChamber: DonutAirChamber?
         var bx33GeometryIdentity: ImportedSurfaceForce.GeometryIdentity?
+        var initialMembraneViewport: ImportedMembraneViewportMesh?
     }
 
     // Only the verified Donut is eligible. A model or solver owns the geometry
@@ -321,6 +322,22 @@ struct ImportedModel: Equatable {
 
     @MainActor
     func makeEntity() -> Entity { content.clone(recursive: true) }
+
+    /// Prepare the original Donut surface before the balloon is added to the workspace.
+    @MainActor
+    func prepareMembraneViewport() async throws {
+        guard photoPartsCache.initialMembraneViewport == nil, let mesh = localMembraneMesh else { return }
+        let preview = try? await ImportedMembraneViewportMesh.prepare(part: mesh)
+        try Task.checkCancellation()
+        photoPartsCache.initialMembraneViewport = preview
+    }
+
+    @MainActor
+    func takeInitialMembraneViewport() -> ImportedMembraneViewportMesh? {
+        let preview = photoPartsCache.initialMembraneViewport
+        photoPartsCache.initialMembraneViewport = nil
+        return preview
+    }
 
     @MainActor
     var supportsRoundNormalH: Bool {

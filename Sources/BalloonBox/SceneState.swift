@@ -347,6 +347,7 @@ final class SceneState {
     @discardableResult
     func importModel(from url: URL, asBalloon: Bool = false) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
+        if asBalloon { try await model.prepareMembraneViewport() }
         try Task.checkCancellation()
         return placeImportedModel(model, asBalloon: asBalloon)
     }
@@ -2577,6 +2578,7 @@ extension SceneState {
                         missing.append(record)
                         continue
                     }
+                    if record.kind == .usdBalloon { try await model.prepareMembraneViewport() }
                     kind = .imported(model)
                     size = model.size
                 } catch is CancellationError {

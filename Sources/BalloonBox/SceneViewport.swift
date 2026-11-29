@@ -545,6 +545,11 @@ final class WorkspaceARView: ARView {
             bridge = prepared.bridge
         } else if topology == nil, let baseline = originalMembraneBridges[object.id] {
             bridge = baseline
+        } else if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind,
+                  let prepared = model.takeInitialMembraneViewport() {
+            prepared.entity.model?.materials = original.1.materials
+            originalMembraneBridges[object.id] = prepared
+            bridge = prepared
         } else {
             guard let basis = surface.roundPad?.basis.mesh ?? Self.authoringMesh(for: object)?.mesh,
                   let created = try? ImportedMembraneViewportMesh(part: basis, materials: original.1.materials) else { return }
