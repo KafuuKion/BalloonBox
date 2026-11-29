@@ -284,6 +284,7 @@ final class SceneState {
     @ObservationIgnored private var simulationRemainder: Float = 0
     @ObservationIgnored private var unavailableBodies: [UUID: SceneDocument.Checkpoint.Body] = [:]
     @ObservationIgnored private var manipulatedID: UUID?
+    @ObservationIgnored private var manipulationStart: RigidPlacement?
     @ObservationIgnored private var membranes: [UUID: ExperimentalMembrane] = [:]
     @ObservationIgnored private var importedMembranes: [UUID: ImportedLocalMembrane] = [:]
     @ObservationIgnored private var importedDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
@@ -1957,14 +1958,18 @@ final class SceneState {
     func beginManipulation(for id: UUID) {
         guard let object = workspaceObject(id) else { return }
         manipulatedID = id
+        manipulationStart = RigidPlacement(object)
         prepareRoundPadRefinement(for: object)
     }
 
     func endManipulation(for id: UUID) {
         guard manipulatedID == id else { return }
         manipulatedID = nil
-        // Drag frames reuse unchanged pair results. Judge the released pose once without them.
-        if paused { recheckPlacementWithoutReuse() }
+        let start = manipulationStart
+        manipulationStart = nil
+        // Drag frames reuse unchanged pair results. Judge a released, actually moved pose once
+        // without them; a plain click or a cancelled drag leaves the placement as it was judged.
+        if paused, let object = workspaceObject(id), start != RigidPlacement(object) { recheckPlacementWithoutReuse() }
     }
 
     func recheckPlacementWithoutReuse() {
