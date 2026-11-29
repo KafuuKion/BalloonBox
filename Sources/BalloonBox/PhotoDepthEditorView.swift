@@ -661,7 +661,9 @@ struct PhotoDepthEditorView: View {
 
     private func depthSamplePoint(at location: CGPoint, using layout: PhotoDepthCanvasLayout) -> SIMD2<Float>? {
         guard let depth = photo.depth else { return nil }
-        let displayedRaster = tools.displayMode == .occlusion ? occlusionImage.map { SIMD2($0.width, $0.height) } : nil
+        let image = canvasImage
+        // The overlay already shows the auxiliary depth cells directly.
+        let displayedRaster = tools.displayMode == .overlay ? nil : SIMD2(image.width, image.height)
         return layout.depthSamplePoint(at: location, depth: depth, displayedRaster: displayedRaster)
     }
 
