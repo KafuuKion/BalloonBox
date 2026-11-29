@@ -70,6 +70,7 @@ final class VRMWorkspaceEntity {
     private var mesh: LowLevelMesh?
     private var draws: [Draw] = []
     private var bounds: [Bounds] = []
+    private var pickingShapes: [ShapeResource] = []
     private var colors: [SIMD4<UInt8>] = []
     private var materials: [PhotoMaterial?] = []
     private var materialUVSets: [[Int]] = []
@@ -318,19 +319,26 @@ final class VRMWorkspaceEntity {
             mesh = fresh
             draws = frame.draws
         }
-        if frame.bounds != bounds {
-            let shapes = frame.bounds.map { part in
-                let extent = part.upper - part.lower
-                let center = part.lower + extent / 2
-                return ShapeResource.generateBox(size: simd_max(extent, .init(repeating: 0.002))).offsetBy(translation: center)
-            }
-            root.components.set(CollisionComponent(shapes: shapes))
-            bounds = frame.bounds
-        }
+        updatePickingBounds(frame.bounds)
         colors = frame.colors
         materials = frame.materials
         materialUVSets = frame.materialUVSets
         nativeUVRemaps = frame.nativeUVRemaps
+    }
+
+    private func updatePickingBounds(_ newBounds: [Bounds]) {
+        guard newBounds != bounds else { return }
+        let shapes = newBounds.enumerated().map { index, part in
+            if bounds.indices.contains(index), bounds[index] == part {
+                return pickingShapes[index]
+            }
+            let extent = part.upper - part.lower
+            let center = part.lower + extent / 2
+            return ShapeResource.generateBox(size: simd_max(extent, .init(repeating: 0.002))).offsetBy(translation: center)
+        }
+        root.components.set(CollisionComponent(shapes: shapes))
+        pickingShapes = shapes
+        bounds = newBounds
     }
 
     /// Reads the rendered buffers themselves. Parts retain root-local vertices and part-local indexes.
