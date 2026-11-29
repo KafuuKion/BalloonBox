@@ -49,6 +49,11 @@ final class WorkspacePanelActions {
 
     var layout: Layout? { controller?.layout ?? pendingLayout }
 
+    func moveKeyboardFocus(in window: NSWindow?, forward: Bool) {
+        guard let window, window.attachedSheet == nil, controller?.view.window === window else { return }
+        controller?.moveKeyboardFocus(forward: forward)
+    }
+
     func restoreLayout(_ layout: Layout) {
         if let controller {
             controller.restoreLayout(layout)
@@ -260,6 +265,8 @@ final class WorkspacePanelController: NSSplitViewController {
         defer { isApplyingLayout = false }
         pendingLayout = nil
         lastAppliedWidth = width
+        let focusedPane = view.window.flatMap { keyboardPane(in: $0) }
+        defer { handOffKeyboardFocus(from: focusedPane) }
 
         var sceneWidth = layout.sceneWidth
         var inspectorWidth = layout.inspectorWidth
@@ -330,6 +337,48 @@ final class WorkspacePanelController: NSSplitViewController {
         view.layoutSubtreeIfNeeded()
     }
 
+    func moveKeyboardFocus(forward: Bool) {
+        guard let window = view.window else { return }
+        let panes = forward ? [scenePanel, viewportPanel, inspectorPanel] : [inspectorPanel, viewportPanel, scenePanel]
+        let current = keyboardPane(in: window)
+        if let index = panes.firstIndex(where: { $0 === current }) {
+            focus(Array(panes.dropFirst(index + 1)) + Array(panes.prefix(index)), in: window)
+        } else {
+            focus(panes, in: window)
+        }
+    }
+
+    private func keyboardPane(in window: NSWindow) -> NSSplitViewItem? {
+        guard let responder = window.firstResponder as? NSView else { return nil }
+        for pane in [scenePanel, viewportPanel, inspectorPanel] {
+            let content = pane.viewController.view
+            if responder.isDescendant(of: content) { return pane }
+            if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
+               let field = fieldEditor.delegate as? NSView, field.isDescendant(of: content) {
+                return pane
+            }
+        }
+        return nil
+    }
+
+    private func handOffKeyboardFocus(from pane: NSSplitViewItem?) {
+        guard let pane, pane.isCollapsed, let window = view.window, window.attachedSheet == nil else { return }
+        let otherSide = pane === scenePanel ? inspectorPanel : scenePanel
+        focus([otherSide, viewportPanel], in: window)
+    }
+
+    private func focus(_ panes: [NSSplitViewItem], in window: NSWindow) {
+        window.recalculateKeyViewLoop()
+        for pane in panes where !pane.isCollapsed {
+            let content = pane.viewController.view
+            // Start at the first native control in the pane, skipping the hosting view itself.
+            if let control = content.nextValidKeyView, control !== content, control.isDescendant(of: content),
+               window.makeFirstResponder(control), keyboardPane(in: window) === pane {
+                return
+            }
+        }
+    }
+
     fileprivate func adjustWidth(of panel: WorkspacePanel, by delta: CGFloat) {
         view.layoutSubtreeIfNeeded()
         switch panel {
@@ -360,9 +409,38 @@ final class WorkspacePanelController: NSSplitViewController {
                                 inspectorWidth: layout.inspectorWidth))
             return
         }
+        let focusedPane = view.window.flatMap { keyboardPane(in: $0) }
         switch panel {
         case .scene: scenePanel.isCollapsed.toggle()
         case .inspector: inspectorPanel.isCollapsed.toggle()
+        }
+        handOffKeyboardFocus(from: focusedPane)
+    }
+}
+
+private struct WorkspaceFocusPanelsKey: FocusedValueKey {
+    typealias Value = WorkspacePanelActions
+}
+
+extension FocusedValues {
+    var workspaceFocusPanels: WorkspacePanelActions? {
+        get { self[WorkspaceFocusPanelsKey.self] }
+        set { self[WorkspaceFocusPanelsKey.self] = newValue }
+    }
+}
+
+struct WorkspaceFocusCommands: Commands {
+    private static let f6 = KeyEquivalent("\u{F709}")
+    @FocusedValue(\.workspaceFocusPanels) private var panels
+
+    var body: some Commands {
+        CommandMenu("工作区") {
+            Button("聚焦下一工作区区域") { panels?.moveKeyboardFocus(in: NSApp.keyWindow, forward: true) }
+                .keyboardShortcut(Self.f6, modifiers: [])
+                .disabled(panels == nil)
+            Button("聚焦上一工作区区域") { panels?.moveKeyboardFocus(in: NSApp.keyWindow, forward: false) }
+                .keyboardShortcut(Self.f6, modifiers: .shift)
+                .disabled(panels == nil)
         }
     }
 }

@@ -114,6 +114,7 @@ struct BalloonWorkspaceView: View {
                 .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
+        .focusedSceneValue(\.workspaceFocusPanels, editingBusy || filePickerVisible ? nil : panelActions)
         .disabled(editingBusy)
         .background(fileDropWindow)
         .onDrop(of: [.fileURL], isTargeted: $fileDropTargeted, perform: receiveDroppedFiles)
@@ -827,6 +828,7 @@ private struct SceneObjectList: View {
             ForEach(state.workspaceRows) { row in
                 switch row {
                 case .object(let object):
+                    let springPaused = object.kind == .vrm && state.vrm.isSpringPaused(for: object.id)
                     HStack {
                         Label {
                             Text(object.name)
@@ -845,8 +847,20 @@ private struct SceneObjectList: View {
                                 .help("主选中物体：用于视口与检查器")
                                 .accessibilityLabel("主选中物体")
                         }
+                        Spacer(minLength: 4)
+                        if object.fixed {
+                            Image(systemName: "pin.fill")
+                                .foregroundStyle(.secondary)
+                                .help(object.isBalloon ? "几何中心已固定" : "已固定")
+                                .accessibilityLabel(object.isBalloon ? "几何中心已固定" : "已固定")
+                        }
+                        if springPaused {
+                            Image(systemName: "pause.fill")
+                                .foregroundStyle(.secondary)
+                                .help("此人物的发束已独立暂停")
+                                .accessibilityLabel("此人物的发束已独立暂停")
+                        }
                         if state.penetrationHighlightIDs.contains(object.id) {
-                            Spacer(minLength: 4)
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .accessibilityLabel(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
@@ -963,6 +977,9 @@ private struct ObjectInspector: View {
             Form {
                 Section {
                     LabeledContent("对象", value: object.name)
+                    if object.kind == .vrm, state.vrm.hasSpringPlayback(for: object.id) {
+                        LabeledContent("此人物发束", value: state.vrm.isSpringPaused(for: object.id) ? "已独立暂停" : "跟随场景物理")
+                    }
                     if object.isBalloon {
                         if case .imported(let model) = object.kind {
                             LabeledContent("几何", value: "原始USDZ网格")
