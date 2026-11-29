@@ -95,7 +95,7 @@ struct BalloonWorkspaceView: View {
     private var fileDropWindow: some View {
         WorkspaceDropWindow(drop: fileDrop)
             .onReceive(Self.systemOpenReadiness) { _ in
-                Task { @MainActor in drainSystemOpenQueue() }
+                Task { @MainActor in updateFileReadiness() }
             }
     }
 
@@ -176,7 +176,7 @@ struct BalloonWorkspaceView: View {
             drainSystemOpenQueue()
         }
         .onChange(of: documentOpenEvents.pendingBatchCount) { drainSystemOpenQueue() }
-        .onChange(of: canReceiveFileBatch) { drainSystemOpenQueue() }
+        .onChange(of: canReceiveFileBatch) { updateFileReadiness() }
         .onDisappear {
             fileDrop.task?.cancel()
             state.sceneHistory?.cancelPendingImport()
@@ -546,6 +546,11 @@ struct BalloonWorkspaceView: View {
         return true
     }
 
+    private func updateFileReadiness() {
+        if !editingBusy { panelActions.controller?.restoreKeyboardPaneAfterFileBatch() }
+        drainSystemOpenQueue()
+    }
+
     private func drainSystemOpenQueue() {
         guard let history = state.sceneHistory, let window = fileDrop.window else { return }
         let ready = canReceiveFileBatch && NSApp.isActive && window.isKeyWindow && window.attachedSheet == nil
@@ -555,6 +560,7 @@ struct BalloonWorkspaceView: View {
 
     private func startFileBatch(history: ProjectActionHistory,
                                 load: @escaping @MainActor () async -> ([WorkspaceDroppedFile], [String])) {
+        panelActions.controller?.rememberKeyboardPaneForFileBatch()
         fileDrop.task = Task { @MainActor in
             defer { fileDrop.task = nil }
             let (files, loadFailures) = await load()

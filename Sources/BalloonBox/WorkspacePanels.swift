@@ -182,6 +182,7 @@ final class WorkspacePanelController: NSSplitViewController {
     private var lastAppliedWidth: CGFloat?
     private var isApplyingLayout = false
     private var preservesPreferredWidths = false
+    private weak var keyboardPaneBeforeFileBatch: NSSplitViewItem?
 
     init(scene: NSViewController, viewport: NSViewController, inspector: NSViewController,
          autosaveName: NSSplitView.AutosaveName? = "BalloonBox.Workspace.Panels") {
@@ -345,6 +346,26 @@ final class WorkspacePanelController: NSSplitViewController {
             focus(Array(panes.dropFirst(index + 1)) + Array(panes.prefix(index)), in: window)
         } else {
             focus(panes, in: window)
+        }
+    }
+
+    func rememberKeyboardPaneForFileBatch() {
+        if keyboardPaneBeforeFileBatch == nil, let window = view.window {
+            keyboardPaneBeforeFileBatch = keyboardPane(in: window)
+        }
+    }
+
+    func restoreKeyboardPaneAfterFileBatch() {
+        guard let pane = keyboardPaneBeforeFileBatch, let window = view.window,
+              window.attachedSheet == nil else { return }
+        keyboardPaneBeforeFileBatch = nil
+        // Disabling the workspace for file I/O can leave the window itself as first responder.
+        guard window.firstResponder == nil || window.firstResponder === window else { return }
+        if pane.isCollapsed {
+            handOffKeyboardFocus(from: pane)
+        } else {
+            let panes = [scenePanel, viewportPanel, inspectorPanel]
+            focus([pane] + panes.filter { $0 !== pane }, in: window)
         }
     }
 
