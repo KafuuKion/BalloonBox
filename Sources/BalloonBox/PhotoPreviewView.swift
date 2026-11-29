@@ -617,7 +617,7 @@ private struct PhotoPreviewView: View {
                     exportError = error.localizedDescription
                 }
             }
-            if format == .png || format == .psd { cancellableExportTask = saveTask }
+            cancellableExportTask = saveTask
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: complete)
