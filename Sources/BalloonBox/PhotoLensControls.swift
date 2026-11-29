@@ -65,6 +65,7 @@ struct PhotoLensControls: View {
     let sliderEditingChanged: (Bool) -> Void
     @State private var draft: CameraLensSettings
     @State private var numbers: [NumberField: String]
+    @State private var synchronizedSettings: CameraLensSettings
     @State private var showsMetricFocus = false
     @State private var showsOptics = false
     @State private var showsBokeh = false
@@ -78,6 +79,7 @@ struct PhotoLensControls: View {
         let settings = photography.lensSettings
         _draft = State(initialValue: settings)
         _numbers = State(initialValue: NumberField.strings(for: settings))
+        _synchronizedSettings = State(initialValue: settings)
     }
 
     var body: some View {
@@ -103,6 +105,7 @@ struct PhotoLensControls: View {
                     guard let candidate else { return }
                     scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
                     replaceDraft(with: settings)
+                    synchronizedSettings = settings
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(candidate == nil || candidate == settings)
@@ -110,12 +113,12 @@ struct PhotoLensControls: View {
         }
         .padding(16)
         .frame(width: 380)
-        .onChange(of: settings) { replaceDraft(with: settings) }
+        .onChange(of: settings) { synchronizeDraft() }
     }
 
     private var cameraAndLensEditor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PhotoCameraAngleControls(photography: photography, scene: scene)
+            PhotoCameraAngleControls(photography: photography, scene: scene, changeImportedCamera: changeImportedCamera)
             Divider()
             Toggle("启用景深", isOn: $draft.isEnabled)
                 .font(.headline)
@@ -292,6 +295,29 @@ struct PhotoLensControls: View {
         draft = settings
         numbers = NumberField.strings(for: settings)
     }
+
+    private func synchronizeDraft() {
+        guard settings != synchronizedSettings else { return }
+        replaceDraft(with: settings)
+        synchronizedSettings = settings
+    }
+
+    private func changeImportedCamera(undo: Bool) {
+        synchronizeDraft()
+        let label = undo ? "撤回本次EXIF相机调整" : "重做本次EXIF相机调整"
+        guard scene.edit(label, {
+            undo ? photography.undoImportedCameraAdjustment() : photography.redoImportedCameraAdjustment()
+        }) == true else { return }
+
+        // Keep pending edits to fields outside this EXIF operation.
+        let updated = settings
+        let displayed = NumberField.strings(for: updated)
+        for field in NumberField.allCases where synchronizedSettings[keyPath: field.key] != updated[keyPath: field.key] {
+            draft[keyPath: field.key] = updated[keyPath: field.key]
+            numbers[field] = displayed[field]
+        }
+        synchronizedSettings = updated
+    }
 }
 
 private struct PhotoCameraAngleControls: View {
@@ -299,6 +325,7 @@ private struct PhotoCameraAngleControls: View {
 
     let photography: PhotoBackground
     let scene: SceneState
+    let changeImportedCamera: (_ undo: Bool) -> Void
     @State private var unit = EntryUnit.focalLength
     @State private var input = ""
     // Preserve the value behind rounded display text while changing entry units.
@@ -368,12 +395,12 @@ private struct PhotoCameraAngleControls: View {
             }
             if photography.canUndoImportedCameraAdjustment {
                 Button("撤回本次EXIF相机调整") {
-                    scene.edit("撤回本次EXIF相机调整") { photography.undoImportedCameraAdjustment() }
+                    changeImportedCamera(true)
                     syncInput()
                 }
             } else if photography.canRedoImportedCameraAdjustment {
                 Button("重做本次EXIF相机调整") {
-                    scene.edit("重做本次EXIF相机调整") { photography.redoImportedCameraAdjustment() }
+                    changeImportedCamera(false)
                     syncInput()
                 }
             }
