@@ -14,6 +14,8 @@ struct PhotoLensControls: View {
     private enum NumberField: CaseIterable {
         case aperture, focalLength, sensorWidth, sensorHeight, focus, nearClear, farClear
 
+        static let metricFocusFields: [Self] = [.focus, .nearClear, .farClear]
+
         var key: WritableKeyPath<CameraLensSettings, Double> {
             switch self {
             case .aperture: \.fNumber
@@ -103,9 +105,7 @@ struct PhotoLensControls: View {
                 Spacer()
                 Button("应用景深") {
                     guard let candidate else { return }
-                    scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
-                    replaceDraft(with: settings)
-                    synchronizedSettings = settings
+                    applyDraft(candidate)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(candidate == nil || candidate == settings)
@@ -273,22 +273,43 @@ struct PhotoLensControls: View {
             disabled.isEnabled = false
             return disabled
         }
-        var result = draft
-        let editsMetricFocus = !usesRelativeFocus || context == .unalignedRelativePhoto
+        let opticalFields = NumberField.allCases.filter { !NumberField.metricFocusFields.contains($0) }
+        guard let optics = applyingNumbers(opticalFields, to: draft) else { return nil }
+        let metric = validMetricFocus(in: optics)
+        if !usesRelativeFocus || context == .unalignedRelativePhoto { return metric }
+        return metric ?? (optics.isValid ? optics : nil)
+    }
+
+    private func applyingNumbers(_ fields: [NumberField], to settings: CameraLensSettings) -> CameraLensSettings? {
+        var result = settings
         let decimalSeparator = Locale.current.decimalSeparator ?? "."
-        for field in NumberField.allCases {
-            if !editsMetricFocus, [.focus, .nearClear, .farClear].contains(field) { continue }
+        for field in fields {
             guard let string = numbers[field],
                   let value = Double(string.trimmingCharacters(in: .whitespacesAndNewlines)
                     .replacingOccurrences(of: decimalSeparator, with: ".")),
                   value.isFinite, value >= field.minimum else { return nil }
             result[keyPath: field.key] = value
         }
-        if editsMetricFocus {
-            guard result.focusDistanceMeters >= result.focalLengthMM * 0.00101,
-                  (result.focusDistanceMeters + result.farClearMeters).isFinite else { return nil }
-        }
-        return result.isValid ? result : nil
+        return result
+    }
+
+    private func validMetricFocus(in settings: CameraLensSettings) -> CameraLensSettings? {
+        guard let result = applyingNumbers(NumberField.metricFocusFields, to: settings),
+              result.focusDistanceMeters >= result.focalLengthMM * 0.00101,
+              (result.focusDistanceMeters + result.farClearMeters).isFinite,
+              result.isValid else { return nil }
+        return result
+    }
+
+    private func applyDraft(_ candidate: CameraLensSettings) {
+        // Incomplete metric input can stay pending while the relative basis is applied.
+        let keepMetricDraft = candidate.isEnabled && context == .alignedRelativePhoto && usesRelativeFocus &&
+            validMetricFocus(in: candidate) == nil
+        let pending = keepMetricDraft ? numbers.filter { NumberField.metricFocusFields.contains($0.key) } : [:]
+        scene.edit("调整摄影镜头") { photography.setLensSettings(candidate) }
+        replaceDraft(with: settings)
+        numbers.merge(pending) { _, typed in typed }
+        synchronizedSettings = settings
     }
 
     private func replaceDraft(with settings: CameraLensSettings) {
