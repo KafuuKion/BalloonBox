@@ -158,6 +158,7 @@ private struct PhotoPreviewView: View {
                                  saveBackground: { saveEditedBackground(sourceID: sourceID) },
                                  isSavingBackground: exporting, backgroundSaveError: exportError) {
                 photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
+                    $0.draftVertices = nil
                     $0.isEditing = false
                 }
             }
@@ -167,10 +168,10 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func renderDepthOcclusion() async throws -> CGImage {
+    private func renderDepthOcclusion(useOriginalDepth: Bool) async throws -> CGImage {
         let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
             workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+            importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
         return try await request.render(longestEdge: 576).displayImage
     }
 
@@ -356,6 +357,10 @@ private struct PhotoPreviewView: View {
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                                 .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
+                    }
+                    if photo.auxiliaryCropUnregistered {
+                        Text("当前按平面合成。重新导入未裁切原图可恢复照片深度。")
+                            .foregroundStyle(.secondary)
                     }
                     if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
                         Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")

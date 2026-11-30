@@ -1207,7 +1207,7 @@ private struct ObjectInspector: View {
                 name: name,
                 value: (rotation ? object.rotationDegrees : object.position)[axis]
             ) { value in
-                guard let current = state.workspaceObject(object.id) else { return }
+                guard value.isFinite, let current = state.workspaceObject(object.id) else { return }
                 if rotation {
                     var angles = current.rotationDegrees
                     guard angles[axis] != value else { return }

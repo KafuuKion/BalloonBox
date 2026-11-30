@@ -38,7 +38,8 @@ final class PhotoBackground {
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
                 PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                center: SIMD2<Float>(geometry.center / geometry.dimensions))
+                                center: SIMD2<Float>(geometry.center / geometry.dimensions),
+                                screenOrientation: geometry.screenOrientation)
             }
         }
 
@@ -368,6 +369,25 @@ final class PhotoBackground {
 
     func finishDepthStroke() { depthEditing.finish() }
 
+    func cancelDepthStroke(in scene: SceneState, photoID: UUID, historyToken: UUID?) {
+        guard scene.sceneHistory?.owns(historyToken) ?? true else { return }
+        if photoSourceRevision == photoID, depthEditing.cancel() { updateDepthEdits() }
+        scene.sceneHistory?.end(historyToken, changed: false)
+    }
+
+    func fillDepth(_ value: Float, in selection: PhotoDepthSelection) -> Bool {
+        guard let source = photo?.depth, depthEditing.fill(value, in: selection, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
+    func restoreOriginalDepth(in selection: PhotoDepthSelection) -> Bool {
+        guard let source = photo?.depth,
+              depthEditing.restoreOriginal(in: selection, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
     @discardableResult
     func fillDepthGradient(_ gradient: PhotoDepthGradient, selection: PhotoDepthSelection, feather: Float = 0) -> Bool {
         guard let source = photo?.depth,
@@ -409,6 +429,7 @@ final class PhotoBackground {
             }
             return "使用照片深度"
         }
+        if photo?.auxiliaryCropUnregistered == true { return "裁切深度未配准" }
         return photo?.auxiliaryUnavailable == true ? "辅助图无法使用，按平面显示" : "平面背景"
     }
 
@@ -533,8 +554,12 @@ final class PhotoBackground {
         fileprivate let cameraAdjustment: PhotoCameraAdjustment?
         fileprivate let matchesRenderedProjection: Bool
 
+        var depthDisplayMode: PhotoDepthToolSession.DisplayMode { tools.displayMode }
+
         func hasSameEditingState(as other: Self) -> Bool {
-            sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
+            var tools = self.tools
+            tools.displayMode = other.depthDisplayMode
+            return sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
                 matchesRenderedProjection == other.matchesRenderedProjection && editing.hasSameStrokeHistory(as: other.editing)
         }
     }
@@ -556,13 +581,16 @@ final class PhotoBackground {
     }
 
     func restoreHistory(_ state: HistoryState, document: SceneDocument) {
+        let displayMode = photoSourceRevision == state.sourceID ? depthTools.displayMode : state.depthDisplayMode
         applyDocumentPhotography(state.restore, workspaceCamera: document.camera.value,
                                  configuration: document.checkpoint?.photoConfiguration)
         // The decoded source and edited samples retain their copy-on-write arrays.
         // Restoring the source identity keeps an open depth editor on the same photo.
         importedCameraAdjustment = state.cameraAdjustment
         matchingRenderedProjection = state.matchesRenderedProjection
-        depthTools = state.tools
+        var tools = state.tools
+        tools.displayMode = displayMode == .occlusion && depthScale == nil ? .overlay : displayMode
+        depthTools = tools
         depthEditing = state.editing
         photoSourceRevision = state.sourceID
         depthEditRevision = state.editingID
@@ -1044,12 +1072,13 @@ final class PhotoBackground {
                        captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
                        allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
-                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+                       useOriginalDepth: Bool = false) throws -> RenderRequest {
         try Task.checkCancellation()
         guard let source = previewPhoto ?? (allowHiddenStudio && isStudio ? Self.studioPhoto : nil) else {
             throw PhotoCheckError("请先导入照片背景。")
         }
-        let photoDepth = compositingDepth
+        let photoDepth = useOriginalDepth ? source.depth.map { PhotoDepthSnapshot(map: $0, scale: depthScale) } : compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
         let fixedPhoto = photo != nil

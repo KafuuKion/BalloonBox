@@ -54,6 +54,12 @@ struct PhotoDepthToolSession: Equatable {
 }
 
 extension PhotoBackground {
+    func setDepthDisplayMode(_ mode: PhotoDepthToolSession.DisplayMode, photoID: UUID) {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.displayMode != mode,
+              mode != .occlusion || depthScale != nil else { return }
+        depthTools.displayMode = mode
+    }
+
     func editDepthTools(in scene: SceneState, photoID: UUID, action: String,
                         _ update: (inout PhotoDepthToolSession) -> Void) {
         guard photoSourceRevision == photoID, depthTools.isEditing else { return }
@@ -61,6 +67,34 @@ extension PhotoBackground {
         update(&result)
         guard result != depthTools else { return }
         scene.edit(action) { depthTools = result }
+    }
+
+    func invertDepthSelection(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.draftVertices == nil,
+              scene.sceneHistory?.isBusy != true, let selection = depthTools.selection else { return false }
+        let inverted = selection.inverted()
+        editDepthTools(in: scene, photoID: photoID, action: "反选深度选区") { $0.selection = inverted }
+        return depthTools.selection == inverted
+    }
+
+    func fillSelectedWithSampledDepth(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .paint,
+              depthTools.draftVertices == nil, let selection = depthTools.selection, let sample = depthTools.sample else { return false }
+        let token = scene.sceneHistory?.begin("将取样深度填入选区")
+        if let history = scene.sceneHistory, !history.owns(token) { return false }
+        let changed = fillDepth(sample.value, in: selection)
+        let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
+        return changed && committed
+    }
+
+    func restoreSelectedOriginalDepth(in scene: SceneState, photoID: UUID) -> Bool {
+        guard photoSourceRevision == photoID, depthTools.isEditing, depthTools.tool == .restore,
+              depthTools.draftVertices == nil, let selection = depthTools.selection else { return false }
+        let token = scene.sceneHistory?.begin("恢复选区原深度")
+        if let history = scene.sceneHistory, !history.owns(token) { return false }
+        let changed = restoreOriginalDepth(in: selection)
+        let committed = scene.sceneHistory?.end(token, changed: changed) ?? true
+        return changed && committed
     }
 
     @discardableResult

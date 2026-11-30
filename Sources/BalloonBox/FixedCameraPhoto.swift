@@ -68,6 +68,28 @@ struct ScreenDepth: Sendable {
         values = packed
     }
 
+    private init(width: Int, height: Int, values: [Float], accuracy: AVDepthData.Accuracy) {
+        self.width = width
+        self.height = height
+        self.values = values
+        self.accuracy = accuracy
+        intrinsics = nil
+    }
+
+    fileprivate func croppedFromOriginal(width originalWidth: Int, height originalHeight: Int, pixels: CGRect) -> Self? {
+        // BalloonBox's saved depth used the original color's pixel grid. An external
+        // attachment with different dimensions cannot establish the original sample positions.
+        guard width == originalWidth, height == originalHeight else { return nil }
+        let left = Int(pixels.minX), top = Int(pixels.minY), cropWidth = Int(pixels.width), cropHeight = Int(pixels.height)
+        var cropped: [Float] = []
+        cropped.reserveCapacity(cropWidth * cropHeight)
+        for y in top..<(top + cropHeight) {
+            let start = y * width + left
+            cropped.append(contentsOf: values[start..<(start + cropWidth)])
+        }
+        return Self(width: cropWidth, height: cropHeight, values: cropped, accuracy: accuracy)
+    }
+
     private static func photoIntrinsics(
         _ calibration: AVCameraCalibrationData, width: Int, height: Int
     ) -> PhotoIntrinsics? {
@@ -604,6 +626,7 @@ struct FixedCameraPhoto: Sendable {
     let auxiliaryKind: AuxiliaryKind?
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
+    private(set) var auxiliaryCropUnregistered = false
     private(set) var captureMetadata: PhotoCaptureMetadata? = nil
     private(set) var cameraExif: PhotoCameraExif? = nil
     private(set) var isRenderedComposite = false
@@ -612,7 +635,7 @@ struct FixedCameraPhoto: Sendable {
 
     func replacingDepth(_ depth: ScreenDepth?) -> Self {
         Self(color: color, depth: depth, auxiliaryKind: auxiliaryKind, orientation: orientation,
-             auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+             auxiliaryUnavailable: auxiliaryUnavailable, auxiliaryCropUnregistered: auxiliaryCropUnregistered, captureMetadata: captureMetadata, cameraExif: cameraExif,
              isRenderedComposite: isRenderedComposite, renderedProjection: renderedProjection,
              relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres)
     }
@@ -654,34 +677,51 @@ struct FixedCameraPhoto: Sendable {
         }
 
         let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil)
-        let composition = PhotoCompositionMetadata.read(from: metadata, properties: properties, orientation: orientation,
-                                                       width: color.width, height: color.height)
+        let framing = PhotoFramingMetadata(metadata)
+        let composition = PhotoCompositionMetadata.read(from: metadata, framing: framing, properties: properties,
+                                                        orientation: orientation, width: color.width, height: color.height)
+        let registration = composition?.depthRegistration ?? (framing.hasCropEvidence ? .unresolvedCrop : .asStored)
         let cameraExif = PhotoCameraExif(properties: properties, orientedWidth: color.width, orientedHeight: color.height,
                                          orientation: orientation, metadata: metadata, isRenderedComposite: composition != nil)
 
         let kinds: [(AuxiliaryKind, CFString)] = [(.depth, kCGImageAuxiliaryDataTypeDepth),
                                                  (.disparity, kCGImageAuxiliaryDataTypeDisparity)]
         var auxiliaryUnavailable = false
+        var auxiliaryCropUnregistered = false
         for (kind, key) in kinds {
-            if let data = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, key) as? [AnyHashable: Any] {
-                auxiliaryUnavailable = true
-                if let original = try? AVDepthData(fromDictionaryRepresentation: data),
-                   let depth = try? ScreenDepth(original.applyingExifOrientation(orientation)) {
-                    if isRegisteredDepthRaster(width: depth.width, height: depth.height, color: color) {
-                        let expectedRaster = composition?.backgroundDepthRaster ?? SIMD2(color.width, color.height)
-                        let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
-                            depth.accuracy == .relative && SIMD2(depth.width, depth.height) == expectedRaster
-                        return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
-                                    auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
-                                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
-                                    relativeDepthIsInSceneMetres: registeredScale)
-                    }
-                }
+            guard let data = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, key) as? [AnyHashable: Any] else { continue }
+            auxiliaryUnavailable = true
+            let depth: ScreenDepth?
+            switch registration {
+            case .asStored:
+                depth = Self.decodeDepth(data, orientation: orientation)
+            case .originalCrop(let width, let height, let pixels):
+                depth = Self.decodeDepth(data, orientation: orientation)?
+                    .croppedFromOriginal(width: width, height: height, pixels: pixels)
+                auxiliaryCropUnregistered = depth == nil
+            case .unresolvedCrop:
+                depth = nil
+                auxiliaryCropUnregistered = true
+            }
+            if let depth, Self.isRegisteredDepthRaster(width: depth.width, height: depth.height, color: color) {
+                let expectedRaster = composition?.backgroundDepthRaster ?? SIMD2(color.width, color.height)
+                let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
+                    depth.accuracy == .relative && SIMD2(depth.width, depth.height) == expectedRaster
+                return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
+                            auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                            isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
+                            relativeDepthIsInSceneMetres: registeredScale)
             }
         }
         return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation,
-                    auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                    auxiliaryUnavailable: auxiliaryUnavailable, auxiliaryCropUnregistered: auxiliaryCropUnregistered,
+                    captureMetadata: captureMetadata, cameraExif: cameraExif,
                     isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics)
+    }
+
+    private static func decodeDepth(_ data: [AnyHashable: Any], orientation: CGImagePropertyOrientation) -> ScreenDepth? {
+        guard let original = try? AVDepthData(fromDictionaryRepresentation: data) else { return nil }
+        return try? ScreenDepth(original.applyingExifOrientation(orientation))
     }
 }
 

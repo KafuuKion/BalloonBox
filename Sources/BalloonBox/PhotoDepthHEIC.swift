@@ -49,10 +49,13 @@ extension PhotoFrameDepth {
             throw PhotoCheckError("无法核对已编码的HEIC。")
         }
         let index = CGImageSourceGetPrimaryImageIndex(source)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+        let encodedBits = (properties?[kCGImagePropertyDepth as String] as? NSNumber)?.intValue
         let options = [kCGImageSourceShouldCache: false,
                        kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary
         let primary = CGImageSourceCreateImageAtIndex(source, index, options)
-        guard primary?.bitsPerComponent == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ else {
+        // ImageIO may expand the encoded 10-bit PQ item into a 16-bit buffer.
+        guard encodedBits == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ else {
             throw PhotoCheckError("编码后的HEIC缺少10位PQ主图。")
         }
         try verifyDisparity(in: source, index: index, format: "HEIC")

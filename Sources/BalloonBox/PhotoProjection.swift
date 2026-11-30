@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import simd
 
 func workspaceOrientation(_ degrees: SIMD3<Float>) -> simd_quatf {
@@ -66,6 +67,53 @@ struct PhotoIntrinsics: Sendable {
     // Each component is normalized by its image dimension. The origin is the top left.
     let focal: SIMD2<Float>
     let center: SIMD2<Float>
+    let screenOrientation: CGImagePropertyOrientation
+
+    init(focal: SIMD2<Float>, center: SIMD2<Float>) {
+        self.init(focal: focal, center: center, screenOrientation: .up)
+    }
+
+    init(focal: SIMD2<Float>, center: SIMD2<Float>, screenOrientation: CGImagePropertyOrientation) {
+        self.focal = focal
+        self.center = center
+        self.screenOrientation = screenOrientation
+    }
+}
+
+extension CGImagePropertyOrientation {
+    // Image offsets have a top-left origin and are relative to the principal point.
+    func orientPhotoOffset(_ offset: SIMD2<Double>) -> SIMD2<Double> {
+        switch self {
+        case .up: offset
+        case .upMirrored: [-offset.x, offset.y]
+        case .down: -offset
+        case .downMirrored: [offset.x, -offset.y]
+        case .leftMirrored: [offset.y, offset.x]
+        case .right: [-offset.y, offset.x]
+        case .rightMirrored: [-offset.y, -offset.x]
+        case .left: [offset.y, -offset.x]
+        @unknown default: offset
+        }
+    }
+
+    var inversePhotoOrientation: Self {
+        switch self {
+        case .right: .left
+        case .left: .right
+        default: self
+        }
+    }
+
+    func followedByPhotoOrientation(_ next: Self) -> Self {
+        if self == .up { return next }
+        if next == .up { return self }
+        // Both basis vectors uniquely identify each EXIF rotation or reflection.
+        let x = next.orientPhotoOffset(orientPhotoOffset([1, 0]))
+        let y = next.orientPhotoOffset(orientPhotoOffset([0, 1]))
+        return (1...8).compactMap(Self.init(rawValue:)).first {
+            $0.orientPhotoOffset([1, 0]) == x && $0.orientPhotoOffset([0, 1]) == y
+        } ?? .up
+    }
 }
 
 struct PhotoMesh: Equatable, Sendable {
@@ -166,6 +214,7 @@ struct PhotoCameraGeometry: Sendable {
     let dimensions: SIMD2<Double>
     let focal: SIMD2<Double>
     let center: SIMD2<Double>
+    let screenOrientation: CGImagePropertyOrientation
 
     init(camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int) throws {
         let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
@@ -183,6 +232,7 @@ struct PhotoCameraGeometry: Sendable {
         )
         up = simd_cross(right, forward)
         dimensions = SIMD2(Double(width), Double(height))
+        screenOrientation = intrinsics?.screenOrientation ?? .up
         if let intrinsics {
             guard intrinsics.focal.x.isFinite, intrinsics.focal.y.isFinite,
                   intrinsics.focal.x > 0, intrinsics.focal.y > 0,
@@ -204,11 +254,15 @@ struct PhotoCameraGeometry: Sendable {
     }
 
     func project(_ view: SIMD3<Double>) -> SIMD2<Double> {
-        center + focal * SIMD2(view.x, -view.y) / view.z
+        center + focal * screenOrientation.orientPhotoOffset([view.x, -view.y]) / view.z
+    }
+
+    func cameraOffset(for sample: SIMD2<Double>) -> SIMD2<Double> {
+        screenOrientation.inversePhotoOrientation.orientPhotoOffset((sample - center) / focal)
     }
 
     func direction(for sample: SIMD2<Double>) -> SIMD3<Double> {
-        let offset = (sample - center) / focal
+        let offset = cameraOffset(for: sample)
         return simd_normalize(forward + offset.x * right - offset.y * up)
     }
 }
