@@ -181,7 +181,7 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         let previewBytes = preview?.count ?? 0
         guard !scene.isEmpty, previewBytes <= maximumPreviewBytes else { throw ArchiveError.invalidArchive }
         let directory = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                                     appropriateFor: url, create: true)
+                                                     appropriateFor: url.deletingLastPathComponent(), create: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let draft = directory.appending(path: "Project")
         // Default creation mode is 0o666 masked by umask, like any newly saved document.
