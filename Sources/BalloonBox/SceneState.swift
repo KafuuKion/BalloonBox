@@ -388,7 +388,12 @@ final class SceneState {
     @ObservationIgnored private var documentOrder: [UUID] = []
     @ObservationIgnored private var openedDocumentRevision = UUID()
     @ObservationIgnored private var unavailableSelection: UUID?
-    @ObservationIgnored var editorCamera = WorkspaceCamera()
+    @ObservationIgnored var editorCamera = WorkspaceCamera() {
+        didSet {
+            if editorCamera != oldValue { selectedCameraViewID = nil }
+        }
+    }
+    private(set) var selectedCameraViewID: String?
     private(set) var viewCameraRevision = UUID()
     private(set) var cameraViews: [SceneDocument.CameraView] = []
     private static let step: Float = 1 / 120
@@ -889,8 +894,12 @@ final class SceneState {
 
     @discardableResult
     func applyCameraView(id: String) -> Bool {
-        guard let view = cameraViews.first(where: { $0.id == id }), view.value != editorCamera else { return false }
-        return edit("切换取景") { setViewCamera(view.value) } != nil
+        guard selectedCameraViewID != id, let view = cameraViews.first(where: { $0.id == id }) else { return false }
+        return edit("切换取景") {
+            setViewCamera(view.value)
+            selectedCameraViewID = id
+            return true
+        } == true
     }
 
     @discardableResult
@@ -920,7 +929,11 @@ final class SceneState {
     @discardableResult
     func removeCameraView(id: String) -> Bool {
         guard let index = cameraViews.firstIndex(where: { $0.id == id }) else { return false }
-        return edit("删除取景") { cameraViews.remove(at: index) } != nil
+        return edit("删除取景") {
+            cameraViews.remove(at: index)
+            if selectedCameraViewID == id { selectedCameraViewID = nil }
+            return true
+        } == true
     }
 
     func applyViewFocalLength(_ focal: Double?) {
@@ -2505,6 +2518,7 @@ extension SceneState {
         fileprivate let missingSelection: UUID?
         fileprivate let tool: TransformTool
         fileprivate let cameraViews: [SceneDocument.CameraView]
+        fileprivate let selectedCameraViewID: String?
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
@@ -2553,7 +2567,7 @@ extension SceneState {
                      missingSurfaceAnchors: unavailableImportedSurfaceAnchors, missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
                      selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
-                     tool: transformTool, cameraViews: cameraViews,
+                     tool: transformTool, cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
                      surfaceSculpts: importedSurfaceSculpts,
@@ -2619,6 +2633,7 @@ extension SceneState {
         membraneGeometryRevision = UUID()
         simulationClockRevision = UUID()
         setViewCamera(camera)
+        selectedCameraViewID = state.selectedCameraViewID
         // A refinement for the same Round, pad, footprint and anchor stays valid across undo and redo.
         var placed: Set<UUID> = []
         for object in objects { placed.formUnion(prepareRoundPadRefinement(for: object)) }
@@ -2713,7 +2728,7 @@ extension SceneState {
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
                              camera: SceneDocument.Camera(editorCamera, includeObservationPivot: true),
                              photography: photography, avatars: avatars, activeAvatarID: vrm.activeID,
-                             checkpoint: checkpoint, cameraViews: cameraViews)
+                             checkpoint: checkpoint, cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID)
     }
 
     private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
@@ -3025,6 +3040,7 @@ extension SceneState {
         viewportRevision = UUID()
         cameraViews = document.cameraViews ?? []
         setViewCamera(document.camera.value)
+        selectedCameraViewID = document.selectedCameraViewID
         isPaused = paused
         simulationRemainder = checkpoint?.remainder ?? 0
         if let checkpoint {

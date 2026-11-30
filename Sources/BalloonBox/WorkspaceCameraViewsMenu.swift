@@ -20,8 +20,14 @@ struct WorkspaceCameraViewsMenu: View {
             if !scene.cameraViews.isEmpty {
                 Divider()
                 ForEach(scene.cameraViews) { view in
-                    Button(view.name) {
+                    Button {
                         scene.applyCameraView(id: view.id)
+                    } label: {
+                        if scene.selectedCameraViewID == view.id {
+                            Label(view.name, systemImage: "checkmark")
+                        } else {
+                            Text(view.name)
+                        }
                     }
                 }
             }

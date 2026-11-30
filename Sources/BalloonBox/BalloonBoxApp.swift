@@ -94,6 +94,8 @@ struct BalloonBoxEntry {
                 try await D84MembraneDepthCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                     output: URL(fileURLWithPath: arguments[3]),
                                                     modelURL: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-named-camera-view-selection":
+                try await ProjectActionHistoryCheck.checkNamedCameraViewSelection()
             case "--offscreen-action-history-check":
                 let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
