@@ -319,14 +319,19 @@ private struct PhotoPreviewView: View {
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
                             ForEach(PhotoExportFormat.allCases, id: \.self) { format in
                                 Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
-                                    guard scene.sceneHistory?.holdsPhotographyPreview != true,
-                                          revision == renderRevision, let frame = delivery.finished(for: revision),
-                                          let output = delivery.output(for: revision) else { return }
-                                    save(output, displayed: frame, format: format)
+                                    guard revision == renderRevision, !exporting, !isSelectingOnPhoto else { return }
+                                    do {
+                                        guard let output = try delivery.captureForSave(
+                                            scene: scene, photography: photography, vrm: vrm, revision: revision
+                                        ) else { return }
+                                        save(output, format: format)
+                                    } catch {
+                                        exportError = error.localizedDescription
+                                    }
                                 }
                             }
                         }
-                        .disabled(editing || delivery.output(for: revision) == nil || exporting || isSelectingOnPhoto)
+                        .disabled(editing || !revision.unavailableResourceNames.isEmpty || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
@@ -562,10 +567,10 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: PhotoExportFormat) {
-        savePhoto(format: format, title: "保存\(frame.mode.label) · \(format.label(hasDepth: output.knownDepth))",
-                  filename: "BalloonBox-\(frame.mode.label).\(format.filenameExtension)",
-                  hasMetadata: frame.captureMetadata != nil) {
+    private func save(_ output: PhotoPreviewOutput, format: PhotoExportFormat) {
+        savePhoto(format: format, title: "保存\(output.mode.label) · \(format.label(hasDepth: output.knownDepth))",
+                  filename: "BalloonBox-\(output.mode.label).\(format.filenameExtension)",
+                  hasMetadata: output.hasCaptureMetadata) {
             try await output.snapshot(captureLayers: format == .psd)
         }
     }

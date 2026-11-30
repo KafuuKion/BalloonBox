@@ -64,7 +64,7 @@ final class PhotoBackground {
         fileprivate let layerSubjects: [PhotoLayerSubject]
         fileprivate let camera: WorkspaceCamera
         fileprivate let avatars: [VRMPhotoSubject]
-        fileprivate let mode: RenderMode
+        let mode: RenderMode
         fileprivate let captureEvidence: Bool
         fileprivate let lighting: PhotoLighting?
         fileprivate let keyLightArea: PhotoKeyLightArea
@@ -79,6 +79,7 @@ final class PhotoBackground {
         fileprivate let useProjectionScale: Bool
 
         var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
+        var hasCaptureMetadata: Bool { photo.captureMetadata != nil }
 
         func checkObjectExportDestination(_ destination: URL) throws {
             guard let original = (try? sourceResource?.resolve()) ?? sourceURL else { return }

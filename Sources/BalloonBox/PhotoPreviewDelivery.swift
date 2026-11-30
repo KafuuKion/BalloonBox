@@ -78,6 +78,15 @@ enum PhotoPreviewOutput: Sendable {
     case ready(PhotoExportSnapshot, PhotoBackground.RenderRequest)
     case render(PhotoBackground.RenderRequest)
 
+    private var request: PhotoBackground.RenderRequest {
+        switch self {
+        case .ready(_, let request), .render(let request): request
+        }
+    }
+
+    var mode: PhotoBackground.RenderMode { request.mode }
+    var hasCaptureMetadata: Bool { request.hasCaptureMetadata }
+
     var knownDepth: Bool? {
         if case .ready(let frame, _) = self { return frame.depth != nil }
         return nil
@@ -237,6 +246,16 @@ final class PhotoPreviewDelivery {
         return output
     }
 
+    func captureForSave(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                        revision: Revision) throws -> PhotoPreviewOutput? {
+        guard photography.showsPreview, scene.sceneHistory?.holdsPhotographyPreview != true,
+              revision.unavailableResourceNames.isEmpty else { return nil }
+        let sample = SimulationSample(scene: scene, vrm: vrm)
+        if lastRenderedContent?.sample.matchesRenderedContent(sample) == true,
+           let output = output(for: revision) { return output }
+        return .render(try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera))
+    }
+
     func isDevelopingLens(for revision: Revision) -> Bool {
         displayed?.revision == revision && displayed?.presentation.isDevelopingLens == true
     }
@@ -300,6 +319,13 @@ final class PhotoPreviewDelivery {
         return lastRenderedContent.sample.matchesRenderedContent(sample)
     }
 
+    private func makeRequest(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                             camera: WorkspaceCamera) throws -> PhotoBackground.RenderRequest {
+        try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
+            avatars: vrm.subjects, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+    }
+
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
                 useOutputSize: Bool = false) async throws {
         func isCurrent() -> Bool {
@@ -325,9 +351,7 @@ final class PhotoPreviewDelivery {
             }
         }
         let renderedSample = SimulationSample(scene: scene, vrm: vrm)
-        let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
-            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+        let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
