@@ -36,6 +36,7 @@ struct BalloonWorkspaceView: View {
     @State private var compressProjectFile = false
     /// The file ⌘S writes over in this window.
     @State private var projectFile: SceneDocumentPanels.ProjectFile?
+    @State private var savedProjectDocument: SceneDocument?
     @State private var objectExportTask: Task<Void, Never>?
     @State private var objectExportIsWriting = false
     @State private var objectExportError: String?
@@ -450,6 +451,8 @@ struct BalloonWorkspaceView: View {
             Button("打开项目…", systemImage: "folder") { Task { await openScene() } }
             Button("保存项目", systemImage: "square.and.arrow.down") { Task { await saveScene() } }
             Button("另存项目…", systemImage: "square.and.arrow.down.on.square") { Task { await saveScene(choosingFile: true) } }
+            Button("重新载入当前项目", systemImage: "arrow.clockwise") { Task { await openScene(reloadingCurrent: true) } }
+                .disabled(projectFile == nil)
         } label: {
             Label("场景文件", systemImage: "doc")
         }
@@ -481,7 +484,7 @@ struct BalloonWorkspaceView: View {
                                                                   compressed: selection.compressed,
                                                                   originalPhoto: photography.embeddedOriginal, preview: preview)
             photography.retainEmbeddedOriginal(embeddedOriginal)
-            rememberProjectSave(selection, hasPhoto: document.photography != nil)
+            rememberProjectSave(selection, document: document)
         } catch is CancellationError {
             return
         } catch {
@@ -489,10 +492,11 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private func rememberProjectSave(_ selection: SceneDocumentPanels.SaveSelection, hasPhoto: Bool) {
-        if hasPhoto { embedProjectPhoto = selection.embedPhoto }
+    private func rememberProjectSave(_ selection: SceneDocumentPanels.SaveSelection, document: SceneDocument) {
+        if document.photography != nil { embedProjectPhoto = selection.embedPhoto }
         compressProjectFile = selection.compressed
         projectFile = SceneDocumentPanels.ProjectFile(selection.url)
+        savedProjectDocument = document
     }
 
     private func canEmbedProjectPhoto(_ document: SceneDocument) -> Bool {
@@ -516,23 +520,61 @@ struct BalloonWorkspaceView: View {
             window: fileDrop.window)
     }
 
-    private func openScene() async {
-        guard !editingBusy else { return }
+    private func openScene(reloadingCurrent: Bool = false) async {
+        guard !editingBusy, !filePickerVisible else { return }
         sceneFileBusy = true
         state.beginDocumentOperation()
         defer {
             state.endDocumentOperation()
             sceneFileBusy = false
         }
-        guard let url = await SceneDocumentPanels.chooseOpen() else { return }
+        let destination = if reloadingCurrent { projectFile?.url } else { await SceneDocumentPanels.chooseOpen() }
+        guard let url = destination, reloadingCurrent || projectFile?.identifies(url) != true else { return }
+        let action = reloadingCurrent ? "重新载入项目" : "打开项目"
         do {
             let project = try await SceneProjectFile.load(from: url)
+            if reloadingCurrent, try await !prepareProjectReload() { return }
             try await resolvePendingModelRolesBeforeOpeningProject()
-            try await applySceneProject(project, from: url, action: "打开项目")
+            if try await !applySceneProject(project, from: url, action: action),
+               let message = state.sceneHistory?.lastErrorMessage {
+                sceneFileMessage = message
+            }
         } catch is CancellationError {
             return
         } catch {
-            sceneFileMessage = "无法打开项目。\n\(error.localizedDescription)"
+            sceneFileMessage = "无法\(action)。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func prepareProjectReload() async throws -> Bool {
+        let current = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+        let edited = savedProjectDocument != current
+        let hasRedo = state.sceneHistory?.canRedo == true
+        guard edited || hasRedo else { return true }
+
+        var message = edited ? "当前项目有未保存的更改。保存副本可以保留当前构图、分栏和深度编辑。" : ""
+        if hasRedo {
+            if edited { message += "\n" }
+            message += "重新载入后，当前可重做的操作将被丢弃。"
+        }
+        let response = await fileDrop.ask("重新载入当前项目？", message: message,
+                                          buttons: ["保存副本并重新载入…", "重新载入", "取消"])
+        switch response {
+        case .alertFirstButtonReturn:
+            guard let copy = await chooseProjectSave(for: current) else { return false }
+            if projectFile?.identifies(copy.url) == true {
+                sceneFileMessage = "请选择其他文件名，保留当前项目的磁盘版本。"
+                return false
+            }
+            let preview = await projectPreview.capture(photography: photography)?.encoded()
+            try Task.checkCancellation()
+            try await WorkspaceFileDrop.saveProjectCopy(current, using: copy,
+                                                         originalPhoto: photography.embeddedOriginal, preview: preview)
+            return true
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
         }
     }
 
@@ -559,6 +601,7 @@ struct BalloonWorkspaceView: View {
             embedProjectPhoto = photography.embeddedOriginal != nil
             compressProjectFile = project.isCompressed
             projectFile = SceneDocumentPanels.ProjectFile(url)
+            savedProjectDocument = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         }
         return applied
     }
@@ -673,6 +716,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory, hasDependentFiles: Bool) async throws -> Bool {
+        if projectFile?.identifies(url) == true { return true }
         let project = try await SceneProjectFile.load(from: url)
         sceneFileBusy = true
         state.beginDocumentOperation()
@@ -699,7 +743,7 @@ struct BalloonWorkspaceView: View {
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
                                                      preview: preview)
-            rememberProjectSave(selection, hasPhoto: copy.photography != nil)
+            rememberProjectSave(selection, document: copy)
         } else if response != .alertSecondButtonReturn || !canKeepInHistory {
             return false
         }

@@ -32,6 +32,12 @@ enum SceneDocumentPanels {
             identity = Self.identity(of: url)
         }
 
+        func identifies(_ candidate: URL) -> Bool {
+            if url.standardizedFileURL == candidate.standardizedFileURL { return true }
+            guard let identity, let candidate = Self.identity(of: candidate) else { return false }
+            return identity.isEqual(candidate)
+        }
+
         /// A Finder move or rename, deletion, another file at the same path, or a read-only file
         /// or folder all send the save back to the panel.
         var acceptsInPlaceSave: Bool {
