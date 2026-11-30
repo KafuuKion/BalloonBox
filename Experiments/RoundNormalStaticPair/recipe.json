@@ -1,0 +1,20 @@
+{
+  "open": {
+    "sha256": "c66bedd4704309b4945ca3fb562dbf721a7301fb00c8a68aa6e8b7a441f77836",
+    "size": [0.303134, 0.382398, 0.303134],
+    "position": [-0.208, 0.425, 0],
+    "anchor": "MouthAnchor"
+  },
+  "tied": {
+    "sha256": "5e1aaf79c7315ff33aaedc05256bc630c6f34bf0ebcb748f2789c7a3895f6cbb",
+    "size": [0.30355516, 0.39139775, 0.30355518],
+    "position": [0.208, 0.425, 0],
+    "anchor": "TailHanger"
+  },
+  "cameras": [
+    {"key": "overview", "name": "01｜整形并排", "focus": [0, 0.425, 0], "yaw": 0, "tilt": 0.02, "distance": 1.24, "focalLength": 54},
+    {"key": "lower-pair", "name": "02｜下缘并排", "focus": [0, 0.247, 0], "yaw": 0, "tilt": -0.61, "distance": 1.06, "focalLength": 53},
+    {"key": "open-mouth", "name": "03｜开口件气嘴近摄", "focus": [-0.208, 0.235, 0], "yaw": 0.12, "tilt": -0.87, "distance": 0.255, "focalLength": 68},
+    {"key": "tied-tail", "name": "04｜v34绑口近摄", "focus": [0.20544, 0.23009, 0.00107], "yaw": 0.12, "tilt": -0.87, "distance": 0.255, "focalLength": 68}
+  ]
+}

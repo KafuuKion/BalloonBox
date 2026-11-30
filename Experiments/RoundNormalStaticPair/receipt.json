@@ -1,0 +1,50 @@
+{
+  "system": "Apple M5, macOS 26.5.2",
+  "cachedBalloonBoxSource": "b235dbcf1c47abb168c2f8f9573f21bf6aa799d6",
+  "signedBundleIdentifier": "local.balloonbox.app",
+  "existingSignedAppCDHash": "2bcadf575b9400d7faf07351067aeeefddc6c6b4",
+  "method": "Cached native product objects and resources linked into temporary signed windowless replay",
+  "historicalTiedProject": {
+    "sha256": "ebe256ebf9c874966ca7ddf88202e5d1b85a8595e21ba9074b60e0bde09819d2",
+    "originalBookmarkResolved": true,
+    "originalObjectId": "5FFAC847-467B-4F43-AC49-296331EE2AA6",
+    "coldReaderPID": 13175
+  },
+  "baselineProject": {
+    "filename": "Round-Normal-Open-and-v34.balloonbox.json",
+    "version": 2,
+    "bytes": 5081,
+    "sha256": "a062f2e9a9830761674841106ed706e4beb86cc739f0a8609ed9b4559c48a7f9",
+    "writerPID": 13175,
+    "coldReaderPID": 17869,
+    "missingResources": 0,
+    "comparisonFrameMatchesSave": true
+  },
+  "recomposedProject": {
+    "version": 1,
+    "sha256": "d52ef33bcca84bfcd43612698ace9bcd163dabcc6ecfb54d9663506f1478c300",
+    "coldReaderPID": 31052,
+    "missingResources": 0,
+    "allFourPNGsMatchBaseline": true
+  },
+  "assets": {
+    "open": {"sizeMetres": [0.30313385, 0.38239774, 0.30313388], "vertices": 396290, "triangles": 792576, "anchor": "MouthAnchor", "anchorMetres": [0.00000006220916, -0.19111808, -0.00000001664604]},
+    "tied": {"sizeMetres": [0.30355516, 0.39139774, 0.3035552], "vertices": 411650, "triangles": 823296, "anchor": "TailHanger", "anchorMetres": [-0.002563243, -0.19491358, 0.0010659856]}
+  },
+  "rotation": {
+    "openDegrees": [18, 27, 13],
+    "openChangedPixelsLeftRight": [54297, 0],
+    "tiedDegrees": [-13, -31, -18],
+    "tiedChangedPixelsLeftRight": [0, 69861],
+    "editedProjectSHA256": "2094cd8f1fe25ea0f5701b147851cd0c6410384c2005fe0aab20d26dc1ec03a9",
+    "editedColdReaderPID": 18003,
+    "editedColdFrameMatchesSave": true
+  },
+  "pngSHA256": {
+    "overview": "886ee1821bdb84ad5ff26174bfcec5fa3de4599be25f62a4e60ecb392ae95ef5",
+    "lower-pair": "cbbf25808c30bd6d63a2017570cbc84124e4a07bc3f0b5cf58a9d3d4651eb56a",
+    "open-mouth": "6e090886ee3afb30c4ae284881fd27322905b71f8883f8e9cd93280d834a13a3",
+    "tied-tail": "4d710dbd4b7c2af7453e623443652f6a1f1c37834945d75a0cfa14bacbb5fda1",
+    "both-rotated": "a09a7dc7d570741cd2952bc337f05c666f6f4c27fc5275b0e59676ceb8a0c766"
+  }
+}

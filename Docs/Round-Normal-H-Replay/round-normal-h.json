@@ -1,0 +1,102 @@
+{
+  "schema": "balloonbox.reference.crystal-h.v1",
+  "source": {
+    "drive_id": "1YSDYEW_eBSe1uEF7idCzneW3PRTvbuZB",
+    "glb_sha256": "f1136bac05f8bffc562c236f238e28acd723de248d08a587a8a5bb9ee1f2a755",
+    "raw_mesh_primitive": [
+      0,
+      0
+    ],
+    "authoritative_h_drive_id": "1ziPTpMY_Awd2phptWINiC1nlflCdP0jM",
+    "h_archive_sha256": "261143e66f2cbd441f5a7e15b9cc2417bf144724cd963aec2af8a1214a49f1b3",
+    "h_studio_sha256": "72b84a7bbc563aa4c625b73e4c084cb11cc2356d7c87c20edfa4a38458bbad38",
+    "approved_only": "H roll direction, Sentinel_4a09389df61c8191a9ea1c86d721e887",
+    "retail_worldballoon_q24": "https://www.ebay.de/itm/146428665487",
+    "retail_images_sha256": {
+      "inflated_1": "42cbd579b557453729f8c50d00df6b9ebb8d2c55beb8d20ddf3a5859babd4c57",
+      "uninflated_2": "ddd75b24b34d47e2a91ec2c629c510e5d18a9d40bec5eb07132196fccf2f92d0"
+    }
+  },
+  "roles": {
+    "labels": [
+      "body",
+      "inner_control",
+      "roll"
+    ],
+    "count": [
+      371968,
+      371968,
+      48640
+    ],
+    "selector": {
+      "paired_vertex_offset": 198145,
+      "rolled_base_vertex_start": 185857,
+      "formula": "roll if all source IDs modulo paired_vertex_offset >= rolled_base_vertex_start; else inner_control if all source IDs >= paired_vertex_offset; else body"
+    },
+    "face_role_bytes_sha256": "6279a598ff4071674a3f3deb810a9c5acd73e9aa8dfa72020c23db7f710d8a8c",
+    "raw_ordered_indices_le_u32_sha256": "4db694d8df51ec8a4725175246ac292c33f0216f9aaee2939db0d321472b8da6"
+  },
+  "materials": {
+    "interface": {
+      "eta": 1.46,
+      "incidence": "c=min(1,abs(dot(normalize(incident),normalize(shadingNormal))))",
+      "fresnel": "Air incidence on each side; F=mean(squared s,p coefficients); effective R=2F/(1+F)",
+      "transparent_is_straight_through": true
+    },
+    "body": {
+      "transparent_rgb": [
+        1.0,
+        0.5899999737739563,
+        0.7699999809265137
+      ],
+      "diffuse_rgb": [
+        0.6299999952316284,
+        0.27000001072883606,
+        0.4000000059604645
+      ],
+      "diffuse_roughness": 0.2199999988079071,
+      "ggx_rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "ggx_roughness": 0.10400000214576721,
+      "scatter_exponent": -8.0
+    },
+    "roll": {
+      "transparent_rgb": [
+        1.0,
+        0.4000000059604645,
+        0.5799999833106995
+      ],
+      "diffuse_rgb": [
+        0.6200000047683716,
+        0.04500000178813934,
+        0.1899999976158142
+      ],
+      "diffuse_roughness": 0.2199999988079071,
+      "ggx_rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "ggx_roughness": 0.14000000059604645,
+      "diffuse_mix": 0.9850000143051147
+    },
+    "inner_control": {
+      "transparent_rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "diffuse_weight": 0,
+      "ggx_weight": 0
+    }
+  },
+  "evidence": {
+    "blender": "4.3.2",
+    "authored_role_comparison": "all original oriented faces identical after cyclic-vertex order mapping",
+    "scalar_graph_comparison": "257 signed incidence cosines per layer; independent graph link traversal; no render",
+    "material_scope": "authored linear lobe inputs, direct unbent camera path, not measured reflectance or thickness"
+  }
+}

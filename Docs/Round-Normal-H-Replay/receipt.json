@@ -1,0 +1,162 @@
+{
+  "assetCandidate": "Round-Normal-H-Roll-Color-Only-CANDIDATE.usdz",
+  "candidateSHA256": "0ac359f2d73d86fddda8a84ff57cdcc94dec85d011d7d4769083fe972b5792e4",
+  "candidateBytes": 9533921,
+  "neutralOriginalSHA256": "c66bedd4704309b4945ca3fb562dbf721a7301fb00c8a68aa6e8b7a441f77836",
+  "carrierAndSidecar": {
+    "carrierLayerSHA256": "5891d7aeab1efeac96e997d08a926d55f5dc572252f5253c585c2c6c4e57f2c1",
+    "sidecarSHA256": "183ac30b9d3f7be3f043ecd7d994d8ea305108f5e286a7c8813181d6d4ebcc8d",
+    "sourceGLBSHA256": "f1136bac05f8bffc562c236f238e28acd723de248d08a587a8a5bb9ee1f2a755",
+    "orientedSourceIndexSHA256": "4db694d8df51ec8a4725175246ac292c33f0216f9aaee2939db0d321472b8da6",
+    "roleByteSHA256": "6279a598ff4071674a3f3deb810a9c5acd73e9aa8dfa72020c23db7f710d8a8c",
+    "roleCounts": [
+      371968,
+      371968,
+      48640
+    ],
+    "rollFaceIndexSHA256": "a08652ff8cf8eefde1a14861dc334516c6454907e6b7d3963bd71b4cf862297a",
+    "rollOrientedCornerSHA256": "8dacdc7b15255738b50b87667b9cdb3bde3a26dea60a826ff3d7c574b2ad130d",
+    "colorLinearRGB": [
+      0.6200000047683716,
+      0.04500000178813934,
+      0.1899999976158142
+    ]
+  },
+  "appleUSD": {
+    "sameGeometryByteDigests": {
+      "points": "8955efd61391b7f39040cc74271e6b99ba1f5763768f1adf23891b17ab6b9dc6",
+      "normals": "1de9113da27679f0ebedec489b4efbc73c8b9f9465418cf295c25054c0b5bb73",
+      "faceVertexCounts": "7b567c5aad210490b4f81df4ed75e998fecc588ad45d3da80d22a2d4d920d335",
+      "faceVertexIndices": "4db694d8df51ec8a4725175246ac292c33f0216f9aaee2939db0d321472b8da6"
+    },
+    "sameMouthAuthoredTranslation": [
+      6.220915888729278e-08,
+      -0.19111807397391722,
+      -1.6646040153858282e-08
+    ],
+    "defaultHasOnlyNeutralBinding": true,
+    "optInOnlyColorFaceCount": 48640,
+    "remainingFaceCount": 743936,
+    "appleResolvedRollFaceSHA256": "a08652ff8cf8eefde1a14861dc334516c6454907e6b7d3963bd71b4cf862297a",
+    "neutralMaterial": [
+      {
+        "roughness": 0.4000000059604645,
+        "metallic": 0.0,
+        "opacity": 1.0
+      },
+      [
+        0.3199999928474426,
+        0.3400000035762787,
+        0.36000001430511475
+      ]
+    ],
+    "rollMaterial": [
+      {
+        "roughness": 0.4000000059604645,
+        "metallic": 0.0,
+        "opacity": 1.0
+      },
+      [
+        0.6200000047683716,
+        0.04500000178813934,
+        0.1899999976158142
+      ]
+    ]
+  },
+  "realityKit": {
+    "explicitRollColor": {
+      "modelParts": 2,
+      "mouthAxis": [
+        0,
+        1,
+        0
+      ],
+      "mouthPositionMetres": [
+        6.220916e-08,
+        -0.19111808,
+        -1.6646041e-08
+      ],
+      "neutral": {
+        "alpha": 1,
+        "linearRGB": [
+          0.32000003904093016,
+          0.34000002254486766,
+          0.3600000577052956
+        ],
+        "metallic": 0,
+        "roughness": 0.4
+      },
+      "neutralFaces": 743936,
+      "roll": {
+        "alpha": 1,
+        "linearRGB": [
+          0.6200000004703611,
+          0.04500000527274593,
+          0.19000000610312134
+        ],
+        "metallic": 0,
+        "roughness": 0.4
+      },
+      "rollCornerSHA256": "8dacdc7b15255738b50b87667b9cdb3bde3a26dea60a826ff3d7c574b2ad130d",
+      "rollFaces": 48640
+    },
+    "originalNeutral": {
+      "modelParts": 1,
+      "mouthAxis": [
+        0,
+        1,
+        0
+      ],
+      "mouthPositionMetres": [
+        6.220916e-08,
+        -0.19111808,
+        -1.6646041e-08
+      ],
+      "neutral": {
+        "alpha": 1,
+        "linearRGB": [
+          0.32000003904093016,
+          0.34000002254486766,
+          0.3600000577052956
+        ],
+        "metallic": 0,
+        "roughness": 0.4
+      },
+      "neutralFaces": 792576,
+      "rollFaces": 0
+    }
+  },
+  "balloonBoxSignedStaticImport": {
+    "asset": "Round-Normal-H-Roll-Color-Only-CANDIDATE.usdz",
+    "assetBytes": 9533921,
+    "assetSHA256": "0ac359f2d73d86fddda8a84ff57cdcc94dec85d011d7d4769083fe972b5792e4",
+    "cloneCentreMetres": [
+      0,
+      0,
+      0
+    ],
+    "fixed": true,
+    "importedID": "92E1BF52-26D4-40EA-81E6-C9865E4A1977",
+    "isBalloon": true,
+    "isPaused": false,
+    "metalDevice": "Apple M5",
+    "mouthAnchorMetres": [
+      6.220916048960135e-08,
+      -0.19111807644367218,
+      -1.6646040990053734e-08
+    ],
+    "mouthAxis": [
+      0,
+      1,
+      0
+    ],
+    "selectedID": "92E1BF52-26D4-40EA-81E6-C9865E4A1977",
+    "sizeMetres": [
+      0.30313384532928467,
+      0.38239774107933044,
+      0.30313387513160706
+    ]
+  },
+  "balloonBoxSource": "d5ef4f531c6d6d2c840ce8d63794e5c2be3d9c95",
+  "strictARKitValidation": "Success"
+}
