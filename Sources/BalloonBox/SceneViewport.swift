@@ -326,6 +326,7 @@ final class WorkspaceARView: ARView {
     private var scrollEndTask: Task<Void, Never>?
     private static let scrollTail = Duration.milliseconds(200)
     private var surfaceMenuTask: Task<Void, Never>?
+    private static let pointerDragThreshold: Float = 3
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
 
@@ -1348,7 +1349,7 @@ final class WorkspaceARView: ARView {
               let pointerStart, canEdit(with: pointerStart.token) else { return }
         let point = convert(event.locationInWindow, from: nil)
         let offset = SIMD2<Float>(Float(point.x - start.x), Float(point.y - start.y))
-        guard didDrag || simd_length(offset) >= 3 else { return }
+        guard didDrag || simd_length(offset) >= Self.pointerDragThreshold else { return }
         didDrag = true
         switch pointerAction {
         case .springTail(let spring):
@@ -1546,16 +1547,21 @@ final class WorkspaceARView: ARView {
 
     override func rightMouseDragged(with event: NSEvent) {
         if updateMappedMouseDrag(event) { return }
-        guard rightClickPoint != nil || rightOrbitStart != nil else { return }
-        var target = pose
-        target.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
-        guard target != pose else { return }
-        if rightOrbitStart == nil {
+        var movement = SIMD2(Float(event.deltaX), Float(event.deltaY))
+        if let click = rightClickPoint {
+            let point = convert(event.locationInWindow, from: nil)
+            let down = isFlipped ? point.y - click.y : click.y - point.y
+            movement = SIMD2(Float(point.x - click.x), Float(down))
+            guard simd_length(movement) >= Self.pointerDragThreshold else { return }
+            cancelSurfaceMenu()
             let token = state?.sceneHistory?.begin("环绕相机") { [weak self] in self?.finishRightOrbit() }
-            guard canEdit(with: token) else { cancelSurfaceMenu(); return }
+            guard canEdit(with: token) else { return }
             rightOrbitStart = (token, pose)
         }
-        cancelSurfaceMenu()
+        guard rightOrbitStart != nil else { return }
+        var target = pose
+        target.orbit(yawDelta: -movement.x * 0.008, tiltDelta: movement.y * 0.008)
+        guard target != pose else { return }
         pose = target
         updateCamera()
     }
