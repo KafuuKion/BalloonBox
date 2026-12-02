@@ -58,6 +58,19 @@ struct SceneObject: Identifiable, Equatable {
 
     var orientation: simd_quatf { workspaceOrientation(rotationDegrees) }
     var collisionRadius: Float { max(size.x, size.y, size.z) / 2 }
+
+    // Together these two compare every stored field; a new field belongs to exactly one of them.
+    /// Pose and motion: what a drag or a running step changes.
+    func hasSamePose(as other: Self) -> Bool {
+        position == other.position && rotationDegrees == other.rotationDegrees &&
+            velocity == other.velocity && angularVelocity == other.angularVelocity
+    }
+
+    /// Identity, geometry and display fields.
+    func hasSameStructure(as other: Self) -> Bool {
+        id == other.id && kind == other.kind && name == other.name && size == other.size && fixed == other.fixed &&
+            isPhotographySet == other.isPhotographySet && importedAsBalloon == other.importedAsBalloon
+    }
 }
 
 @MainActor
@@ -125,16 +138,46 @@ final class SceneState {
         transformTool = tool
     }
     let vrm = VRMPhotoStage()
-    private(set) var objects: [SceneObject] = [] {
-        didSet {
+    @ObservationIgnored private var objectStorage: [SceneObject] = []
+    /// Changes with any field other than the pose and motion of a placed object.
+    private(set) var objectStructureRevision = 0
+    /// Changes with the pose or motion of a placed object. A drag or running step changes only this,
+    /// so views that show no pose can skip it; the workspace viewport applies poses itself.
+    private(set) var objectPoseRevision = 0
+    /// Reading this observes both structure and pose. Readers that use identity, kind, size or
+    /// display fields only should read `objectsIgnoringPose`.
+    private(set) var objects: [SceneObject] {
+        get {
+            _ = objectStructureRevision
+            _ = objectPoseRevision
+            return objectStorage
+        }
+        set {
+            let previous = objectStorage
+            objectStorage = newValue
+            var structureChanged = previous.count != newValue.count
+            var poseChanged = structureChanged
+            for (old, new) in zip(previous, newValue) {
+                if structureChanged && poseChanged { break }
+                if !structureChanged && !old.hasSameStructure(as: new) { structureChanged = true }
+                if !poseChanged && !old.hasSamePose(as: new) { poseChanged = true }
+            }
+            if structureChanged { objectStructureRevision &+= 1 }
+            if poseChanged { objectPoseRevision &+= 1 }
             // Pose changes belong to the viewport and inspector. The scene list
             // and material menu depend on the identity and display fields.
-            if workspaceObjectRows.count != objects.count ||
-                zip(workspaceObjectRows, objects).contains(where: { $0 != WorkspaceObjectRow($1) }) {
-                workspaceObjectRows = objects.map(WorkspaceObjectRow.init)
+            if workspaceObjectRows.count != newValue.count ||
+                zip(workspaceObjectRows, newValue).contains(where: { $0 != WorkspaceObjectRow($1) }) {
+                workspaceObjectRows = newValue.map(WorkspaceObjectRow.init)
             }
             schedulePlacementValidation()
         }
+    }
+
+    /// The current objects, observing only their structure. Poses read here are current but untracked.
+    var objectsIgnoringPose: [SceneObject] {
+        _ = objectStructureRevision
+        return objectStorage
     }
     private var workspaceObjectRows: [WorkspaceObjectRow] = []
     private(set) var placementPenetrationIDs: Set<UUID> = []
@@ -458,7 +501,7 @@ final class SceneState {
     }
 
     var selectedMembraneViewportModel: ImportedModel? {
-        guard let object = selectedObject, object.importedAsBalloon,
+        guard let object = selectedObjectIgnoringPose, object.importedAsBalloon,
               case .imported(let model) = object.kind else { return nil }
         return model
     }
@@ -497,6 +540,8 @@ final class SceneState {
     }
 
     var workspaceObjects: [SceneObject] { objects + vrm.subjects.map(avatarObject) }
+    /// Like `workspaceObjects`, observing placed objects' structure only. Avatars are observed as before.
+    var workspaceObjectsIgnoringPose: [SceneObject] { objectsIgnoringPose + vrm.subjects.map(avatarObject) }
 
     var selectedWorkspaceObjectRow: WorkspaceObjectRow? {
         guard let selection else { return nil }
@@ -516,6 +561,15 @@ final class SceneState {
         vrm.subject(withID: id).map(avatarObject) ?? objects.first { $0.id == id }
     }
 
+    /// Like `workspaceObject(_:)`, observing a placed object's structure only; its pose is current but untracked.
+    func workspaceObjectIgnoringPose(_ id: UUID) -> SceneObject? {
+        vrm.subject(withID: id).map(avatarObject) ?? objectsIgnoringPose.first { $0.id == id }
+    }
+
+    var selectedObjectIgnoringPose: SceneObject? {
+        selection.flatMap(workspaceObjectIgnoringPose)
+    }
+
     static func validObjectName(_ input: String) -> String? {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.rangeOfCharacter(from: .newlines) == nil else { return nil }
@@ -532,7 +586,7 @@ final class SceneState {
         } == true
     }
 
-    var hasPhotographySet: Bool { objects.contains(where: \.isPhotographySet) }
+    var hasPhotographySet: Bool { objectsIgnoringPose.contains(where: \.isPhotographySet) }
 
     var propRightEdge: Float {
         objects.lazy.filter { !$0.isPhotographySet }.reduce(0) { max($0, $1.position.x + $1.size.x / 2) }
@@ -1633,7 +1687,7 @@ final class SceneState {
     }
 
     func supportsSurfaceAnchor(on id: UUID) -> Bool {
-        guard let object = workspaceObject(id), object.importedAsBalloon,
+        guard let object = workspaceObjectIgnoringPose(id), object.importedAsBalloon,
               case .imported(let model) = object.kind else { return false }
         return model.localSurfaceForceMesh != nil
     }
@@ -1748,7 +1802,7 @@ final class SceneState {
 
     func canEditImportedSurfaceSculpt(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
-        guard canDisplayImportedSculpt(on: id), let object = workspaceObject(id) else { return false }
+        guard canDisplayImportedSculpt(on: id), let object = workspaceObjectIgnoringPose(id) else { return false }
         switch object.kind {
         case .balloon: return HeartPreviewMesh.hasSculptSource && (0..<3).allSatisfy { object.size[$0] > 0 }
         case .imported(let model): return model.localSculptMesh != nil
@@ -1826,7 +1880,7 @@ final class SceneState {
     }
 
     private func canDisplayImportedSculpt(on id: UUID) -> Bool {
-        guard let object = workspaceObject(id), object.fixed else { return false }
+        guard let object = workspaceObjectIgnoringPose(id), object.fixed else { return false }
         if object.kind == .balloon { return membranes[id] == nil }
         return object.importedAsBalloon && importedDoublePresses[id] == nil &&
             importedMembranes[id]?.checkpoint.chamber == nil
@@ -1848,12 +1902,12 @@ final class SceneState {
 
     func canEditImportedSurfaceForce(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
-        guard let object = workspaceObject(id) else { return false }
+        guard let object = workspaceObjectIgnoringPose(id) else { return false }
         return surfaceForceModel(for: object) != nil
     }
 
     func usesRelativeImportedSurfaceForce(on id: UUID) -> Bool {
-        guard case .imported(let model)? = workspaceObject(id)?.kind else { return false }
+        guard case .imported(let model)? = workspaceObjectIgnoringPose(id)?.kind else { return false }
         return model.isExactRoundNormalCarrier
     }
 
@@ -2005,7 +2059,7 @@ final class SceneState {
         _ = membraneMembershipRevision
         let occupied = Set(importedDoublePresses.values.flatMap(\.toolIDs) +
             unavailableImportedDoublePresses.values.flatMap { $0.presses.map(\.toolID) })
-        return objects.filter { object in
+        return objectsIgnoringPose.filter { object in
             !occupied.contains(object.id) && Self.isFiniteFixedPress(object)
         }
     }
@@ -2094,7 +2148,7 @@ final class SceneState {
         _ = membraneMembershipRevision
         guard isPaused, let trial = importedDoublePresses[balloonID],
               importedMembraneSurfaces[balloonID] == nil,
-              trial.toolIDs.allSatisfy({ workspaceObject($0) != nil }),
+              trial.toolIDs.allSatisfy({ workspaceObjectIgnoringPose($0) != nil }),
               trial.contacts.isEmpty, trial.finiteFaceContacts.isEmpty,
               trial.presses.values.allSatisfy({ $0.checkpoint == .rest }) else { return false }
         return !importedAirChamberIsSealed(for: balloonID)

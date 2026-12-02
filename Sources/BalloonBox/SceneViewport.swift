@@ -1,5 +1,6 @@
 import AppKit
 import Metal
+import Observation
 import RealityKit
 import SwiftUI
 import simd
@@ -113,7 +114,7 @@ struct SceneViewport: View {
             Button(command.rawValue) {
                 command.perform(in: state, viewportSize: viewportSize, navigationEnabled: navigationEnabled)
             }
-            .disabled((command == .frameSelected && state.selectedObject == nil) ||
+            .disabled((command == .frameSelected && state.selectedObjectIgnoringPose == nil) ||
                       (command == .clearObservationCenter && state.editorCamera.observationPivot == nil))
         }
     }
@@ -138,9 +139,11 @@ struct SceneViewport: View {
     }
 
     private var viewport: some View {
+        // Poses reach the viewport directly (see WorkspaceARView.observeObjectPoses), so a drag
+        // or a running step re-evaluates neither this body nor the representable.
         RealityViewportRepresentable(
             state: state,
-            objects: state.workspaceObjects,
+            objectStructure: state.objectStructureRevision,
             avatars: state.vrm.subjects,
             membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
@@ -234,7 +237,7 @@ struct SceneViewport: View {
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.glass)
-                    .disabled(!navigationEnabled || state.selectedObject == nil)
+                    .disabled(!navigationEnabled || state.selectedObjectIgnoringPose == nil)
                     .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。")
                 }
             }
@@ -257,7 +260,8 @@ enum TransformTool: String, CaseIterable, Identifiable {
 
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
-    let objects: [SceneObject]
+    /// Only invalidates the representable; `updateNSView` reads the current objects.
+    let objectStructure: Int
     let avatars: [VRMPhotoSubject]
     let membranes: [UUID: MembraneSnapshot.Display]
     let importedMembranes: [UUID: ImportedMembraneSurface]
@@ -285,7 +289,9 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WorkspaceARView, context: Context) {
-        view.update(state: state, objects: objects, avatars: avatars, selection: selection,
+        // Read the objects now rather than in the body: their poses are not observed there,
+        // so a copy taken by the body could be older than the entities already are.
+        view.update(state: state, objects: state.workspaceObjectsIgnoringPose, avatars: avatars, selection: selection,
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
@@ -327,6 +333,7 @@ final class WorkspaceARView: ARView {
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
     private weak var state: SceneState?
+    private weak var poseObservedState: SceneState?
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
     private var vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = []
@@ -455,6 +462,7 @@ final class WorkspaceARView: ARView {
         self.onObjectTransformEnded = onObjectTransformEnded
         self.tool = tool
         self.combinesMoveAndRotate = combinesMoveAndRotate
+        observeObjectPoses(of: state)
 
         let identifiers = Set(objects.map(\.id))
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
@@ -527,6 +535,34 @@ final class WorkspaceARView: ARView {
             setCamera(target, action: "聚焦选中物体")
             if navigationEnabled { window?.makeFirstResponder(self) }
         }
+    }
+
+    /// Placed objects' poses change on every drag event and running step. Apply them here,
+    /// coalesced to one pass per main-actor turn, instead of through SwiftUI and `update`.
+    private func observeObjectPoses(of state: SceneState) {
+        guard poseObservedState !== state else { return }
+        poseObservedState = state
+        withObservationTracking {
+            _ = state.objectPoseRevision
+        } onChange: { [weak self, weak state] in
+            // Called before the change is stored; apply it once the mutation has finished.
+            Task { @MainActor [weak self, weak state] in
+                guard let self, let state, self.state === state, self.poseObservedState === state else { return }
+                self.poseObservedState = nil
+                self.applyObjectPoses(of: state)
+            }
+        }
+    }
+
+    private func applyObjectPoses(of state: SceneState) {
+        observeObjectPoses(of: state)
+        for object in state.objectsIgnoringPose {
+            if let entity = entities[object.id] { updatePlacement(of: object, on: entity) }
+            if let outline = placementOutlines[object.id] { updatePlacement(of: object, on: outline) }
+        }
+        if let id = selectedObject?.id, let current = state.workspaceObjectIgnoringPose(id) { selectedObject = current }
+        updateGizmo()
+        updateSurfaceMarkers()
     }
 
     private func updatePlacement(of object: SceneObject, on entity: Entity) {
