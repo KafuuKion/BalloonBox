@@ -381,21 +381,37 @@ struct PhotoDepthEditing {
         }
     }
 
+    /// The samples one edit replaced, sorted by index. Eight bytes per sample, about half a dictionary entry.
+    private struct UndoStep {
+        let indices: [UInt32]
+        let depths: [Float]
+
+        init(_ previous: [Int: Float]) {
+            let sorted = previous.sorted { $0.key < $1.key }
+            indices = sorted.map { UInt32(truncatingIfNeeded: $0.key) }
+            depths = sorted.map(\.value)
+        }
+
+        // Completed pointer strokes can contain NaN for the original missing-depth sample.
+        func matches(_ other: Self) -> Bool {
+            indices == other.indices && depths.map(\.bitPattern) == other.depths.map(\.bitPattern)
+        }
+    }
+
     private(set) var edited: ScreenDepth?
     private var stroke: Stroke?
-    private var undoHistory: [[Int: Float]] = []
+    private var undoHistory: [UndoStep] = []
     private var undoSampleCount = 0
     private var undoHistoryID = UUID()
+    /// Older edits merged into the depth once the per-stroke history reached its memory budget.
+    private(set) var mergedEarlierEdits = false
 
     init(edited: ScreenDepth? = nil) { self.edited = edited }
 
-    // Completed pointer strokes can contain NaN for the original missing-depth sample.
     func hasSameStrokeHistory(as other: Self) -> Bool {
         if undoHistoryID == other.undoHistoryID { return true }
-        guard undoHistory.count == other.undoHistory.count else { return false }
-        return zip(undoHistory, other.undoHistory).allSatisfy { lhs, rhs in
-            lhs.count == rhs.count && lhs.allSatisfy { rhs[$0.key]?.bitPattern == $0.value.bitPattern }
-        }
+        guard undoHistory.count == other.undoHistory.count, mergedEarlierEdits == other.mergedEarlierEdits else { return false }
+        return zip(undoHistory, other.undoHistory).allSatisfy { $0.matches($1) }
     }
 
     var canUndo: Bool { !undoHistory.isEmpty || stroke?.touched.isEmpty == false }
@@ -654,11 +670,13 @@ struct PhotoDepthEditing {
     private mutating func remember(_ previous: [Int: Float]) {
         guard !previous.isEmpty, let edited else { return }
         undoHistoryID = UUID()
-        undoHistory.append(previous)
+        undoHistory.append(UndoStep(previous))
         undoSampleCount += previous.count
-        // Keep at most two full rasters' worth of undo samples, regardless of stroke sizes.
-        while undoSampleCount > edited.values.count * 2, undoHistory.count > 1 {
-            undoSampleCount -= undoHistory.removeFirst().count
+        // Keep at most four full rasters' worth of undo samples, the memory two used to take as
+        // dictionaries. Beyond that the oldest edits merge into the depth, and the editor says so.
+        while undoSampleCount > edited.values.count * 4, undoHistory.count > 1 {
+            undoSampleCount -= undoHistory.removeFirst().indices.count
+            mergedEarlierEdits = true
         }
     }
 
@@ -666,8 +684,8 @@ struct PhotoDepthEditing {
         finish()
         guard let previous = undoHistory.popLast() else { return false }
         undoHistoryID = UUID()
-        undoSampleCount -= previous.count
-        for (index, depth) in previous { edited?.replaceSample(at: index, with: depth) }
+        undoSampleCount -= previous.indices.count
+        for (index, depth) in zip(previous.indices, previous.depths) { edited?.replaceSample(at: Int(index), with: depth) }
         return true
     }
 

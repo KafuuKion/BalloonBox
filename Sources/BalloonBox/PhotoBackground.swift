@@ -420,6 +420,12 @@ final class PhotoBackground {
         return depthEditing.canUndo
     }
 
+    /// The oldest depth edits no longer have their own 撤销一笔 step.
+    var mergedEarlierDepthStrokes: Bool {
+        _ = depthEditRevision
+        return depthEditing.mergedEarlierEdits
+    }
+
     func sampleEditedDepth(at point: SIMD2<Float>) -> Float? {
         compositingDepth?.map.value(at: point)
     }

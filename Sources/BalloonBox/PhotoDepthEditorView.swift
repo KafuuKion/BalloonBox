@@ -423,6 +423,11 @@ struct PhotoDepthEditorView: View {
                     .disabled(strokeActive || !photography.canUndoDepthStroke)
                     .fixedSize()
                 }
+                if photography.mergedEarlierDepthStrokes {
+                    Text("较早的深度修正已合并，不能再逐笔撤销。可在「操作历史」中回到更早的步骤。")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 selectionControls
                 if tools.tool == .gradient { gradientControls }
                 if tools.tool == .soften {
