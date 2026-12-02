@@ -41,9 +41,11 @@ enum HeartPreviewMesh {
         return try MeshResource.generate(from: [descriptor])
     }
 
+    #if BALLOONBOX_OFFSCREEN
     static func validateResource() throws {
         _ = try loadGeometry()
     }
+    #endif
 
     nonisolated static let sculptAssetSHA256 = "fccb263a53cb523da4ffd62b7d0578c7594d196f9a35b3b49515c201e05f1696"
     private nonisolated static let sculptIndicesSHA256 = "9a045a698860bc2af5c2f2738e51ca812434a2b023d9481d50de1c5fb12c334a"

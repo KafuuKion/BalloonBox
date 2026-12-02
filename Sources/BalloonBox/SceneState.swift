@@ -565,6 +565,7 @@ final class SceneState {
         return object.id
     }
 
+    #if BALLOONBOX_OFFSCREEN
     @discardableResult
     func importModel(from url: URL, asBalloon: Bool = false) async throws -> UUID {
         let model = try await ImportedModel.load(from: url)
@@ -572,6 +573,7 @@ final class SceneState {
         try Task.checkCancellation()
         return placeImportedModel(model, asBalloon: asBalloon, ready: ready)
     }
+    #endif
 
     @discardableResult
     func placeImportedModel(_ model: ImportedModel, asBalloon: Bool,
@@ -586,29 +588,35 @@ final class SceneState {
         return id
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func importVRM(from url: URL) async throws {
         let avatar = try await VRMPhotoStage.prepareImport(from: url)
         try Task.checkCancellation()
         try placeImportedVRM(avatar)
     }
+    #endif
 
     func placeImportedVRM(_ avatar: VRMAvatar) throws {
         selection = try vrm.installImportedAvatar(avatar, rightEdge: propRightEdge)
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func removeVRM() {
         guard let id = vrm.activeID else { return }
         removeObjectFromScene(id)
     }
+    #endif
 
     func removableObjectName(_ id: UUID) -> String? {
         workspaceObject(id)?.name ?? unavailableResources.first(where: { $0.id == id })?.name ??
             vrm.unavailableAvatar(withID: id)?.resource.filename
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func removeObjectFromScene(_ id: UUID) {
         removeObjectsFromScene([id])
     }
+    #endif
 
     func removeObjectsFromScene(_ ids: Set<UUID>) {
         let rows = workspaceRows
@@ -2030,30 +2038,6 @@ final class SceneState {
         }
     }
 
-    #if BALLOONBOX_PAIRED_WALL_QA
-    func configureObliqueWallExperiment(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID)
-        -> PairedWallExperiment.Rejection? {
-        guard let hashes = Self.obliqueSourceHashes(balloon: workspaceObject(balloonID),
-                    inner: workspaceObject(chamberTool), exterior: workspaceObject(exteriorTool))
-        else { return .notReady }
-        return configurePairedWallTrial(for: balloonID, chamberTool: chamberTool, exteriorTool: exteriorTool) {
-            try $0.prepareObliqueWallExperiment(chamber: $1, geometries: $2, sourceHashes: hashes)
-        }
-    }
-
-    private static func obliqueSourceHashes(balloon: SceneObject?, inner: SceneObject?, exterior: SceneObject?)
-        -> ObliquePairedWallRuntime.SourceHashes? {
-        func digest(_ object: SceneObject?) -> String? {
-            guard case .imported(let model)? = object?.kind else { return nil }
-            return model.sceneResource?.sha256?.lowercased()
-        }
-        guard let balloon = digest(balloon), let inner = digest(inner), let exterior = digest(exterior)
-        else { return nil }
-        let hashes = ObliquePairedWallRuntime.SourceHashes(balloon: balloon, chamberTool: inner, exteriorTool: exterior)
-        return hashes.isValid ? hashes : nil
-    }
-    #endif
-
     private func configurePairedWallTrial(for balloonID: UUID, chamberTool: UUID, exteriorTool: UUID,
         prepare: (inout ImportedDoublePressMembrane, DonutAirChamber,
                   [UUID: ImportedDoublePressMembrane.ToolContact.Geometry]) throws -> Void)
@@ -2550,19 +2534,6 @@ final class SceneState {
                                                   geometry: geometry)
                 }
             }
-            #if BALLOONBOX_PAIRED_WALL_QA
-            if prototype.usesObliqueWallExperiment {
-                let otherImports = obstacles.compactMap { obstacle -> ImportedDoublePressMembrane.ToolContact.Geometry? in
-                    guard !prototype.toolIDs.contains(obstacle.id), !obstacle.isBalloon,
-                          case .imported(let prop) = obstacle.kind, let shape = prop.rigidContact else { return nil }
-                    let tool = MembranePose(obstacle)
-                    return .init(mesh: shape, origin: frame.local(tool.origin), orientation: frame.rotation.inverse * tool.rotation)
-                }
-                prototype.advanceObliqueWallExperiment(geometries: geometries, otherImports: otherImports, by: Double(Self.step))
-                importedDoublePresses[object.id] = prototype
-                return
-            }
-            #endif
             prototype.advance(contacts: contacts, geometries: geometries, by: Double(Self.step))
             importedDoublePresses[object.id] = prototype
             return
@@ -2681,11 +2652,7 @@ extension SceneState {
         }
 
         private func sameObliqueRuntime(as other: Self) -> Bool {
-            #if BALLOONBOX_PAIRED_WALL_QA
-            doublePresses.compactMapValues(\.obliqueHistory) == other.doublePresses.compactMapValues(\.obliqueHistory)
-            #else
             true
-            #endif
         }
     }
 
@@ -2816,16 +2783,7 @@ extension SceneState {
         let hasUnavailableOblique = unavailableImportedDoublePresses.values.contains(where: \.hasObliqueWall)
         let cannotSave = PhotoCheckError("斜向双壁当前没有可完整保存的已验证持压状态。请保留工作区；不会写出缺失形变的文件。")
         guard includingCheckpoint || (obliqueTrials.isEmpty && !hasUnavailableOblique) else { throw cannotSave }
-        var obliqueCheckpoints: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
-        #if BALLOONBOX_PAIRED_WALL_QA
-        for (id, trial) in obliqueTrials {
-            do {
-                obliqueCheckpoints[id] = .init(obliqueWall: try trial.makeObliqueCheckpoint())
-            } catch {
-                throw cannotSave
-            }
-        }
-        #endif
+        let obliqueCheckpoints: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
         return try assembleDocument(photography: photography, includingCheckpoint: includingCheckpoint,
                                     photoConfiguration: photoConfiguration, panelLayout: panelLayout,
                                     obliqueCheckpoints: obliqueCheckpoints, includesHeldPadPayload: includingCheckpoint)
@@ -3243,15 +3201,6 @@ extension SceneState {
             tools[object.id] = tool
         }
         do {
-            #if BALLOONBOX_PAIRED_WALL_QA
-            if let oblique = saved.obliqueWall {
-                guard let hashes = obliqueSourceHashes(balloon: balloon, inner: selected[0], exterior: selected[1])
-                else { throw SceneDocument.DocumentError.invalidContents }
-                let trial = try ImportedDoublePressMembrane(restoringOblique: oblique, mesh: mesh, index: index,
-                                                            chamber: chamber, tools: tools, sourceHashes: hashes)
-                return (ImportedLocalMembrane(mesh: mesh, indexedBy: index), trial)
-            }
-            #endif
             let trial = try ImportedDoublePressMembrane(restoringPaired: saved, mesh: mesh, index: index,
                                                         chamber: chamber, tools: tools)
             return (ImportedLocalMembrane(mesh: mesh, indexedBy: index), trial)
@@ -3625,6 +3574,7 @@ private enum PreviewPhysics {
     }
 }
 
+#if BALLOONBOX_OFFSCREEN
 extension SceneState {
     static func check() throws {
         enum Failure: String, LocalizedError {
@@ -3698,3 +3648,4 @@ extension SceneState {
               abs(onFloor.position.y - initial.collisionRadius) < 0.005 else { throw Failure.floor }
     }
 }
+#endif

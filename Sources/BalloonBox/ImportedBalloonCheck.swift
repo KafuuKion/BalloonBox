@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CryptoKit
 import Foundation
 import Metal
@@ -333,3 +334,4 @@ enum ImportedBalloonCheck {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
+#endif

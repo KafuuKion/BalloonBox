@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -291,3 +292,4 @@ enum PhotoShadowCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write photo shadow PNG")
     }
 }
+#endif

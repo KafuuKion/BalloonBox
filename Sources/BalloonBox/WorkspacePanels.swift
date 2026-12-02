@@ -483,6 +483,7 @@ struct WorkspaceFocusCommands: Commands {
     }
 }
 
+#if BALLOONBOX_OFFSCREEN
 extension WorkspacePanelController {
     static func checkWithoutWindow() throws {
         let name = "BalloonBox.Offscreen.Workspace.\(UUID().uuidString)"
@@ -583,3 +584,4 @@ extension WorkspacePanelController {
         print("Both panel visibility states and widths restored from preferences and project settings without a window")
     }
 }
+#endif

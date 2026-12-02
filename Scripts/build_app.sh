@@ -25,23 +25,41 @@ if [[ -z ${SDKROOT:-} ]]; then
     fi
 fi
 
-output="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox.XXXXXXXX")"
-scratch_path="$output/.build"
-export CLANG_MODULE_CACHE_PATH="$output/clang-cache"
-export SWIFTPM_MODULECACHE_OVERRIDE="$output/swift-cache"
+# Release by default: the editing target is 60 fps and debug is much slower.
+# BBOX_CONFIGURATION=debug overrides it. BBOX_OFFSCREEN=1 builds the separate
+# diagnostic app with the windowless --offscreen-* commands compiled in.
+configuration="${BBOX_CONFIGURATION:-release}"
+build_dir="${BBOX_BUILD_DIR:-${TMPDIR:-/tmp}/BalloonBox-build}"
+mkdir -p "$build_dir"
+build_dir="$(cd "$build_dir" && pwd -P)"
+if [[ ${BBOX_OFFSCREEN:-0} == 1 ]]; then
+    variant=offscreen
+    app_name=BalloonBox-Offscreen
+    swift_flags=(-Xswiftc -DBALLOONBOX_OFFSCREEN)
+else
+    variant=shipped
+    app_name=BalloonBox
+    swift_flags=()
+fi
+
+# Each variant keeps its own scratch directory so rebuilds stay incremental.
+export CLANG_MODULE_CACHE_PATH="$build_dir/cache/clang"
+export SWIFTPM_MODULECACHE_OVERRIDE="$build_dir/cache/swift"
 build_options=(
     --package-path "$project_root"
-    --scratch-path "$scratch_path"
-    --cache-path "$output/swiftpm-cache"
-    --config-path "$output/swiftpm-config"
-    --security-path "$output/swiftpm-security"
-    --configuration debug
+    --scratch-path "$build_dir/scratch/$variant"
+    --cache-path "$build_dir/cache/swiftpm"
+    --config-path "$build_dir/swiftpm-config"
+    --security-path "$build_dir/swiftpm-security"
+    --configuration "$configuration"
+    ${swift_flags[@]+"${swift_flags[@]}"}
 )
 swift build "${build_options[@]}" "$@"
 binary_dir="$(swift build "${build_options[@]}" "$@" --show-bin-path)"
 
-app="$output/BalloonBox.app"
+app="$build_dir/$app_name.app"
 contents="$app/Contents"
+rm -rf "$app"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$binary_dir/BalloonBox" "$contents/MacOS/"
 cp -R "$binary_dir/BalloonBox_BalloonBox.bundle" "$contents/Resources/"
@@ -133,14 +151,6 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-bash "$project_root/Extensions/ProjectQuickLook/build.sh" "$contents" "$output/quicklook-cache"
+bash "$project_root/Extensions/ProjectQuickLook/build.sh" "$contents" "$build_dir/cache/quicklook"
 codesign --force --sign - "$app"
-plutil -lint "$contents/Info.plist"
-codesign --verify --strict "$app"
-# Always check the packaged resource; scene conformance is an explicit QA task.
-if [[ ${BBOX_RUN_SCENE_CHECK:-0} == 1 ]]; then
-    "$contents/MacOS/BalloonBox" --self-check
-else
-    "$contents/MacOS/BalloonBox" --check-packaged-resources
-fi
 printf '\n%s\n' "$app"

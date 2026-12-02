@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -6,31 +7,6 @@ import simd
 @MainActor
 enum VRMPhotoCheck {
     static func run(fixtures: URL, output: URL, depthPhoto: URL?) async throws {
-        if (try? fixtures.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-            if fixtures.pathExtension.lowercased() == "vrma" {
-                let model = try OffscreenCheck.value(depthPhoto, "provide the official Twist VRM for the motion project save")
-                let document = output.appendingPathComponent("vrm-motion.balloonbox.json")
-                try await VRMMotionDocumentCheck.save(model: model, motion: fixtures, document: document, output: output)
-                return
-            }
-            if fixtures.lastPathComponent.hasSuffix(".balloonbox.json") {
-                if depthPhoto?.lastPathComponent == "--expect-missing" {
-                    try await VRMMotionDocumentCheck.reopenMissing(document: fixtures, output: output)
-                } else {
-                    try await VRMMotionDocumentCheck.reopen(document: fixtures, output: output)
-                }
-                return
-            }
-            let source = try OffscreenCheck.value(depthPhoto, "provide a photo or a VRM animation for the Twist check")
-            if source.lastPathComponent == "--hand-poses" {
-                try await VRMHandPoseCheck.run(model: fixtures, output: output)
-            } else if source.pathExtension.lowercased() == "vrma" {
-                try await VRMAnimationCheck.run(model: fixtures, motion: source, output: output)
-            } else {
-                try await VRMPosePresetCheck.run(model: fixtures, photo: source, output: output)
-            }
-            return
-        }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
         let scene = SceneState()
@@ -249,3 +225,4 @@ enum VRMPhotoCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write VRM preview PNG")
     }
 }
+#endif

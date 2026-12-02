@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 import ImageIO
 import Metal
@@ -252,3 +253,4 @@ enum PhotoSetCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write photo set PNG")
     }
 }
+#endif

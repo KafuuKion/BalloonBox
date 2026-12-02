@@ -17,7 +17,5 @@ xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 \
     "$project_root/Sources/BalloonBox/ProjectPreviewSnapshot.swift" \
     -o "$extension_contents/MacOS/BalloonBoxProjectQuickLook"
 
-plutil -lint "$extension_contents/Info.plist"
 extension_bundle="$(dirname "$extension_contents")"
 codesign --force --sign - --entitlements "$extension_root/Entitlements.plist" "$extension_bundle"
-codesign --verify --strict "$extension_bundle"

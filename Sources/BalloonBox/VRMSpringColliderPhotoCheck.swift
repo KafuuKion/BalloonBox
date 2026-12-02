@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -318,3 +319,4 @@ enum VRMSpringColliderPhotoCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write spring collider photography PNG")
     }
 }
+#endif

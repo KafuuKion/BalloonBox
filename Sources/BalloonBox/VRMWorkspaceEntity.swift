@@ -98,6 +98,7 @@ final class VRMWorkspaceEntity {
     }
     private var textureResources: [TextureKey: TextureResource] = [:]
 
+    #if BALLOONBOX_OFFSCREEN
     var modelEntities: [ModelEntity] { model.map { [$0] } ?? [] }
     var allocatedMesh: LowLevelMesh? { mesh }
 
@@ -181,6 +182,7 @@ final class VRMWorkspaceEntity {
                 sourceHasToon: false, unsupportedUVSets: [])
         }
     }
+    #endif
 
     init(id: UUID) {
         self.id = id
@@ -347,6 +349,7 @@ final class VRMWorkspaceEntity {
         bounds = newBounds
     }
 
+    #if BALLOONBOX_OFFSCREEN
     /// Reads the rendered buffers themselves. Parts retain root-local vertices and part-local indexes.
     func readback() -> [PhotoMesh] {
         guard let mesh = model?.model?.mesh.lowLevelMesh else { return [] }
@@ -373,6 +376,7 @@ final class VRMWorkspaceEntity {
         }
         return output
     }
+    #endif
 
     private func setMeshParts(_ frame: PreparedFrame, for mesh: LowLevelMesh) {
         mesh.parts.replaceAll(zip(frame.draws, frame.bounds).enumerated().map { index, part in
@@ -498,11 +502,13 @@ final class VRMWorkspaceEntity {
         }
     }
 
+    #if BALLOONBOX_OFFSCREEN
     private func unsupportedUVSets(for materialIndex: Int) -> [Int] {
         guard materials.indices.contains(materialIndex), let source = materials[materialIndex] else { return [] }
         let available = Set(materialUVSets[materialIndex])
         return source.textureCoordinateSets.filter { !(0...7).contains($0) || !available.contains($0) }
     }
+    #endif
 
     private nonisolated static func normalsFor(_ positions: [SIMD3<Float>], indices: [UInt32], reverseWinding: Bool) throws -> [SIMD3<Float>] {
         var normals = Array(repeating: SIMD3<Float>.zero, count: positions.count)

@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 import Metal
 import RealityKit
@@ -353,3 +354,4 @@ enum MembraneSceneCheck {
 
     private static func xyz(_ vector: SIMD3<Double>) -> [Double] { [vector.x, vector.y, vector.z] }
 }
+#endif

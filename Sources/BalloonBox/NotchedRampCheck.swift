@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -310,3 +311,4 @@ enum NotchedRampCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write notched ramp PNG")
     }
 }
+#endif

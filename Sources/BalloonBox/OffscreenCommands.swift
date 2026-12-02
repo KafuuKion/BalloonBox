@@ -1,0 +1,174 @@
+#if BALLOONBOX_OFFSCREEN
+import AppKit
+import Foundation
+
+/// Command-line diagnostics for the separate offscreen build (`BBOX_OFFSCREEN=1 bash Scripts/build_app.sh`).
+/// Every mode runs without an activated application or a visible window, so it never takes focus.
+@MainActor
+enum OffscreenCommands {
+    /// Returns false when the first argument is not an offscreen command, so the normal app starts.
+    static func run(_ arguments: [String]) async -> Bool {
+        guard let command = arguments.dropFirst().first, commands.contains(command) else { return false }
+        do {
+            try await perform(command, arguments)
+        } catch {
+            FileHandle.standardError.write(Data("BalloonBox check failed: \(error.localizedDescription)\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+        return true
+    }
+
+    private static let commands: Set<String> = [
+        "--self-check", "--check-packaged-resources",
+        "--offscreen-check", "--offscreen-import-check", "--offscreen-layout-check",
+        "--offscreen-workspace-navigation-check", "--offscreen-action-history-check",
+        "--offscreen-named-camera-view-selection", "--offscreen-object-png-check",
+        "--offscreen-fixed-photo-object-edit-check", "--offscreen-prop-rigid-interaction-check",
+        "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
+        "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check",
+        "--offscreen-project-checkpoint-save", "--offscreen-project-checkpoint-reopen",
+        "--offscreen-photo-check", "--offscreen-photo-set-check", "--offscreen-camera-lens-check",
+        "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
+        "--offscreen-photo-lighting-check", "--offscreen-photo-shadow-check", "--offscreen-photo-receiver-check",
+        "--offscreen-vrm-photo-check", "--offscreen-vrm-limb-history-check", "--offscreen-vrm-spring-check",
+        "--offscreen-vrm-spring-photo", "--offscreen-vrm-spring-collider-check",
+    ]
+
+    private static func usage(_ text: String) -> Never {
+        FileHandle.standardError.write(Data("Usage: BalloonBox \(text)\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+
+    private static func perform(_ command: String, _ arguments: [String]) async throws {
+        let url = { (index: Int) in URL(fileURLWithPath: arguments[index]) }
+        switch command {
+        case "--self-check":
+            try SceneState.check()
+            print("BalloonBox scene check passed")
+            fallthrough
+        case "--check-packaged-resources":
+            try HeartPreviewMesh.validateResource()
+            print("BalloonBox preview mesh check passed")
+
+        // Workspace viewport, layout, navigation and history.
+        case "--offscreen-check":
+            guard arguments.count == 3 else { usage("--offscreen-check <snapshot.png>") }
+            try await SceneViewport.runOffscreenCheck(snapshotURL: url(2))
+        case "--offscreen-import-check":
+            guard arguments.count == 4 else { usage("--offscreen-import-check <ContactPads.usdz> <snapshot.png>") }
+            try await SceneViewport.runOffscreenImportCheck(modelURL: url(2), snapshotURL: url(3))
+        case "--offscreen-layout-check":
+            try WorkspacePanelController.checkWithoutWindow()
+            try await WorkspacePanelHistoryCheck.run()
+        case "--offscreen-workspace-navigation-check":
+            guard arguments.count <= 3 else { usage("--offscreen-workspace-navigation-check [depth-photo]") }
+            try await WorkspaceNavigationCheck.run(photoURL: arguments.count == 3 ? url(2) : nil)
+        case "--offscreen-action-history-check":
+            guard arguments.count <= 4 else { usage("--offscreen-action-history-check [model.usdz] [depth-photo]") }
+            let photo = arguments.count == 4 ? url(3) : nil
+            try await ProjectActionHistoryCheck.run(modelURL: arguments.count >= 3 ? url(2) : nil, photoURL: photo)
+            if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+        case "--offscreen-named-camera-view-selection":
+            try await ProjectActionHistoryCheck.checkNamedCameraViewSelection()
+        case "--offscreen-object-png-check":
+            guard arguments.count == 3 else { usage("--offscreen-object-png-check <output-directory>") }
+            try await WorkspaceObjectExportCheck.run(to: url(2))
+        case "--offscreen-fixed-photo-object-edit-check":
+            guard (3...4).contains(arguments.count) else {
+                usage("--offscreen-fixed-photo-object-edit-check <output-directory> [depth-photo]")
+            }
+            try await SceneViewport.checkFixedPhotoObjectEditing(photoURL: arguments.count == 4 ? url(3) : nil, output: url(2))
+
+        // Physics, imported models and membranes.
+        case "--offscreen-prop-rigid-interaction-check":
+            try PropRigidInteractionCheck.run()
+        case "--offscreen-membrane-check":
+            guard arguments.count == 4 else { usage("--offscreen-membrane-check <ContactPads.usdz> <output-directory>") }
+            try await MembraneSceneCheck.run(modelURL: url(2), outputDirectory: url(3))
+        case "--offscreen-membrane-photo-check":
+            guard arguments.count == 4 else { usage("--offscreen-membrane-photo-check <ContactPads.usdz> <output-directory>") }
+            try await MembranePhotoCheck.run(modelURL: url(2), outputDirectory: url(3))
+        case "--offscreen-notched-ramp-check":
+            guard arguments.count == 4 else { usage("--offscreen-notched-ramp-check <NotchedRamp.usdz> <output-directory>") }
+            try await NotchedRampCheck.run(modelURL: url(2), outputDirectory: url(3))
+        case "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check":
+            guard arguments.count == 5 else { usage("\(command) <asset.usdz> <reference.json> <output-directory>") }
+            try await ImportedBalloonCheck.run(asset: url(2), reference: url(3), outputDirectory: url(4),
+                                               staticOnly: command == "--offscreen-static-balloon-import-check")
+
+        // Project save and reopen in separate processes.
+        case "--offscreen-project-checkpoint-save":
+            guard arguments.count == 6 else {
+                usage("--offscreen-project-checkpoint-save <ContactPads.usdz> <spring.vrm> <project.json> <output-directory>")
+            }
+            try await ProjectCheckpointCheck.save(modelURL: url(2), vrmURL: url(3), sceneFile: url(4), outputDirectory: url(5))
+        case "--offscreen-project-checkpoint-reopen":
+            let expectWrongUSDZ = arguments.count == 5 && arguments[4] == "--expect-wrong-usdz"
+            let relinkUSDZ = arguments.count == 6 && arguments[4] == "--relink-physical-usdz"
+            guard arguments.count == 4 || expectWrongUSDZ || relinkUSDZ else {
+                usage("--offscreen-project-checkpoint-reopen <project.json> <output-directory> [--expect-wrong-usdz | --relink-physical-usdz <exact-usdz-copy>]")
+            }
+            try await ProjectCheckpointCheck.reopen(sceneFile: url(2), outputDirectory: url(3),
+                                                    expectWrongUSDZ: expectWrongUSDZ || relinkUSDZ,
+                                                    exactRelinkURL: relinkUSDZ ? url(5) : nil)
+
+        // Photography.
+        case "--offscreen-photo-check":
+            guard arguments.count >= 4 else { usage("--offscreen-photo-check <fixtures-directory> <output-directory> [model.usdz ...]") }
+            try await PhotoBackground.checkWithoutWindow(fixtures: url(2), output: url(3),
+                                                         models: arguments.dropFirst(4).map { URL(fileURLWithPath: $0) })
+        case "--offscreen-photo-set-check":
+            guard arguments.count == 4 else { usage("--offscreen-photo-set-check <PhotoSet.usdz> <output-directory>") }
+            try await PhotoSetCheck.run(modelURL: url(2), outputDirectory: url(3))
+        case "--offscreen-camera-lens-check":
+            guard arguments.count == 4 else { usage("--offscreen-camera-lens-check <depth.heic> <output-directory>") }
+            try await CameraLensCheck.run(depthURL: url(2), outputDirectory: url(3))
+        case "--offscreen-photo-export-check":
+            guard arguments.count == 4 else { usage("--offscreen-photo-export-check <depth.heic> <output-directory>") }
+            try await PhotoExportCheck.run(depthURL: url(2), outputDirectory: url(3))
+        case "--offscreen-photo-exif-check":
+            guard arguments.count == 5 else { usage("--offscreen-photo-exif-check first|off|on <HDR-depth-camera-photo.heic> <output-directory>") }
+            try await PhotoExifCheck.run(phase: arguments[2], photoURL: url(3), output: url(4))
+        case "--offscreen-photo-hdr-read":
+            guard arguments.count == 3 else { usage("--offscreen-photo-hdr-read <exported.heic>") }
+            try PhotoHDRCheck.readExport(url: url(2))
+        case "--offscreen-photo-lighting-check":
+            guard (3...4).contains(arguments.count) else { usage("--offscreen-photo-lighting-check <output-directory> [depth.heic]") }
+            try await PhotoLightingCheck.run(output: url(2), depthPhoto: arguments.count == 4 ? url(3) : nil)
+        case "--offscreen-photo-shadow-check":
+            guard (3...4).contains(arguments.count) else { usage("--offscreen-photo-shadow-check <output-directory> [depth.heic]") }
+            try await PhotoShadowCheck.run(outputDirectory: url(2), depthPhoto: arguments.count == 4 ? url(3) : nil)
+        case "--offscreen-photo-receiver-check":
+            guard (3...4).contains(arguments.count) else { usage("--offscreen-photo-receiver-check <output-directory> [depth.heic]") }
+            try await PhotoReceiverCheck.run(outputDirectory: url(2), depthPhoto: arguments.count == 4 ? url(3) : nil)
+
+        // VRM characters.
+        case "--offscreen-vrm-photo-check":
+            guard (4...5).contains(arguments.count) else {
+                usage("--offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]")
+            }
+            try await VRMPhotoCheck.run(fixtures: url(2), output: url(3), depthPhoto: arguments.count == 5 ? url(4) : nil)
+        case "--offscreen-vrm-limb-history-check":
+            guard arguments.count == 3 else { usage("--offscreen-vrm-limb-history-check <humanoid.vrm>") }
+            try await VRMLegPoseCheck.checkHistory(model: url(2))
+        case "--offscreen-vrm-spring-check":
+            guard arguments.count == 4 else { usage("--offscreen-vrm-spring-check <spring.vrm> <output-directory>") }
+            try await VRMSpringPhotoCheck.run(modelURL: url(2), output: url(3))
+        case "--offscreen-vrm-spring-photo":
+            let geometryOnly = arguments.count == 5 && arguments[4] == "--geometry-only"
+            guard arguments.count == 4 || geometryOnly else {
+                usage("--offscreen-vrm-spring-photo <spring.vrm> <output-directory> [--geometry-only]")
+            }
+            try await VRMSpringPhotoCheck.runImported(modelURL: url(2), output: url(3), geometryOnly: geometryOnly)
+        case "--offscreen-vrm-spring-collider-check":
+            guard arguments.count == 5 else {
+                usage("--offscreen-vrm-spring-collider-check <model.vrm> <control.vrm> <output-directory>")
+            }
+            try await VRMSpringColliderPhotoCheck.run(modelURL: url(2), controlURL: url(3), output: url(4))
+
+        default:
+            preconditionFailure("unhandled offscreen command \(command)")
+        }
+    }
+}
+#endif

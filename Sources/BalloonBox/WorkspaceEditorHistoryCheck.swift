@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 
 @MainActor
@@ -46,3 +47,4 @@ enum WorkspaceEditorHistoryCheck {
         print("Workspace editor history passed depth registration, invalid distance, failed photo replacement and redo")
     }
 }
+#endif

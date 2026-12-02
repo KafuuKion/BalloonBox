@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -277,3 +278,4 @@ enum MembranePhotoCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write membrane photography PNG")
     }
 }
+#endif

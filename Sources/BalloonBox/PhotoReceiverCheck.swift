@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -332,3 +333,4 @@ enum PhotoReceiverCheck {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write photo receiver image")
     }
 }
+#endif

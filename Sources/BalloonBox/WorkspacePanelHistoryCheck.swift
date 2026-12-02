@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import AppKit
 
 @MainActor
@@ -168,3 +169,4 @@ enum WorkspacePanelHistoryCheck {
         print("Named layouts passed: save, apply, preference reread, narrow resize and layout-only undo/redo.")
     }
 }
+#endif

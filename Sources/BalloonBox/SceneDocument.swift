@@ -31,7 +31,6 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // V20 also carries actor spring force and combines earlier wall and actor records.
     private static let combinedCheckpointVersion = 20
 
-    #if !BALLOONBOX_PAIRED_WALL_QA
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
             struct State: Decodable {
@@ -46,7 +45,6 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
         let importedDoublePresses: [Press]?
     }
-    #endif
 
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
@@ -430,11 +428,6 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let imported = importedMembranes ?? []
             let doublePresses = importedDoublePresses ?? []
             let toolBindings = Dictionary(grouping: doublePresses.flatMap { $0.state.presses.map(\.toolID) }, by: { $0 })
-            #if BALLOONBOX_PAIRED_WALL_QA
-            let resourceDigests = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
-                object.resource?.sha256.map { (object.id, $0.lowercased()) }
-            })
-            #endif
             let requiredProps = importedMembraneProps ?? []
             let surfaceForces = importedSurfaceForces ?? []
             let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
@@ -490,14 +483,6 @@ struct SceneDocument: Codable, Equatable, Sendable {
                               verifiedFixedProps.contains($0.toolID) &&
                                   (!entry.state.requiresAllSourceMeshes || toolBindings[$0.toolID]?.count == 1)
                           }) else { return false }
-                    #if BALLOONBOX_PAIRED_WALL_QA
-                    if let oblique = entry.state.obliqueWall {
-                        let hashes = oblique.state.sources
-                        return resourceDigests[entry.objectID] == hashes.balloon &&
-                            resourceDigests[oblique.toolIDs[0]] == hashes.chamberTool &&
-                            resourceDigests[oblique.toolIDs[1]] == hashes.exteriorTool
-                    }
-                    #endif
                     return true
                 } &&
                 parkedIDs.count == parked.count && parkedIDs.isDisjoint(with: forceIDs) && parked.allSatisfy { entry in
@@ -753,12 +738,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
             camera = savedCamera
         }
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
-        #if !BALLOONBOX_PAIRED_WALL_QA
         if try values.decodeIfPresent(ObliquePayloadPresence.self, forKey: .checkpoint)?
             .importedDoublePresses?.contains(where: { $0.state.hasOblique }) == true {
             throw DocumentError.unsupportedVersion(version)
         }
-        #endif
         checkpoint = try values.decodeIfPresent(Checkpoint.self, forKey: .checkpoint)
         if Self.usesAvatarArray(version: version, checkpoint: checkpoint) {
             guard !values.contains(.avatar) else { throw DocumentError.invalidContents }

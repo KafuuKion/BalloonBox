@@ -44,10 +44,12 @@ struct MembraneSnapshot {
         try Self.makeMesh(PhotoMesh(positions: positions, indices: indices))
     }
 
+    #if BALLOONBOX_OFFSCREEN
     @MainActor
     func makeDisplayMesh() throws -> MeshResource {
         try display.makeMesh()
     }
+    #endif
 
     @MainActor
     private static func makeMesh(_ geometry: PhotoMesh) throws -> MeshResource {

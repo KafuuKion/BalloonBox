@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 
 @MainActor
@@ -220,3 +221,4 @@ enum ProjectActionHistoryCheck {
         print("Named camera view passed: selection, round trip, pivot, undo and redo")
     }
 }
+#endif

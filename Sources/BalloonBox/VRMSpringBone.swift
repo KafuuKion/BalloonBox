@@ -56,7 +56,9 @@ enum VRMSpringBone {
 
         private typealias Topology = (order: [Int], parents: [Int?], indices: [Int?], ranges: [Range<Int>?])
 
+        #if BALLOONBOX_OFFSCREEN
         var hasColliderReferences: Bool { chains.contains { !$0.colliders.isEmpty } }
+        #endif
         var segmentCount: Int { simulatedJointNodes.count }
         /// glTF node indices of spring segment heads. Each load acts on the associated tail.
         let simulatedJointNodes: [Int]

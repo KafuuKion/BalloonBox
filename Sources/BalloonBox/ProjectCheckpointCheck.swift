@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CryptoKit
 import Foundation
 import simd
@@ -389,3 +390,4 @@ enum ProjectCheckpointCheck {
         try encoder.encode(receipt).write(to: url, options: .atomic)
     }
 }
+#endif

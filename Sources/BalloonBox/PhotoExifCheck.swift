@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import AppKit
 import AVFoundation
 import CryptoKit
@@ -20,8 +21,13 @@ enum PhotoExifCheck {
         try OffscreenCheck.require(option.isEnabled && include == (phase != "off") &&
                                    include == PhotoExportPreferences.includesCaptureMetadata(in: defaults), "restore EXIF choice in process \(ProcessInfo.processInfo.processIdentifier)")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let sha = try await SceneDocument.Resource.fingerprint(of: photoURL)
-        try OffscreenCheck.require(sha == "fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef", "D84 iPhone source")
+        // Any camera photo with depth works: exported capture fields must equal the source's own.
+        let sourceInfo = try properties(photoURL)
+        let sourceExif = sourceInfo[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        let sourceTIFF = sourceInfo[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        try OffscreenCheck.require(PhotoCaptureMetadata(properties: sourceInfo) != nil &&
+                                   (sourceTIFF["Make"] != nil || sourceExif["DateTimeOriginal"] != nil),
+                                   "source photo carries camera capture metadata")
         let camera = WorkspaceCamera(yaw: 0, tilt: 0, distance: 3)
         let photo = PhotoBackground()
         try await photo.load(from: photoURL, camera: camera)
@@ -36,23 +42,27 @@ enum PhotoExifCheck {
         try snapshot.writePNG(to: png, includeCaptureMetadata: include)
         for url in [heic, png] {
             let info = try properties(url)
-            try checkDimensions(info, width: 216, height: 288)
+            try checkDimensions(info, width: frame.image.width, height: frame.image.height)
             let exif = info[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
             let tiff = info[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
             if include {
-                try OffscreenCheck.require(tiff["Make"] as? String == "Apple" && tiff["Model"] as? String == "iPhone 15" &&
-                    exif["DateTimeOriginal"] as? String == "2023:12:11 15:02:09" && exif["OffsetTimeOriginal"] as? String == "+01:00" &&
-                    (exif["ISOSpeedRatings"] as? [NSNumber])?.first?.intValue == 40 &&
-                    abs(((exif["ExposureTime"] as? NSNumber)?.doubleValue ?? 0) - 0.02) < 1e-5 &&
-                    (exif["LensModel"] as? String)?.contains("iPhone 15") == true, "read original D84 capture fields from \(url.lastPathComponent)")
+                func same(_ a: Any?, _ b: Any?) -> Bool { a.map { "\($0)" } == b.map { "\($0)" } }
+                try OffscreenCheck.require(same(tiff["Make"], sourceTIFF["Make"]) && same(tiff["Model"], sourceTIFF["Model"]) &&
+                    same(exif["DateTimeOriginal"], sourceExif["DateTimeOriginal"]) &&
+                    same(exif["OffsetTimeOriginal"], sourceExif["OffsetTimeOriginal"]) &&
+                    same(exif["ISOSpeedRatings"], sourceExif["ISOSpeedRatings"]) &&
+                    same(exif["ExposureTime"], sourceExif["ExposureTime"]) &&
+                    same(exif["LensModel"], sourceExif["LensModel"]), "carry the source capture fields into \(url.lastPathComponent)")
             } else {
                 try OffscreenCheck.require(PhotoCaptureMetadata(properties: info) == nil &&
                     exif["DateTimeOriginal"] == nil && tiff["Make"] == nil && tiff["Model"] == nil,
                     "omit background capture fields from \(url.lastPathComponent)")
             }
             let aux = info[kCGImagePropertyExifAuxDictionary as String] as? [String: Any] ?? [:]
-            try OffscreenCheck.require(exif["SubjectArea"] == nil && aux["Regions"] == nil && info[kCGImagePropertyGPSDictionary as String] == nil,
-                                       "discard source focus coordinates and preserve absence of GPS")
+            let sourceGPS = sourceInfo[kCGImagePropertyGPSDictionary as String] != nil
+            try OffscreenCheck.require(exif["SubjectArea"] == nil && aux["Regions"] == nil &&
+                                       (info[kCGImagePropertyGPSDictionary as String] != nil) == (include && sourceGPS),
+                                       "discard source focus coordinates; GPS follows the source and the EXIF choice")
         }
         try PhotoHDRCheck.readExport(url: heic)
         let depth = try depthMap(heic)
@@ -82,7 +92,7 @@ enum PhotoExifCheck {
                                        "actual export panel checkbox updates the app preference")
         }
         try OffscreenCheck.require(defaults.synchronize(), "persist disposable app preferences")
-        print("EXIF \(phase): include=\(include), iPhone HDR and \(depth.width)x\(depth.height) depth verified; PNG and HEIC upright 216x288; PID \(ProcessInfo.processInfo.processIdentifier)")
+        print("EXIF \(phase): include=\(include), HDR and \(depth.width)x\(depth.height) depth verified; PNG and HEIC upright \(frame.image.width)x\(frame.image.height); PID \(ProcessInfo.processInfo.processIdentifier)")
     }
 
     private static func properties(_ url: URL) throws -> [String: Any] {
@@ -141,3 +151,4 @@ enum PhotoExifCheck {
         }
     }
 }
+#endif

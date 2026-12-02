@@ -716,6 +716,7 @@ struct VRMPhotoSubject: Sendable {
         return copy
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func authorContacts(on surface: VRMAvatar.SurfaceAnchor.SurfacePoint) throws -> [VRMSpringBone.Contact] {
         guard let springPose else { return [] }
         return try avatar.anchorContacts(surface, pose: springPose.pose).map { contact in
@@ -732,6 +733,7 @@ struct VRMPhotoSubject: Sendable {
         let source = (0..<3).reduce(SIMD3<Float>.zero) { $0 + Float(surface.barycentric[$1]) * vertices[$1] }
         return (position + orientation.act(avatar.centeredModelPoint(source)), orientation.act(normal))
     }
+    #endif
 
     func surfacePosition(_ surface: VRMAvatar.SurfaceAnchor.SurfacePoint) throws -> SIMD3<Float>? {
         guard surface.isValid, let index = avatar.sourcePart(for: surface) else { return nil }
@@ -997,7 +999,9 @@ final class VRMPhotoStage {
     var selectedPoseLimb: VRMLimbPose.Limb? { active?.selectedPoseLimb }
     var motion: Motion? { active?.motion }
     var unavailableDocumentMotion: SceneDocument.Avatar.Motion? { active?.unavailableMotion?.record }
+    #if BALLOONBOX_OFFSCREEN
     var unavailableDocumentAvatar: SceneDocument.Avatar? { active?.unavailable ?? unavailableDocumentAvatars.first }
+    #endif
     var unavailableDocumentAvatars: [SceneDocument.Avatar] { order.compactMap { characters[$0]?.unavailable } }
     var unavailableResourceNames: [String] {
         order.compactMap { id in
@@ -1007,7 +1011,9 @@ final class VRMPhotoStage {
     }
     private(set) var revision = UUID()
     var springError: String? { active?.springError }
+    #if BALLOONBOX_OFFSCREEN
     var springStepCount: Int? { active?.spring?.simulation.stepCount }
+    #endif
     var springStepCounts: [UUID: Int] { characters.compactMapValues { $0.spring?.simulation.stepCount } }
     @ObservationIgnored private var isPaused = false
 

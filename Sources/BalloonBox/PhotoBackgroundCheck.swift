@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -172,3 +173,4 @@ extension PhotoBackground {
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write photo PNG")
     }
 }
+#endif

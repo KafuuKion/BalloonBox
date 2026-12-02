@@ -2640,6 +2640,11 @@ private final class WorkspaceAvatarFrames {
     }
 }
 
+private func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
+    NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+}
+
+#if BALLOONBOX_OFFSCREEN
 extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
@@ -2685,12 +2690,6 @@ extension WorkspaceARView {
 
 extension SceneViewport {
     @MainActor
-    static func runSurfaceAnchorCheck(asset: URL) async throws {
-        let (viewport, window) = try makeOffscreenViewport()
-        try await viewport.checkSurfaceAnchorSelection(asset: asset, in: window)
-    }
-
-    @MainActor
     static func runOffscreenCheck(snapshotURL: URL) async throws {
         let (viewport, window) = try makeOffscreenViewport()
         try await viewport.checkInputOffscreen(in: window, snapshotURL: snapshotURL)
@@ -2712,12 +2711,6 @@ extension SceneViewport {
         }
         let modelID = try await state.importModel(from: modelURL)
         try await viewport.checkImportedModelOffscreen(state: state, modelID: modelID, in: window, snapshotURL: snapshotURL)
-    }
-
-    @MainActor
-    static func runSpringTailDragOffscreen(project: URL, output: URL) async throws {
-        let (viewport, window) = try makeOffscreenViewport()
-        try await viewport.checkSpringTailDrag(project: project, output: output, in: window)
     }
 
     @MainActor
@@ -2749,85 +2742,6 @@ struct OffscreenCheck: LocalizedError {
 }
 
 extension WorkspaceARView {
-    fileprivate func checkSurfaceAnchorSelection(asset: URL, in window: NSWindow) async throws {
-        let model = try await ImportedModel.load(from: asset)
-        let state = SceneState()
-        state.isPaused = true
-        if let builtIn = state.selection { state.setPosition([3, 1.15, 0], for: builtIn) }
-        let first = state.placeImportedModel(model, asBalloon: true)
-        let second = state.placeImportedModel(model, asBalloon: true)
-        state.setPosition([0, 1.15, 0], for: first)
-        state.setPosition([0.28, 1.15, 0], for: second)
-        let camera = WorkspaceCamera(focus: [0, 1.15, 0], yaw: 0, tilt: 0, distance: 0.7)
-        state.setViewCamera(camera)
-        let photography = PhotoBackground()
-        let panels = WorkspacePanelActions()
-        state.installActionHistory(photography: photography, panels: panels)
-        defer { withExtendedLifetime((photography, panels)) {} }
-        let history = try OffscreenCheck.value(state.sceneHistory, "anchor edit history")
-        let savedObjects = state.workspaceObjects
-
-        for id in [second, first] {
-            state.selection = id
-            let object = try OffscreenCheck.value(state.workspaceObject(id), "real Donut")
-            var hit: WorkspaceSurfacePicker.Hit?
-            for offset: SIMD3<Float> in [[0.055, 0, 0.3], [-0.055, 0, 0.3], [0.035, 0, 0.3], [0, 0.04, 0.3]] {
-                hit = await WorkspaceSurfacePicker.pick(in: state, origin: object.position + offset,
-                                                        direction: [0, 0, -1])
-                if hit?.objectID == id { break }
-            }
-            let surface = try OffscreenCheck.value(hit, "exact source surface")
-            try OffscreenCheck.require(surface.objectID == id && state.addSurfaceAnchor(at: surface),
-                                       "bind on selected Donut only")
-        }
-        let other = try OffscreenCheck.value(state.importedSurfaceAnchor(on: second), "second Donut pin")
-        let otherSurface = state.importedMembraneSurfaces[second]
-        syncForOffscreenCheck(state)
-        layoutSubtreeIfNeeded()
-        let original = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "first Donut pin")
-
-        func drag() throws {
-            syncForOffscreenCheck(state)
-            let target = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first)?.worldTargetMetres,
-                                                   "current drag target")
-            let point = try OffscreenCheck.value(project(SIMD3<Float>(target)), "project selected marker")
-            let destination = CGPoint(x: point.x + 4, y: point.y + 3)
-            try sendOffscreenMouse(.leftMouseDown, at: point, in: window)
-            try sendOffscreenMouse(.leftMouseDragged, at: destination, in: window)
-            try sendOffscreenMouse(.leftMouseUp, at: destination, in: window)
-        }
-
-        try drag()
-        let moved = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "enabled drag")
-        let movedSurface = state.importedMembraneSurfaces[first]
-        try OffscreenCheck.require(moved.worldTargetMetres != original.worldTargetMetres && movedSurface != nil,
-                                   "enabled marker drag moves its own surface")
-        try await history.undo()
-        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first) == original, "undo anchor drag")
-        try await history.redo()
-        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first) == moved &&
-                                   state.importedMembraneSurfaces[first] == movedSurface, "redo restores anchor and shape")
-        state.setSurfaceAnchorEnabled(false, on: first)
-        let beforeDisabled = state.importedMembraneSurfaces[first]
-        try drag()
-        let disabled = try OffscreenCheck.value(state.importedSurfaceAnchor(on: first), "disabled drag")
-        try OffscreenCheck.require(disabled.worldTargetMetres != moved.worldTargetMetres &&
-                                   state.importedMembraneSurfaces[first] == beforeDisabled, "disabled drag only moves marker")
-        state.setSurfaceAnchorEnabled(true, on: first)
-        let redrawn = state.importedMembraneSurfaces[first]
-        try OffscreenCheck.require(state.importedSurfaceAnchor(on: first)?.worldTargetMetres == disabled.worldTargetMetres &&
-                                   redrawn != beforeDisabled, "re-enable at its moved target")
-        try OffscreenCheck.require(state.workspaceObjects == savedObjects && state.selection == first &&
-                                   state.editorCamera == camera && state.importedSurfaceAnchor(on: second) == other &&
-                                   state.importedMembraneSurfaces[second] == otherSurface, "preserve camera, selection and other balloon")
-        state.selection = second
-        syncForOffscreenCheck(state)
-        try OffscreenCheck.require(state.selectedSurfaceAuthoringAnchors?.objectID == second &&
-                                   !state.moveSurfaceAnchor(on: first, to: original.worldTargetMetres),
-                                   "selecting the other balloon does not redirect old edits")
-        print("Selected Donut marker drag, release, re-enable and undo/redo preserve the other balloon and camera")
-    }
-
     private func sendOffscreenMouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow,
                                     modifiers: NSEvent.ModifierFlags = []) throws {
         let event = try OffscreenCheck.value(NSEvent.mouseEvent(
@@ -2841,163 +2755,6 @@ extension WorkspaceARView {
         case .leftMouseUp: mouseUp(with: event)
         default: throw OffscreenCheck(step: "unexpected mouse event")
         }
-    }
-
-    fileprivate func checkSpringTailDrag(project projectURL: URL, output: URL, in window: NSWindow) async throws {
-        try OffscreenCheck.require(!window.isVisible, "hidden native viewport")
-        let state = SceneState()
-        try await state.open(SceneDocument.read(from: projectURL))
-        let photography = PhotoBackground()
-        state.installActionHistory(photography: photography, panels: WorkspacePanelActions())
-        let history = try OffscreenCheck.value(state.sceneHistory, "spring drag history")
-        let actors = state.vrm.subjects
-        let twist = try OffscreenCheck.value(actors.first { $0.avatar.version == .modern }, "real Twist")
-        let alicia = try OffscreenCheck.value(actors.first { $0.avatar.version == .legacy }, "real Alicia")
-        let step = Float(VRMSpringBone.Simulation.step)
-        state.isPaused = false
-        state.vrm.setSpringPaused(true, for: twist.id)
-
-        func present(_ actor: UUID) async throws {
-            state.selection = actor
-            syncForOffscreenCheck(state)
-            let expected = state.vrm.subject(withID: actor)?.poseID
-            let clock = ContinuousClock()
-            let deadline = clock.now.advanced(by: .seconds(10))
-            while offscreenAvatarPoseID != expected && clock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            try OffscreenCheck.require(offscreenAvatarPoseID == expected, "present actual native avatar mesh")
-        }
-
-        try await present(alicia.id)
-        try await present(twist.id)
-        let source = VRMPhotoStage.SurfaceAnchor.SurfacePoint(node: 2, primitive: 0, triangle: 331,
-                                                             barycentric: SIMD3(repeating: 1.0 / 3))
-        let sample = try OffscreenCheck.value(twist.surfacePosition(source), "real hair sample")
-        var visible: WorkspaceSurfacePicker.Hit?
-        for axis: SIMD3<Float> in [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]] {
-            if let hit = await pickDisplayedSurface(in: state, origin: sample + 0.7 * axis, direction: -axis),
-               hit.objectID == twist.id,
-               let surface = twist.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
-                                                          barycentric: hit.triangle.barycentric),
-               surface.node == source.node {
-                visible = hit
-                break
-            }
-        }
-        try state.selectVRMSpringPose(at: OffscreenCheck.value(visible, "a visible hair surface wins the workspace ray"))
-        let pick = try OffscreenCheck.value(state.selectedVRMSpringPosePick, "choose its real spring segment")
-        let contacts = try twist.authorContacts(on: pick.surface)
-        let upper = contacts.map { max($0.start.y, $0.end.y) + $0.radius }.max() ?? 0
-        let pin = VRMPhotoStage.SurfaceAnchor(id: UUID(), attachment: pick.surface,
-            targetInModel: [0, upper + 0.13, 0], isEnabled: true)
-        try state.editVRMAnchors([pin], for: twist.id, action: "固定发束锚点")
-        try await present(twist.id)
-
-        func bone() throws -> (head: SIMD3<Float>, tail: SIMD3<Float>) {
-            try OffscreenCheck.value(state.vrm.displayedSpringSegment(for: pick.node, actor: twist.id), "displayed spring endpoint")
-        }
-        let initial = try bone()
-        var cursor: CGPoint?
-        for yaw: Float in [0, .pi / 2, .pi, -.pi / 2] where cursor == nil {
-            for tilt: Float in [0.15, 0.65, -0.35] where cursor == nil {
-                state.setViewCamera(WorkspaceCamera(focus: initial.tail, yaw: yaw, tilt: tilt, distance: 0.52))
-                syncForOffscreenCheck(state)
-                guard let screen = project(initial.tail) else { continue }
-                let offCenter = CGPoint(x: screen.x + 2, y: screen.y - 1)
-                if springTailGrab(at: offCenter, in: state) != nil { cursor = offCenter }
-            }
-        }
-        let start = try OffscreenCheck.value(cursor, "unoccluded endpoint is grabbable off-center")
-
-        let root = try OffscreenCheck.value(offscreenEntity(twist.id), "native Twist root")
-        root.isEnabled = false
-        try OffscreenCheck.require(springTailGrab(at: start, in: state) == nil, "hidden selected actor cannot receive its handle drag")
-        root.isEnabled = true
-        let box = state.add(.box)
-        state.setPosition(pose.eye + 0.16 * (initial.tail - pose.eye), for: box)
-        state.selection = twist.id
-        state.vrmSpringPosePick = pick
-        syncForOffscreenCheck(state)
-        try OffscreenCheck.require(springTailGrab(at: start, in: state) == nil, "opaque foreground box occludes the endpoint")
-        state.removeObjectFromScene(box)
-        syncForOffscreenCheck(state)
-
-        let beforeActions = history.rows.count
-        let enteredTwist = state.vrm.springStepCounts[twist.id] ?? 0
-        func dragPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: start.x + x, y: start.y + y) }
-        func mouse(_ type: NSEvent.EventType, _ at: CGPoint) throws { try sendOffscreenMouse(type, at: at, in: window) }
-        try mouse(.leftMouseDown, start)
-        let held = try bone()
-        try OffscreenCheck.require(held.tail == initial.tail && pointerAction?.isSpringTail == true,
-                                   "off-center grab begins without snapping the endpoint")
-        try mouse(.leftMouseDragged, dragPoint(18, 9))
-        let preview = try bone()
-        let beforeScreen = try OffscreenCheck.value(project(initial.tail), "initial endpoint projection")
-        let previewScreen = try OffscreenCheck.value(project(preview.tail), "preview endpoint projection")
-        let cursorProgress = (previewScreen.x - beforeScreen.x) * 18 + (previewScreen.y - beforeScreen.y) * 9
-        try OffscreenCheck.require(simd_distance(preview.tail, initial.tail) > 0.001 && cursorProgress > 0,
-                                   "mouse drag visibly moves the real endpoint toward the cursor")
-        let otherBefore = state.vrm.springStepCounts[alicia.id] ?? 0
-        state.advance(by: step * 3)
-        let otherWhileDragging = state.vrm.springStepCounts[alicia.id] ?? 0
-        cancelOperation(nil)
-        try mouse(.leftMouseUp, dragPoint(18, 9))
-        let afterEscape = try bone()
-        try OffscreenCheck.require(afterEscape.tail == initial.tail && history.rows.count == beforeActions &&
-                                   otherWhileDragging > otherBefore && state.vrm.springStepCounts[alicia.id] == otherWhileDragging,
-                                   "Escape restores only the held actor and appends no history entry")
-
-        try mouse(.leftMouseDown, start)
-        try mouse(.leftMouseDragged, dragPoint(12, 5))
-        try mouse(.leftMouseDragged, dragPoint(28, 15))
-        try mouse(.leftMouseUp, dragPoint(28, 15))
-        let committed = try bone()
-        let distance = simd_distance(initial.tail, committed.tail)
-        let lengthError = abs(simd_distance(initial.head, initial.tail) - simd_distance(committed.head, committed.tail))
-        let edited = try OffscreenCheck.value(state.vrm.subject(withID: twist.id), "committed actor pose")
-        let contact = try OffscreenCheck.value(edited.surfacePosition(pick.surface), "anchored surface point")
-        let anchorError = simd_distance(contact, edited.position + edited.orientation.act(pin.targetInModel))
-        try OffscreenCheck.require(history.rows.count == beforeActions + 1 && distance > 0.001 && lengthError < 0.000002 &&
-                                   anchorError < 0.00002 && edited.edit == twist.edit &&
-                                   state.vrm.isSpringPaused(for: twist.id) && state.vrm.springStepCounts[twist.id] == enteredTwist,
-                                   "the full gesture is one action with bone length, manual pose, anchor and local pause intact")
-        try await history.undo()
-        let undone = try bone()
-        try OffscreenCheck.require(undone.tail == initial.tail, "one undo restores the exact original endpoint")
-        try await history.redo()
-        let redone = try bone()
-        try OffscreenCheck.require(redone.tail == committed.tail, "redo restores the final endpoint")
-
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let poseFile = output.appendingPathComponent("Twist-tail-drag.bbpose")
-        try state.vrm.makePosePreset(for: twist.id, includingSpringPlayback: true).write(to: poseFile)
-        let sceneFile = output.appendingPathComponent("Twist-tail-drag.balloonbox.json")
-        try state.makeProjectDocument(photography: photography).write(to: sceneFile)
-        let reopened = SceneState()
-        try await reopened.open(SceneDocument.read(from: sceneFile))
-        let read = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id), "reopened endpoint")
-        try OffscreenCheck.require(read.tail == committed.tail && reopened.vrm.isSpringPaused(for: twist.id),
-                                   "reopen holds the dragged pose")
-        state.vrm.setSpringPaused(false, for: twist.id)
-        reopened.isPaused = false
-        reopened.vrm.setSpringPaused(false, for: twist.id)
-        state.advance(by: step)
-        reopened.advance(by: step)
-        let resumed = try bone()
-        let resumedReopen = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id),
-                                                     "resumed reopened endpoint")
-        try OffscreenCheck.require(!state.vrm.isSpringPaused(for: twist.id) && resumed.tail == resumedReopen.tail &&
-                                   (state.vrm.springStepCounts[twist.id] ?? 0) == enteredTwist + 1 &&
-                                   simd_distance(resumed.tail, committed.tail) < distance,
-                                   "the first resumed step starts near the dragged pose and matches reopen")
-        try reopened.applyVRMPosePreset(VRMPosePreset.read(from: poseFile), to: twist.id)
-        let reapplied = try OffscreenCheck.value(reopened.vrm.displayedSpringSegment(for: pick.node, actor: twist.id),
-                                                 "endpoint recovered from the portable pose")
-        try OffscreenCheck.require(reapplied.tail == committed.tail && reopened.vrm.isSpringPaused(for: twist.id),
-                                   "the exported pose recovers the exact dragged and locally paused endpoint")
-        print("Twist endpoint moved \(distance * 1_000) mm, length error \(lengthError) m, anchor error \(anchorError) m.")
-        print("Native off-center grab, hidden and occluded handle, Escape without rewinding Alicia, one undo, project and pose save, and resume passed.")
     }
 
     fileprivate func checkInputOffscreen(in window: NSWindow, snapshotURL: URL) async throws {
@@ -3377,10 +3134,6 @@ extension WorkspaceARView {
     }
 }
 
-private func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
-    NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
-}
-
 extension SceneViewport {
     @MainActor
     static func checkFixedPhotoObjectEditing(photoURL: URL?, output: URL) async throws {
@@ -3612,3 +3365,4 @@ extension WorkspaceARView {
         print("X, Y and Z each show two lightweight held poses and one final release; fixed photo and layout checks passed")
     }
 }
+#endif

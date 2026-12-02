@@ -1051,9 +1051,11 @@ final class PhotoBackground {
         refresh()
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func setMembrane(_ enabled: Bool, for object: UUID) {
         setMembraneMaterial(enabled ? .clear : nil, for: object)
     }
+    #endif
 
     func setMembraneMaterial(_ material: PhotoMembraneMaterial?, for object: UUID) {
         guard membraneMaterials[object] != material else { return }
@@ -1197,6 +1199,7 @@ final class PhotoBackground {
                              useProjectionScale: useProjectionScale)
     }
 
+    #if BALLOONBOX_OFFSCREEN
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
                 captureEvidence: Bool = false, vrm: VRMPhotoSubject? = nil,
                 workspaceCamera: WorkspaceCamera? = nil,
@@ -1208,6 +1211,7 @@ final class PhotoBackground {
                                         importedMembranes: importedMembranes)
         return try await request.render(longestEdge: longestEdge, onPreviewLensInput: onPreviewLensInput)
     }
+    #endif
 
     private static let studioPhoto: FixedCameraPhoto? = {
         let color = CGColor(srgbRed: 0.14, green: 0.18, blue: 0.23, alpha: 1)

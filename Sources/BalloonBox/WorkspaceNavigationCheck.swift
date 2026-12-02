@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import AppKit
 import Metal
 import RealityKit
@@ -452,3 +453,4 @@ enum WorkspaceNavigationCheck {
         try OffscreenCheck.require(edit.perform(in: window, history: history), "dispatch the standard native \(edit) action")
     }
 }
+#endif

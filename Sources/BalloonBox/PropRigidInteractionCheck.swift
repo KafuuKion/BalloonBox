@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import Foundation
 import simd
 
@@ -102,3 +103,4 @@ enum PropRigidInteractionCheck {
         try OffscreenCheck.value(scene.workspaceObject(id), "live rigid prop \(id)")
     }
 }
+#endif

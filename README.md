@@ -94,25 +94,32 @@ VRM 1.0发束跟随场景物理，按文件分组使用球形和胶囊碰撞器�
 
 Linux 独立版见 [工作台启动指南](Linux/Workbench/START.zh-CN.md)。
 
-使用macOS 26和Swift 6.2或更新版本。以下命令在系统临时目录打包原生`.app`，执行临时签名与随包预览网格检查，最后输出应用路径。需要针对场景默认值或物理行为排查时才用 `BBOX_RUN_SCENE_CHECK=1 bash Scripts/build_app.sh`。
+使用macOS 26和Swift 6.2或更新版本。以下命令以发布配置构建原生`.app`并临时签名，最后输出应用路径。构建目录默认为系统临时目录下的`BalloonBox-build`，重复构建只增量编译并重建`.app`。
 
 ```sh
 bash Scripts/build_app.sh
 ```
 
-受管工具会话若限制SwiftPM创建嵌套沙盒，使用`bash Scripts/build_app.sh --disable-sandbox -Xswiftc -disable-sandbox`。
+`BBOX_CONFIGURATION=debug`改用调试配置，`BBOX_BUILD_DIR`指定其他构建目录。受管工具会话若限制SwiftPM创建嵌套沙盒，在命令后追加`--disable-sandbox -Xswiftc -disable-sandbox`。
 
-在能访问Metal的本机桌面会话中，用构建输出的应用路径执行以下命令。它在隐藏窗口模拟指针事件并生成实际RealityKit视口截图。
+发布的应用不含检查命令。无窗口验收使用单独的诊断版，`BBOX_OFFSCREEN=1`在同一构建目录生成`BalloonBox-Offscreen.app`，两版的编译缓存互不影响。诊断命令不激活应用、不显示窗口，不抢占前台。
 
 ```sh
-app="/path/to/BalloonBox.app"
+BBOX_OFFSCREEN=1 BBOX_CONFIGURATION=debug bash Scripts/build_app.sh
+```
+
+在能访问Metal的本机会话中，用诊断版路径执行以下命令。它在隐藏窗口模拟指针事件并生成实际RealityKit视口截图。
+
+```sh
+app="${TMPDIR:-/tmp}/BalloonBox-build/BalloonBox-Offscreen.app"
 "$app/Contents/MacOS/BalloonBox" --offscreen-check "${TMPDIR:-/tmp}/BalloonBox-offscreen.png"
 ```
 
-布局可单独在无窗口条件下复验。
+布局可单独在无窗口条件下复验。排查场景默认值或物理行为时运行`--self-check`。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-layout-check
+"$app/Contents/MacOS/BalloonBox" --self-check
 ```
 
 在仓库根目录执行以下命令，用自带的双平台样例生成实际USDZ并复跑导入验收。应用和生成文件都可留在系统临时目录。
@@ -124,7 +131,7 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 "$app/Contents/MacOS/BalloonBox" --offscreen-import-check "$sample_dir/ContactPads.usdz" "$sample_dir/contact.png"
 ```
 
-静态USDZ气球可单件无窗口复验。将签名应用路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有与网格同级的独立 `MouthAnchor`，局部+Y朝内。
+静态USDZ气球可单件无窗口复验。将诊断版路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有与网格同级的独立 `MouthAnchor`，局部+Y朝内。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-static-balloon-import-check \
@@ -132,6 +139,8 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 ```
 
 该入口调用「导入USDZ气球…」使用的产品导入路径，核对米制尺寸、居中枢轴、自动选中、默认固定和气嘴锚位姿，成功后写出 `static-balloon-import.json` 并退出。检查不创建窗口、不渲染、不推进模拟。产品导入仍会构建碰撞索引。
+
+其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。
 
 ## 现场验收清单
 

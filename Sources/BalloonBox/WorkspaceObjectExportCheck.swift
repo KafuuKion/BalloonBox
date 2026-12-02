@@ -1,3 +1,4 @@
+#if BALLOONBOX_OFFSCREEN
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -115,3 +116,4 @@ enum WorkspaceObjectExportCheck {
         return try RGBAImage(image)
     }
 }
+#endif
