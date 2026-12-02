@@ -2058,7 +2058,7 @@ final class SceneState {
         let point = SIMD3<Float>(MembranePose(object).local(SIMD3<Double>(hit.point)))
         let bounds = ImportedRigidContact.Bounds(lower: point, upper: point)
         return Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure,
-                                        conforming: importedMembranes[id]?.conforms == true, on: object, obstacles: objects)
+                                        pressedBounds: importedMembranes[id]?.pressedBounds, on: object, obstacles: objects)
     }
 
     @discardableResult
@@ -2547,11 +2547,11 @@ final class SceneState {
                     if let pressure = importedMembranes[object.id]?.surface {
                         // Real contact always solves first. A remote force may still
                         // run independently; the rigid-pad solver never sees it.
-                        let conforming = importedMembranes[object.id]?.conforms == true
+                        let pressedBounds = importedMembranes[object.id]?.pressedBounds
                         importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false,
                             allowsContactFootprint: { bounds, padding in
-                                Self.openLayerIsSeparate(bounds, padding: padding, from: pressure, conforming: conforming,
-                                                         on: object, obstacles: obstacles)
+                                Self.openLayerIsSeparate(bounds, padding: padding, from: pressure,
+                                                         pressedBounds: pressedBounds, on: object, obstacles: obstacles)
                             })
                     } else {
                         importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false)
@@ -2606,14 +2606,13 @@ final class SceneState {
     }
 
     /// Whether an authored force or sculpt area stays clear of the live press and of nearby props.
-    /// A conforming press edits exactly the touched sheet and its rim, so its own extent is the test;
-    /// the Donut's single patch is judged by its support sphere.
+    /// A conforming press edits exactly the touched sheet and its rim, so its own extent (the bounds
+    /// of its edited positions) is the test; the Donut's single patch is judged by its support sphere.
     private static func openLayerIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
-                                            from pressure: ImportedMembraneSurface, conforming: Bool = false,
+                                            from pressure: ImportedMembraneSurface,
+                                            pressedBounds: ImportedRigidContact.Bounds? = nil,
                                             on object: SceneObject, obstacles: [SceneObject]) -> Bool {
-        if conforming {
-            var pressed = ImportedRigidContact.Bounds()
-            for edit in pressure.edits { pressed.include(.init(lower: edit.position, upper: edit.position)) }
+        if let pressed = pressedBounds {
             let low = SIMD3<Double>(pressed.lower) - padding, high = SIMD3<Double>(pressed.upper) + padding
             let overlaps = simd_reduce_min(simd_min(SIMD3<Double>(footprint.upper) - low,
                                                     high - SIMD3<Double>(footprint.lower))) >= 0
@@ -2664,7 +2663,44 @@ final class SceneState {
         for id in importedSurfaceAnchors.keys where importedSurfaceForces[id] == nil && importedSurfaceSculpts[id] == nil {
             surfaces[id] = displayImportedSurface(on: id, at: positions)
         }
+        // A reused composition is only ever correct, but one for a balloon that shows nothing holds memory.
+        for id in Array(displayCompositions.keys) where surfaces[id] == nil { displayCompositions.removeValue(forKey: id) }
         return surfaces
+    }
+
+    /// The last composed layers of a balloon's display and the surfaces they were composed from.
+    /// Every layer keeps its surface, edit storage included, until it publishes a change, so a tick
+    /// that finds the same surfaces reuses the composition: no rebuilding a large pressed surface,
+    /// and the scene's comparison sees the same storage without reading its edits.
+    private struct DisplayComposition {
+        struct Layers {
+            let sources: [ImportedMembraneSurface?]
+            let result: ImportedMembraneSurface?
+        }
+
+        struct Pinned {
+            let base: ImportedMembraneSurface?
+            let anchor: ImportedSurfaceAnchor.Checkpoint
+            let target: SIMD3<Double>
+            let result: ImportedMembraneSurface?
+        }
+
+        var layers: Layers?
+        var pinned: Pinned?
+    }
+
+    @ObservationIgnored private var displayCompositions: [UUID: DisplayComposition] = [:]
+
+    /// The open layers composed from `sources`, reusing the last composition of the same surfaces.
+    private func composedLayers(on id: UUID, from sources: [ImportedMembraneSurface?],
+                                _ compose: () -> ImportedMembraneSurface?) -> ImportedMembraneSurface? {
+        if let last = displayCompositions[id]?.layers, last.sources.count == sources.count,
+           zip(last.sources, sources).allSatisfy({ ImportedMembraneSurface.isSamePublication($0, $1) }) {
+            return last.result
+        }
+        let result = compose()
+        displayCompositions[id, default: .init()].layers = .init(sources: sources, result: result)
+        return result
     }
 
     private func displayImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
@@ -2672,7 +2708,15 @@ final class SceneState {
         guard let anchor = importedSurfaceAnchors[id], anchor.checkpoint.isEnabled, canSolveSurfaceAnchor(on: id),
               let object = (positions ?? objects).first(where: { $0.id == id }) else { return base }
         let target = MembranePose(object).local(anchor.checkpoint.worldTargetMetres)
-        let pinned = anchor.surface(over: base, localTarget: target)
+        let pinned: ImportedMembraneSurface?
+        if let last = displayCompositions[id]?.pinned, last.anchor == anchor.checkpoint, last.target == target,
+           ImportedMembraneSurface.isSamePublication(last.base, base) {
+            pinned = last.result
+        } else {
+            pinned = anchor.surface(over: base, localTarget: target)
+            displayCompositions[id, default: .init()].pinned = .init(base: base, anchor: anchor.checkpoint,
+                                                                     target: target, result: pinned)
+        }
         guard let support = roundPadSupports[id] else { return pinned }
         if let refined = support.refined, refined.basis.target != target { return pinned }
         var edits: [Int: ImportedMembraneSurface.VertexEdit] = [:]
@@ -2693,19 +2737,18 @@ final class SceneState {
             guard importedMembranes[id]?.checkpoint.chamber == nil,
                   let object = placements.first(where: { $0.id == id }) else { return pressure }
 
-            var edits = pressure.edits
-            var authoringLayers: ImportedMembraneSurface.AuthoringLayers = []
+            var shownForce: ImportedMembraneSurface?
+            var shownSculpt: ImportedMembraneSurface?
             var shownForceBounds: ImportedRigidContact.Bounds?
-            let conforming = importedMembranes[id]?.conforms == true
+            let pressedBounds = importedMembranes[id]?.pressedBounds
             if let surface = force?.surface, let bounds = force?.displayedBounds,
-               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, conforming: conforming,
+               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, pressedBounds: pressedBounds,
                                         on: object, obstacles: placements) {
-                edits += surface.edits
-                authoringLayers.insert(.force)
+                shownForce = surface
                 shownForceBounds = bounds
             }
             if let sculpt, canDisplayImportedSculpt(on: id),
-               Self.openLayerIsSeparate(sculpt.layer.bounds, padding: .zero, from: pressure, conforming: conforming,
+               Self.openLayerIsSeparate(sculpt.layer.bounds, padding: .zero, from: pressure, pressedBounds: pressedBounds,
                                         on: object, obstacles: placements) {
                 let bounds = sculpt.layer.bounds
                 // Keep the pressure and existing force display unchanged. A
@@ -2714,17 +2757,26 @@ final class SceneState {
                     simd_reduce_min($0.upper - bounds.lower) >= 0 &&
                         simd_reduce_min(bounds.upper - $0.lower) >= 0
                 } ?? false
-                if !overlapsForce {
-                    edits += sculpt.layer.surface.edits
-                    authoringLayers.insert(.sculpt)
-                }
+                if !overlapsForce { shownSculpt = sculpt.layer.surface }
             }
             // Append the independent edits without changing their normals or
             // the actual pressure anchor, amplitude and support radius.
-            guard !authoringLayers.isEmpty else { return pressure }
-            return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
-                                           supportRadius: pressure.supportRadius, edits: edits,
-                                           authoringLayers: authoringLayers)
+            guard shownForce != nil || shownSculpt != nil else { return pressure }
+            return composedLayers(on: id, from: [pressure, shownForce, shownSculpt]) {
+                var edits = pressure.edits
+                var authoringLayers: ImportedMembraneSurface.AuthoringLayers = []
+                if let shownForce {
+                    edits += shownForce.edits
+                    authoringLayers.insert(.force)
+                }
+                if let shownSculpt {
+                    edits += shownSculpt.edits
+                    authoringLayers.insert(.sculpt)
+                }
+                return ImportedMembraneSurface(anchor: pressure.anchor, amplitude: pressure.amplitude,
+                                               supportRadius: pressure.supportRadius, edits: edits,
+                                               authoringLayers: authoringLayers)
+            }
         }
         if force?.geometryIdentity.isRoundNormalAsset == true, let visible = force?.displayedBounds {
             let placements = positions ?? objects
@@ -2734,7 +2786,13 @@ final class SceneState {
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.
         guard let sculpt, canDisplayImportedSculpt(on: id) else { return force?.surface }
-        if let force { return force.display(over: sculpt.layer) }
+        // The force's display moves with its published surface; the leading nil keeps this
+        // composition apart from one over a press.
+        if let force {
+            return composedLayers(on: id, from: [nil, force.surface, sculpt.layer.surface]) {
+                force.display(over: sculpt.layer)
+            }
+        }
         return sculpt.layer.surface
     }
 

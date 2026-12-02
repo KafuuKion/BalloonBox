@@ -74,6 +74,8 @@ struct ImportedSheetPress {
     private var rimSource: [Int32] = []
     private var settled = false
     private(set) var surface: ImportedMembraneSurface?
+    /// The bounds of the surface's edited positions, kept with it for the layers tested against it every step.
+    private(set) var editBounds = ImportedRigidContact.Bounds()
     private(set) var contactCenter: SIMD3<Double>?
 
     /// Moved copies only, for the narrow-phase queries that take sparse positions.
@@ -435,6 +437,7 @@ struct ImportedSheetPress {
         }
         guard !copies.isEmpty, weight > 0 else {
             surface = nil
+            editBounds = .init()
             contactCenter = nil
             return
         }
@@ -442,11 +445,14 @@ struct ImportedSheetPress {
         contactCenter = anchor
         var support = 0.0
         var amplitude = 0.0
+        var bounds = ImportedRigidContact.Bounds()
         for copy in copies {
             let rest = SIMD3<Double>(mesh.positions[copy])
             support = max(support, simd_distance(rest, anchor))
             amplitude = max(amplitude, simd_distance(SIMD3<Double>(displaced[copy]), rest))
+            bounds.include(.init(lower: displaced[copy], upper: displaced[copy]))
         }
+        editBounds = bounds
         // Each normal reads only the displayed and rest corners around its own vertex, so they
         // spread over the cores; each copy writes only its own slot.
         var turned = [SIMD3<Float>?](repeating: nil, count: copies.count)
