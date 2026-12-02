@@ -1006,7 +1006,7 @@ struct BalloonWorkspaceView: View {
                 }
                 guard let destination = await job.chooseDestination(window: window), !Task.isCancelled else { return }
                 objectExportIsWriting = true
-                let worker = Task.detached(priority: .userInitiated) { try job.write(to: destination) }
+                let worker = Task.detached(priority: .userInitiated) { try await job.write(to: destination) }
                 do {
                     let result = try await withTaskCancellationHandler {
                         try await worker.value

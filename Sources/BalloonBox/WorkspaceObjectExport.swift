@@ -88,9 +88,10 @@ struct WorkspaceObjectExport: Sendable {
             return Object(id: object.id, name: object.name)
         }
         guard objects.count == ids.count else { return nil }
-        let request = try photography.prepareRender(objects: scene.objects, avatars: scene.vrm.subjects,
-            allowHiddenStudio: true, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+        // Use the final photograph's mode, so 写实静帧, membrane materials and the lens apply.
+        let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
+            avatars: scene.vrm.subjects, allowHiddenStudio: true, workspaceCamera: scene.editorCamera,
+            membraneSurfaces: scene.membraneSurfaces, importedMembranes: scene.importedMembraneSurfaces)
         return Self(request: request, objects: objects, layout: layout, framing: framing, format: format)
     }
 
@@ -120,8 +121,8 @@ struct WorkspaceObjectExport: Sendable {
             panel = folder
         }
         panel.canCreateDirectories = true
-        panel.message = format == .psd ? "只写入所选物体。关闭图层蒙版可显露导出画幅内被遮住的像素。"
-            : "沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
+        panel.message = format == .psd ? "按保存照片的效果渲染，只写入所选物体。关闭图层蒙版可显露导出画幅内被遮住的像素。"
+            : "按保存照片的效果渲染，沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
         let response: NSApplication.ModalResponse
         if let window {
             response = await panel.beginSheetModal(for: window)
@@ -133,12 +134,12 @@ struct WorkspaceObjectExport: Sendable {
         return response == .OK ? panel.url : nil
     }
 
-    func write(to destination: URL) throws -> Result {
+    func write(to destination: URL) async throws -> Result {
         try Task.checkCancellation()
         guard destination.isFileURL, !objects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
         let access = destination.startAccessingSecurityScopedResource()
         defer { if access { destination.stopAccessingSecurityScopedResource() } }
-        let renderer = try request.objectLayerRenderer()
+        let renderer = try await request.objectLayerRenderer(subjects: objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) })
         switch layout {
         case .merged:
             try request.checkObjectExportDestination(destination)

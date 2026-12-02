@@ -34,6 +34,8 @@ final class PhotoBackground {
         let photoDepth: PhotoDepthSnapshot?
         var cameraGeometry: PhotoCameraGeometry? = nil
         var layerExport: PhotoLayerExport? = nil
+        // Object exports replay this frame's lens on the selected objects alone.
+        var objectLens: PhotoObjectLens? = nil
 
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
@@ -94,17 +96,12 @@ final class PhotoBackground {
             }
         }
 
-        func objectLayerRenderer() throws -> PhotoObjectLayerRenderer {
-            try Task.checkCancellation()
-            guard incompleteModels.isEmpty else {
-                throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
-            }
-            let size = nativeSize
-            let intrinsics = projectionIntrinsics(for: size)
-            let objects = try posedPhotoObjects()
-            return try PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
-                                                size: size, lighting: lighting, photoDepth: photoDepth,
-                                                photoColor: fixedPhoto ? photo.color : nil)
+        /// Render the final photograph in this request's mode, size and lens, capturing layers
+        /// for the given subjects only. Other objects stay in the plate as holdouts.
+        func objectLayerRenderer(subjects: [PhotoLayerSubject]) async throws -> PhotoObjectLayerRenderer {
+            guard !subjects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
+            let frame = try await renderFrame(captureLayers: true, objectSubjects: subjects, requiresSDRPresentation: false)
+            return try PhotoObjectLayerRenderer(frame: frame)
         }
 
         func posedPhotoObjects() throws -> [PhotoObject] {
@@ -165,6 +162,7 @@ final class PhotoBackground {
                                  previewInputs: PhotoPreviewCache.Inputs? = nil,
                                  recordsPreviewDepth: Bool = true,
                                  onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false,
+                                 objectSubjects: [PhotoLayerSubject]? = nil,
                                  dragProjection: PhotoDragProjection? = nil,
                                  requiresSDRPresentation: Bool) async throws -> Frame {
             try Task.checkCancellation()
@@ -178,7 +176,8 @@ final class PhotoBackground {
             let depthScale = photoDepth?.scale
             let (width, height) = (size.width, size.height)
             if captureLayers {
-                try PhotoPSD.checkCanvas(width: width, height: height)
+                // An object PNG has no PSD canvas limit. Its PSD writer checks the exported crop.
+                if objectSubjects == nil { try PhotoPSD.checkCanvas(width: width, height: height) }
                 guard incompleteModels.isEmpty else {
                     throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
                 }
@@ -190,7 +189,7 @@ final class PhotoBackground {
             let hasCommonLensDepth = photo.depth?.accuracy != .relative || depthScale != nil
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = try posedPhotoObjects()
-                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
+                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: objectSubjects ?? layerSubjects) : nil
                 let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
                     PhotoOcclusionSampling.supports(map: depth, width: width, height: height) {
                     previewInputs.cache.occlusionEdges(for: depth, revision: previewInputs.depthRevision)
@@ -242,6 +241,7 @@ final class PhotoBackground {
                     }
                 }
                 var linear = try image.cgImage()
+                var objectLens: PhotoObjectLens?
                 if developsLens {
                     if case .preview = mode, let onPreviewLensInput {
                         // Show the actual occlusion composite while the lens is processing
@@ -268,6 +268,12 @@ final class PhotoBackground {
                     } else {
                         nil
                     }
+                    if objectSubjects != nil {
+                        objectLens = PhotoObjectLens(visibleDepth: lensDepth, surface: surface, photoDepth: photo.depth,
+                                                     depthScale: depthScale, lens: lens, focalPixels: focalPixels,
+                                                     relativeRange: relativeRange,
+                                                     opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
+                    }
                     linear = try CameraLensFrame.apply(to: linear, visibleDepth: lensDepth, surface: surface,
                                                        photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
@@ -282,7 +288,7 @@ final class PhotoBackground {
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
-                             cameraGeometry: cameraGeometry, layerExport: layerExport)
+                             cameraGeometry: cameraGeometry, layerExport: layerExport, objectLens: objectLens)
             }
             return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
