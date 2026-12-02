@@ -90,6 +90,8 @@ struct ImportedSurfaceForce {
     struct Weld: Sendable {
         private let shared: [Int32]
         private let copies: [Int32: [Int32]]
+        // Whether a vertex owns copies, so the many that own none skip the dictionary.
+        private let ownsCopies: [Bool]
 
         init?(_ positions: [SIMD3<Float>]) {
             guard positions.count < Int(Int32.max) else { return nil }
@@ -97,11 +99,13 @@ struct ImportedSurfaceForce {
             first.reserveCapacity(positions.count)
             var shared = [Int32](repeating: 0, count: positions.count)
             var copies: [Int32: [Int32]] = [:]
+            var ownsCopies = [Bool](repeating: false, count: positions.count)
             for (index, point) in positions.enumerated() {
                 let id = Int32(index)
                 if let owner = first[point] {
                     shared[index] = owner
                     copies[owner, default: [owner]].append(id)
+                    ownsCopies[Int(owner)] = true
                 } else {
                     first[point] = id
                     shared[index] = id
@@ -110,12 +114,15 @@ struct ImportedSurfaceForce {
             guard !copies.isEmpty else { return nil }
             self.shared = shared
             self.copies = copies
+            self.ownsCopies = ownsCopies
         }
 
         func shared(_ id: Int) -> Int { Int(shared[id]) }
-        func copies(of id: Int) -> [Int] { copies[Int32(id)]?.map(Int.init) ?? [id] }
+        func copies(of id: Int) -> [Int] { storedCopies(of: id)?.map(Int.init) ?? [id] }
         /// The stored copies of a welded vertex, itself included, without a new array; nil when it has none.
-        func storedCopies(of id: Int) -> [Int32]? { copies[Int32(id)] }
+        func storedCopies(of id: Int) -> [Int32]? {
+            ownsCopies.indices.contains(id) && ownsCopies[id] ? copies[Int32(id)] : nil
+        }
     }
 
     /// Edge neighbours of welded vertices. A local patch grows from the touched point along
@@ -440,6 +447,9 @@ struct ImportedSurfaceForce {
     private(set) var appliedLoad: AppliedLoad?
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
     private var visibleInnerNormals: [Int: Vertex] = [:]
+    // What the published display was built from, so an unchanged publish keeps it as it is.
+    private var publishedFrame: (origin: Point, reach: Double)?
+    private var publishedBounds: ImportedRigidContact.Bounds?
 
     init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity, weld: Weld? = nil) {
         self.modelID = modelID
@@ -669,8 +679,13 @@ struct ImportedSurfaceForce {
         }
         let rate = geometryIdentity.isRoundNormalAsset ? Self.roundEngineeringResponsePerSecond : Self.prototypeResponsePerSecond
         let decay = exp(-rate * dt)
-        for id in Array(motions.keys) {
-            guard var motion = motions[id] else { continue }
+        // Update each motion where it is stored, then drop the settled ones.
+        var settled: [Int] = []
+        var slot = motions.startIndex
+        while slot != motions.endIndex {
+            defer { motions.formIndex(after: &slot) }
+            let id = motions.keys[slot]
+            var motion = motions.values[slot]
             let mode: Double
             if let vertex = patch?.vertices[id] {
                 mode = vertex.weightedArea / vertex.dualArea
@@ -691,11 +706,12 @@ struct ImportedSurfaceForce {
             if target == .zero, SIMD3<Float>(Point(rest) + motion.offset) == rest,
                SIMD3<Float>(Point(rest) + motion.velocity / rate) == rest, !innerStillMoves {
                 // The whole remaining motion is below mesh precision; return the exact source.
-                motions.removeValue(forKey: id)
+                settled.append(id)
             } else {
-                motions[id] = motion
+                motions.values[slot] = motion
             }
         }
+        for id in settled { motions.removeValue(forKey: id) }
     }
 
     /// Direct authoring reuses the clipped connected face chart and vertex
@@ -809,10 +825,17 @@ struct ImportedSurfaceForce {
             surface = nil
             visiblePositions.removeAll(keepingCapacity: true)
             visibleInnerNormals.removeAll(keepingCapacity: true)
+            publishedFrame = nil
+            publishedBounds = nil
             return
         }
         var positions: [Int: SIMD3<Float>] = [:]
         var innerNormals: [Int: Vertex] = [:]
+        // Each shown vertex's star: its welded motion's, else its inner mate's. A motion keyed by
+        // its own welded vertex is the welded motion of all its copies; the rest look theirs up.
+        var vertices = OrdinalTable<Vertex>(capacity: motions.count)
+        var lookups: [Int] = []
+        positions.reserveCapacity(motions.count)
         for (id, motion) in motions {
             let original = mesh.positions[id]
             let moved = SIMD3<Float>(Point(original) + motion.offset)
@@ -823,23 +846,43 @@ struct ImportedSurfaceForce {
                 if movedInner != originalInner {
                     positions[mate.index] = movedInner
                     innerNormals[mate.index] = mate.normals
+                    lookups.append(mate.index)
                 }
             }
             if moved != original && (0..<3).allSatisfy({ moved[$0].isFinite }) {
-                for copy in copies(id) { positions[copy] = moved }
+                let owned = welded(id) == id
+                func show(_ copy: Int) {
+                    positions[copy] = moved
+                    if owned { vertices.insert(motion.vertex, at: copy) } else { lookups.append(copy) }
+                }
+                if let stored = weld?.storedCopies(of: id) {
+                    for copy in stored { show(Int(copy)) }
+                } else {
+                    show(id)
+                }
             }
         }
+        for id in lookups {
+            if let vertex = motions[welded(id)]?.vertex ?? innerNormals[id] { vertices.insert(vertex, at: id) }
+        }
+        // A display is fixed by its moved vertices and the patch frame: a vertex's faces and dual
+        // area are its own. When motion settling below Float precision moved nothing, keep the
+        // published display, and with it the storage that tells the scene nothing changed.
+        if let frame = publishedFrame, frame.origin == patch.origin, frame.reach == patch.reach,
+           positions == visiblePositions, innerNormals.count == visibleInnerNormals.count,
+           innerNormals.keys.allSatisfy({ visibleInnerNormals[$0] != nil }) { return }
         visiblePositions = positions
         visibleInnerNormals = innerNormals
-        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
-                              vertexFor: { motions[welded($0)]?.vertex ?? innerNormals[$0] })
+        publishedFrame = (patch.origin, patch.reach)
+        let stars = vertices
+        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { stars[$0] })
+        publishedBounds = surface.map { displayedBounds(of: $0) { stars[$0] } }
     }
 
     // Include both the original incident triangles and the displaced vertices.
     // Checking only the selected point or painted vertices misses edge crossings.
-    var displayedBounds: ImportedRigidContact.Bounds? {
-        surface.map { displayedBounds(of: $0) { motions[welded($0)]?.vertex ?? visibleInnerNormals[$0] } }
-    }
+    // Fixed at publishing: only the scene's fixed steps move motions, and each frame publishes after them.
+    var displayedBounds: ImportedRigidContact.Bounds? { publishedBounds }
 
     private func displayedBounds(of surface: ImportedMembraneSurface, vertexFor: (Int) -> Vertex?)
         -> ImportedRigidContact.Bounds {
@@ -856,31 +899,44 @@ struct ImportedSurfaceForce {
     private func makeDisplay(_ positions: [Int: SIMD3<Float>], origin: Point, reach: Double,
                              vertexFor: (Int) -> Vertex?) -> ImportedMembraneSurface? {
         var extent = 0.0
+        // Each moved vertex and its faces are looked up several times; a dense display has thousands.
+        var table = OrdinalTable<SIMD3<Float>>(capacity: positions.count)
         for (id, position) in positions {
             extent = max(extent, simd_length(Point(position) - Point(mesh.positions[id])))
+            table.insert(position, at: id)
         }
-        var changedFaces: [Int: Point] = [:]
-        let normals = mesh.normals
-        let edits = positions.keys.sorted().compactMap { id -> ImportedMembraneSurface.VertexEdit? in
-            guard let position = positions[id], let vertex = vertexFor(id) else { return nil }
-            var normal: SIMD3<Float>?
-            if let normals, normals.indices.contains(id) {
-                var change = Point.zero
-                for face in vertex.incidentFaces {
-                    if let cached = changedFaces[face] { change += cached; continue }
-                    let rest = index[face]
-                    let moved = triangleAt(face, positions: positions)
-                    let delta = simd_cross(moved.b - moved.a, moved.c - moved.a)
-                        - simd_cross(rest.b - rest.a, rest.c - rest.a)
-                    changedFaces[face] = delta
-                    change += delta
+        let moved = table
+        let normals = mesh.normals, restPositions = mesh.positions, index = self.index, ids = positions.keys.sorted()
+        let stars = ids.map(vertexFor)
+        // Each normal reads only the displayed and rest corners around its own vertex, so they spread
+        // over the cores; a face shared by neighbours is worked out by each, to the same change.
+        var made = [ImportedMembraneSurface.VertexEdit?](repeating: nil, count: ids.count)
+        made.withUnsafeMutableBufferPointer { output in
+            guard let results = SlotWriter(output) else { return }
+            @Sendable func shown(_ id: Int) -> Point { Point(moved[id] ?? restPositions[id]) }
+            let chunk = 256
+            DispatchQueue.concurrentPerform(iterations: (ids.count + chunk - 1) / chunk) { block in
+                for slot in block * chunk..<min(ids.count, (block + 1) * chunk) {
+                    let id = ids[slot]
+                    guard let position = moved[id], let vertex = stars[slot] else { continue }
+                    var normal: SIMD3<Float>?
+                    if let normals, normals.indices.contains(id) {
+                        var change = Point.zero
+                        for face in vertex.incidentFaces {
+                            let rest = index[face]
+                            let corners = index.triangles[face].corners
+                            let a = shown(corners.x), b = shown(corners.y), c = shown(corners.z)
+                            change += simd_cross(b - a, c - a) - simd_cross(rest.b - rest.a, rest.c - rest.a)
+                        }
+                        let restNormal = Point(normals[id])
+                        let adjusted = restNormal + change / (6 * vertex.dualArea)
+                        normal = Control.unit(adjusted).map { SIMD3<Float>($0) }
+                    }
+                    results.write(.init(index: id, position: position, normal: normal), at: slot)
                 }
-                let restNormal = Point(normals[id])
-                let adjusted = restNormal + change / (6 * vertex.dualArea)
-                normal = Control.unit(adjusted).map { SIMD3<Float>($0) }
             }
-            return .init(index: id, position: position, normal: normal)
         }
+        let edits = made.compactMap { $0 }
         return edits.isEmpty ? nil : .init(anchor: origin, amplitude: extent, supportRadius: reach, edits: edits)
     }
 
@@ -1146,3 +1202,54 @@ private extension ImportedRigidContact.Bounds {
             simd_reduce_min(upper - SIMD3<Double>(self.lower)) >= 0
     }
 }
+
+/// Values keyed by non-negative vertex or face ordinals, open-addressed with linear probing. It
+/// stands in for a dictionary where a display looks thousands of ordinals up several times each
+/// and the dictionary's seeded hashing dominated.
+struct OrdinalTable<Value> {
+    private var keys: [Int]
+    private var values: [Value?]
+    private var shift: UInt64
+    private var count = 0
+
+    init(capacity: Int) {
+        var size = 16
+        var bits: UInt64 = 4
+        while size < 2 * capacity { size <<= 1; bits += 1 }
+        keys = [Int](repeating: -1, count: size)
+        values = [Value?](repeating: nil, count: size)
+        shift = 64 - bits
+    }
+
+    private func slot(of key: Int) -> Int {
+        let mask = keys.count - 1
+        var slot = Int(truncatingIfNeeded: (UInt64(truncatingIfNeeded: key) &* 0x9E37_79B9_7F4A_7C15) >> shift)
+        while keys[slot] != key, keys[slot] >= 0 { slot = (slot + 1) & mask }
+        return slot
+    }
+
+    subscript(key: Int) -> Value? {
+        let slot = slot(of: key)
+        return keys[slot] == key ? values[slot] : nil
+    }
+
+    /// Add or replace the value of an ordinal. Entries are never removed, which keeps probing simple.
+    mutating func insert(_ value: Value, at key: Int) {
+        precondition(key >= 0, "ordinals are non-negative")
+        let slot = slot(of: key)
+        if keys[slot] != key {
+            keys[slot] = key
+            count += 1
+        }
+        values[slot] = value
+        if 2 * count > keys.count { grow() }
+    }
+
+    private mutating func grow() {
+        let entries = zip(keys, values).compactMap { key, value in value.map { (key, $0) } }
+        self = Self(capacity: keys.count)
+        for (key, value) in entries { insert(value, at: key) }
+    }
+}
+
+extension OrdinalTable: Sendable where Value: Sendable {}

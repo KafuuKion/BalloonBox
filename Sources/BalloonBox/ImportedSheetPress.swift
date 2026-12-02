@@ -491,7 +491,7 @@ struct ImportedSheetPress {
 
 /// Results written from concurrent iterations into an initialized buffer that outlives them,
 /// each iteration to its own slots only.
-private struct SlotWriter<Element>: @unchecked Sendable {
+struct SlotWriter<Element>: @unchecked Sendable {
     private let base: UnsafeMutablePointer<Element>
 
     init?(_ buffer: UnsafeMutableBufferPointer<Element>) {
