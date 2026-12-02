@@ -322,8 +322,7 @@ final class WorkspaceARView: ARView {
     private struct ImportedMembraneVisual {
         let bridge: ImportedMembraneViewportMesh
         let topology: UUID?
-        let originalNode: Entity
-        let originalModel: ModelComponent
+        let originals: [(node: Entity, model: ModelComponent)]
         let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
         var surface: ImportedMembraneSurface?
     }
@@ -635,7 +634,7 @@ final class WorkspaceARView: ARView {
             preparedRoundPadVisuals[object.id] = (basis.id, visual.bridge)
             return
         }
-        guard let original = importedMembraneVisuals[object.id]?.originalModel ?? Self.firstModel(in: root)?.component,
+        guard let original = importedMembraneVisuals[object.id]?.originals.first?.model ?? Self.modelNodes(in: root).first?.model,
               let bridge = try? ImportedMembraneViewportMesh(part: basis.mesh, materials: original.materials) else { return }
         preparedRoundPadVisuals[object.id] = (basis.id, bridge)
     }
@@ -660,7 +659,9 @@ final class WorkspaceARView: ARView {
             removeImportedMembraneVisual(for: object.id)
             return
         }
-        guard let original = previous.map({ ($0.originalNode, $0.originalModel) }) ?? Self.firstModel(in: root) else { return }
+        // The deformed copy replaces every source part, so hide (and later restore) all of them.
+        let originals = previous?.originals ?? Self.modelNodes(in: root)
+        guard let first = originals.first else { return }
         let recyclableIdentity: ImportedSurfaceForce.GeometryIdentity?
         if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind {
             recyclableIdentity = model.membraneViewportIdentity
@@ -674,11 +675,15 @@ final class WorkspaceARView: ARView {
             bridge = baseline
         } else if let recyclableIdentity, state?.selection == object.id,
                   let prepared = state?.takeMembraneViewport(for: recyclableIdentity) {
-            prepared.entity.model?.materials = original.1.materials
+            prepared.useMaterials(of: originals.map(\.model))
             bridge = prepared
+        } else if let basis = surface.roundPad?.basis.mesh {
+            guard let created = try? ImportedMembraneViewportMesh(part: basis, materials: first.model.materials) else { return }
+            bridge = created
         } else {
-            guard let basis = surface.roundPad?.basis.mesh ?? Self.authoringMesh(for: object)?.mesh,
-                  let created = try? ImportedMembraneViewportMesh(part: basis, materials: original.1.materials) else { return }
+            guard let shell = Self.authoringSurface(for: object)?.surface,
+                  let created = try? ImportedMembraneViewportMesh(surface: shell, materials: []) else { return }
+            created.useMaterials(of: originals.map(\.model))
             bridge = created
             if topology == nil, object.importedAsBalloon, case .imported(let model) = object.kind, model.isExactRoundNormalCarrier {
                 originalMembraneBridges[object.id] = bridge
@@ -690,15 +695,19 @@ final class WorkspaceARView: ARView {
         bridge.apply(surface)
         previous?.bridge.entity.removeFromParent()
         root.addChild(bridge.entity)
-        if previous == nil { original.0.components.remove(ModelComponent.self) }
+        if previous == nil {
+            for original in originals { original.node.components.remove(ModelComponent.self) }
+        }
         importedMembraneVisuals[object.id] = ImportedMembraneVisual(bridge: bridge, topology: topology,
-            originalNode: original.0, originalModel: original.1, recyclableIdentity: recyclableIdentity, surface: surface)
+            originals: originals, recyclableIdentity: recyclableIdentity, surface: surface)
     }
 
     private func removeImportedMembraneVisual(for id: UUID, restoringOriginal: Bool = true) {
         guard let visual = importedMembraneVisuals.removeValue(forKey: id) else { return }
         visual.bridge.entity.removeFromParent()
-        if restoringOriginal { visual.originalNode.components.set(visual.originalModel) }
+        if restoringOriginal {
+            for original in visual.originals { original.node.components.set(original.model) }
+        }
         if let state, let selected = state.selection, importedMembraneVisuals[selected] == nil,
            let identity = visual.recyclableIdentity {
             state.offerMembraneViewport(.init(identity: identity, bridge: visual.bridge))
@@ -726,25 +735,30 @@ final class WorkspaceARView: ARView {
         preparingMembraneViewport = (identity, task)
     }
 
-    private static func authoringMesh(for object: SceneObject) -> (mesh: PhotoMesh, modelID: UUID)? {
+    private static func authoringSurface(for object: SceneObject) -> (surface: BalloonSurface, modelID: UUID)? {
         switch object.kind {
         case .balloon:
-            guard heartPreview != nil, let mesh = HeartPreviewMesh.sculptMesh(size: object.size) else { return nil }
-            return (mesh, object.id)
+            guard heartPreview != nil, let surface = HeartPreviewMesh.balloonSurface(size: object.size) else { return nil }
+            return (surface, object.id)
         case .imported(let model):
-            guard let mesh = model.localSculptMesh else { return nil }
-            return (mesh, model.id)
+            guard object.importedAsBalloon, let surface = model.balloonSurface else { return nil }
+            return (surface, model.id)
         default:
             return nil
         }
     }
 
-    private static func firstModel(in node: Entity) -> (node: Entity, component: ModelComponent)? {
-        if let component = node.components[ModelComponent.self] { return (node, component) }
-        for child in node.children where child.isEnabled {
-            if let found = firstModel(in: child) { return found }
+    /// The object's source model nodes in the order `ImportedModel.photoParts` numbers them:
+    /// enabled nodes with a model, depth first, starting at the placed model (the root's first child).
+    private static func modelNodes(in root: Entity) -> [(node: Entity, model: ModelComponent)] {
+        var found: [(node: Entity, model: ModelComponent)] = []
+        func collect(_ node: Entity) {
+            guard node.isEnabled else { return }
+            if let model = node.components[ModelComponent.self] { found.append((node, model)) }
+            for child in node.children { collect(child) }
         }
-        return nil
+        if let placed = root.children.first { collect(placed) }
+        return found
     }
 
     private func updateMembrane(_ display: MembraneSnapshot.Display?, on root: Entity, object: SceneObject) {
@@ -1048,7 +1062,8 @@ final class WorkspaceARView: ARView {
             return
         }
         updateFixedPointMarker(anchors.fixedPoint, on: object)
-        guard anchors.force != nil || anchors.sculpt != nil, let basis = Self.authoringMesh(for: object) else {
+        guard anchors.force != nil || anchors.sculpt != nil,
+              let basis = Self.authoringSurface(for: object).map({ (mesh: $0.surface.mesh, modelID: $0.modelID) }) else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
@@ -3235,7 +3250,7 @@ extension WorkspaceARView {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 guard !completed else { return }
                 completed = true
-                continuation.resume(throwing: OffscreenCheck(step: "snapshot deadline"))
+                continuation.resume(throwing: OffscreenCheck(step: "snapshot deadline (RealityKit draws nothing while the display is off or the screen is locked)"))
             }
             snapshot(saveToHDR: false) { image in
                 guard !completed else { return }

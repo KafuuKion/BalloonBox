@@ -31,13 +31,17 @@ struct ImportedMembraneSurface: Equatable, Sendable {
         self.roundPad = roundPad
     }
 
-    func deform(_ original: PhotoMesh) -> PhotoMesh {
+    /// Apply the edits that fall on one part. A multi-part shell numbers its vertices
+    /// part after part, so `vertexOffset` is the number of vertices in earlier parts.
+    func deform(_ original: PhotoMesh, vertexOffset: Int = 0) -> PhotoMesh {
         var positions = original.positions
         var normals = original.normals
-        for edit in edits {
-            positions[edit.index] = edit.position
-            if let normal = edit.normal {
-                normals?[edit.index] = normal
+        let range = vertexOffset..<(vertexOffset + positions.count)
+        for edit in edits where range.contains(edit.index) {
+            let index = edit.index - vertexOffset
+            positions[index] = edit.position
+            if let normal = edit.normal, normals?.indices.contains(index) == true {
+                normals?[index] = normal
             }
         }
         return PhotoMesh(positions: positions, indices: original.indices, normals: normals,
@@ -74,21 +78,26 @@ struct ImportedLocalMembrane {
         let displacement: Double
         let velocity: Double
         let chamber: ChamberCheckpoint?
+        /// A generic shell's conforming press. The single-patch fields above stay at rest.
+        let sheet: ImportedSheetPress.State?
 
         init(anchor: SIMD3<Double>?, axis: SIMD3<Double>?, supportRadius: Double,
-             displacement: Double, velocity: Double, chamber: ChamberCheckpoint? = nil) {
+             displacement: Double, velocity: Double, chamber: ChamberCheckpoint? = nil,
+             sheet: ImportedSheetPress.State? = nil) {
             self.anchor = anchor
             self.axis = axis
             self.supportRadius = supportRadius
             self.displacement = displacement
             self.velocity = velocity
             self.chamber = chamber
+            self.sheet = sheet
         }
 
         static let rest = Self(anchor: nil, axis: nil, supportRadius: 0, displacement: 0, velocity: 0)
 
         var isValid: Bool {
             guard chamber?.isValid != false else { return false }
+            if let sheet { return sheet.isValid && !sheet.motions.isEmpty && chamber == nil && withSheet(nil) == .rest }
             guard let anchor, let axis else { return withChamber(nil) == .rest }
             let radius = Float(supportRadius)
             return (0..<3).allSatisfy { Float(anchor[$0]).isFinite } &&
@@ -99,7 +108,12 @@ struct ImportedLocalMembrane {
 
         func withChamber(_ chamber: ChamberCheckpoint?) -> Self {
             Self(anchor: anchor, axis: axis, supportRadius: supportRadius, displacement: displacement,
-                 velocity: velocity, chamber: chamber)
+                 velocity: velocity, chamber: chamber, sheet: sheet)
+        }
+
+        func withSheet(_ sheet: ImportedSheetPress.State?) -> Self {
+            Self(anchor: anchor, axis: axis, supportRadius: supportRadius, displacement: displacement,
+                 velocity: velocity, chamber: chamber, sheet: sheet)
         }
 
         func hasSamePressGeometry(as other: Self) -> Bool {
@@ -135,15 +149,21 @@ struct ImportedLocalMembrane {
     private static let chamberRestTolerance = 1e-9
     private let mesh: PhotoMesh
     private let index: ImportedRigidContact
+    /// A generic shell conforms to any prop instead of the Donut prototype's single radial patch,
+    /// which moves its paired inner and outer walls together under a small pad.
+    private var sheetPress: ImportedSheetPress?
+    private var sheetMismatch = false
     private var patch: [PatchVertex] = []
     private var chamber: DonutAirChamber?
     private var chamberVolumeFunction: SIMD2<Double>?
     private(set) var checkpoint: Checkpoint
     private(set) var surface: ImportedMembraneSurface?
-    private(set) var collisionPositions: [Int: SIMD3<Float>] = [:]
+    private var patchPositions: [Int: SIMD3<Float>] = [:]
+    /// Moved vertices for the narrow-phase queries. A conforming press builds them on demand.
+    var collisionPositions: [Int: SIMD3<Float>] { sheetPress?.collisionPositions ?? patchPositions }
     var staticBearing: StaticBearing?
     var isBoundToMesh: Bool {
-        guard checkpoint.anchor == nil || !patch.isEmpty else { return false }
+        guard !sheetMismatch, checkpoint.anchor == nil || !patch.isEmpty else { return false }
         guard let parameters = checkpoint.chamber else { return true }
         guard let chamber else { return false }
         return abs(parameters.amplitude) <= amplitudeLimit(in: chamber) && airState != nil
@@ -171,11 +191,21 @@ struct ImportedLocalMembrane {
         return Self.airState(in: chamber, function: function, parameters: parameters)
     }
 
+    /// With `sheet`, the membrane is a generic shell's conforming press; `scale` is the shell's surface scale.
     init(mesh: PhotoMesh, indexedBy index: ImportedRigidContact, checkpoint: Checkpoint = .rest,
-         chamber: DonutAirChamber? = nil) {
+         chamber: DonutAirChamber? = nil, sheet: ImportedSurfaceForce.Adjacency? = nil, scale: Double = 0) {
         self.mesh = mesh
         self.index = index
-        self.checkpoint = checkpoint.isValid ? checkpoint : .rest
+        if let sheet, chamber == nil, checkpoint.withSheet(nil) == .rest {
+            let saved = checkpoint.isValid ? checkpoint.sheet : nil
+            sheetPress = ImportedSheetPress(mesh: mesh, index: index, sheet: sheet, scale: scale, restoring: saved)
+            sheetMismatch = sheetPress == nil || (checkpoint.sheet != nil && saved == nil)
+            self.checkpoint = .rest
+            surface = sheetPress?.surface
+            return
+        }
+        sheetMismatch = checkpoint.sheet != nil
+        self.checkpoint = checkpoint.isValid && checkpoint.sheet == nil ? checkpoint : .rest
         if let anchor = self.checkpoint.anchor {
             patch = makePatch(at: anchor, radius: self.checkpoint.supportRadius)
         }
@@ -210,6 +240,30 @@ struct ImportedLocalMembrane {
         checkpoint = checkpoint.withChamber(parameters)
         rebuildSurface()
         return true
+    }
+
+    /// A generic shell's press conforms to every prop it meets, rather than to one deepest contact.
+    var conforms: Bool { sheetPress != nil }
+
+    /// What a project saves. A conforming press keeps its single-patch fields at rest.
+    var persistentCheckpoint: Checkpoint {
+        sheetPress.map { Checkpoint.rest.withSheet($0.state) } ?? checkpoint
+    }
+
+    /// Where the press pushes the shell (local metres) and its largest displacement.
+    var pressSummary: (anchor: SIMD3<Double>, displacement: Double)? {
+        if let sheetPress {
+            return sheetPress.contactCenter.map { ($0, sheetPress.largestDisplacement) }
+        }
+        return checkpoint.anchor.map { ($0, checkpoint.displacement) }
+    }
+
+    mutating func advance(tools: [ImportedSheetPress.Tool], by seconds: Double) {
+        guard var press = sheetPress else { return }
+        press.advance(tools: tools, by: seconds)
+        sheetPress = press
+        surface = press.surface
+        staticBearing = nil
     }
 
     mutating func advance(contact: ImportedRigidContact.SurfaceContact?, supportRadius: Double, by seconds: Double) {
@@ -414,7 +468,7 @@ struct ImportedLocalMembrane {
         guard let anchor = checkpoint.anchor, let axis = checkpoint.axis, checkpoint.displacement > 0,
               !patch.isEmpty else {
             surface = nil
-            collisionPositions = [:]
+            patchPositions = [:]
             return
         }
         let push = checkpoint.displacement * axis
@@ -432,7 +486,7 @@ struct ImportedLocalMembrane {
         }
         surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: anchor, amplitude: checkpoint.displacement,
                                                                supportRadius: checkpoint.supportRadius, edits: edits)
-        collisionPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
+        patchPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
     }
 
     private mutating func rebuildSealedSurface(_ chamber: DonutAirChamber, amplitude: Double) {
@@ -473,7 +527,7 @@ struct ImportedLocalMembrane {
         surface = edits.isEmpty ? nil : ImportedMembraneSurface(anchor: checkpoint.anchor ?? .zero,
                                                                amplitude: checkpoint.displacement,
                                                                supportRadius: checkpoint.supportRadius, edits: edits)
-        collisionPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
+        patchPositions = Dictionary(uniqueKeysWithValues: edits.map { ($0.index, $0.position) })
     }
 
     static func sealedVertexEdit(mesh: PhotoMesh, index: Int, press: PatchVertex?, pressPush: SIMD3<Double>,

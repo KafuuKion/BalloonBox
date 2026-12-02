@@ -61,7 +61,7 @@ struct ImportedSurfaceForceEditor: View {
         .onChange(of: pending) { _, pick in
             guard let pick else { return }
             if draft.anchor == nil {
-                draft = Draft(pick: pick, roundResponse: roundResponse, locale: locale)
+                draft = Draft(pick: pick, roundResponse: roundResponse, scale: scene.surfaceAuthoringScale(on: objectID), locale: locale)
             } else {
                 draft.anchor = pick.anchor
                 draft.frame = pick.frame
@@ -161,7 +161,7 @@ struct ImportedSurfaceForceEditor: View {
                 draft.frame = pending.frame
             }
         } else if let pending {
-            draft = Draft(pick: pending, roundResponse: roundResponse, locale: locale)
+            draft = Draft(pick: pending, roundResponse: roundResponse, scale: scene.surfaceAuthoringScale(on: objectID), locale: locale)
         } else {
             draft = Draft()
         }
@@ -231,13 +231,18 @@ struct ImportedSurfaceForceEditor: View {
 
         private static let exampleRoundPeakMetres = 0.002
 
-        init(pick: SceneState.SurfaceForcePick, roundResponse: Bool, locale: Locale) {
+        /// `scale` is the balloon's surface scale in metres. Without it the draft keeps the
+        /// first millimetre-scale prototype's 3 mm, 0.12 N example.
+        init(pick: SceneState.SurfaceForcePick, roundResponse: Bool, scale: Double?, locale: Locale) {
             anchor = pick.anchor
             frame = pick.frame
+            // About a twelfth of the balloon, pushed in by roughly a third of that radius.
+            let radius = scale.map { 0.08 * $0 } ?? 0.003
+            let newtons = scale.map { (165 * 0.08 * $0 * 100).rounded() / 100 } ?? 0.12
             let footprint: ImportedSurfaceForce.Footprint = roundResponse ? .roundPreview :
-                .init(shape: .ellipse, projectedSquareMetres: .pi * 0.003 * 0.003, aspectRatio: 1, azimuthRadians: 0)
+                .init(shape: .ellipse, projectedSquareMetres: .pi * radius * radius, aspectRatio: 1, azimuthRadians: 0)
             configure(footprint: footprint,
-                      load: roundResponse ? .roundPeakMetres(Self.exampleRoundPeakMetres) : .totalNewtons(0.12),
+                      load: roundResponse ? .roundPeakMetres(Self.exampleRoundPeakMetres) : .totalNewtons(newtons),
                       direction: pick.frame.localInward, locale: locale)
         }
 
