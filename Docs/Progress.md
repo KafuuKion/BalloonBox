@@ -58,7 +58,7 @@
   - 检查器的位置与旋转改为自读姿态的 AppKit 小字段。人物与物体一样拆分结构与姿态；摄影工具栏只读身份；刚体对之间先比包围盒再复制。
   - 隐藏窗口实测主线程中位：拖动物体 7.5→0.8 ms，拖动 VRM 15.6→1.5 ms，8 物体接触物理每 tick 4.9→0.22 ms，44 物体 6.2→0.64 ms，显示写实摄影面板时 6.9→0.21 ms。600 tick 后的终态与改动前逐位相同。
   - 聚焦坐标字段时会全选文字（AppKit 默认行为）。
-- 当前状态：主机屏幕已锁、显示器已关（00:49 起），RealityKit 不出图，凡要截取视口的离屏检查都在「snapshot deadline」处停下；交互步骤均通过，待解锁后补跑截图。以下检查在基线就失败、尚未查：`--offscreen-action-history-check`（运行中撤回相机后的检查点）；`--offscreen-vrm-limb-history-check`（生成的测试人物没有脚趾骨）。
+- 屏幕在 00:49 至 07:0x 期间锁定，RealityKit 不出图，截取视口的离屏检查一直停在「snapshot deadline」。用户解锁后已在 `afe4097` 上补跑并全部通过：`--offscreen-check`、ContactPads `--offscreen-import-check`、`--offscreen-object-png-check`、`--offscreen-fixed-photo-object-edit-check`，以及过渡包 Round P、Heart Normal #2 加内置心形的 `--offscreen-balloon-surface-check`（含视口截图）。视口里 Round P 顶面压平、Heart Normal #2 顶部压平且侧面有施力凸起，与摄影顶点一致；压平区边缘略有锯齿。以下检查在基线就失败、尚未查：`--offscreen-action-history-check`（运行中撤回相机后的检查点）；`--offscreen-vrm-limb-history-check`（生成的测试人物没有脚趾骨）。
 - BX-38 逐件物理开关已实现：
   - 检查器「参与物理」、场景列表右键「退出物理／参与物理」，列表行用 ⊘ 标出。
   - 退出物理的物体保持姿态，不作物体也不作障碍，不参与膜与按压，暂停穿模判定忽略它；缺件时也不挡物理。3D视口和摄影照常显示。
