@@ -13,17 +13,13 @@
 | 正具先压、先撤 | 160步 | 通过 | 斜侧736个 | 0个 |
 | 斜具先压、先撤 | 160步 | 通过 | 正侧738个 | 0个 |
 
-每个持压步均保有两个接触见证，两具均通过原穿模门禁。两次原位续算后，最终膜各有930个变形顶点，其中各有2个顶点体现两侧共同作用，已排除有限面修正单独造成的位移。中央孔保持净空。签名二进制SHA-256为 `fa837257aed61b87e8e815891c32f33fc186ac23e5ab1a5ff94596e9dd4a6140`。[产品回执](signed-product-receipt.json)
+每个持压步均保有两个接触见证，两具均通过原穿模门禁。两次原位续算后，最终膜各有930个变形顶点，其中各有2个顶点体现两侧共同作用，已排除有限面修正单独造成的位移。中央孔保持净空。签名二进制SHA-256为 `fa837257aed61b87e8e815891c32f33fc186ac23e5ab1a5ff94596e9dd4a6140`。
 
 ## 轻量复跑
 
 在具备Xcode、Python 3.11或以上及NumPy的Mac上，传入原始GLB、原始矩形压具USDZ和临时输出目录。脚本验证两个原件的SHA-256，读取原Donut的455,618个顶点和911,240个三角面，并使用原压具六个四边面的三角化数据。只编译接触、膜面和有限面修正所需的生产源码及局部回放入口。
 
-```sh
-bash Experiments/FiniteTriangleContact/JointOpenSupport/run.sh /path/to/P_r866_approved.glb /path/to/WidePad_r866.usdz /tmp/bb-joint-open-replay
-```
-
-输出目录的`receipt.json`记录两种加载顺序、持压和独立回弹。每步核查共享顶点的位移约束及原中央孔边界，各阶段末检查受影响三角面朝向。最后在两具净空、膜仍回弹时，通过真实网格穿模检查，冻结求解状态并对照恢复后的第一步。复跑输入见[位移序列](route.json)。
+输出目录的`receipt.json`记录两种加载顺序、持压和独立回弹。每步核查共享顶点的位移约束及原中央孔边界，各阶段末检查受影响三角面朝向。最后在两具净空、膜仍回弹时，通过真实网格穿模检查，冻结求解状态并对照恢复后的第一步。复跑输入见位移序列。
 
 原始静态资料来自[100°非同轴双具回放包](https://drive.google.com/file/d/13xS8ZT276L-jEX8jtD9-e4zGKo7OOIcO/view)。应用侧的试验入口为`--offscreen-donut-joint-support-check`，参数依次为原Donut USDZ、矩形压具USDZ、ObliquePoses.json、输出目录和本目录的route.json。
 
@@ -52,22 +48,11 @@ bash Experiments/FiniteTriangleContact/JointOpenSupport/run.sh /path/to/P_r866_a
 
 两对有限三角面均实际跨面。0°侧见到膜顶点252238进入压具，距最近有限面约0.09197微米。100°侧的Donut面401502中心也在压具体内，距最近面约0.07957微米。约0.08微米是接触见证在膜面内向法线上的投影深度。共享顶点位移的不等式余差单独记录，压具净空按有限面几何判定。
 
-本夹具的现行门禁容差为0.02980微米。[两组末帧几何见证](hold-geometry-witnesses.json)记录原网格和状态文件指纹、有限交线中点、双向有符号距离与边界余量。[原回执](original-replay-receipt.json)记录两侧门禁结果，几何复核单独找到了穿越的有限面。
+本夹具的现行门禁容差为0.02980微米。两组末帧几何见证记录原网格和状态文件指纹、有限交线中点、双向有符号距离与边界余量。原回执记录两侧门禁结果，几何复核单独找到了穿越的有限面。
 
 ### 静态几何复核
 
 以原GLB及原压具USDZ导出坐标，读取已留存的末帧锚点、法向和位移。脚本只重建两帧几何。在仓库根目录运行。
-
-```sh
-fixture=Experiments/FiniteTriangleContact/JointOpenSupport
-geometry_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-hold-geometry.XXXXXXXX")"
-python3 "$fixture/prepare.py" "$donut_glb" "$pad_usdz" "$geometry_run"
-python3 "$fixture/reconstruct_hold_geometry.py" \
-  --points "$geometry_run/points.bin" --faces "$geometry_run/faces.bin" \
-  --state "$fixture/held-state.json" --receipt "$fixture/original-replay-receipt.json" \
-  --route "$fixture/route.json" --pad "$fixture/pad-mesh.json" \
-  > "$geometry_run/hold-geometry-witnesses.json"
-```
 
 隔离分支保留门禁拦截。后续需在保持同一全局门禁的条件下，使共同支撑停在真正有限面接触，再验证双侧持压中暂停和继续。
 
@@ -83,13 +68,4 @@ python3 "$fixture/reconstruct_hold_geometry.py" \
 | V9斜侧先加载 | 930个变形顶点及法线逐位恢复，续算半步与连续对照一致 | 正侧保持接触，738个变形顶点，中央孔畅通 |
 | V8原封闭回弹项目 | 原对象和检查点逐值恢复，推进保存的4.166667毫秒后余量归零，气室和独立几何与原签回执一致 | — |
 
-V9两组均由不同进程保存和重开，单撤沿原轨迹分别执行阶段6和10（零基）。V8原档、原回执和输入资产的哈希在复验前后保持一致。覆盖范围为原件和指定轨迹的无窗口生产入口，可见界面与帧率待另验。[正侧先撤](v9-signed-front-first.json) · [斜侧先撤](v9-signed-oblique-first.json) · [V8原步](v8-signed-compatibility.json)
-
-```sh
-route=Experiments/FiniteTriangleContact/JointOpenSupport/route.json
-for order in front-first oblique-first; do
-  "$exe" --offscreen-joint-project-save "$donut" "$pad" "$route" "$order" "$output/$order"
-  "$exe" --offscreen-joint-project-reopen "$output/$order/held.balloonbox.json" \
-    "$output/$order/control.json" "$route" "$order" "$output/$order/result.json"
-done
-```
+V9两组均由不同进程保存和重开，单撤沿原轨迹分别执行阶段6和10（零基）。V8原档、原回执和输入资产的哈希在复验前后保持一致。覆盖范围为原件和指定轨迹的无窗口生产入口，可见界面与帧率待另验。

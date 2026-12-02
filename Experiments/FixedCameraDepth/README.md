@@ -41,10 +41,6 @@ Apple M5本机的锁屏复跑输出`flat-photo.png`、`depth-photo.png`和`dispa
 
 D84实拍V5项目的三档均为720×960，691,200个可见深度值和六个摆姿控点一致。签名Release同场四次中位时间为476、356和309毫秒，状态撤回与重做分别为0.172和0.145毫秒，单独计时。从流畅档锁定后继续改场景，导出的PNG与10位PQ HDR HEIC及辅助视差均与锁定构图的标准档一致。写实摄影棚的流畅档仍有实际投影阴影，并可生成标准完整画面。
 
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-preview-quality-check "$d84_project" "$run/preview-quality"
-```
-
 复跑需要含D84实拍、修正深度、Twist人物和VRMA动作的V5项目及可访问的原资产。`preview-quality.json`分别记录工作区恢复、各档出图和诊断读回的测值。
 
 ### 均衡预览的光圈形状和焦外旋转
@@ -60,13 +56,6 @@ D84实拍V5项目的三档均为720×960，691,200个可见深度值和六个摆
 在能访问系统HEIF解码服务的本机进程中，ImageIO和AVDepthData直接读出3024×4032原画幅、EXIF 1与576×768的相对视差。原相机内参参考尺寸4032×3024，照片和辅助图已经采用竖幅坐标。遇到这种宽高互换的内参，应用交换焦距轴再做归一化。照片当前方向未提供从标定坐标转到竖幅的旋转方向，投影主点取画幅中心。两种摄影共用同一套内参和相对深度比例。[Apple相机内参参考尺寸](https://developer.apple.com/documentation/avfoundation/avcameracalibrationdata/intrinsicmatrixreferencedimensions)
 
 构建签名应用后，在能访问系统解码服务的本机终端复跑。只需传入与上述SHA-256一致的HEIC和临时输出目录。命令不创建窗口。
-
-```sh
-app="/path/to/BalloonBox.app"
-photo="/path/to/D84_iPhone_15/IMG_1277.HEIC"
-real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-real-photo-depth-check "$photo" "$real_photo_run"
-```
 
 2026-11-26锁屏时，用签名应用在432×576的完整画幅复跑。将照片里蓝色魔方面的`(0.40, 0.72)`指定为1个场景米，虚拟方块前后面位于1.20至1.36个场景米。轻量预览与写实静帧各核对1,435处被魔方遮挡的像素和1,225处仍覆盖灰墙的方块像素。工作区相机转动和缩放后，两种摄影分别逐字节保留原固定机位画面。参考距离用于试验摆位，样本精度为相对深度。
 
@@ -111,15 +100,6 @@ Photoshop 实开仍待验收。用同一文件检查 32 位文档的正常透明
 
 用上节D84的原始iPhone 15 HEIC，在可访问系统影像服务的签名应用中复跑。第一个进程校验两种摄影、编辑、存档和重开。第二个进程以原画幅写出重开后的写实静帧，第三个进程独立解码该文件。
 
-```sh
-exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
-photo="/path/to/IMG_1277.HEIC"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-iphone-hdr.XXXXXXXX")"
-"$exe" --offscreen-photo-hdr-check "$photo" "$run"
-"$exe" --offscreen-photo-hdr-full "$run/hdr-off.balloonbox.json" "$run/full.heic"
-"$exe" --offscreen-photo-hdr-read "$run/full.heic"
-```
-
 2026-11-26的Apple Silicon Mac签名离屏实测使用同一张399,772字节原片。旧路径在请求主图时取到增益图照片的默认SDR表示；预览合成、写实背景和估光缩图随后分别使用8位sRGB画布。现行两个摄影入口都直接读取展开后的照片。
 
 | 实测项目 | 结果 |
@@ -146,17 +126,6 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-iphone-hdr.XXXXXXXX")"
 
 在有本机影像服务的终端使用签名应用复跑，D84原件见本页[iPhone 15实拍照片](#iphone-15实拍照片)。以下两个深度检查在不同进程中写入和解码。EXIF的三个进程复用测试目录专用的偏好设置。
 
-```sh
-exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
-photo="/path/to/IMG_1277.HEIC"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-hdr-depth-exif.XXXXXXXX")"
-"$exe" --offscreen-depth-export-write "$photo" "$run/depth"
-"$exe" --offscreen-depth-export-read "$photo" "$run/depth"
-for phase in first off on; do
-  "$exe" --offscreen-photo-exif-check "$phase" "$photo" "$run/exif"
-done
-```
-
 ### 实拍与纯3D回读结果
 
 2026-11-26，签名Release以相同机位生成六张HEIC，再由另一进程从每个文件独立读取PQ主图和AVDepthData。实拍以魔方面的已知参考点设为1个场景米。下表中亮度Y以SDR白为1。
@@ -175,13 +144,6 @@ done
 ### 仅辅助深度不同的锁屏对照
 
 签名应用离屏渲染一次1080×1920纯3D画面。近处方块跨过画幅上半部，后方平面覆盖全幅。两张HEIC使用同一HDR主图和同一导出路径，均为正向、10位Rec. 2100 PQ，带全尺寸绝对视差。`A-native-depth.heic`保留可见表面的原生深度，`B-far-depth.heic`把近处方块的辅助深度改为后方平面的值。两张都由内置几何生成，无实拍输入或拍摄EXIF。
-
-```sh
-app="/path/to/BalloonBox.app"
-out="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-only.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-depth-only-write "$out"
-"$app/Contents/MacOS/BalloonBox" --offscreen-depth-only-read "$out"
-```
 
 第二条命令用ImageIO和AVFoundation从文件独立回读，将主图像素和视差对比写入`depth-only-control.json`。签名应用核对2,073,600个主图像素，全部一致，共用前景亮度Y为3.631（SDR白为1）。另按HEIC文件结构核对，主图的12个HEVC图块、色彩和高光属性及其余非深度项目均逐字节一致，改动位于辅助视差及其关联元数据。
 
@@ -213,13 +175,6 @@ Round P的USDZ带实际内外壁，嘴缘连接两层网格并保留开口。透
 
 构建签名应用后，在有本机Metal访问的终端执行。无窗口入口使用产品的模型导入、摄影开关和静帧渲染。输出五个近物位置的有膜／无膜PNG、仅膜对照和光路JSON。原件来源与哈希见[Round P静态USDZ回执](../../Docs/Round-P-Static-USDZ.md)。
 
-```sh
-app="/path/to/BalloonBox.app"
-model="/path/to/Round_P_Open_Static.usdz"
-optical_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-optical.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-transmission-check "$model" "$optical_run"
-```
-
 锁屏的Apple M5上，签名应用在固定201×201画幅内读取了279,112个三角面。近物在膜后时，748条像素中心光线经过四个界面到达方块，命中点与直射对照的最大差为0.388毫米。近物移到腔内时，1,175条光线经过两个界面命中。其中41个输出像素在直射对照中没有命中。近物完全移到膜前时，2,016条中心光线直接命中，前景颜色与无膜对照逐像素相同。两次穿过壁面的位置也输出在JSON中。
 
 同一签名应用复跑普通照片、深度HEIF和视差HEIF的轻量预览，三张输出与此前逐字节相同。Round P和双平台的导入网格遮挡检查同时通过。
@@ -229,11 +184,6 @@ optical_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-optical.XXXXXXXX")"
 沿用原光线场景追踪两条路径，使反射实际命中同场道具，并可由更近的道具挡住。单独增加环境高光能表现亮度变化，场景分支还能验证几何遮挡。现有光线场景可复用已导入的三角面、机位和照片深度。
 
 下面的无窗口检查使用哈希匹配的Round P，输出161×161的无反射道具、含反射道具和反射被挡三张PNG，以及`round-p-reflection.json`。红色道具和遮挡方块均位于相机平面后方，蓝色板位于膜后。检查逐条比较膜后透射命中、首个界面的反射命中、反射权重和输出颜色，并记录两种入射角与全内反射。可用`bash Scripts/build_app.sh --configuration release`构建优化签名应用复跑。
-
-```sh
-reflection_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-Fresnel.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-reflection-check "$model" "$reflection_run"
-```
 
 2026-11-26在Apple M5锁屏实测，279,112个源三角面全部进入渲染。红色道具的直接命中为0。133条首次反射命中道具且原透射仍穿过四个膜界面命中蓝板，122个对应像素变暖。加入更近的遮挡方块后，12条首次反射改为命中方块。代表像素RGB由`[88,107,143]`变为`[100,105,143]`，首次反射权重约4.00%。实测入射角约0.41°与88.78°的反射率分别为4.00%和88.43%。这些数值仅对应本次机位和试验折射率。
 
@@ -261,10 +211,6 @@ reflection_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-Fresnel.XXXXXXXX")"
 
 用D84 iPhone原片和原版Round P验证真实照片估光。此入口对比同一机位下启用估光前后的遮挡、透射光路和SDR像素，再切到SDR并恢复HDR。输出两张SDR构图对照和`hdr-lighting.json`数据。
 
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-photo-lighting-hdr-check "$d84" "$roundP" "$light_run"
-```
-
 2026-11-26，基于`316f6ff`的独立签名应用通过小面积暖光和孤立亮点对照。D84原片与原版Round P在固定机位下生成120×160画面。启用估光后，551个可见透膜道具像素均有至少一个8位色彩通道变化8级以上，采样的透射界面、透射量、构图和可见深度逐值一致。避开轮廓后，10,768个背景像素在线性母版中逐值一致。关闭HDR显示再开启，完整HDR母版和可见深度逐值一致，线性亮度峰值保持1.10237，原片SHA-256一致。该照片这次选出的主亮区相对强度为1。
 
 「照片估光」可编辑主亮区的位置、主光相对强度、主光和补光色调及补光配比。需要提亮背光面时，调「补光强度倍率」再点「应用」，现有主光方向和强度保持原设置。倍率为 1 时沿用当前配比中的补光，0 时关闭补光。项目会保存已应用的倍率，「还原初估」同时恢复为 1。关闭估光会恢复默认着色，照片仍按原画面与配准深度合成。
@@ -290,11 +236,6 @@ light_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-lighting.XXXXXXXX")"
 用[原始双图与说明](https://drive.google.com/file/d/1j5z0Xp_Rge3LpAOuB78n0Zm9WceDhMKT/view)中的两张JPEG复跑。两张图的标注分别从可见柱脚与柱影选取，应用使用照片点位和已确认的水平面。生成图与`ground-key-report.json`写入临时目录。
 
 2026-11-26主线`359dce5`的签名应用加载两张512×384同机位室内合成JPEG。夹具只镜像画外主灯，柱影随之反向。BalloonBox初估的亮区横坐标分别是0.219和0.826，已分出左右。虚拟方块的接触点固定在215.0像素，依据原图点位校正后，虚拟阴影中心分别落在281.1和145.8像素。两次均保留手调仰角和颜色，原JPEG指纹一致。清除校正后逐像素恢复手调结果。主线输出的四张对照PNG及回执和隔离版逐字节一致。隔离签名版也核对过10张既有硬影与HEIF对照。
-
-```sh
-ground_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-GroundLight.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-photo-ground-light-check "$photo_pair_dir" "$ground_run"
-```
 
 ### 主光投影
 
@@ -336,11 +277,6 @@ receiver_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-PhotoReceiver.XXXXXXXX")"
 
 使用本页已校验的Round P原件复跑。签名应用将合成图和光路数据写到临时目录。
 
-```sh
-membrane_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-MembraneShadow.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-photo-membrane-shadow-check "$model" "$membrane_run"
-```
-
 ### 主光面积与柔影
 
 开启写实静帧和「使用照片估光」后，设置「主光直径」和「主光距离」，单位为米。圆形发光面位于相机对准点沿主光方向指定距离处，面向对准点。直径为0时沿用原方向光。「还原初估」或另行导入照片会恢复直径为0。项目将尺寸和距离随原照片的灯光配置保存，重开核对原片内容后恢复。[照片灯光存档](../../Docs/Scene-Document.md#恢复主光与局部接收面)
@@ -350,11 +286,6 @@ membrane_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-MembraneShadow.XXXXXXXX")"
 2026-11-26签名应用用原Round P的279,112个三角面，在固定机位与已注册的照片水平面上复验。发光面距对准点280毫米，直径从35增到85毫米，同一画幅的半影中心采样从1,556增至3,953。85毫米圆面在接触点旁和沿影向远40毫米的两条窄带上，10%至90%可见度过渡分别约0.6和18.8毫米。完整远侧半影距离接收区边缘至少约7像素。以同源正式GLB和另一组机位完成的云端实景对照支持相同的遮挡行为。[云端拼板与测量回执](https://drive.google.com/file/d/1udm7H-jo6TsE2NAUDDRGtWjRlFO8iER3/view)
 
 241×241离屏图的半影区域未见固定采样条纹。85毫米圆面的一次不透明静帧约0.26秒，粉膜约0.98秒，含中心光路取证。粉膜保留直射的RGB衰减，开关面积光前后6,048条相机膜光路记录一致。无挡光物时保留照片色值，四边960个像素保留原样，恢复零直径后51张既有回归PNG逐字节一致。`round-p-area-light.json`和CSV记录尺寸、时间和接收面采样。
-
-```sh
-area_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-AreaLight.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-photo-area-light-check "$model" "$area_run"
-```
 
 ## 3D摄影布景
 
@@ -382,13 +313,6 @@ cp Tests/Fixtures/PhotoSet.usda "$set_run/PhotoSet.usda"
 
 用正式Donut P r866的静态USDZ派生件复跑。验收用与视口按钮、滚轮相同的相机操作定位并推进机位，从应用的USDZ气球导入和场景摄影入口取得合成图。将4毫米参照物分别放在孔后与相邻环身后，再与单独渲染对照。可附带已配准深度HEIF夹具验证另一套固定机位。所有输出写到临时目录。
 
-```sh
-app="/path/to/BalloonBox.app"
-run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-DonutCamera.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-camera-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$run" "/path/to/depth.heic"
-```
-
 2026-11-26主树签名应用读取了Donut P原USDZ的911,240个三角面。聚焦得到173.3毫米机位，五次普通滚轮等效步进后到125.2毫米。241×161的画面中，4毫米参照物的30个孔后像素与单独渲染逐点一致。环身位置的对照有36个参照物像素，加入Donut后全部遮住。相同操作使内置Heart从1.89米靠近到1.36米、2.4米宽的布景从4.58米靠近到3.31米。已对齐深度HEIF的128×192画面在工作区改为近摄机位前后逐像素一致。`donut-camera.json`记录各步机位、资产指纹及像素对照。
 
 ### 表面观察中心
@@ -396,12 +320,5 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-DonutCamera.XXXXXXXX")"
 右键点按3D视口里的物体表面，从菜单选择「以此处为观察中心」。选点时机位、构图、场景选择和物体摆位保持原样。之后右键拖动或沿用原来的环绕手势，所选表面点留在画面中的原处。观察中心取点按时的场景位置。点「聚焦选中物体」可回到整件中心。已导入照片继续使用各自的固定机位。
 
 用已校验的Round P静态USDZ复跑一次低角度气嘴取点。签名应用调用视口共用的表面查询和环绕控制，在临时目录写出设置前、设置后及绕行后的三张摄影画面与`surface-observation.json`。
-
-```sh
-app="/path/to/BalloonBox.app"
-run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-SurfaceObservation.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-surface-observation-check \
-  "/path/to/Round_P_Open_Static.usdz" "$run"
-```
 
 2026-11-26签名离屏验收从低角度命中Round P气嘴边缘。取点距整件中心41.1毫米，与原USD三角面独立求交结果相差0.015微米。设置前后的241×161摄影PNG逐字节一致。随后改变方位和俯仰，镜头到取点的距离同为174.25毫米，取点的投影变化约0.00002像素。场景的物体和选中状态一致，空处查询无取点结果。

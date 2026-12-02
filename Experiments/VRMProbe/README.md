@@ -73,12 +73,6 @@ cmp "$project_run/vrm-motion-selected.png" "$project_run/vrm-motion-reopened.png
 
 主线另用已修正的D84版本5项目复验同档保存。在Twist的13.33秒动作帧应用左手剪刀手、右手握拳，各记录15根手指骨骼的旋转，同时保留左手腕-17°和0.67表情。人物使该构图的14,243个可见深度像素变化，魔方修正点仍为1.009702场景米。重开后，照片修正、两套机位、镜头和HDR显示开关保持一致，轻量预览及写实静帧各自的HDR主图、SDR显示图、可见深度和36,470个三角面的姿势哈希均与保存前一致。重开后恢复右手，左手剪刀手保持；再恢复左手，完整回到同一时点只带手腕和表情调整的网格。回执为`vrma-photo-v5.json`。[D84版本5项目复跑](../FixedCameraDepth/Depth-Editing.md#主线同帧验收)
 
-```sh
-v5_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAPhotoV5.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-v5-check \
-  "/path/to/combined-photo.balloonbox.json" "$twist" "$motion" "$v5_run"
-```
-
 ### 人物视线
 
 支持模型声明的眼骨和网格表情两种视线。「人物设置」中开启「看向场景目标」并调整世界坐标XYZ。新导入人物默认沿用原姿势与表情，关闭后恢复手动设置。眼骨分内转和外转，表情按上下左右映射。1.0采用当前头骨、静止旋转与模型内偏移计算方向，并支持`overrideLookAt`；0.x沿用UniVRM的头骨原点和范围曲线。依赖眼部纹理或材质变化的表情还需相应渲染支持。[VRM 1.0视线](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/lookAt.md) · [VRM 1.0表情覆盖](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/expressions.md#procedural-override) · [UniVRM 0.x视线原点](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/VRMLookAtHead.cs#L190-L201) · [UniVRM 0.x范围曲线](https://github.com/vrm-c/UniVRM/blob/master/Packages/VRM/Runtime/LookAt/CurveMapper.cs#L37-L62)
@@ -89,11 +83,6 @@ v5_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMAPhotoV5.XXXXXXXX")"
 
 用下文记录的官方Twist，从签名应用依次核对摄影棚的两套机位、固定照片机位、开关和项目重开。
 
-```sh
-look_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPhotoCameraLook.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-photo-camera-look-check "$twist" "$look_run"
-```
-
 2026-11-26签名应用使用官方Twist复验。摄影棚的1.68米和1.37米机位分别匹配把视线手动设到相应镜头位置的对照，跟随与原手调静帧相差99个像素。固定照片沿用导入时的机位，移动工作区相机后静帧逐字节一致。项目重开保留开关、原场景目标、骨骼和表情，固定照片与保存前逐字节一致。关闭跟随后恢复开启前的手调视线静帧。验收记录为`vrm-photo-camera-look-check.json`。
 
 固定摄影机位下，人物开启「跟随摄影相机」时，同一姿势复用最近一次摄影眼点的蒙皮网格。更换摄影眼点、摆位、转身、改表情或改变骨骼姿势时更新网格。手动视线和3D视口使用各自的原有网格。
@@ -101,16 +90,6 @@ look_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMPhotoCameraLook.XXXXXXXX")"
 2026-11-26在`c1af6a2`基线上用官方Twist原件和144×96固定照片离屏对照。首次显示、应用摄影灯光、应用光圈与对焦、移动工作区相机、按冻结请求取出完整质量画面，共5次实际摄影请求，跟随视线的蒙皮从5次减到1次。随后换摄影机位、改变左上臂姿势、关闭再开启跟随。复用前后这9个画面的SDR、线性HDR和可见深度数据均逐字节一致。光圈改动显示在画面上，工作区相机移动期间照片绑定机位保持一致。对照程序仅替换人物实现的对象文件，计数写在临时副本中。调用日志、帧数据和核对脚本保存在本机临时目录`/private/tmp/bb-fixed-photo-avatar.U8I0G5YY`。
 
 在仓库根目录运行。命令读取原生摄影几何和视线代码，生成样件、检查程序和PNG均在系统临时目录。若环境限制Swift宏的嵌套沙盒，可在`swiftc`参数中增加`-disable-sandbox`。
-
-```sh
-gaze_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LookAt.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_look_at_fixtures.py "$gaze_run/fixtures"
-swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
-  Sources/BalloonBox/{SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
-  Experiments/VRMProbe/check_look_at.swift -o "$gaze_run/check_look_at"
-"$gaze_run/check_look_at" "$gaze_run/fixtures" "$gaze_run/output"
-```
 
 ### 写实静帧遮挡
 
@@ -129,15 +108,6 @@ swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$gaze_run/module
 暂停期间可移动、旋转和调整人物，未固定的气球保持原位。恢复首步推动Twist原发束顶点最多4.23毫米。自制碰撞夹具单独复跑，暂停保持第8步，零时长恢复保持原姿势，首次推进到第9步。改变当前姿势或恢复后，使用此前冻结快照的摄影合成逐像素相同。原VRM摄影检查的PNG用同一输入复跑，与改动前签名应用逐字节一致。
 
 在可调用本机Metal的终端复跑，命令运行实际工作区的实体和点选查询，生成同景摄影预览及`vrm-workspace-check.json`。验收范围为网格、选中和摄影合成，原生屏幕操作另行验收。
-
-```sh
-app="/path/to/BalloonBox.app"
-twist="/path/to/Twist.vrm"
-workspace_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMWorkspace.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_spring_collider_fixtures.py "$workspace_run/fixtures"
-"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-workspace-check \
-  "$twist" "$workspace_run/fixtures/spring-colliders.vrm" "$workspace_run/output"
-```
 
 在复跑命令的输出目录后添加 [Alicia Solid作者原件](SpringBone.md#alicia-solid作者原件)的路径，可继续用真实VRM 0.x和1.0核对同场显示、单独点选、独立手动姿势、导入与移除的撤回／重做、同模型重复加载，以及存档前后同机位画面。复跑生成两人同场的预览和写实PNG，以及可重开的单人物和多人物项目。
 
@@ -165,15 +135,6 @@ VRM 0.x的MToon材质声明透明写深度时，轻量预览和写实静帧的�
 
 从仓库根目录用本机签名应用复跑。Twist使用下文固定哈希的原件。一次生成的5,536字节夹具覆盖三个透明模式和普通glTF顶点色。原件、夹具和截图只留临时目录。
 
-```sh
-app="/path/to/BalloonBox.app"
-twist="/path/to/Twist.vrm"
-material_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRMMaterial.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_material_fixture.py "$material_run/fixtures"
-"$app/Contents/MacOS/BalloonBox" --offscreen-vrm-material-check \
-  "$twist" "$material_run/fixtures/material-1.vrm" "$material_run/output"
-```
-
 ## 公开样本
 
 同一角色的版本对照采用pixiv AvatarSample_A。VRMMetalKit `1.2.1`的模型目录公开提供0.0和1.0，固定提交`2162dd04a03284802fd4bba780ef56cedad435d2`。下一轮用同机位分别测试`joy`与`happy`和不对称姿势，检查朝向、表情和蒙皮。两份模型尚未取得本地文件。[0.0样本](https://github.com/arkavo-org/VRMMetalKit/blob/2162dd04a03284802fd4bba780ef56cedad435d2/AvatarSample_A_0.0.vrm.glb) · [1.0样本](https://github.com/arkavo-org/VRMMetalKit/blob/2162dd04a03284802fd4bba780ef56cedad435d2/AvatarSample_A_1.0.vrm.glb) · [模型许可](https://github.com/arkavo-org/VRMMetalKit/blob/2162dd04a03284802fd4bba780ef56cedad435d2/LICENSE-MODELS.md)
@@ -188,15 +149,6 @@ python3 Experiments/VRMProbe/make_material_fixture.py "$material_run/fixtures"
 独立工具可读取表情绑定、骨骼映射和元数据，并单独测量表情、手动姿势和组合后的顶点坐标。[VRM 1.0表情](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_vrm-1.0/expressions.md) · [VRM 0.x规范](https://github.com/vrm-c/vrm-specification/blob/master/specification/0.0/README.md)
 
 在仓库根目录使用已有的Python 3与NumPy运行。生成的VRM和回执保存在临时目录。省略`--node`可只看骨骼、网格节点、表情绑定和文件许可字段。
-
-```sh
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-VRM.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_fixture.py "$probe_dir/probe.vrm"
-shasum -a 256 "$probe_dir/probe.vrm"
-python3 Experiments/VRMProbe/probe.py "$probe_dir/probe.vrm" \
-  --node 10 --vertex 0 --expression happy --bone leftUpperArm --rotate-z 90 \
-  > "$probe_dir/probe.json"
-```
 
 样本由本项目脚本生成，含三角面、绑定矩阵、人形骨骼和一个网格表情。两次独立生成的4,872字节文件逐字节一致，SHA-256为`7968d7171ec1a27c8ab34feb899ef615d274c75f58edb179b5a8bdc87912ff8b`。顶点0的实测坐标以米为单位，表中省略浮点舍入误差。
 

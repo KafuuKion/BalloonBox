@@ -59,31 +59,9 @@
 
 命令使用生产VRM读取、求解、蒙皮和人物历史代码，生成的夹具和可执行文件放在临时目录。检查包含单叶配饰、分支发束、分组球形碰撞、中心节点、暂停、撤回与重做所用的快照、人物存档和1.0末端对照。执行过程只检查矩阵和网格顶点。
 
-```sh
-legacy_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-LegacySpring.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_legacy_spring_fixture.py "$legacy_run/fixtures"
-python3 Experiments/VRMProbe/make_spring_bone_fixture.py "$legacy_run/fixtures"
-swiftc -j 1 -swift-version 6 -warnings-as-errors -disable-sandbox -module-cache-path "$legacy_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting,LinearPhotoImage,PhotoCaptureMetadata,PhotoCameraExif,PhotoCompositionMetadata,CameraLens,PhotoAreaLight,PhotoDepthEditing,PhotoDepthLasso,PhotoDepthTransition,PhotoCameraAdjustment}.swift \
-  Sources/BalloonBox/{SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone,VRMAnimation,VRMHandPose,VRMLimbPose,VRMPosePreset}.swift \
-  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,DonutAirChamber,ImportedLocalMembrane,ImportedDoublePressMembrane,ImportedRigidContact,ImportedRotationContact,ImportedModel,HeartPreviewMesh}.swift \
-  Experiments/VRMProbe/check_legacy_spring.swift -o "$legacy_run/check_legacy_spring"
-"$legacy_run/check_legacy_spring" "$legacy_run/fixtures"
-```
-
 ## 复跑
 
 在仓库根目录运行。样件、可执行文件和PNG都在项目外的临时目录。
-
-```sh
-spring_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-SpringBone.XXXXXXXX")"
-python3 Experiments/VRMProbe/make_spring_bone_fixture.py "$spring_run/fixtures"
-swiftc -swift-version 6 -warnings-as-errors -disable-sandbox -module-cache-path "$spring_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoProjection,PhotoMaterial,PhotoLighting,ImportedModel,SceneState,SceneDocument,VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
-  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,HeartPreviewMesh}.swift \
-  Experiments/VRMProbe/check_spring_bone.swift -o "$spring_run/check_spring_bone"
-"$spring_run/check_spring_bone" "$spring_run/fixtures" "$spring_run/output"
-```
 
 用同一对夹具在签名应用中各运行一次。每个进程实际等待40秒，使用与工作区相同的场景暂停、人物布置、轻量预览和写实静帧入口。
 

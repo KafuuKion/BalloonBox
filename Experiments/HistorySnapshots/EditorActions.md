@@ -22,4 +22,4 @@
 
 macOS为工作区注册`⌥⌘S`，通过当前窗口的`toggleSidebar:`动作切换场景层级。在`c65f0db`的隐藏窗口对照中，该动作收起了左栏，历史增加0项。接入统一历史后，收起和展开各记1项。撤回、重做、跳回第一项后用工具栏收起检查器，均保留场景层级224点和检查器331点的原宽度，新编辑会替换原重做分支。
 
-签名包的`--offscreen-layout-check`从视口栏中获得焦点的测试视图发送原生动作，读取实际面板状态。产品生成的菜单也已匹配⌥⌘S键盘事件。隐藏窗口未成为系统键盘焦点窗口，菜单匹配与响应链折叠分开验证。[回归入口](../../Sources/BalloonBox/WorkspacePanelHistoryCheck.swift) · [修复前后回执](SidebarShortcutCheck.json)
+签名包的`--offscreen-layout-check`从视口栏中获得焦点的测试视图发送原生动作，读取实际面板状态。产品生成的菜单也已匹配⌥⌘S键盘事件。隐藏窗口未成为系统键盘焦点窗口，菜单匹配与响应链折叠分开验证。[回归入口](../../Sources/BalloonBox/WorkspacePanelHistoryCheck.swift)

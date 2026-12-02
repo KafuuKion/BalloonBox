@@ -35,12 +35,6 @@
 
 ### 实拍、取景及撤回验收
 
-```sh
-exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-camera-import.XXXXXXXX")"
-"$exe" --offscreen-photo-camera-import-check "/path/to/IMG_1277.HEIC" "$run"
-```
-
 2026-11-26签名应用在轻量与写实两条摄影路径上使用D84原片和一张方向6的平面照片。另用方向、裁切、焦平面单位、冲突光圈与主体距离哨兵夹具核对字段。D84源文件SHA-256为`fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。
 
 | 用户操作 | 实际结果 |

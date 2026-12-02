@@ -14,14 +14,6 @@
 
 版本4项目保存393个修正样点和原文件引用。签名应用的另一个进程重开后，修正深度图的SHA-256一致，两种摄影PNG与修正后逐字节一致。原HEIC校验值一致。对照在临时目录生成原始、植入错误、修复和重开四组画面、两张深度叠加及两份JSON回执。
 
-```sh
-exe="/path/to/BalloonBox.app/Contents/MacOS/BalloonBox"
-photo="/path/to/D84_iPhone_15/IMG_1277.HEIC"
-run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-edit-save "$photo" "$run/scene.balloonbox.json" "$run"
-"$exe" --offscreen-photo-depth-edit-reopen "$run/scene.balloonbox.json" "$run"
-```
-
 ## 选区与笔刷边缘
 
 - 选「多边形」并点「绘制选区」，沿要修正的区域依次点选顶点，再点「完成选区」。可重绘或清除。涂写和局部恢复都遵守当前选区，选区外的深度保持原样。取样可以来自画面任一可信位置。
@@ -46,11 +38,6 @@ run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-edit.XXXXXXXX")"
 
 原始、植入错误、无选区修正、选区内修正各写出一张576×768的10位HEIC。系统回读颜色和辅助深度。蓝面目标点从错误时可见虚拟方块的1.201场景米，恢复到蓝面可见的1.047场景米。桌面侧仍显示同一个方块，该点回读为1.201场景米。原HEIC校验值一致。目检回读图时，植入错误让方块从蓝面露出，无选区时桌面又从方块中露出，选区修正后的蓝面和桌面都恢复了原有遮挡关系。
 
-```sh
-edge_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-refinement.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-refinement "$photo" "$edge_run"
-```
-
 输出含四张HEIC及`depth-refinement.json`，记录两侧样点计数、深度起伏和颜色及相机深度的回读值。
 
 ### 连续套索
@@ -69,11 +56,6 @@ edge_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-refinement.XXXXXXXX")"
 
 用[固定机位夹具](README.md#复跑)的EXIF 7镜像视差HEIC验证导入后坐标。套索修正定向后的黄色标记，画面另一侧的镜像对照点保留原值。
 
-```sh
-lasso_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-lasso.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-lasso "$photo" "$lasso_run" "/path/to/disparity.heic"
-```
-
 输出含原图、植入错误、矩形修正及套索修正的HEIC，`depth-lasso.json`记录轨迹、样点数、颜色、可见深度及原片校验值。
 
 ### 从选区扣除区域
@@ -85,11 +67,6 @@ lasso_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-lasso.XXXXXXXX")"
 「扣除深度选区」与「涂写深度」在全局历史各占一步。连续撤回及重做逐位恢复前序修正与当前选区。原照片及其辅助深度保持一致。
 
 套索的扣除动线参考常见图像编辑工具。[Adobe套索选区说明](https://helpx.adobe.com/photoshop/desktop/make-selections/get-started-selections/isolate-specific-areas-in-images-with-lasso-tool.html)
-
-```sh
-cutout_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-cutout.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-selection-cutout "$photo" "$cutout_run"
-```
 
 输出含两张HEIC及`depth-selection-cutout.json`，记录轮廓、深度、颜色与撤回动作。
 
@@ -107,11 +84,6 @@ cutout_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-cutout.XXXXXXXX")"
 
 第二个选区跨过真实魔方蓝面与桌面的硬边，使用相同宽度。关闭颜色引导的实验对照在邻接桌面处露出照片桌面，HEIC回读为1.1879场景米。使用照片引导时，该点仍显示虚拟方块，回读为1.2012场景米，与柔化前的颜色和可见深度一致。另一侧仍由蓝面挡住方块。三张成片为576×768的10位HDR HEIC；目检了两处对照。原文件校验值、原辅助深度和每次操作的选区外样点保持一致，两次柔化可分别逐位撤销。
 
-```sh
-transition_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-transition.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-transition "$photo" "$transition_run"
-```
-
 输出含`hard-step.heic`、`softened.heic`、`without-color-guide.heic`和`depth-transition.json`。
 
 合流签名版用同一命令复跑。首次柔化、套索更换选区和第二次柔化各占一步。连续撤回再重做后，两次改写的深度逐位恢复，选区也恢复对应轮廓。
@@ -124,11 +96,6 @@ D84实拍验收用原深度中的两个可信桌面样点，在人为压平的�
 
 写实静帧和实际导出的10位HEIC均恢复近侧桌面挡住虚拟方块的关系。HEIC回读近侧从可见方块的1.075场景米恢复为桌面的0.978场景米，远侧仍显示同一方块，回读1.075场景米。选区外对照点始终回读1.022场景米。目检回读图确认方块底部被桌面斜向遮住。
 
-```sh
-gradient_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-gradient.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-gradient "$photo" "$gradient_run"
-```
-
 输出三张HEIC和`depth-gradient.json`，分别记原图深度、压平错误和渐变修正的回读结果。
 
 ## 同项目使用选区与渐变
@@ -136,11 +103,6 @@ gradient_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-gradient.XXXXXXXX")"
 用签名应用在D84同一构图先修魔方蓝面，再修复桌面坡度。两次操作各改动1,407和9,767个样点，各自的选区外保持原值。撤销渐变时保留上一笔蓝面修正。重新应用渐变、保存并重开版本5项目后，全部修正样点、写实HDR颜色和可见深度一致。
 
 从重开的项目导出一张576×768的10位Rec. 2100 PQ HEIC。系统回读在同一张图确认蓝面1.0465、旁侧方块1.2012、近处桌面0.9780、远侧方块1.0751和选区外桌面1.0220场景米。抽样HDR亮度达到SDR白的1.125倍。D84原片SHA-256保持一致。
-
-```sh
-combined_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-selection-gradient.XXXXXXXX")"
-"$exe" --offscreen-photo-depth-selection-gradient "$photo" "$combined_run"
-```
 
 输出包括`selection-gradient.balloonbox.json`、`selection-gradient.heic`和`selection-gradient.json`。
 
@@ -157,12 +119,6 @@ combined_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-depth-selection-gradient.X
 
 主线签名应用另从[已做选区和渐变的版本5项目](#同项目使用选区与渐变)选择修过的桌面样点并输入2场景米。保存成版本6、重开后，项目保留原有两处修正和场景对象。单独拍摄背景以看清该样点，帧内距离为2.0000场景米，导出的10位HDR HEIC回读为2.0010场景米。
 
-```sh
-reference_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-corrected-reference.XXXXXXXX")"
-"$exe" --offscreen-photo-corrected-alignment-check \
-  "/path/to/selection-gradient.balloonbox.json" "$reference_run"
-```
-
 直接复用上面已修正的项目，输出`corrected-reference.balloonbox.json`、`corrected-reference.heic`和`corrected-reference.json`。
 
 ## 摄影合成与文件编码
@@ -174,11 +130,6 @@ reference_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-corrected-reference.XXXXX
 ## 主线同帧验收
 
 签名应用用相同D84原片、393个样点和f/1.4镜头设置复跑。修正前，写实HEIC中的目标点回读为虚拟方块的1.20117场景米。修正后回读为蓝面的1.00986场景米，墙前的另一处虚拟方块仍为1.20117场景米。两种渲染各恢复231个遮挡像素。10位HEIC回读的线性亮度峰值为1.4844。关闭拍摄EXIF后，两份成片的HDR像素和深度数组一致。原片与原始深度指纹一致。版本5项目重开时还原修正、镜头和HDR显示开关，两种成片像素和可见深度一致。旧独立分支的版本4深度文件仍可读。
-
-```sh
-joint_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-photo-integration.XXXXXXXX")"
-"$exe" --offscreen-photo-integration-check "$photo" "$joint_run"
-```
 
 输出包括修正前后的PNG、深度HEIC、带及不带EXIF的对比文件，以及`photo-integration.json`。
 

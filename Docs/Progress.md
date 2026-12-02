@@ -13,9 +13,10 @@
 - 2026-12-03 用户澄清：离屏测试部分源于用户本人（GPT 工作时用户常同时用 Mac，只许离屏）。据此改为：通用离屏机制保留，但只编进单独的诊断构建（`BALLOONBOX_OFFSCREEN`），发行包不含；绑定私有资产/回执/单次旧缺陷的历史探针退役到 `__deprecated/`。同时运行的 subagent 不超过 4 个。会话内设了每半小时一次的接续检查（仅本会话，不写盘）。
 - 第一批（2026-12-03 进行中）：离屏机制编译隔离与历史探针退役、构建改 release 且去掉构建门（Sonnet，主工作树）；Linux 夹具分支与死命令（Sonnet，只动 `Linux/`）；项目保存/打开 7 项缺陷（Opus，独立 worktree）；编辑掉帧 4 项（Opus，独立 worktree）。合流后再处理文档失效链接、摄影导出缺陷和资产白名单放宽。
 - 已提交 `e44d82d`（Linux）：D84 夹具分支、80×80 切片演示与 `--mode` 退役，导出一律要求 bbID 与 proof；`static_usdz.py` 见证 CLI、render-hdr 无调用的 `read`/`prepare-psd-backdrop` 和逐次打印的 sample 报告删除；`launch-stage.sh` 补查 Qt Python 的 NumPy（原先启动后才崩）。只做了语法检查，Linux 上待确认：`build.sh` 编过 render-hdr、p3-444/main10 HEIC 导出（含顺时针 90° 记录）、PSD 底图、Notes A USDZ 载入、缺 NumPy 的提示。
-- 离屏机制隔离（待提交→见下条提交）：发行包按 release 构建，不再含任何 `--offscreen-*`，编入 43,634 行；诊断构建 `BBOX_OFFSCREEN=1 bash Scripts/build_app.sh` 生成 `BalloonBox-Offscreen.app`，保留 32 个通用命令（仓库夹具或任意用户文件即可跑），隐藏窗口、`.prohibited`，不抢焦点。退役到 `__deprecated/` 的是绑定 D84、Donut r866/圆杆、Round P、Heart Normal #2、私有照片、V5 项目、Twist/Alicia/VRMA 指纹的检查，以及双壁 QA 编译分支（`PairedWallExperiment` 保留以读旧 V17 存档，斜双壁载荷仍按不支持拒开）。构建门（打包后自跑、`plutil -lint`、`codesign --verify`）去掉，签名保留。`--offscreen-check` 和 ContactPads 导入两项冒烟通过。旧文档里约 92 个已删命令和 106 个移走路径的链接待清理。
+- 离屏机制隔离（`77130dd`）：发行包按 release 构建，不再含任何 `--offscreen-*`，编入 43,634 行；诊断构建 `BBOX_OFFSCREEN=1 bash Scripts/build_app.sh` 生成 `BalloonBox-Offscreen.app`，保留 32 个通用命令（仓库夹具或任意用户文件即可跑），隐藏窗口、`.prohibited`，不抢焦点。退役到 `__deprecated/` 的是绑定 D84、Donut r866/圆杆、Round P、Heart Normal #2、私有照片、V5 项目、Twist/Alicia/VRMA 指纹的检查，以及双壁 QA 编译分支（`PairedWallExperiment` 保留以读旧 V17 存档，斜双壁载荷仍按不支持拒开）。构建门（打包后自跑、`plutil -lint`、`codesign --verify`）去掉，签名保留。`--offscreen-check` 和 ContactPads 导入两项冒烟通过。旧文档里指向已删命令和移走路径的 22 个链接、70 个命令块已清理（Experiments 下的说明文档保留作历史记录）。
 - 2026-12-03 调度：Opus subagent 同时不超过 3 个，sonnet/haiku 不计；会话内接续检查改为每小时 :43（每次唤醒都会冷读整段上下文）。
-- 第二批已开：摄影导出 9 项（纯 3D 导出固定 960×640、物体导出不走写实渲染、SDR PNG 裁 sRGB、跨导出色调不一致、PSD 紧裁丢可揭回像素、窗口缩放不跟随、手填分辨率无上限、缺件禁整张导出、深度笔画撤销静默丢弃；Opus，独立 worktree）。
+- 项目保存与打开 7 项已合入（`f4cd12b`）：内嵌原图引用移出撤回快照、按指纹存于项目会话，撤回后保存不再回读已删的外部原图；内嵌读失败不再悄悄改外链；新建文件在不支持 `RENAME_EXCL` 的卷上依次回退到 `link` 与 `O_EXCL` 占位（exFAT、FAT、HFS+、APFS 映像实测）；拖入/Finder 打开/打开项目按 macOS 文稿惯例：无改动直接替换，有改动问「保存／不保存／取消」，其中「保存」等同 ⌘S（取代原「保存副本并替换…」）；面板已确认的覆盖照办；关窗或退出被挡时说明原因并可停止导入；拖入批次逐件列出跳过与失败原因，以可关闭的提示呈现。真实保存面板、Finder 打开方式、SMB 卷未验。
+- 第二批（进行中）：编辑掉帧（Opus）；资产白名单放宽为任意气球的局部膜、塑形、持续施力与锚点，允许替换过度定制的求解器（Opus）；摄影导出 9 项（纯 3D 导出固定 960×640、物体导出不走写实渲染、SDR PNG 裁 sRGB、跨导出色调不一致、PSD 紧裁丢可揭回像素、窗口缩放不跟随、手填分辨率无上限、缺件禁整张导出、深度笔画撤销静默丢弃；Opus，独立 worktree）。
 
 ### 窗口拖放导入
 

@@ -16,17 +16,3 @@
 ## 复跑
 
 将已校验的派生件放在临时目录，从仓库根目录执行。`usdcat`展开件和编译产物也留在临时目录。
-
-```sh
-usd_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-round-p.XXXXXXXX")"
-model="/path/to/Round_P_Open_Static.usdz"
-/usr/bin/usdcat --flatten "$model" -o "$usd_run/flattened.usda"
-/usr/bin/usdchecker --strict --arkit "$model"
-swiftc -disable-sandbox -swift-version 6 -parse-as-library -module-cache-path "$usd_run/modules" \
-  Sources/BalloonBox/{SceneState,SceneDocument,ImportedModel}.swift \
-  Sources/BalloonBox/{PhotoProjection,FixedCameraPhoto,PhotoMaterial,PhotoLighting}.swift \
-  Sources/BalloonBox/{VRMAvatar,VRMDocument,VRMLookAt,VRMSpringBone}.swift \
-  Sources/BalloonBox/{ExperimentalMembrane,MembraneContact,MembraneDisplay,HeartPreviewMesh}.swift \
-  Scripts/check_usdz_model.swift -o "$usd_run/check-usdz-model"
-"$usd_run/check-usdz-model" "$model"
-```

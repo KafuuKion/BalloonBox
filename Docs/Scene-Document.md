@@ -89,24 +89,6 @@ cat "/path/to/different.usdz" > "$run/ContactPads.usdz"
 
 用已有确切Heart Normal #2生成一份测试专用副本，所有产物放到临时目录。下面每次调用都启动独立进程，资源权限对照只作用于测试副本。
 
-```sh
-app="/path/to/BalloonBox.app"
-exe="$app/Contents/MacOS/BalloonBox"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-scene-reopen.XXXXXXXX")"
-asset="$run/Heart_Normal_2_Open_Static.usdz"
-cp -c "/path/to/Heart_Normal_2_Open_Static.usdz" "$asset"
-document="$run/Heart-workspace.balloonbox.json"
-"$exe" --offscreen-scene-document-save "$asset" "$document" "$run/output"
-"$exe" --offscreen-scene-document-reopen "$document" "$run/output"
-cmp "$run/output/scene-before.png" "$run/output/scene-reopened.png"
-chmod 000 "$asset"
-trap 'chmod 644 "$asset"' EXIT
-"$exe" --offscreen-scene-document-reopen "$document" "$run/output" --expect-missing
-cmp "$document" "$run/output/scene-resource-retained.balloonbox.json"
-chmod 644 "$asset"
-"$exe" --offscreen-scene-document-reopen "$run/output/scene-resource-retained.balloonbox.json" "$run/output"
-```
-
 既有四对象重开验收的场景文件为2,915字节，Heart原件为46,875,134字节。独立进程恢复四件的身份、姿态、选择、固定、暂停和机位，241×161摄影PNG逐字节一致。重开后在暂停时移动Heart，恢复后未固定气球下落，Heart保持编辑后的固定位置。
 
 测试副本暂不可读时，重开的三对象摄影与从四对象中单独移开Heart的对照逐像素一致。保存后的场景文件与原四对象文件逐字节一致。恢复原文件读取后，第三次重开再次恢复四件和原构图。`scene-save.json`、`scene-reopened.json`及`scene-resource-missing.json`记录进程及图像哈希。
@@ -119,48 +101,13 @@ chmod 644 "$asset"
 
 沿用上面的`run`、`asset`和`document`，把原件和不同USDZ置于独立的测试目录。权限改动仅用于测试副本。
 
-```sh
-mkdir "$run/new-path" "$run/wrong"
-replacement="$run/new-path/Heart_Normal_2_Open_Static.usdz"
-wrong="$run/wrong/Heart_Normal_2_Open_Static.usdz"
-cp -c "/path/to/Heart_Normal_2_Open_Static.usdz" "$replacement"
-cp "/path/to/ContactPads.usdz" "$wrong"
-chmod 000 "$asset"
-trap 'chmod 644 "$asset"' EXIT
-"$exe" --offscreen-scene-resource-relink "$document" "$wrong" "$replacement" "$run/output"
-"$exe" --offscreen-scene-resource-reopen "$run/output/scene-relinked.balloonbox.json" "$run/output"
-cmp "$run/output/scene-before.png" "$run/output/scene-relink-reopened.png"
-chmod 644 "$asset"
-```
-
 ## 恢复照片固定机位和深度对齐
 
 用[固定机位夹具](../Experiments/FixedCameraDepth/README.md)生成的`depth.heic`，从签名应用保存后再启动独立进程重开。文件存放于临时目录，场景只记录背景引用与摄影参数。
 
-```sh
-app="/path/to/BalloonBox.app"
-exe="$app/Contents/MacOS/BalloonBox"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-scene-photo.XXXXXXXX")"
-photo="$run/depth.heic"
-document="$run/heif-scene.balloonbox.json"
-cp "/path/to/depth.heic" "$photo"
-"$exe" --offscreen-scene-photo-save "$photo" "$document" "$run/output"
-"$exe" --offscreen-scene-photo-reopen "$document" "$run/output"
-cmp "$run/output/photo-scene-before-preview.png" "$run/output/photo-scene-reopened-preview.png"
-cmp "$run/output/photo-scene-before-still.png" "$run/output/photo-scene-reopened-still.png"
-```
-
 2026-11-26无窗口使用现有2,427字节的EXIF 6深度HEIF夹具，SHA-256为`290ad5d98f2a1cd5c0e472b110765ebd0a2238402c84a6fd2d66268dc8dae18c`。从产品导入入口绑定照片机位，在`[0.5,0.24]`以1.25米对齐，再移动工作区机位。场景只保存书签、指纹和摄影参数。另一签名进程重开后，恢复独立的两个机位、气球位置、参考点与深度比例。128×192两张摄影PNG均逐字节一致，轻量预览中近区遮住4,635个气球投影像素，远区保留1,558个。
 
 可将这份测试副本暂时设为不可读，再验证保存时保留该照片记录。权限改动仅作用于测试副本。
-
-```sh
-chmod 000 "$photo"
-trap 'chmod 644 "$photo"' EXIT
-"$exe" --offscreen-scene-photo-reopen "$document" "$run/output" --expect-missing
-cmp "$document" "$run/output/photo-scene-missing.balloonbox.json"
-chmod 644 "$photo"
-```
 
 `photo-scene-save.json`、`photo-scene-reopened.json`和`photo-scene-missing.json`记录进程、机位、遮挡和原文件引用的验收结果。
 
@@ -176,19 +123,6 @@ chmod 644 "$photo"
 
 沿用上述签名应用的`exe`。以下同名替换只操作临时测试副本，保留原路径和文件身份。
 
-```sh
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-scene-lighting.XXXXXXXX")"
-photo="$run/receiver-source-left.png"
-document="$run/lighting.balloonbox.json"
-cp "/path/to/receiver-source-left.png" "$photo"
-"$exe" --offscreen-scene-lighting-save "$photo" "$document" "$run/output"
-"$exe" --offscreen-scene-lighting-reopen "$document" "$run/output"
-cmp "$run/output/lighting-scene-before.png" "$run/output/lighting-scene-reopened.png"
-cat "/path/to/receiver-source-right.png" > "$photo"
-"$exe" --offscreen-scene-lighting-reopen "$document" "$run/output" --expect-wrong-photo
-cmp "$document" "$run/output/lighting-scene-wrong-photo.balloonbox.json"
-```
-
 同名替换触发原照片不可恢复提示，场景对象仍可编辑，后台保留原照片引用和校准以供另存。`lighting-scene-save.json`、`lighting-scene-reopened.json`和`lighting-scene-wrong-photo.json`记录独立进程、照片指纹和画面比对。
 
 ### 恢复主光面积
@@ -196,13 +130,6 @@ cmp "$document" "$run/output/lighting-scene-wrong-photo.balloonbox.json"
 2026-11-26签名应用以原Round P、已注册的照片水平面、85毫米主光直径和280毫米主光距离保存整项目。另一进程核对原照片内容后重开，写实PNG逐字节一致，同样保留3,953个半影采样。删去面积光字段模拟旧项目时，恢复直径0，结果与保存前的方向光对照逐字节一致。将临时照片副本换为同名同尺寸的另一张图后，原灯光配置保持待恢复状态，另存文件与原项目逐字节一致。关闭估光和使用零直径时，单独修改过的距离也可保存。
 
 使用[面积光验收](../Experiments/FixedCameraDepth/README.md#主光面积与柔影)生成的`round-p-area-source.png`，将照片副本和项目文件留在同一临时目录。保存与重开使用两个进程。
-
-```sh
-area_project_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-AreaProject.XXXXXXXX")"
-cp "$area_run/round-p-area-source.png" "$area_project_run/photo.png"
-"$app/Contents/MacOS/BalloonBox" --offscreen-scene-area-light-save "$model" "$area_project_run/photo.png" "$area_project_run/round-p.balloonbox.json" "$area_project_run/output"
-"$app/Contents/MacOS/BalloonBox" --offscreen-scene-area-light-reopen "$area_project_run/round-p.balloonbox.json" "$area_project_run/output"
-```
 
 ## 双壁与人物版本兼容
 
@@ -216,29 +143,8 @@ cp "$area_run/round-p-area-source.png" "$area_project_run/photo.png"
 
 用[官方Twist夹具](../Experiments/VRMProbe/README.md#公开样本)、ContactPads与已有深度HEIF跑保存和重开。以下命令都用签名应用执行，每次调用启动一个独立进程。
 
-```sh
-app="/path/to/BalloonBox.app"
-exe="$app/Contents/MacOS/BalloonBox"
-run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-vrm-scene.XXXXXXXX")"
-vrm="$run/Twist.vrm"
-cp -c "/path/to/Twist.vrm" "$vrm"
-document="$run/twist-scene.balloonbox.json"
-"$exe" --offscreen-scene-vrm-save "$vrm" "/path/to/ContactPads.usdz" "/path/to/depth.heic" "$document" "$run/output"
-"$exe" --offscreen-scene-vrm-reopen "$document" "$run/output"
-cmp "$run/output/vrm-scene-before-preview.png" "$run/output/vrm-scene-reopened-preview.png"
-cmp "$run/output/vrm-scene-before-still.png" "$run/output/vrm-scene-reopened-still.png"
-```
-
 2026-11-26用官方Twist、ContactPads和已有深度HEIF复跑版本1。5,126字节场景引用三份本机原件。保存时Twist左上臂转24°、左手绕Y轴转-17°、开心表情权重为0.67，并看向固定机位附近的世界点。独立签名进程重开后，人物原ID、选中、位置、旋转、手姿、表情、视线及36,470个三角面的姿势哈希均一致。128×192轻量预览和写实静帧与保存前逐字节一致。
 
 重开后可在暂停中移动同一人物、将左手改为13°、调整表情和视线。对应的摄影预览变化，RealityKit回读的世界坐标与摄影网格最大误差小于0.28微米。另存保留原USDZ和HEIF引用。人物测试副本暂不可读时，两件其他对象和照片仍可打开，重存与原场景文件逐字节一致。
-
-```sh
-chmod 000 "$vrm"
-trap 'chmod 644 "$vrm"' EXIT
-"$exe" --offscreen-scene-vrm-reopen "$document" "$run/output" --expect-missing
-cmp "$document" "$run/output/vrm-scene-missing.balloonbox.json"
-chmod 644 "$vrm"
-```
 
 `vrm-scene-save.json`、`vrm-scene-reopened.json`和`vrm-scene-missing.json`记录原件指纹、进程、姿势及画面哈希。继续编辑的样例为`vrm-scene-edited.balloonbox.json`。

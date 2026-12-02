@@ -6,10 +6,6 @@
 
 在仓库根目录执行。需要Python和NumPy，应用构建无此依赖。
 
-```sh
-python3 -B Experiments/FiniteTriangleContact/finite_shell.py
-```
-
 Apple M5、Python 3.14和NumPy 2.5.1上复跑耗时3.50秒。脚本检查各对照并输出JSON，除时间外与独立执行的结果逐项一致。
 
 ## 结果
@@ -27,12 +23,6 @@ Apple M5、Python 3.14和NumPy 2.5.1上复跑耗时3.50秒。脚本检查各对�
 2026-11-25。用系统`usdzip`打包[双平台样例](../../Tests/Fixtures/ContactPads.usda)，再用`usdcat`从归档回读高平台的顶点、面和米制变换。顶部法向为`+Y`，右侧面为`+X`，共享边的两个端点为`(-0.54, 0.56, -0.40)`和`(-0.54, 0.56, 0.40)`米。试验以该边为原点，球壳基准半径`R`取0.24米。
 
 从仓库根目录执行。需要系统USD工具和NumPy，脚本把打包件、展开网格和完整结果保留在临时目录。
-
-```sh
-edge_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-usdz-edge.XXXXXXXX")"
-python3 -B Experiments/FiniteTriangleContact/usdz_edge_contact.py \
-  --usd-source Tests/Fixtures/ContactPads.usda --output-dir "$edge_run" > "$edge_run/receipt.json"
-```
 
 本机复跑耗时2.36秒，几何、各轨迹和数值结果与独立运行逐项一致。样例源SHA-256为`c4d7215c58b01548a13d2260d2703522b719d264a5a09967f2f032c1ae60d75f`。本次生成的USDZ通过`usdchecker`。
 
@@ -55,12 +45,6 @@ python3 -B Experiments/FiniteTriangleContact/usdz_edge_contact.py \
 
 从仓库根目录复跑这组对照。完整轨迹和分阶段结果写入临时目录的`receipt.json`。
 
-```sh
-probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-rotating-edge.XXXXXXXX")"
-python3 -B Experiments/FiniteTriangleContact/rotating_remainder.py \
-  --usd-source Tests/Fixtures/ContactPads.usda --output-dir "$probe_dir" > "$probe_dir/receipt.json"
-```
-
 ## 单步内共边进入和离开
 
 2026-11-26。从同一USDZ回读高平台顶面和右侧面的有限共边。单个`1/180`秒子步内，平台绕原枢轴由`-42.21827°`转到`-43.52036°`，同时沿`+Z`移动`0.00381944R`。球壳中心选在共边轨迹与膜投影近似相切的位置。起点、中点和终点均分离，最大擦入深度为`1.00×10⁻⁵R`。膜顶点的运动扫掠没有命中，独立几何采样和投影界限也确认这段路径中膜顶点与平台分离。
@@ -77,28 +61,11 @@ python3 -B Experiments/FiniteTriangleContact/rotating_remainder.py \
 
 `sweep_edge`接收真实共边、两端姿态及膜顶点预测，分别给出可能接触下界和实际见证。`advance_edge_step`将步内见证接入既有的有限面位置修正。当前响应随选取的修正时刻和子步变化，应用的球形代理也还没有膜顶点状态供接入。本轮继续保留独立试验。
 
-```sh
-edge_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-transient-edge.XXXXXXXX")"
-python3 -B Experiments/FiniteTriangleContact/continuous_edge.py \
-  --usd-source Tests/Fixtures/ContactPads.usda --output-dir "$edge_run" > "$edge_run/receipt.json"
-```
-
 ## 导入USDZ的刚性接触
 
 USDZ导入后按居中的原网格构建一份空间索引，用于各步的接触查询。包围盒只排除无关面。导入气球与导入道具查询双方三角面，内置气球使用球形代理与道具三角面求接触。求解使用当前固定步的位姿，接触响应调整平移和速度。试验膜仍使用已验证的闭合凸面通路。
 
 用正式Donut P r866静态USDZ、证据包内的`ContactRod_4mm.usdz`和`ExactTracks.json`复跑。签名应用按原局部轨迹相对重力对照推进真实物理步，另核对交换气球与道具角色，以及旋转普通ContactPads道具的支撑。
-
-```sh
-app="/path/to/BalloonBox.app"
-run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-DonutRigidContact.XXXXXXXX")"
-contact_input="/path/to/unpacked/contact-evidence"
-cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
-(cd "$run" && /usr/bin/usdzip --arkitAsset ContactPads.usda ContactPads.usdz)
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-rigid-contact-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" \
-  "$contact_input/ExactTracks.json" "$run/ContactPads.usdz" "$run/output"
-```
 
 2026-11-26签名应用读取Donut的911,240个面及圆头杆的3,072个面。旧组件包围盒版本在居中、偏置的起点分别多推16.786和16.565毫米。新路径两条轨迹的首步都与自由重力对照完全一致，居中121个采样位置均无额外响应。偏置在第42个采样开始，以0.026毫米的位置修正响应原网格接触，与独立三角面计算的首次交叠采样一致。对调导入角色后，居中仍无响应，偏置同样能检测到接触。旋转的ContactPads仍在中心高0.98米处托住普通气球，从组件间隙释放时落到中心高0.42米的地面位置。`donut-rigid-contact.json`记录每步位姿。
 
@@ -110,33 +77,17 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
 
 主线`c987f1a`的签名复跑增加了原网格起点切触对照。由该接触继续向内请求得到0°，向外请求完成0.5°，长弧转动的下一处接触发生在请求弧长的81.807%。既有起点分离路径仍在106.373°停止。
 
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-rigid-rotation-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" \
-  "/path/to/RotationExactTracks.json" "$run/rigid-rotation"
-```
-
 ## 组合平移与旋转
 
 按住Shift拖动旋转环，可让导入道具同时移动和转动。起始姿态分离时，两种动作沿同一进度推进，在原网格首次接触前共同停下。纯旋转仍走固定中心的切点路径，暂停时可继续摆放。
 
 主线签名应用用原Donut P r866和4毫米圆头杆复跑36毫米平移叠加90°转动。净空路径完整通过，受阻路径在41.2891%停止。停姿经原三角面核对仍有净空，沿同一路径再前进0.0001的进度便出现0.6034微米交叠。除运行耗时外，回执与独立签名版完全一致。
 
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-combined-motion-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" "$run/combined"
-```
-
 ### 从真实贴合处起步
 
 组合操作从原三角面已经贴合的位置开始时，按平移与转动共同产生的运动判断开合。沿当前接触面退开时继续检测之后的接触，向内压入时保留起始位置和角度。
 
 主线签名复跑使用同一对原件，Donut为911,240个三角面，圆头杆为3,072个。精确贴合和相邻的实际可保存姿态均完整接受后退0.15毫米并转动0.5°，反向压入均接受0。退开后反向走两倍行程，在50%处再次接触。回执`donut-combined-contact-start.json`记录两件原件的哈希、贴合姿态和每段实际结果。
-
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-combined-contact-start-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" "$run/combined-contact-start"
-```
 
 ## Donut 局部试验膜
 
@@ -148,35 +99,19 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
 
 签名应用用原Donut P r866和4毫米圆头杆复跑。干净相切、开放或封闭气室的净空、贯通孔均可继续。两件保持固定，从外侧干净贴合恢复物理，再推进压具0.12毫米，第一步产生局部膜形变。真实穿模的项目重开及共用历史恢复入口都会保持原姿态并标记涉及物体。
 
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-placement-gate-check \
-  "$donut" "$contact_input/ContactRod_4mm.usdz" "$run/placement-gate"
-```
-
 `donut-placement-gate.json`记录轮廓、清除、可继续状态及运行施压值。
 
 #### 同一网格的闭合部件包埋
 
 暂停摆位检查逐个判断导入网格中分开的闭合部件。签名应用导入原Donut P r866和一个双部件网格，较大部件始终在外，边长50微米的小部件完全埋入膜材时，两个物体会同时被标记，保持原姿态和暂停。将小部件移到气室或贯通孔，可继续物理。
 
-从仓库根目录运行。使用签名实测的[双部件夹具](../../Tests/Fixtures/DisconnectedPressFixture.usdz)，几何见[USDA源文件](../../Tests/Fixtures/DisconnectedPressFixture.usda)。`donut-component-containment.json`记录两件资产的哈希及三个摆位的继续状态。
-
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-component-containment-check \
-  "$donut" Tests/Fixtures/DisconnectedPressFixture.usdz "$run/component-containment"
-```
+从仓库根目录运行。使用签名实测的双部件夹具，几何见USDA源文件。`donut-component-containment.json`记录两件资产的哈希及三个摆位的继续状态。
 
 ### 局部外膜形变
 
 将已核验的Donut P r866作为USDZ气球导入。在固定中心时开启检查器的「局部试验膜」，取消固定会退出局部试验膜并恢复常规刚体操作。每步复用原网格空间索引，在变形后的外膜上定位实际接触。压入量来自外膜采样到闭合道具真实表面的距离。由相连的外膜采样共同定位单个局部区域，内膜跟随外膜形变。原三角面连接、贯孔和锚点保留。撤去道具后形变回到原网格。视口复用原索引缓冲，只修改局部顶点与法线。
 
 沿用刚性接触复跑的Donut、4毫米圆头杆和两条原轨迹。签名应用走居中原轨迹，再让杆沿偏置原轨迹压住并移动。以同一相机拍摄气球本身，核对保持、暂停、撤杆和回弹，并比较加载存档后继续压移的第一步。可传入独立两阶段见证包的`TwoStage-r866.json`核对原面的索引与坐标。
-
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-imported-membrane-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$contact_input/ContactRod_4mm.usdz" \
-  "$contact_input/ExactTracks.json" "$run/membrane" "/path/to/TwoStage-r866.json"
-```
 
 首版固定压点验收`d1bf264`沿原轨迹居中通过121个采样，原顶点及摄影PNG均保持一致。偏置在第42个采样开始形变，第45个采样压住时有2,272个原顶点移动，最大111.4微米。同机位气球单独成像有435个像素变化，911,240个三角面的连接保持一致。撤杆后顶点和PNG精确恢复，版本3项目重开后能从受压形状继续首个卸载步。
 
@@ -192,14 +127,6 @@ cp Tests/Fixtures/ContactPads.usda "$run/ContactPads.usda"
 
 24毫米立方压具和Donut以原尺寸导入。压具在气球局部坐标的Y=12.002505毫米、Z=0处，从X=45毫米经过20个物理步到X=39毫米，保持52步。以同一布置和机位导出开放及封闭形变，包含压具本身。检查点保存时可在暂停状态更改压具摆位，重开后仍暂停。
 
-```sh
-air_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-donut-air.XXXXXXXX")"
-cp Tests/Fixtures/DonutWidePress.usda "$air_run/"
-(cd "$air_run" && /usr/bin/usdzip --arkitAsset DonutWidePress.usda DonutWidePress.usdz)
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-air-chamber-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$air_run/DonutWidePress.usdz" "$air_run/output"
-```
-
 2026-11-26签名无窗口复跑中，静置容积为45.573563毫升。同一压具压住时，两种状态的局部位移均为2.280毫米。
 
 | 状态 | 受压容积 | 相对气压 | 对侧原外壁位移 |
@@ -214,11 +141,6 @@ cp Tests/Fixtures/DonutWidePress.usda "$air_run/"
 ### 宽压具持续压持
 
 当已受压的实际外膜恰好贴住压具表面时，使用有限面距离和表面朝向判断是否仍有承托。压具真实退开后，试验膜重新卸载。封闭模式在固定气量下继续计算压力。该判断从现有受压检查点和两份原网格重建。
-
-```sh
-"$app/Contents/MacOS/BalloonBox" --offscreen-donut-wide-hold-check \
-  "/path/to/Donut_P_r866_Open_Static.usdz" "$air_run/DonutWidePress.usdz" "$air_run/hold"
-```
 
 签名应用用同一24毫米压具保持292步，约2.43秒。最后216步中，开放及封闭的局部位移都保持2.279923毫米，记录值逐步一致。封闭态的气量基准保持一致，表压在后段收敛到704.473帕，最大变化0.078帕。暂停时将压具移开0.30毫米，继续后两态压入降到1.979921毫米，封闭表压降到611.494帕。压具完全撤离后局部位移和封闭表压均回到0。两个存档重开后，继续的首步与直接运行逐值一致。`donut-wide-hold.json`记录该夹具的实测值。
 
@@ -278,14 +200,6 @@ cp Tests/Fixtures/NotchedRamp.usda "$ramp_run/NotchedRamp.usda"
 ## 道具固定与释放的离屏复跑
 
 在仓库根目录用系统工具将`Tests/Fixtures/DonutWidePress.usda`打包。原Donut和4毫米圆头杆沿用本页「导入USDZ的刚性接触」的两个原件。压具源文件的边长是0.024米。
-
-```sh
-run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-props.XXXXXXXX")"
-cp Tests/Fixtures/DonutWidePress.usda "$run/"
-(cd "$run" && /usr/bin/usdzip --arkitAsset DonutWidePress.usda DonutWidePress.usdz)
-"$app/Contents/MacOS/BalloonBox" --offscreen-prop-rigid-interaction-check
-"$app/Contents/MacOS/BalloonBox" --offscreen-prop-fixing-check "$donut" "$run/DonutWidePress.usdz" "$rod" "$run/verification"
-```
 
 内置球与方块使用球面和有向方盒。USDZ道具从与视口一致的模型坐标读取三角面。物理每秒按120个固定步推进，释放的道具受9.81米/秒²向下重力，接触时计算法向冲量、摩擦和转动。球体按球体积与球惯量估算，方块和导入道具按包围体积与箱体惯量估算，以编辑器的几何中心为参考。气球沿用原先的竖向运动规则，参与道具碰撞时，其质量系数取同体积道具的1/40。这些系数是预览参数。
 
