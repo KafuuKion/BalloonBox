@@ -337,6 +337,8 @@ final class SceneState {
         let display: ImportedMembraneSurface?
         let appliesDisplay: Bool
         var props: [UUID: (placement: RigidPlacement, penetrates: Bool)] = [:]
+        /// A generic press's displayed shell with refit bounds, built once for every prop it meets.
+        var deformation: ImportedRigidContact.Deformation?
     }
 
     fileprivate struct RoundPadSupport: Equatable {
@@ -985,12 +987,17 @@ final class SceneState {
                    previous.basePositions == basePositions, previous.display == display,
                    previous.appliesDisplay == appliesDisplay {
                     previousProps = previous.props
+                    tested.deformation = previous.deformation
                 } else {
                     previousProps = [:]
                 }
                 let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
+                // A generic sheet press sinks deep into the shell. Judge it on bounds refit around
+                // the moved faces, built once for every prop; other shells keep their padded query.
+                let refits = refinement == nil && importedMembranes[balloon.id]?.conforms == true &&
+                    !displayedPositions.isEmpty
                 // The pair stays unknown only while the pad stands where its running press left it.
                 let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id) &&
                     roundPadSupports[balloon.id].map({ $0.reachedWhileRunning(workspaceObject($0.toolID).map(MembranePose.init)) }) != false
@@ -1001,6 +1008,13 @@ final class SceneState {
                     let penetrates: Bool
                     if let previous = previousProps[id], previous.placement == prop.placement {
                         penetrates = previous.penetrates
+                    } else if refits {
+                        let pose = prop.placement.pose
+                        let deformation = tested.deformation ?? displayedIndex.deformation(movedTo: displayedPositions)
+                        tested.deformation = deformation
+                        penetrates = displayedIndex.hasPlacementPenetration(with: prop.shape,
+                            obstacleOrigin: frame.local(pose.origin), obstacleRotation: frame.rotation.inverse * pose.rotation,
+                            deformation: deformation)
                     } else {
                         let pose = prop.placement.pose
                         penetrates = displayedIndex.hasPlacementPenetration(with: prop.shape,

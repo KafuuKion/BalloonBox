@@ -186,6 +186,29 @@ struct ImportedRigidContact: Sendable {
         var center: Point { a + ((b - a) + (c - a)) / 3 }
     }
 
+    /// This surface moved by sparse vertex positions, for placement queries that repeat on one
+    /// deformation. Every node's bounds are refit around its own moved faces, so a deep local
+    /// press still prunes the rest of the shell; padding every node by the largest motion instead
+    /// admits nearly all of them.
+    struct Deformation: Sendable {
+        fileprivate let positions: [Int: SIMD3<Float>]
+        fileprivate let points: [SIMD3<Float>]
+        fileprivate let nodeBounds: [Bounds]
+        // The largest per-axis motion. The placement tolerance scales with it, as with a padding.
+        fileprivate let motion: Point
+    }
+
+    /// The vertices a query reads: the rest mesh, sparse moved vertices with every bound padded
+    /// by the largest motion, or a refit deformation with exact bounds.
+    private struct View {
+        var positions: [Int: SIMD3<Float>] = [:]
+        var padding: Point = .zero
+        var deformation: Deformation?
+
+        static var rest: View { View() }
+        var isRest: Bool { deformation == nil && positions.isEmpty }
+    }
+
     private var vertices: [SIMD3<Float>] = []
     private(set) var triangles: [IndexedTriangle] = []
     private(set) var nodes: [Node] = []
@@ -419,25 +442,86 @@ struct ImportedRigidContact: Sendable {
                         c: Point(positions[corners.z] ?? vertices[corners.z]))
     }
 
-    private func nearest(to point: Point, limit: Double, positions: [Int: SIMD3<Float>] = [:],
-                         padding: Point = .zero, placementMaterialOnly: Bool = false)
+    /// The deformation for moved vertices; indices outside the mesh are ignored, as in every query.
+    func deformation(movedTo positions: [Int: SIMD3<Float>]) -> Deformation {
+        var points = vertices
+        var moved = [Bool](repeating: false, count: vertices.count)
+        var motion = Point.zero
+        for (index, position) in positions where vertices.indices.contains(index) {
+            motion = simd_max(motion, simd_abs(Point(position) - Point(vertices[index])))
+            points[index] = position
+            moved[index] = true
+        }
+        var bounds = nodes.map(\.bounds)
+        var refit = [Bool](repeating: false, count: nodes.count)
+        // Children follow their parent in the array, so a reverse pass refits them first.
+        for index in nodes.indices.reversed() {
+            let node = nodes[index]
+            if let children = node.children {
+                guard refit[children.x] || refit[children.y] else { continue }
+                var box = bounds[children.x]
+                box.include(bounds[children.y])
+                bounds[index] = box
+            } else {
+                guard node.range.contains(where: { face in
+                    let corners = triangles[face].corners
+                    return moved[corners.x] || moved[corners.y] || moved[corners.z]
+                }) else { continue }
+                var box = Bounds()
+                for face in node.range { box.include(Self.bounds(of: triangles[face].corners, in: points)) }
+                bounds[index] = box
+            }
+            refit[index] = true
+        }
+        return Deformation(positions: positions, points: points, nodeBounds: bounds, motion: motion)
+    }
+
+    private static func bounds(of corners: SIMD3<Int>, in points: [SIMD3<Float>]) -> Bounds {
+        let p = points[corners.x], q = points[corners.y], r = points[corners.z]
+        return Bounds(lower: simd_min(p, simd_min(q, r)), upper: simd_max(p, simd_max(q, r)))
+    }
+
+    private func nodeBounds(_ index: Int, in view: View) -> Bounds {
+        view.deformation?.nodeBounds[index] ?? nodes[index].bounds
+    }
+
+    private func faceBounds(_ face: Int, in view: View) -> Bounds {
+        guard let points = view.deformation?.points else { return triangles[face].bounds }
+        return Self.bounds(of: triangles[face].corners, in: points)
+    }
+
+    private func position(_ vertex: Int, in view: View) -> SIMD3<Float> {
+        if let points = view.deformation?.points { return points[vertex] }
+        return view.positions[vertex] ?? vertices[vertex]
+    }
+
+    private func triangle(_ face: Int, in view: View) -> Triangle {
+        if let points = view.deformation?.points {
+            let corners = triangles[face].corners
+            return Triangle(a: Point(points[corners.x]), b: Point(points[corners.y]), c: Point(points[corners.z]))
+        }
+        return view.positions.isEmpty ? self[face] : triangle(face, positions: view.positions)
+    }
+
+    private func nearest(to point: Point, limit: Double, in view: View = .rest, placementMaterialOnly: Bool = false)
         -> (point: Point, normal: Point, squared: Double)? {
-        guard let root = nodes.first, root.bounds.distanceSquared(to: point, padding: padding) <= limit else { return nil }
+        let padding = view.padding
+        guard !nodes.isEmpty, nodeBounds(0, in: view).distanceSquared(to: point, padding: padding) <= limit else { return nil }
         var best: (point: Point, normal: Point, squared: Double)?
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
-            guard node.bounds.distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
+            guard nodeBounds(index, in: view).distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
             if let children = node.children {
-                let left = nodes[children.x].bounds.distanceSquared(to: point, padding: padding)
-                let right = nodes[children.y].bounds.distanceSquared(to: point, padding: padding)
+                let left = nodeBounds(children.x, in: view).distanceSquared(to: point, padding: padding)
+                let right = nodeBounds(children.y, in: view).distanceSquared(to: point, padding: padding)
                 stack.append(left <= right ? children.y : children.x)
                 stack.append(left <= right ? children.x : children.y)
             } else {
                 for face in node.range {
                     guard !placementMaterialOnly || triangles[face].isClosedPlacementFace else { continue }
-                    guard triangles[face].bounds.distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
-                    let triangle = triangle(face, positions: positions)
+                    guard faceBounds(face, in: view).distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
+                    let triangle = triangle(face, in: view)
                     let witness = triangle.nearest(to: point)
                     let squared = simd_length_squared(witness - point)
                     if squared < (best?.squared ?? limit) { best = (witness, triangle.normal, squared) }
@@ -452,33 +536,30 @@ struct ImportedRigidContact: Sendable {
         var nodeStack: [Int] = []
     }
 
-    private func encloses(_ point: Point, positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero,
-                          placementMaterialOnly: Bool = false) -> Bool {
+    private func encloses(_ point: Point, in view: View = .rest, placementMaterialOnly: Bool = false) -> Bool {
         let hasClosedMaterial = placementMaterialOnly ? hasClosedPlacementComponents : isClosed
-        guard hasClosedMaterial, let root = nodes.first,
-              root.bounds.distanceSquared(to: point, padding: padding) == 0 else { return false }
+        guard hasClosedMaterial, !nodes.isEmpty,
+              nodeBounds(0, in: view).distanceSquared(to: point, padding: view.padding) == 0 else { return false }
         var scratch = RayCrossingScratch()
-        return hasInteriorCrossings(from: point, positions: positions, padding: padding,
-                                    placementMaterialOnly: placementMaterialOnly, scratch: &scratch)
+        return hasInteriorCrossings(from: point, in: view, placementMaterialOnly: placementMaterialOnly, scratch: &scratch)
     }
 
-    private func hasInteriorCrossings(from point: Point, positions: [Int: SIMD3<Float>] = [:],
-                                      padding: Point = .zero, placementMaterialOnly: Bool = false,
+    private func hasInteriorCrossings(from point: Point, in view: View = .rest, placementMaterialOnly: Bool = false,
                                       staticFacePadding: Double? = nil, scratch: inout RayCrossingScratch) -> Bool {
         let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
         // Require odd crossings on both ends of a line. Take parity across
         // all closed components together, so a nested inner shell stays a cavity.
-        return oddCrossings(from: point, direction: direction, positions: positions, padding: padding,
+        return oddCrossings(from: point, direction: direction, in: view,
                             placementMaterialOnly: placementMaterialOnly, staticFacePadding: staticFacePadding,
-                         scratch: &scratch) &&
-            oddCrossings(from: point, direction: -direction, positions: positions, padding: padding,
+                            scratch: &scratch) &&
+            oddCrossings(from: point, direction: -direction, in: view,
                          placementMaterialOnly: placementMaterialOnly, staticFacePadding: staticFacePadding,
                          scratch: &scratch)
     }
 
-    private func oddCrossings(from point: Point, direction: Point, positions: [Int: SIMD3<Float>], padding: Point,
+    private func oddCrossings(from point: Point, direction: Point, in view: View,
                               placementMaterialOnly: Bool, staticFacePadding: Double?, scratch: inout RayCrossingScratch) -> Bool {
-        let staticRay = positions.isEmpty ? staticFacePadding.map {
+        let staticRay = view.isRest ? staticFacePadding.map {
             (padding: Point(repeating: $0), inverseDirection: Point(repeating: 1) / direction)
         } : nil
         scratch.distances.removeAll(keepingCapacity: true)
@@ -486,7 +567,7 @@ struct ImportedRigidContact: Sendable {
         scratch.nodeStack.append(0)
         while let index = scratch.nodeStack.popLast() {
             let node = nodes[index]
-            guard node.bounds.crossesRay(from: point, along: direction, padding: padding) else { continue }
+            guard nodeBounds(index, in: view).crossesRay(from: point, along: direction, padding: view.padding) else { continue }
             if let children = node.children {
                 scratch.nodeStack.append(children.x)
                 scratch.nodeStack.append(children.y)
@@ -501,7 +582,7 @@ struct ImportedRigidContact: Sendable {
                         guard simd_reduce_max(simd_min(near, far)) <= last, last >= 0 else { continue }
                         candidate = self[face]
                     } else {
-                        candidate = triangle(face, positions: positions)
+                        candidate = triangle(face, in: view)
                     }
                     if let hit = candidate.intersection(from: point, direction: direction), hit > 0 {
                         scratch.distances.append(hit)
@@ -597,40 +678,75 @@ struct ImportedRigidContact: Sendable {
     /// Sparse positions replace the edited membrane vertices in every narrow-phase query.
     func hasPlacementPenetration(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
                                  positions: [Int: SIMD3<Float>] = [:]) -> Bool {
-        guard let root = nodes.first?.bounds, let otherRoot = obstacle.nodes.first?.bounds else { return false }
-        let pose = Pose(position: obstacleOrigin, orientation: obstacleRotation)
-        let inverse = pose.rotation.transpose
         var padding = Point.zero
         for (index, position) in positions where vertices.indices.contains(index) {
             padding = simd_max(padding, simd_abs(Point(position) - Point(vertices[index])))
         }
-        guard root.overlaps(otherRoot, transformedBy: pose, padding: padding) else { return false }
+        return hasPlacementPenetration(with: obstacle, obstacleOrigin: obstacleOrigin, obstacleRotation: obstacleRotation,
+                                       in: View(positions: positions, padding: padding), motion: padding)
+    }
+
+    /// The same check on a deformation of this surface. A deformation of another mesh falls back
+    /// to its sparse positions under one padding.
+    func hasPlacementPenetration(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
+                                 deformation: Deformation) -> Bool {
+        guard deformation.points.count == vertices.count, deformation.nodeBounds.count == nodes.count else {
+            return hasPlacementPenetration(with: obstacle, obstacleOrigin: obstacleOrigin, obstacleRotation: obstacleRotation,
+                                           positions: deformation.positions)
+        }
+        return hasPlacementPenetration(with: obstacle, obstacleOrigin: obstacleOrigin, obstacleRotation: obstacleRotation,
+                                       in: View(deformation: deformation), motion: deformation.motion)
+    }
+
+    private func hasPlacementPenetration(with obstacle: Self, obstacleOrigin: Point, obstacleRotation: simd_quatd,
+                                         in view: View, motion: Point) -> Bool {
+        guard let rest = nodes.first?.bounds, let otherRoot = obstacle.nodes.first?.bounds else { return false }
+        let pose = Pose(position: obstacleOrigin, orientation: obstacleRotation)
+        let inverse = pose.rotation.transpose
+        let padding = view.padding
+        guard nodeBounds(0, in: view).overlaps(otherRoot, transformedBy: pose, padding: padding) else { return false }
 
         // Both meshes and authored transforms are stored as Float. Scale
         // this allowance with their representable coordinate precision.
         let scale = max(simd_reduce_max(simd_abs(obstacleOrigin)),
-                        Double(simd_reduce_max(simd_max(simd_abs(root.lower), simd_abs(root.upper)))),
+                        Double(simd_reduce_max(simd_max(simd_abs(rest.lower), simd_abs(rest.upper)))),
                         Double(simd_reduce_max(simd_max(simd_abs(otherRoot.lower), simd_abs(otherRoot.upper)))),
-                        simd_reduce_max(padding))
+                        simd_reduce_max(motion))
         let tolerance = Self.placementTolerance(at: scale)
         func inObstacle(_ point: Point) -> Bool {
             obstacle.strictlyEncloses(inverse * (point - pose.position), clearance: tolerance)
         }
         func inSurface(_ point: Point) -> Bool {
-            strictlyEncloses(point, clearance: tolerance, positions: positions, padding: padding)
+            strictlyEncloses(point, clearance: tolerance, in: view)
         }
 
         // Whole containment can occur without any intersecting surface facets.
-        for corners in placementSampleFaces where inObstacle(placementSample(corners, positions: positions)) { return true }
+        for corners in placementSampleFaces where inObstacle(placementSample(corners, in: view)) { return true }
         for corners in obstacle.placementSampleFaces where inSurface(pose.apply(obstacle.placementSample(corners))) { return true }
 
+        // A refit deformation is also judged in the obstacle's own frame. A large tilted prop's box
+        // covers much of a small shell in the shell's frame, while in its own frame only boxes near
+        // its faces meet it. Padded by the tolerance. The padded sparse query keeps its single test.
+        let reverse = view.deformation == nil ? nil :
+            Pose(position: obstacleRotation.inverse.act(-obstacleOrigin), orientation: obstacleRotation.inverse)
+        let slack = Point(repeating: tolerance)
         var stack = [SIMD2(0, 0)]
-        var examinedSurfaceFaces: Set<Int> = []
-        var examinedObstacleFaces: Set<Int> = []
+        // Faces already probed for containment, allocated on first use.
+        var examinedSurfaceFaces: [Bool] = []
+        var examinedObstacleFaces: [Bool] = []
+        func firstExamination(of face: Int, in examined: inout [Bool], count: Int) -> Bool {
+            if examined.isEmpty { examined = [Bool](repeating: false, count: count) }
+            guard !examined[face] else { return false }
+            examined[face] = true
+            return true
+        }
         while let pair = stack.popLast() {
             let a = nodes[pair.x]
             let b = obstacle.nodes[pair.y]
-            guard a.bounds.overlaps(b.bounds, transformedBy: pose, padding: padding) else { continue }
+            let surfaceBounds = nodeBounds(pair.x, in: view)
+            guard surfaceBounds.overlaps(b.bounds, transformedBy: pose, padding: padding),
+                  reverse.map({ b.bounds.overlaps(surfaceBounds, transformedBy: $0, padding: slack) }) != false
+            else { continue }
             if let children = a.children, b.children == nil || a.range.count >= b.range.count {
                 stack.append([children.x, pair.y])
                 stack.append([children.y, pair.y])
@@ -639,18 +755,30 @@ struct ImportedRigidContact: Sendable {
                 stack.append([pair.x, children.y])
             } else {
                 for aFace in a.range {
-                    let first = triangle(aFace, positions: positions)
-                    for bFace in b.range where triangles[aFace].bounds.overlaps(
-                        obstacle.triangles[bFace].bounds, transformedBy: pose, padding: padding) {
+                    let first = triangle(aFace, in: view)
+                    let firstBounds = faceBounds(aFace, in: view)
+                    for bFace in b.range where firstBounds.overlaps(
+                        obstacle.triangles[bFace].bounds, transformedBy: pose, padding: padding) &&
+                        reverse.map({ obstacle.triangles[bFace].bounds.overlaps(firstBounds, transformedBy: $0,
+                                                                                padding: slack) }) != false {
                         let second = obstacle[bFace].transformed(by: pose)
-                        if first.crossesInterior(of: second, tolerance: tolerance) { return true }
+                        // A facet wholly beyond tolerance on one side of the other's plane neither
+                        // crosses it, shares a seam with it nor coincides with it. Only the
+                        // per-face containment probes apply.
+                        let apart = first.liesBeside(second, tolerance: tolerance)
+                        if !apart, first.crossesInterior(of: second, tolerance: tolerance) { return true }
 
                         // A crossing can align exactly with a triangulation edge.
                         // Confirm strict interior on a source face in this case.
-                        if obstacle.hasClosedPlacementComponents, examinedSurfaceFaces.insert(aFace).inserted,
-                           ([first.a, first.b, first.c, first.center].contains(where: inObstacle)) { return true }
-                        if hasClosedPlacementComponents, examinedObstacleFaces.insert(bFace).inserted,
-                           ([second.a, second.b, second.c, second.center].contains(where: inSurface)) { return true }
+                        if obstacle.hasClosedPlacementComponents,
+                           firstExamination(of: aFace, in: &examinedSurfaceFaces, count: triangles.count),
+                           inObstacle(first.a) || inObstacle(first.b) || inObstacle(first.c) ||
+                            inObstacle(first.center) { return true }
+                        if hasClosedPlacementComponents,
+                           firstExamination(of: bFace, in: &examinedObstacleFaces, count: obstacle.triangles.count),
+                           inSurface(second.a) || inSurface(second.b) || inSurface(second.c) ||
+                            inSurface(second.center) { return true }
+                        guard !apart else { continue }
 
                         // A sheet can cut a closed tool exactly through its
                         // stitched edge, with no tool triangle straddling the sheet.
@@ -659,8 +787,7 @@ struct ImportedRigidContact: Sendable {
                                                 to: inverse * (probe.1 - pose.position),
                                                 clearance: tolerance) { return true }
                         if hasClosedPlacementComponents, let probe = second.seamProbe(across: first, tolerance: tolerance),
-                           hasMaterial(along: probe.0, to: probe.1, clearance: tolerance,
-                                       positions: positions, padding: padding) { return true }
+                           hasMaterial(along: probe.0, to: probe.1, clearance: tolerance, in: view) { return true }
 
                         // Coincident facets only overlap material if both closed
                         // meshes occupy the same side of their shared patch.
@@ -677,35 +804,33 @@ struct ImportedRigidContact: Sendable {
         return false
     }
 
-    private func placementSample(_ corners: SIMD3<Int>, positions: [Int: SIMD3<Float>] = [:]) -> Point {
-        let a = Point(positions[corners.x] ?? vertices[corners.x])
-        let b = Point(positions[corners.y] ?? vertices[corners.y])
-        let c = Point(positions[corners.z] ?? vertices[corners.z])
+    private func placementSample(_ corners: SIMD3<Int>, in view: View = .rest) -> Point {
+        let a = Point(position(corners.x, in: view))
+        let b = Point(position(corners.y, in: view))
+        let c = Point(position(corners.z, in: view))
         return a + ((b - a) + (c - a)) / 3
     }
 
-    private func strictlyEncloses(_ point: Point, clearance: Double,
-                                  positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
-        encloses(point, positions: positions, padding: padding, placementMaterialOnly: true) &&
-            nearest(to: point, limit: clearance * clearance, positions: positions, padding: padding,
-                    placementMaterialOnly: true) == nil
+    private func strictlyEncloses(_ point: Point, clearance: Double, in view: View = .rest) -> Bool {
+        encloses(point, in: view, placementMaterialOnly: true) &&
+            nearest(to: point, limit: clearance * clearance, in: view, placementMaterialOnly: true) == nil
     }
 
-    private func hasMaterial(along start: Point, to end: Point, clearance: Double,
-                             positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero) -> Bool {
+    private func hasMaterial(along start: Point, to end: Point, clearance: Double, in view: View = .rest) -> Bool {
         let direction = end - start
         let length = simd_length(direction)
         var cuts = [0.0, 1.0]
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
-            guard node.bounds.crossesSegment(from: start, along: direction, before: 1, padding: padding) else { continue }
+            guard nodeBounds(index, in: view).crossesSegment(from: start, along: direction, before: 1,
+                                                             padding: view.padding) else { continue }
             if let children = node.children {
                 stack.append(children.x)
                 stack.append(children.y)
             } else {
                 for face in node.range where triangles[face].isClosedPlacementFace {
-                    if let t = triangle(face, positions: positions).intersection(from: start, direction: direction),
+                    if let t = triangle(face, in: view).intersection(from: start, direction: direction),
                        t > 0 && t < 1 { cuts.append(t) }
                 }
             }
@@ -715,7 +840,7 @@ struct ImportedRigidContact: Sendable {
         // is constant. Strict enclosure also discards segments on the surface.
         for (lower, upper) in zip(cuts, cuts.dropFirst()) where (upper - lower) * length > 2 * clearance {
             let midpoint = start + ((lower + upper) * 0.5) * direction
-            if strictlyEncloses(midpoint, clearance: clearance, positions: positions, padding: padding) { return true }
+            if strictlyEncloses(midpoint, clearance: clearance, in: view) { return true }
         }
         return false
     }
@@ -911,6 +1036,14 @@ struct ImportedRigidContact: Sendable {
 }
 
 private extension ImportedRigidContact.Triangle {
+    /// Whether every corner lies beyond `tolerance` on one side of the other facet's plane,
+    /// measured exactly as the crossing, seam and shared-face tests measure it.
+    func liesBeside(_ other: Self, tolerance: Double) -> Bool {
+        let normal = other.normal
+        let distance = SIMD3(simd_dot(a - other.a, normal), simd_dot(b - other.a, normal), simd_dot(c - other.a, normal))
+        return simd_reduce_min(distance) > tolerance || simd_reduce_max(distance) < -tolerance
+    }
+
     func crossesInterior(of other: Self, tolerance: Double) -> Bool {
         let firstNormal = normal
         let secondNormal = other.normal

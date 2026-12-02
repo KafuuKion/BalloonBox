@@ -172,9 +172,12 @@ struct ImportedSheetPress {
         // Once a prop stops and the sheet settles on it, confirm it clears the prop between
         // vertices too; otherwise grow that prop's clearance and press again on the next step.
         guard !moved, !changed else { return }
+        var deformation: ImportedRigidContact.Deformation?
         for tool in touching where !verified.contains(tool.id) {
+            let deformed = deformation ?? index.deformation(movedTo: collisionPositions)
+            deformation = deformed
             if index.hasPlacementPenetration(with: tool.shape, obstacleOrigin: tool.origin,
-                                             obstacleRotation: tool.rotation, positions: collisionPositions) {
+                                             obstacleRotation: tool.rotation, deformation: deformed) {
                 let grown = 2 * (clearance[tool.id] ?? baseClearance)
                 if grown <= 0.1 * scale { clearance[tool.id] = grown } else { verified.insert(tool.id) }
             } else {
