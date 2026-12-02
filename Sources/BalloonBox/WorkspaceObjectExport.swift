@@ -83,13 +83,22 @@ struct WorkspaceObjectExport: Sendable {
     static func capture(selection ids: Set<UUID>, in scene: SceneState, photography: PhotoBackground,
                         layout: ObjectExportLayout, framing: ObjectExportFraming, format: ObjectExportFormat) throws -> Self? {
         guard !ids.isEmpty else { return nil }
-        let missing = scene.unavailableResourceNames(photography: photography, avatarStage: scene.vrm)
-        guard missing.isEmpty else {
-            throw PhotoCheckError("请先重新关联：" + missing.joined(separator: "、"))
+        // Other missing resources are simply absent from the render, as in the preview. Only the
+        // background photograph and the selected objects themselves must be available.
+        if let photo = photography.unavailableDocumentPhotography {
+            throw PhotoCheckError("请先重新关联背景照片「\(photo.resource.filename)」。")
         }
-        let objects = scene.workspaceRows.compactMap { row -> Object? in
-            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
-            return Object(id: object.id, name: object.name)
+        var objects: [Object] = []
+        var missing: [String] = []
+        for row in scene.workspaceRows where ids.contains(row.id) {
+            switch row {
+            case .object(let object): objects.append(Object(id: object.id, name: object.name))
+            case .unavailable(let record): missing.append(record.name)
+            case .unavailableAvatar(let record): missing.append(record.resource.filename)
+            }
+        }
+        guard missing.isEmpty else {
+            throw PhotoCheckError("所选物体的原件缺失，请先重新关联：" + missing.joined(separator: "、"))
         }
         guard objects.count == ids.count else { return nil }
         // Use the final photograph's mode, so 写实静帧, membrane materials and the lens apply.

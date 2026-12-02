@@ -117,6 +117,8 @@ final class PhotoPreviewDelivery {
         let membraneMembership: UUID
         let camera: WorkspaceCamera
         let unavailableResourceNames: [String]
+        // Other missing resources are absent from the photograph. A missing background has nothing to save.
+        let backgroundUnavailable: Bool
 
         @MainActor init(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
                         previewSize: PhotoPreviewSize? = nil) {
@@ -130,6 +132,7 @@ final class PhotoPreviewDelivery {
             membraneMembership = scene.membraneMembershipRevision
             camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
             unavailableResourceNames = scene.unavailableResourceNames(photography: photography, avatarStage: vrm)
+            backgroundUnavailable = photography.unavailableDocumentPhotography != nil
         }
 
         func forMovingObject(_ object: SceneObject) -> Self {
@@ -267,7 +270,7 @@ final class PhotoPreviewDelivery {
     }
 
     func output(for revision: Revision) -> PhotoPreviewOutput? {
-        guard revision.unavailableResourceNames.isEmpty, displayed?.revision == revision,
+        guard !revision.backgroundUnavailable, displayed?.revision == revision,
               case .complete(_, let output) = displayed?.presentation else { return nil }
         return output
     }
@@ -275,7 +278,7 @@ final class PhotoPreviewDelivery {
     func captureForSave(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
                         revision: Revision) throws -> PhotoPreviewOutput? {
         guard photography.showsPreview, scene.sceneHistory?.holdsPhotographyPreview != true,
-              revision.unavailableResourceNames.isEmpty else { return nil }
+              !revision.backgroundUnavailable else { return nil }
         let sample = SimulationSample(scene: scene, vrm: vrm)
         if lastRenderedContent?.sample.matchesRenderedContent(sample) == true,
            let output = output(for: revision) { return output }

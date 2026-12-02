@@ -375,7 +375,7 @@ private struct PhotoPreviewView: View {
                                 }
                             }
                         }
-                        .disabled(editing || !revision.unavailableResourceNames.isEmpty || exporting || isSelectingOnPhoto)
+                        .disabled(editing || revision.backgroundUnavailable || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
@@ -419,6 +419,11 @@ private struct PhotoPreviewView: View {
                     }
                     if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
                         Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
+                            .foregroundStyle(.secondary)
+                    }
+                    if !revision.unavailableResourceNames.isEmpty {
+                        Text(revision.backgroundUnavailable ? "重新关联背景照片后可保存照片。"
+                             : "缺失的「\(revision.unavailableResourceNames.joined(separator: "、"))」不会出现在保存的照片和导出的物体中。")
                             .foregroundStyle(.secondary)
                     }
                     if let models = frame?.incompleteModels, !models.isEmpty {
