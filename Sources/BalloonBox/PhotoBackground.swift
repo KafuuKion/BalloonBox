@@ -77,8 +77,10 @@ final class PhotoBackground {
         fileprivate let fixedPhoto: Bool
         fileprivate let recordedIntrinsics: PhotoIntrinsics?
         fileprivate let useProjectionScale: Bool
+        // The studio's plate is a flat color. Its output frame comes from the user or the window.
+        fileprivate var studioOutputSize: PhotoPreviewSize? = nil
 
-        var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
+        var nativeSize: PhotoPreviewSize { studioOutputSize ?? PhotoPreviewSize(photo.color) }
         var hasCaptureMetadata: Bool { photo.captureMetadata != nil }
 
         func checkObjectExportDestination(_ destination: URL) throws {
@@ -354,7 +356,22 @@ final class PhotoBackground {
         }
     }
     private(set) var editingPreviewSize: PhotoPreviewSize?
+    /// The measured photography area at the studio's aspect ratio. Session only, not saved in the project.
+    private(set) var studioWindowSize: PhotoPreviewSize?
     var showsPreview = false
+
+    static let studioCanvas = studioPhoto.map { PhotoPreviewSize($0.color) } ?? PhotoPreviewSize(width: 960, height: 640)
+
+    /// Without a photographed raster, the studio saves and exports at the manual size,
+    /// otherwise at the current preview area. Preview quality tiers do not change it.
+    var studioOutputSize: PhotoPreviewSize? {
+        isStudio ? editingPreviewSize ?? studioWindowSize : nil
+    }
+
+    func setStudioWindowSize(_ size: PhotoPreviewSize?) {
+        guard let size, size.renderStorageBytes != nil, studioWindowSize != size else { return }
+        studioWindowSize = size
+    }
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
     var previewPhoto: FixedCameraPhoto? { photo ?? (showsPreview ? Self.studioPhoto : nil) }
@@ -1186,7 +1203,7 @@ final class PhotoBackground {
         for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
             subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))
         }
-        return RenderRequest(photo: photo, photoDepth: photoDepth,
+        var request = RenderRequest(photo: photo, photoDepth: photoDepth,
                              photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,
                              camera: camera, avatars: avatars, mode: mode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
@@ -1195,6 +1212,8 @@ final class PhotoBackground {
                              sourceResource: photoResource, hdrEnabled: isHDREnabled, lens: lensSettings,
                              fixedPhoto: fixedPhoto, recordedIntrinsics: recordedIntrinsics,
                              useProjectionScale: useProjectionScale)
+        request.studioOutputSize = studioOutputSize
+        return request
     }
 
     func render(objects: [SceneObject], longestEdge: Int? = nil, mode: RenderMode = .preview,
