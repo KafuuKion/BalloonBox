@@ -2,8 +2,9 @@ import Foundation
 import simd
 
 /// The local press of a generic balloon shell. Every shell vertex that a prop's finite
-/// triangles enclose moves out to the prop's surface along the shell's own inward normal,
-/// and a smooth rim follows along the touched sheet. Any prop shape or size presses this
+/// triangles enclose moves out to the prop's surface toward the balloon's middle, along the
+/// shell's own normal or the press direction, whichever leaves the prop sooner, and a smooth
+/// rim follows along the touched sheet. Any prop shape or size presses this
 /// way, several props at once. A push is immediate (the prop is rigid); a release springs
 /// back with the earlier press's critically damped response.
 ///
@@ -76,7 +77,7 @@ struct ImportedSheetPress {
         Dictionary(uniqueKeysWithValues: editedCopies.map { ($0, displaced[$0]) })
     }
 
-    /// `scale` is the balloon's surface scale in metres; rim, clearance and reach follow it.
+    /// `scale` is the balloon's surface scale in metres; rim and clearance follow it.
     init?(mesh: PhotoMesh, index: ImportedRigidContact, sheet: ImportedSurfaceForce.Adjacency, scale: Double,
           restoring saved: State? = nil) {
         guard scale.isFinite, scale > 0, mesh.normals?.count == mesh.positions.count else { return nil }
@@ -104,7 +105,6 @@ struct ImportedSheetPress {
 
     var largestDisplacement: Double { motions.values.reduce(0) { max($0, simd_length($1.offset)) } }
 
-    private var reach: Double { 0.35 * scale }
     private var baseClearance: Double { 0.002 * scale }
 
     mutating func advance(tools all: [Tool], by seconds: Double) {
@@ -197,7 +197,7 @@ struct ImportedSheetPress {
         return result
     }
 
-    /// How far each enclosed welded vertex must move along its inward normal to clear the prop.
+    /// How far, and which way, each enclosed welded vertex must move to clear the prop.
     private func pushes(by tool: Tool, clearance: Double) -> [Int: SIMD3<Double>] {
         guard let toolBounds = tool.shape.nodes.first?.bounds, let shellBounds = index.nodes.first?.bounds,
               let normals = mesh.normals else { return [:] }
@@ -220,7 +220,13 @@ struct ImportedSheetPress {
         // centre sits in its hole, so the direction uses the balloon's middle instead.
         let shellMiddle = (SIMD3<Double>(shellBounds.lower) + SIMD3<Double>(shellBounds.upper)) / 2
         let approach = shellMiddle - (tool.origin + tool.rotation.act((lower + upper) / 2))
-        let hasApproach = simd_length_squared(approach) > 1e-12
+        let approachLength = simd_length(approach)
+        let hasApproach = approachLength > 1e-6
+        let press = hasApproach ? approach / approachLength : nil
+        // A wall moves at most to the balloon's middle along its push; a prop exit beyond the
+        // shell's diagonal is not a press of this shell.
+        let extent = SIMD3<Double>(shellBounds.upper) - SIMD3<Double>(shellBounds.lower)
+        let search = simd_length(extent)
         var result: [Int: SIMD3<Double>] = [:]
         // Shell vertices of the faces inside the prop's box, each welded vertex once.
         var seen = [Bool](repeating: false, count: mesh.positions.count)
@@ -246,14 +252,28 @@ struct ImportedSheetPress {
                     let point = SIMD3<Double>(mesh.positions[shared])
                     let local = inverse.act(point - tool.origin)
                     guard simd_reduce_min(simd_min(local - lower, upper - local)) >= 0 else { continue }
+                    // Leave the prop the shorter way toward the middle: along the wall's own normal,
+                    // or along the press. A wall whose normal runs along the prop's face, such as
+                    // the side of a small balloon under a wide prop, leaves through that face
+                    // instead of across the prop.
+                    var way: (exit: Double, direction: SIMD3<Double>)?
                     let normal = SIMD3<Double>(normals[shared])
                     let length = simd_length(normal)
-                    guard length.isFinite, length > 0 else { continue }
-                    let unit = normal / length
-                    let inward = hasApproach && simd_dot(unit, approach) > 0 ? unit : -unit
-                    guard let exit = tool.shape.exitDistance(from: local, along: inverse.act(inward), within: reach)
-                    else { continue }
-                    result[shared] = min(exit + clearance, reach) * inward
+                    if length.isFinite, length > 0 {
+                        let unit = normal / length
+                        let inward = hasApproach && simd_dot(unit, approach) > 0 ? unit : -unit
+                        if let exit = tool.shape.exitDistance(from: local, along: inverse.act(inward), within: search) {
+                            way = (exit, inward)
+                        }
+                    }
+                    if let press, let exit = tool.shape.exitDistance(from: local, along: inverse.act(press),
+                                                                     within: way?.exit ?? search) {
+                        way = (exit, press)
+                    }
+                    guard let way else { continue }
+                    // A deeper press holds the wall at its limit rather than letting it spring back.
+                    let limit = 0.5 * simd_dot(simd_abs(way.direction), extent)
+                    result[shared] = min(way.exit + clearance, limit) * way.direction
                 }
             }
         }
