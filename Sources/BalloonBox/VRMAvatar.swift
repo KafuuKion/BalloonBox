@@ -709,6 +709,19 @@ struct VRMPhotoSubject: Sendable {
         self.position = position
     }
 
+    // Together these two cover every field a view can show; a new field belongs to at least one.
+    /// Placement and the presented pose. Every edit to the pose's inputs also replaces `poseID`.
+    fileprivate func hasSamePose(as other: Self) -> Bool {
+        poseID == other.poseID && position == other.position && rotationDegrees == other.rotationDegrees
+    }
+
+    /// Identity, the avatar and the authored edits that controls show.
+    fileprivate func hasSameStructure(as other: Self) -> Bool {
+        id == other.id && avatar.modelFingerprint == other.avatar.modelFingerprint && avatar.name == other.avatar.name &&
+            avatar.size == other.avatar.size && avatar.sceneResource == other.avatar.sceneResource &&
+            edit == other.edit && lookTarget == other.lookTarget && followsPhotoCamera == other.followsPhotoCamera
+    }
+
     // Posed triangles are a render cache and can be rebuilt from this exact pose.
     fileprivate func historyCopy() -> Self {
         var copy = self
@@ -923,7 +936,42 @@ final class VRMPhotoStage {
 
     @Observable
     fileprivate final class Character {
-        var subject: VRMPhotoSubject?
+        @ObservationIgnored private var subjectStorage: VRMPhotoSubject?
+        /// Changes with the subject's identity, avatar or authored edits.
+        private(set) var subjectStructureRevision = 0
+        /// Changes with the placement or presented pose: what a drag, a motion or a spring step changes.
+        private(set) var subjectPoseRevision = 0
+
+        /// Reading this observes the whole subject. Readers that show no placement or pose read
+        /// `subjectIgnoringPose`; the workspace viewport applies poses itself.
+        var subject: VRMPhotoSubject? {
+            get {
+                _ = subjectStructureRevision
+                _ = subjectPoseRevision
+                return subjectStorage
+            }
+            set {
+                let previous = subjectStorage
+                subjectStorage = newValue
+                switch (previous, newValue) {
+                case (nil, nil):
+                    break
+                case let (previous?, next?):
+                    if !previous.hasSameStructure(as: next) { subjectStructureRevision &+= 1 }
+                    if !previous.hasSamePose(as: next) { subjectPoseRevision &+= 1 }
+                default:
+                    subjectStructureRevision &+= 1
+                    subjectPoseRevision &+= 1
+                }
+            }
+        }
+
+        /// The current subject, observing its structure only. Its placement and pose are current but untracked.
+        var subjectIgnoringPose: VRMPhotoSubject? {
+            _ = subjectStructureRevision
+            return subjectStorage
+        }
+
         var motion: Motion?
         var unavailableMotion: UnavailableMotion?
         var springError: String?
@@ -939,7 +987,7 @@ final class VRMPhotoStage {
 
         init(_ restored: DocumentAvatarRestore) {
             id = restored.id
-            subject = restored.subject
+            subjectStorage = restored.subject
             motion = restored.motion
             unavailableMotion = restored.unavailableMotion
             spring = restored.spring
@@ -996,6 +1044,8 @@ final class VRMPhotoStage {
     var subject: VRMPhotoSubject? { active?.subject }
     var characterIDs: [UUID] { order }
     var subjects: [VRMPhotoSubject] { order.compactMap { characters[$0]?.subject } }
+    /// Like `subjects`, observing each character's identity and edits but not its placement or pose.
+    var subjectsIgnoringPose: [VRMPhotoSubject] { order.compactMap { characters[$0]?.subjectIgnoringPose } }
     var selectedPoseLimb: VRMLimbPose.Limb? { active?.selectedPoseLimb }
     var motion: Motion? { active?.motion }
     var unavailableDocumentMotion: SceneDocument.Avatar.Motion? { active?.unavailableMotion?.record }
@@ -1009,7 +1059,14 @@ final class VRMPhotoStage {
             return character.unavailable?.resource.filename ?? character.unavailableMotion?.record.resource.filename
         }
     }
-    private(set) var revision = UUID()
+    /// Changes with any avatar edit, including each drag event's placement.
+    private(set) var revision = UUID() {
+        didSet { if !isApplyingSubjectEdit { springStateRevision &+= 1 } }
+    }
+    /// Changes with `revision` except for subject edits (`applyEdit`), which keep each character's
+    /// spring playback and its local pause. Spring status views read this, so a drag skips them.
+    private var springStateRevision = 0
+    @ObservationIgnored private var isApplyingSubjectEdit = false
     var springError: String? { active?.springError }
     #if BALLOONBOX_OFFSCREEN
     var springStepCount: Int? { active?.spring?.simulation.stepCount }
@@ -1018,16 +1075,18 @@ final class VRMPhotoStage {
     @ObservationIgnored private var isPaused = false
 
     func subject(withID id: UUID) -> VRMPhotoSubject? { characters[id]?.subject }
+    /// Like `subject(withID:)`, observing the subject's structure only; its placement and pose are current but untracked.
+    func subjectIgnoringPose(withID id: UUID) -> VRMPhotoSubject? { characters[id]?.subjectIgnoringPose }
     func unavailableAvatar(withID id: UUID) -> SceneDocument.Avatar? { characters[id]?.unavailable }
     func contains(_ id: UUID) -> Bool { characters[id] != nil }
 
     func hasSpringPlayback(for id: UUID) -> Bool {
-        _ = revision
+        _ = springStateRevision
         return characters[id]?.spring != nil
     }
 
     func isSpringPaused(for id: UUID) -> Bool {
-        _ = revision
+        _ = springStateRevision
         return characters[id]?.spring?.simulation.isLocallyPaused == true
     }
 
@@ -1437,7 +1496,9 @@ final class VRMPhotoStage {
     private func applyEdit(to target: Character? = nil, _ edit: (inout VRMPhotoSubject) -> Void) {
         guard let character = target ?? active, var snapshot = character.subject else { return }
         edit(&snapshot)
-        character.unavailableMotion?.checkpoint = nil
+        // Write observed fields only when they change: each drag event comes through here, and
+        // even an optional-chained no-op write notifies every view that reads the field.
+        if character.unavailableMotion?.checkpoint != nil { character.unavailableMotion?.checkpoint = nil }
         if var playback = character.spring {
             do {
                 playback.input = try snapshot.springInput()
@@ -1445,15 +1506,18 @@ final class VRMPhotoStage {
                 try playback.setLocalForce(character.localForce, for: snapshot)
                 snapshot.springPose = character.penetratingAnchorIDs.isEmpty
                     ? try playback.sample(elapsed: 0, paused: isPaused, refresh: true) : try playback.displayedPose()
-                character.penetratingAnchorIDs = try snapshot.avatar.penetratingAnchors(character.anchors, skinPose: snapshot.springPose)
+                let penetrations = try snapshot.avatar.penetratingAnchors(character.anchors, skinPose: snapshot.springPose)
+                if character.penetratingAnchorIDs != penetrations { character.penetratingAnchorIDs = penetrations }
                 character.spring = playback
-                character.springError = nil
+                if character.springError != nil { character.springError = nil }
             } catch {
                 character.springError = error.localizedDescription
             }
         }
         character.subject = snapshot
+        isApplyingSubjectEdit = true
         revision = UUID()
+        isApplyingSubjectEdit = false
     }
 
     func setPosition(_ value: Float, axis: Int) {

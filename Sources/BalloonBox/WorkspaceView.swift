@@ -1641,7 +1641,8 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     ObjectPoseFields(state: state, objectID: object.id, rotation: true)
                 }
-                if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
+                // The controls read live values from the stage; this snapshot gives them identity and avatar.
+                if object.kind == .vrm, let subject = state.vrm.subjectIgnoringPose(withID: object.id) {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {
