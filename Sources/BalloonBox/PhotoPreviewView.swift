@@ -562,12 +562,23 @@ private struct PhotoPreviewView: View {
                     Text("当前预览区域：\(windowPreviewSize.width)×\(windowPreviewSize.height) 像素")
                         .monospacedDigit()
                 }
+                if let limit = photography.editingPreviewLimit {
+                    if let pendingPreviewSize, pendingPreviewSize.longestEdge > limit.longestEdge {
+                        let applied = photography.limitedEditingSize(pendingPreviewSize)
+                        Text("超出本机上限，应用时改为 \(applied.width)×\(applied.height) 像素。")
+                            .monospacedDigit()
+                    } else {
+                        Text("本机上限：\(limit.width)×\(limit.height) 像素")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 HStack {
                     Button("恢复默认") { applyPreviewSize(nil) }
                     Button("应用窗口尺寸") { if let windowSize { applyPreviewSize(windowSize) } }
                         .disabled(windowSize == nil)
                     Button("应用") { applyManualPreviewSize() }
-                        .disabled(pendingPreviewSize?.renderStorageBytes == nil)
+                        .disabled(pendingPreviewSize.map(photography.limitedEditingSize)?.renderStorageBytes == nil)
                 }
             }
             .padding(12)
@@ -596,11 +607,12 @@ private struct PhotoPreviewView: View {
     }
 
     private func applyManualPreviewSize() {
-        guard let pendingPreviewSize, pendingPreviewSize.renderStorageBytes != nil else { return }
-        applyPreviewSize(pendingPreviewSize)
+        guard let size = pendingPreviewSize.map(photography.limitedEditingSize), size.renderStorageBytes != nil else { return }
+        applyPreviewSize(size)
     }
 
     private func applyPreviewSize(_ size: PhotoPreviewSize?) {
+        let size = size.map(photography.limitedEditingSize)
         let returnsFromOutputSize = outputSizeRevision == renderRevision
         outputSizeRevision = nil
         showsPreviewSize = false

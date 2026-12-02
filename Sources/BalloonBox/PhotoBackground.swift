@@ -369,8 +369,26 @@ final class PhotoBackground {
     }
 
     func setStudioWindowSize(_ size: PhotoPreviewSize?) {
-        guard let size, size.renderStorageBytes != nil, studioWindowSize != size else { return }
+        guard let size = size.map(limitedEditingSize), size.renderStorageBytes != nil, studioWindowSize != size else { return }
         studioWindowSize = size
+    }
+
+    /// The largest manual preview, or studio frame, at the current background's aspect ratio.
+    var editingPreviewLimit: PhotoPreviewSize? {
+        if let photo {
+            // Save always renders the photographed pixels. A preview may supersample them up to twice.
+            let native = PhotoPreviewSize(photo.color)
+            let edge = max(native.longestEdge, min(2 * native.longestEdge, native.memoryLimitedLongestEdge))
+            return native.scaled(toLongestEdge: edge)
+        }
+        guard isStudio else { return nil }
+        let canvas = Self.studioCanvas
+        return canvas.scaled(toLongestEdge: min(PhotoPreviewSize.studioLongestEdgeLimit, canvas.memoryLimitedLongestEdge))
+    }
+
+    /// Applied when typed, restored from a project or replayed from history.
+    func limitedEditingSize(_ size: PhotoPreviewSize) -> PhotoPreviewSize {
+        size.limited(to: editingPreviewLimit?.longestEdge ?? size.memoryLimitedLongestEdge)
     }
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
@@ -764,6 +782,7 @@ final class PhotoBackground {
     }
 
     func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
+        let size = size.map(limitedEditingSize)
         guard editingPreviewSize != size, size == nil || size?.renderStorageBytes != nil else { return }
         editingPreviewSize = size
         refresh()
@@ -920,7 +939,8 @@ final class PhotoBackground {
             if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
             isPhotorealistic = configuration.isPhotorealistic
-            if let size = configuration.editingPreviewSize, size.renderStorageBytes != nil {
+            // An oversized saved size would stall every reopen. Restore it within this Mac's limit.
+            if let size = configuration.editingPreviewSize.map(limitedEditingSize), size.renderStorageBytes != nil {
                 editingPreviewSize = size
             }
         }

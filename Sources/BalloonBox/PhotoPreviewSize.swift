@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Pixel dimensions of the photography canvas. Viewport geometry is measured separately in points.
 struct PhotoPreviewSize: Codable, Hashable, Sendable {
@@ -28,6 +29,25 @@ struct PhotoPreviewSize: Codable, Hashable, Sendable {
         let (pixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
         let (bytes, byteOverflow) = pixels.multipliedReportingOverflow(by: MemoryLayout<SIMD4<Float>>.stride)
         return pixelOverflow || byteOverflow ? nil : bytes
+    }
+
+    /// A render keeps several full-frame float rasters alive. Holding one of them within
+    /// a thirty-second of this Mac's memory keeps a mistyped size from stalling the app.
+    static var memoryPixelBudget: Int {
+        Int(clamping: ProcessInfo.processInfo.physicalMemory / 32 / UInt64(MemoryLayout<SIMD4<Float>>.stride))
+    }
+
+    /// The studio has no original raster. This matches the largest current camera originals.
+    static let studioLongestEdgeLimit = 8192
+
+    /// The longest edge at this aspect ratio whose float raster fits the memory budget.
+    var memoryLimitedLongestEdge: Int {
+        let ratio = Double(longestEdge) / Double(max(1, min(width, height)))
+        return max(1, Int((Double(Self.memoryPixelBudget) * ratio).squareRoot()))
+    }
+
+    func scaled(toLongestEdge edge: Int) -> Self {
+        (width >= height ? resized(width: edge) : resized(height: edge)) ?? self
     }
 
     func resized(width: Int) -> Self? {
