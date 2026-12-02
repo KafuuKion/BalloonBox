@@ -522,7 +522,37 @@ struct BalloonWorkspaceView: View {
     }
 
     private func prepareWorkspaceDeparture() async -> Bool {
-        guard !editingBusy, !filePickerVisible, let window = fileDrop.window, window.attachedSheet == nil else { return false }
+        guard let window = fileDrop.window else { return false }
+        // A dialog in this window is answered first. Show it rather than refusing without a word.
+        func showOpenDialog() -> Bool {
+            guard window.attachedSheet != nil || filePickerVisible || photoPickerVisible else { return false }
+            window.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            return true
+        }
+        if showOpenDialog() { return false }
+        if let batch = fileDrop.task {
+            let response = await fileDrop.ask("要停止处理拖入的文件吗？",
+                                              message: "关闭工作区或退出前，需要先停止处理。尚未处理的文件不会导入，已导入的内容保留在项目中。",
+                                              buttons: ["停止处理", "取消"])
+            guard response == .alertFirstButtonReturn else { return false }
+            if fileDrop.task == batch {
+                batch.cancel()
+                state.sceneHistory?.cancelPendingImport()
+                await batch.value
+            }
+        } else if let history = state.sceneHistory, history.isLoadingImport {
+            let response = await fileDrop.ask("要停止正在进行的导入吗？",
+                                              message: "关闭工作区或退出前，需要先停止载入文件。",
+                                              buttons: ["停止导入", "取消"])
+            guard response == .alertFirstButtonReturn else { return false }
+            history.cancelPendingImport()
+        }
+        guard !Task.isCancelled, !showOpenDialog() else { return false }
+        guard !editingBusy else {
+            sceneFileMessage = "请等待正在进行的项目操作完成，再关闭工作区或退出。"
+            return false
+        }
         guard objectExportTask == nil else {
             sceneFileMessage = "请等待物体导出结束，或在导出进度条旁取消。导出结束后再关闭工作区或退出。"
             return false
