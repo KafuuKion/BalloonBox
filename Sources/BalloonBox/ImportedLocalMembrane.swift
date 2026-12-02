@@ -259,10 +259,10 @@ struct ImportedLocalMembrane {
     }
 
     mutating func advance(tools: [ImportedSheetPress.Tool], by seconds: Double) {
-        guard var press = sheetPress else { return }
-        press.advance(tools: tools, by: seconds)
-        sheetPress = press
-        surface = press.surface
+        guard sheetPress != nil else { return }
+        // In place, so the press's per-vertex arrays are not copied every step.
+        sheetPress?.advance(tools: tools, by: seconds)
+        surface = sheetPress?.surface
         staticBearing = nil
     }
 

@@ -337,6 +337,8 @@ final class SceneState {
         let display: ImportedMembraneSurface?
         let appliesDisplay: Bool
         var props: [UUID: (placement: RigidPlacement, penetrates: Bool)] = [:]
+        /// A generic press's displayed shell with refit bounds, built once for every prop it meets.
+        var deformation: ImportedRigidContact.Deformation?
     }
 
     fileprivate struct RoundPadSupport: Equatable {
@@ -985,12 +987,17 @@ final class SceneState {
                    previous.basePositions == basePositions, previous.display == display,
                    previous.appliesDisplay == appliesDisplay {
                     previousProps = previous.props
+                    tested.deformation = previous.deformation
                 } else {
                     previousProps = [:]
                 }
                 let refinement = display?.roundPad
                 let displayedIndex = refinement?.basis.collision ?? shell
                 let displayedPositions = refinement?.positions ?? positions
+                // A generic sheet press sinks deep into the shell. Judge it on bounds refit around
+                // the moved faces, built once for every prop; other shells keep their padded query.
+                let refits = refinement == nil && importedMembranes[balloon.id]?.conforms == true &&
+                    !displayedPositions.isEmpty
                 // The pair stays unknown only while the pad stands where its running press left it.
                 let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id) &&
                     roundPadSupports[balloon.id].map({ $0.reachedWhileRunning(workspaceObject($0.toolID).map(MembranePose.init)) }) != false
@@ -1001,6 +1008,13 @@ final class SceneState {
                     let penetrates: Bool
                     if let previous = previousProps[id], previous.placement == prop.placement {
                         penetrates = previous.penetrates
+                    } else if refits {
+                        let pose = prop.placement.pose
+                        let deformation = tested.deformation ?? displayedIndex.deformation(movedTo: displayedPositions)
+                        tested.deformation = deformation
+                        penetrates = displayedIndex.hasPlacementPenetration(with: prop.shape,
+                            obstacleOrigin: frame.local(pose.origin), obstacleRotation: frame.rotation.inverse * pose.rotation,
+                            deformation: deformation)
                     } else {
                         let pose = prop.placement.pose
                         penetrates = displayedIndex.hasPlacementPenetration(with: prop.shape,
@@ -2747,8 +2761,8 @@ final class SceneState {
             importedDoublePresses[object.id] = prototype
             return
         }
-        guard var membrane = importedMembranes[object.id], let shell = Self.balloonShell(for: object) else { return }
-        if membrane.conforms {
+        guard importedMembranes[object.id] != nil, let shell = Self.balloonShell(for: object) else { return }
+        if importedMembranes[object.id]?.conforms == true {
             // Every prop near the shell presses with its own finite triangles, in the balloon's frame.
             let frame = MembranePose(object)
             let tools = obstacles.compactMap { obstacle -> ImportedSheetPress.Tool? in
@@ -2757,10 +2771,11 @@ final class SceneState {
                 return .init(id: obstacle.id, shape: shape, origin: frame.local(pose.origin),
                              rotation: frame.rotation.inverse * pose.rotation)
             }
-            membrane.advance(tools: tools, by: Double(Self.step))
-            importedMembranes[object.id] = membrane
+            // In place: a copy would duplicate the press's per-vertex arrays every step.
+            importedMembranes[object.id]?.advance(tools: tools, by: Double(Self.step))
             return
         }
+        guard var membrane = importedMembranes[object.id] else { return }
         let loadedPatch = membrane.loadedPressPatch
         let bearingBalloon: (modelID: UUID, pose: MembranePose)?
         if loadedPatch != nil, membrane.checkpoint.chamber == nil, importedSurfaceAnchors[object.id] == nil,
