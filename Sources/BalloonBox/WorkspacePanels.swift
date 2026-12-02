@@ -213,7 +213,7 @@ final class WorkspacePanelController: NSSplitViewController {
         splitView = dividerView
 
         scenePanel.minimumThickness = 155
-        scenePanel.maximumThickness = 280
+        scenePanel.maximumThickness = 640
         scenePanel.preferredThicknessFraction = Self.defaultSceneWidth / 1200
         scenePanel.canCollapseFromWindowResize = false
         scenePanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
@@ -222,7 +222,7 @@ final class WorkspacePanelController: NSSplitViewController {
         viewportPanel.holdingPriority = .defaultLow
 
         inspectorPanel.minimumThickness = 230
-        inspectorPanel.maximumThickness = 380
+        inspectorPanel.maximumThickness = 760
         inspectorPanel.preferredThicknessFraction = Self.defaultInspectorWidth / 1200
         inspectorPanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
 
