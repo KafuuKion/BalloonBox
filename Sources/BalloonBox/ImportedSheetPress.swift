@@ -294,13 +294,27 @@ struct ImportedSheetPress {
         let extent = SIMD3<Double>(shellBounds.upper) - SIMD3<Double>(shellBounds.lower)
         let search = simd_length(extent)
         // Shell vertices of the faces inside the prop's box that lie inside its own bounds, each
-        // welded vertex once.
-        var inside: [(vertex: Int, local: SIMD3<Double>)] = []
-        var seen = [Bool](repeating: false, count: mesh.positions.count)
+        // welded vertex once, in the order a depth-first walk meets the faces. A deep press puts
+        // tens of thousands of faces in the box, so the leaves are read over the cores and only
+        // keeping each vertex's first meeting stays serial. Whether a vertex lies inside the prop
+        // depends on that vertex alone and spreads over the cores too.
         let boxLow = SIMD3<Float>(low), boxHigh = SIMD3<Float>(high)
-        func overlaps(_ bounds: ImportedRigidContact.Bounds) -> Bool {
-            simd_reduce_min(simd_min(bounds.upper - boxLow, boxHigh - bounds.lower)) >= 0
+        let index = self.index, sheet = self.sheet
+        // A turned prop's axis-aligned box can hold most of a small shell. A node or face whose box,
+        // turned into the prop's frame, misses the prop's own bounds holds no vertex inside them,
+        // so the walk skips it; the margin, far above rounding, keeps every face such a vertex is on.
+        let turn = simd_double3x3(inverse)
+        let turnExtent = simd_double3x3(columns: (simd_abs(turn.columns.0), simd_abs(turn.columns.1),
+                                                  simd_abs(turn.columns.2)))
+        let margin = SIMD3<Double>(repeating: max(1e-9, 1e-6 * scale)), toolOrigin = tool.origin
+        @Sendable func overlaps(_ bounds: ImportedRigidContact.Bounds) -> Bool {
+            guard simd_reduce_min(simd_min(bounds.upper - boxLow, boxHigh - bounds.lower)) >= 0 else { return false }
+            let near = SIMD3<Double>(bounds.lower), far = SIMD3<Double>(bounds.upper)
+            let centre = turn * ((near + far) * 0.5 - toolOrigin)
+            let half = turnExtent * ((far - near) * 0.5) + margin
+            return simd_reduce_min(simd_min(centre + half - lower, upper - (centre - half))) >= 0
         }
+        var walked: [Int] = []
         var stack = [0]
         while let id = stack.popLast() {
             let node = index.nodes[id]
@@ -308,29 +322,61 @@ struct ImportedSheetPress {
             if let children = node.children {
                 stack.append(children.x)
                 stack.append(children.y)
-                continue
+            } else {
+                walked.append(id)
             }
-            for face in node.range where overlaps(index.triangles[face].bounds) {
-                let corners = index.triangles[face].corners
-                for lane in 0..<3 {
-                    let shared = sheet.shared(corners[lane])
-                    guard !seen[shared] else { continue }
-                    seen[shared] = true
-                    let point = SIMD3<Double>(mesh.positions[shared])
-                    let local = inverse.act(point - tool.origin)
-                    guard simd_reduce_min(simd_min(local - lower, upper - local)) >= 0 else { continue }
-                    inside.append((shared, local))
+        }
+        let leaves = walked, blockSize = 64
+        var meetings = [[Int32]](repeating: [], count: (leaves.count + blockSize - 1) / blockSize)
+        meetings.withUnsafeMutableBufferPointer { output in
+            guard let lists = SlotWriter(output) else { return }
+            DispatchQueue.concurrentPerform(iterations: output.count) { block in
+                let range = block * blockSize..<min(leaves.count, (block + 1) * blockSize)
+                var corners: [Int32] = []
+                corners.reserveCapacity(3 * range.reduce(0) { $0 + index.nodes[leaves[$1]].range.count })
+                for leaf in range {
+                    for face in index.nodes[leaves[leaf]].range where overlaps(index.triangles[face].bounds) {
+                        let ids = index.triangles[face].corners
+                        for lane in 0..<3 { corners.append(Int32(sheet.shared(ids[lane]))) }
+                    }
+                }
+                lists.write(corners, at: block)
+            }
+        }
+        var firstMet: [Int] = []
+        var seen = [Bool](repeating: false, count: mesh.positions.count)
+        for corners in meetings {
+            for corner in corners where !seen[Int(corner)] {
+                seen[Int(corner)] = true
+                firstMet.append(Int(corner))
+            }
+        }
+        let met = firstMet, positions = mesh.positions, origin = tool.origin
+        var locals = [SIMD3<Double>?](repeating: nil, count: met.count)
+        locals.withUnsafeMutableBufferPointer { output in
+            guard let results = SlotWriter(output) else { return }
+            let chunk = 512
+            DispatchQueue.concurrentPerform(iterations: (met.count + chunk - 1) / chunk) { block in
+                for slot in block * chunk..<min(met.count, (block + 1) * chunk) {
+                    let local = inverse.act(SIMD3<Double>(positions[met[slot]]) - origin)
+                    if simd_reduce_min(simd_min(local - lower, upper - local)) >= 0 { results.write(local, at: slot) }
                 }
             }
         }
+        var inside: [(vertex: Int, local: SIMD3<Double>)] = []
+        for (vertex, local) in zip(met, locals) {
+            if let local { inside.append((vertex, local)) }
+        }
         // The rays are pure math on the prop's own triangles, one vertex at a time, so they
         // spread over the cores. Each vertex writes only its own slot; zero means no way out.
-        let candidates = inside, shape = tool.shape
+        let candidates = inside, shape = tool.shape, pressInProp = press.map { inverse.act($0) }
         var found = [SIMD3<Double>](repeating: .zero, count: candidates.count)
         found.withUnsafeMutableBufferPointer { output in
             guard let pushes = SlotWriter(output) else { return }
             let chunk = 128
             DispatchQueue.concurrentPerform(iterations: (candidates.count + chunk - 1) / chunk) { block in
+                // One traversal stack per block of rays rather than one per ray.
+                var stack: [Int] = []
                 for slot in block * chunk..<min(candidates.count, (block + 1) * chunk) {
                     let (vertex, local) = candidates[slot]
                     // Leave the prop the shorter way toward the middle: along the wall's own normal,
@@ -343,12 +389,13 @@ struct ImportedSheetPress {
                     if length.isFinite, length > 0 {
                         let unit = normal / length
                         let inward = hasApproach && simd_dot(unit, approach) > 0 ? unit : -unit
-                        if let exit = shape.exitDistance(from: local, along: inverse.act(inward), within: search) {
+                        if let exit = shape.exitDistance(from: local, along: inverse.act(inward), within: search,
+                                                         stack: &stack) {
                             way = (exit, inward)
                         }
                     }
-                    if let press, let exit = shape.exitDistance(from: local, along: inverse.act(press),
-                                                                within: way?.exit ?? search) {
+                    if let press, let pressInProp, let exit = shape.exitDistance(from: local, along: pressInProp,
+                                                                                 within: way?.exit ?? search, stack: &stack) {
                         way = (exit, press)
                     }
                     guard let way else { continue }
@@ -372,20 +419,31 @@ struct ImportedSheetPress {
         var reached = contact
         var heap = DistanceHeap()
         for vertex in contact { heap.push(0, vertex) }
-        while let (distance, vertex) = heap.pop() {
-            guard rimDistance[vertex] == distance else { continue }
-            let source = rimSource[vertex]
-            let point = SIMD3<Double>(mesh.positions[vertex])
-            for next in sheet.neighbours(of: vertex) {
-                let neighbour = Int(next)
-                let along = distance + simd_distance(point, SIMD3<Double>(mesh.positions[neighbour]))
-                guard along < width, along < rimDistance[neighbour] else { continue }
-                if rimDistance[neighbour] == .infinity { reached.append(neighbour) }
-                rimDistance[neighbour] = along
-                rimSource[neighbour] = source
-                heap.push(along, neighbour)
+        // The scratch is the press's own; borrowing it (no copy) lets the search index it directly.
+        var distances: [Double] = [], sources: [Int32] = []
+        swap(&distances, &rimDistance)
+        swap(&sources, &rimSource)
+        let positions = mesh.positions, sheet = self.sheet
+        distances.withUnsafeMutableBufferPointer { rimDistance in
+            sources.withUnsafeMutableBufferPointer { rimSource in
+                while let (distance, vertex) = heap.pop() {
+                    guard rimDistance[vertex] == distance else { continue }
+                    let source = rimSource[vertex]
+                    let point = SIMD3<Double>(positions[vertex])
+                    for next in sheet.neighbours(of: vertex) {
+                        let neighbour = Int(next)
+                        let along = distance + simd_distance(point, SIMD3<Double>(positions[neighbour]))
+                        guard along < width, along < rimDistance[neighbour] else { continue }
+                        if rimDistance[neighbour] == .infinity { reached.append(neighbour) }
+                        rimDistance[neighbour] = along
+                        rimSource[neighbour] = source
+                        heap.push(along, neighbour)
+                    }
+                }
             }
         }
+        swap(&distances, &rimDistance)
+        swap(&sources, &rimSource)
         for vertex in reached {
             let source = Int(rimSource[vertex])
             if source != vertex {
@@ -502,18 +560,24 @@ struct SlotWriter<Element>: @unchecked Sendable {
     func write(_ value: Element, at slot: Int) { base[slot] = value }
 }
 
-/// A binary min-heap of (distance, vertex) for the rim's shortest paths along the sheet.
+/// A binary min-heap of (distance, vertex) for the rim's shortest paths along the sheet. Equal
+/// distances leave in a fixed order, which decides a rim vertex's source on a tie. Sifting moves
+/// entries into a hole rather than swapping, with the same comparisons and so the same order.
 private struct DistanceHeap {
     private var items: [(Double, Int)] = []
 
     mutating func push(_ distance: Double, _ vertex: Int) {
-        items.append((distance, vertex))
-        var child = items.count - 1
-        while child > 0 {
-            let parent = (child - 1) / 2
-            guard items[child].0 < items[parent].0 else { break }
-            items.swapAt(child, parent)
-            child = parent
+        let entry = (distance, vertex)
+        items.append(entry)
+        items.withUnsafeMutableBufferPointer { heap in
+            var child = heap.count - 1
+            while child > 0 {
+                let parent = (child - 1) / 2
+                guard distance < heap[parent].0 else { break }
+                heap[child] = heap[parent]
+                child = parent
+            }
+            heap[child] = entry
         }
     }
 
@@ -521,16 +585,23 @@ private struct DistanceHeap {
         guard let first = items.first else { return nil }
         let last = items.removeLast()
         guard !items.isEmpty else { return first }
-        items[0] = last
-        var parent = 0
-        while true {
-            let left = 2 * parent + 1, right = left + 1
-            var smallest = parent
-            if left < items.count, items[left].0 < items[smallest].0 { smallest = left }
-            if right < items.count, items[right].0 < items[smallest].0 { smallest = right }
-            guard smallest != parent else { break }
-            items.swapAt(parent, smallest)
-            parent = smallest
+        items.withUnsafeMutableBufferPointer { heap in
+            let count = heap.count
+            var parent = 0
+            while true {
+                let left = 2 * parent + 1, right = left + 1
+                var smallest = parent
+                var least = last.0
+                if left < count, heap[left].0 < least {
+                    smallest = left
+                    least = heap[left].0
+                }
+                if right < count, heap[right].0 < least { smallest = right }
+                guard smallest != parent else { break }
+                heap[parent] = heap[smallest]
+                parent = smallest
+            }
+            heap[parent] = last
         }
         return first
     }
@@ -539,12 +610,14 @@ private struct DistanceHeap {
 extension ImportedRigidContact {
     /// Where a point inside this shape leaves it along `direction`: the first face met must be
     /// left (its outward normal along the ray), not entered. Nil outside, or with nothing within `limit`.
-    func exitDistance(from origin: Point, along direction: Point, within limit: Double) -> Double? {
+    /// `stack` is traversal scratch, reused across calls.
+    func exitDistance(from origin: Point, along direction: Point, within limit: Double, stack: inout [Int]) -> Double? {
         guard !nodes.isEmpty, limit > 0 else { return nil }
         let padding = Point(repeating: simd_reduce_max(simd_abs(origin)).ulp * 8)
         var nearest = limit
         var leaves = false
-        var stack = [0]
+        stack.removeAll(keepingCapacity: true)
+        stack.append(0)
         while let id = stack.popLast() {
             let node = nodes[id]
             guard node.bounds.crossesSegment(from: origin, along: direction, before: nearest, padding: padding) else { continue }
