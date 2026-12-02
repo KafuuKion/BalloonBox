@@ -90,10 +90,15 @@ enum PropRigidDynamics {
         let radius: Double
         let contactTolerance: Double
         var position: Point
-        var rotation: simd_quatd
+        var rotation: simd_quatd {
+            didSet { orientedBounds = Self.orientedBounds(of: shape, bounds, rotation) }
+        }
         var velocity: Point
         var angularVelocity: Point
         var rotated = false
+        /// The rotated bounds centre offset and half extent, which change with the rotation only.
+        /// The pair loop tests every pair on each pass, while the rotation changes once a substep.
+        private var orientedBounds: (centerOffset: Point, half: Point)?
 
         init?(_ object: SceneObject, isManipulated: Bool, isCompliant: Bool) {
             guard let shape = Shape(object) else { return nil }
@@ -129,6 +134,17 @@ enum PropRigidDynamics {
             rotation = pose.rotation
             velocity = canMove ? Point(object.velocity) : .zero
             angularVelocity = canMove ? Point(object.angularVelocity) : .zero
+            orientedBounds = Self.orientedBounds(of: shape, bounds, rotation)
+        }
+
+        /// The same arithmetic `boundsInScene()` used to repeat for every pair, so results are unchanged.
+        private static func orientedBounds(of shape: Shape, _ bounds: Box,
+                                           _ rotation: simd_quatd) -> (centerOffset: Point, half: Point)? {
+            if case .sphere = shape { return nil }
+            let matrix = simd_double3x3(rotation)
+            let half = simd_abs(matrix[0]) * bounds.half.x + simd_abs(matrix[1]) * bounds.half.y +
+                simd_abs(matrix[2]) * bounds.half.z
+            return (rotation.act(bounds.center), half)
         }
 
         var isMovableProp: Bool { !isBalloon && inverseMass > 0 }
@@ -138,11 +154,8 @@ enum PropRigidDynamics {
         }
 
         func boundsInScene() -> Box {
-            if case .sphere = shape { return Box(center: position, half: bounds.half) }
-            let matrix = simd_double3x3(rotation)
-            let half = simd_abs(matrix[0]) * bounds.half.x + simd_abs(matrix[1]) * bounds.half.y +
-                simd_abs(matrix[2]) * bounds.half.z
-            return Box(center: position + rotation.act(bounds.center), half: half)
+            guard let orientedBounds else { return Box(center: position, half: bounds.half) }
+            return Box(center: position + orientedBounds.centerOffset, half: orientedBounds.half)
         }
 
         func angularResponse(to torque: Point) -> Point {
@@ -238,8 +251,15 @@ enum PropRigidDynamics {
         let subdivisions = Int(min(8, max(1, ceil(travelRatio))))
         let dt = Double(step) / Double(subdivisions)
         var touchedBalloons: Set<Int> = []
+        let movableProp = bodies.map { $0?.isMovableProp == true }
+        // Each body's current scene bounds, kept with the body. `contact(_:_:)` begins with the same
+        // overlap test, so testing it here first skips copying the bodies of pairs that cannot touch.
+        var sceneBounds = bodies.map { $0?.boundsInScene() }
         for _ in 0..<subdivisions {
-            for index in movable { bodies[index]?.integrate(dt) }
+            for index in movable {
+                bodies[index]?.integrate(dt)
+                sceneBounds[index] = bodies[index]?.boundsInScene()
+            }
 
             // Several contact passes allow a supported prop to pass load through a stack.
             // An active pair is solved once per pass in scene order.
@@ -251,17 +271,22 @@ enum PropRigidDynamics {
                         resolveFloor(contact, on: &body)
                         foundContact = true
                     }
+                    var bodyBounds = body.boundsInScene()
                     for other in bodies.indices where other != index {
-                        guard var obstacle = bodies[other], !obstacle.isMovableProp || other > index,
+                        guard !movableProp[other] || other > index, let otherBounds = sceneBounds[other],
+                              overlaps(bodyBounds, otherBounds), var obstacle = bodies[other],
                               let contact = contact(body, obstacle) else { continue }
                         resolve(contact, between: &body, and: &obstacle)
+                        bodyBounds = body.boundsInScene()
                         foundContact = true
                         if obstacle.inverseMass > 0 {
                             bodies[other] = obstacle
+                            sceneBounds[other] = obstacle.boundsInScene()
                             if obstacle.isBalloon { touchedBalloons.insert(other) }
                         }
                     }
                     bodies[index] = body
+                    sceneBounds[index] = bodyBounds
                 }
                 for index in touchedBalloons.sorted() {
                     guard var balloon = bodies[index] else { continue }
@@ -270,6 +295,7 @@ enum PropRigidDynamics {
                         resolveFloor(Contact(normal: [0, 1, 0], depth: depth,
                                              point: [balloon.position.x, 0, balloon.position.z]), on: &balloon)
                         bodies[index] = balloon
+                        sceneBounds[index] = balloon.boundsInScene()
                     }
                 }
                 if !foundContact { break }
@@ -365,10 +391,12 @@ enum PropRigidDynamics {
         return normalImpulse + friction
     }
 
+    private static func overlaps(_ a: Box, _ b: Box) -> Bool {
+        simd_reduce_min(a.half + b.half - simd_abs(a.center - b.center)) > 0
+    }
+
     private static func contact(_ a: Body, _ b: Body) -> Contact? {
-        let boundsA = a.boundsInScene(), boundsB = b.boundsInScene()
-        guard simd_reduce_min(boundsA.half + boundsB.half - simd_abs(boundsA.center - boundsB.center)) > 0
-        else { return nil }
+        guard overlaps(a.boundsInScene(), b.boundsInScene()) else { return nil }
         switch (a.shape, b.shape) {
         case (.sphere(let radiusA), .sphere(let radiusB)):
             let offset = a.position - b.position

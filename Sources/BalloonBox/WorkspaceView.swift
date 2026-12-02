@@ -1654,7 +1654,8 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     ObjectPoseFields(state: state, objectID: object.id, rotation: true)
                 }
-                if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
+                // The controls read live values from the stage; this snapshot gives them identity and avatar.
+                if object.kind == .vrm, let subject = state.vrm.subjectIgnoringPose(withID: object.id) {
                     Section {
                         Button("人物设置", systemImage: "person.crop.square") { showsAvatarControls = true }
                             .popover(isPresented: $showsAvatarControls) {
@@ -1689,42 +1690,48 @@ private struct ObjectInspector: View {
     }
 }
 
-/// The selected object's position or rotation. The inspector reads no pose itself, so a drag
-/// or a running step re-evaluates only these fields, which still show the exact live values.
+/// The selected object's position or rotation. Neither the inspector nor this view reads a pose:
+/// each field shows the exact live value itself, so a drag or a running step re-evaluates no view.
 private struct ObjectPoseFields: View {
     let state: SceneState
     let objectID: UUID
     let rotation: Bool
 
-    var body: some View {
-        if let object = state.workspaceObject(objectID) {
-            coordinates(for: object)
-        }
+    private struct FieldID: Hashable {
+        let owner: ObjectEditorOwner
+        let rotation: Bool
+        let axis: Int
     }
 
-    private func coordinates(for object: SceneObject) -> some View {
+    var body: some View {
         // A reopened project or restored snapshot may contain the same object ID.
-        let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
-        return ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
-            ObjectCoordinateField(
-                name: name,
-                value: (rotation ? object.rotationDegrees : object.position)[axis]
-            ) { value in
-                guard state.openedDocumentRevision == owner.documentRevision, value.isFinite,
-                      let current = state.workspaceObject(owner.objectID) else { return }
-                if rotation {
-                    var angles = current.rotationDegrees
-                    guard angles[axis] != value else { return }
-                    angles[axis] = value
-                    state.edit("旋转" + current.name) { state.setRotation(angles, for: object.id) }
-                } else {
-                    var position = current.position
-                    guard position[axis] != value else { return }
-                    position[axis] = value
-                    state.edit("移动" + current.name) { state.setPosition(position, for: object.id) }
+        let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: objectID)
+        ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+            // One row like a labelled text field: the field takes the width after the label.
+            HStack {
+                Text(name)
+                LiveCoordinateField(
+                    identity: FieldID(owner: owner, rotation: rotation, axis: axis),
+                    accessibilityLabel: "\(rotation ? "旋转" : "位置") \(name)",
+                    value: { [state, rotation] in
+                        state.workspaceObject(owner.objectID).map { (rotation ? $0.rotationDegrees : $0.position)[axis] }
+                    }
+                ) { [state, rotation] value in
+                    guard state.openedDocumentRevision == owner.documentRevision, value.isFinite,
+                          let current = state.workspaceObject(owner.objectID) else { return }
+                    if rotation {
+                        var angles = current.rotationDegrees
+                        guard angles[axis] != value else { return }
+                        angles[axis] = value
+                        state.edit("旋转" + current.name) { state.setRotation(angles, for: owner.objectID) }
+                    } else {
+                        var position = current.position
+                        guard position[axis] != value else { return }
+                        position[axis] = value
+                        state.edit("移动" + current.name) { state.setPosition(position, for: owner.objectID) }
+                    }
                 }
             }
-            .accessibilityLabel("\(rotation ? "旋转" : "位置") \(name)")
         }
         .id(owner)
     }

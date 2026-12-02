@@ -540,8 +540,8 @@ final class SceneState {
     }
 
     var workspaceObjects: [SceneObject] { objects + vrm.subjects.map(avatarObject) }
-    /// Like `workspaceObjects`, observing placed objects' structure only. Avatars are observed as before.
-    var workspaceObjectsIgnoringPose: [SceneObject] { objectsIgnoringPose + vrm.subjects.map(avatarObject) }
+    /// Like `workspaceObjects`, observing the structure of placed objects and avatars only.
+    var workspaceObjectsIgnoringPose: [SceneObject] { objectsIgnoringPose + vrm.subjectsIgnoringPose.map(avatarObject) }
 
     var selectedWorkspaceObjectRow: WorkspaceObjectRow? {
         guard let selection else { return nil }
@@ -552,7 +552,8 @@ final class SceneState {
         let objectRows = inDocumentOrder(workspaceObjectRows.map(WorkspaceRow.object) +
                                          unavailableResources.map(WorkspaceRow.unavailable), id: \.id)
         return objectRows + vrm.characterIDs.compactMap { id in
-            if let subject = vrm.subject(withID: id) { return .object(WorkspaceObjectRow(avatarObject(subject))) }
+            // A row shows no pose, so moving an avatar does not re-evaluate the list.
+            if let subject = vrm.subjectIgnoringPose(withID: id) { return .object(WorkspaceObjectRow(avatarObject(subject))) }
             return vrm.unavailableAvatar(withID: id).map(WorkspaceRow.unavailableAvatar)
         }
     }
@@ -561,9 +562,9 @@ final class SceneState {
         vrm.subject(withID: id).map(avatarObject) ?? objects.first { $0.id == id }
     }
 
-    /// Like `workspaceObject(_:)`, observing a placed object's structure only; its pose is current but untracked.
+    /// Like `workspaceObject(_:)`, observing an object's or avatar's structure only; its pose is current but untracked.
     func workspaceObjectIgnoringPose(_ id: UUID) -> SceneObject? {
-        vrm.subject(withID: id).map(avatarObject) ?? objectsIgnoringPose.first { $0.id == id }
+        vrm.subjectIgnoringPose(withID: id).map(avatarObject) ?? objectsIgnoringPose.first { $0.id == id }
     }
 
     var selectedObjectIgnoringPose: SceneObject? {

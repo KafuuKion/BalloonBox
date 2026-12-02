@@ -280,7 +280,8 @@ private struct PhotoPreviewView: View {
                             Button("局部接收面", systemImage: "rectangle.dashed", action: beginReceiverEdit)
                                 .disabled(isSelectingOnPhoto)
                         }
-                        if let subject = vrm.subject {
+                        // The controls read live values from the stage; this snapshot gives them identity and avatar.
+                        if let subject = vrm.subjectIgnoringPose {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
                                     VStack {
@@ -382,7 +383,8 @@ private struct PhotoPreviewView: View {
                         Text(note).foregroundStyle(.secondary)
                     }
                     if photography.isPhotorealistic {
-                        let applied = Set(scene.objects.compactMap { photography.membraneMaterials[$0.id] })
+                        // Materials belong to object identities; reading poses here would redraw the toolbar every frame.
+                        let applied = Set(scene.objectsIgnoringPose.compactMap { photography.membraneMaterials[$0.id] })
                         if !applied.isEmpty {
                             Text(PhotoMembraneMaterial.allCases.filter(applied.contains).map(\.title).joined(separator: "、"))
                                 .foregroundStyle(.secondary)

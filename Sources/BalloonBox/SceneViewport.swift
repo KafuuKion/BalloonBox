@@ -144,7 +144,7 @@ struct SceneViewport: View {
         RealityViewportRepresentable(
             state: state,
             objectStructure: state.objectStructureRevision,
-            avatars: state.vrm.subjects,
+            avatarIDs: state.vrm.subjectsIgnoringPose.map(\.id),
             membranes: state.membraneDisplaySurfaces,
             importedMembranes: state.importedMembraneSurfaces,
             preparedRoundPads: state.readyRoundPadRefinements,
@@ -272,7 +272,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     /// Only invalidates the representable; `updateNSView` reads the current objects.
     let objectStructure: Int
-    let avatars: [VRMPhotoSubject]
+    /// Only invalidates the representable when avatars appear or leave; `updateNSView` reads the current ones.
+    let avatarIDs: [UUID]
     let membranes: [UUID: MembraneSnapshot.Display]
     let importedMembranes: [UUID: ImportedMembraneSurface]
     let preparedRoundPads: [UUID: RoundPadRefinement.Basis]
@@ -301,7 +302,8 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     func updateNSView(_ view: WorkspaceARView, context: Context) {
         // Read the objects now rather than in the body: their poses are not observed there,
         // so a copy taken by the body could be older than the entities already are.
-        view.update(state: state, objects: state.workspaceObjectsIgnoringPose, avatars: avatars, selection: selection,
+        view.update(state: state, objects: state.workspaceObjectsIgnoringPose, avatars: state.vrm.subjectsIgnoringPose,
+                    selection: selection,
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
@@ -546,13 +548,14 @@ final class WorkspaceARView: ARView {
         }
     }
 
-    /// Placed objects' poses change on every drag event and running step. Apply them here,
+    /// Placed objects' and avatars' poses change on every drag event and running step. Apply them here,
     /// coalesced to one pass per main-actor turn, instead of through SwiftUI and `update`.
     private func observeObjectPoses(of state: SceneState) {
         guard poseObservedState !== state else { return }
         poseObservedState = state
         withObservationTracking {
             _ = state.objectPoseRevision
+            _ = state.vrm.subjects
         } onChange: { [weak self, weak state] in
             // Called before the change is stored; apply it once the mutation has finished.
             Task { @MainActor [weak self, weak state] in
@@ -568,6 +571,10 @@ final class WorkspaceARView: ARView {
         for object in state.objectsIgnoringPose {
             if let entity = entities[object.id] { updatePlacement(of: object, on: entity) }
             if let outline = placementOutlines[object.id] { updatePlacement(of: object, on: outline) }
+        }
+        // `update` adds and removes avatars; this follows their placement and presented pose.
+        for avatar in state.vrm.subjectsIgnoringPose {
+            avatarFrames[avatar.id]?.submit(avatar, to: objectRoot)
         }
         if let id = selectedObject?.id, let current = state.workspaceObjectIgnoringPose(id) { selectedObject = current }
         updateGizmo()
