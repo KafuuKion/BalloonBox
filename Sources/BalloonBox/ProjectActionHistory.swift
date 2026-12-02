@@ -133,6 +133,8 @@ final class ProjectActionHistory {
     private(set) var lastErrorMessage: String?
     private var inSynchronousAction = false
     private var editing = false
+    /// Undo, redo and jumps end the look-around, so later navigation starts its own row.
+    private var extendsNavigation = false
     private var pendingImport: PendingImport?
     var isLoadingImport: Bool { pendingImport != nil }
     var isHistoryNavigationBlocked: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
@@ -599,7 +601,8 @@ final class ProjectActionHistory {
     /// Consecutive navigation extends the newest navigation row; any other row breaks the run.
     private func appendCamera(_ row: Row, before: ProjectHistorySnapshot, after: ProjectHistorySnapshot, navigation: Bool) {
         let end = Boundary.camera(CameraBoundary(after))
-        if navigation, cursor == rows.count, cursor > 0, boundaries[cursor - 1].mergesNavigation,
+        defer { extendsNavigation = navigation }
+        if navigation, extendsNavigation, cursor == rows.count, cursor > 0, boundaries[cursor - 1].mergesNavigation,
            case .camera = boundaries[cursor - 1].after {
             boundaries[cursor - 1] = Boundaries(before: boundaries[cursor - 1].before, after: end,
                                                 mergesNavigation: true)
@@ -626,6 +629,7 @@ final class ProjectActionHistory {
         }
         guard !isBusy else { return }
         finishGesture()
+        extendsNavigation = false
         guard cursor > 0 else { return }
         try restore(boundaries[cursor - 1].before)
         cursor -= 1
@@ -635,6 +639,7 @@ final class ProjectActionHistory {
         guard !isHistoryNavigationBlocked, !isLoadingImport || canRedo else { return }
         cancelPendingImport()
         finishGesture()
+        extendsNavigation = false
         guard cursor < rows.count else { return }
         try restore(boundaries[cursor].after)
         cursor += 1
@@ -651,6 +656,7 @@ final class ProjectActionHistory {
             cancelPendingImport()
         }
         finishGesture()
+        extendsNavigation = false
         guard !boundaries.isEmpty, (0...rows.count).contains(position) else { return }
         let target = position == 0 ? boundaries[0].before : boundaries[position - 1].after
         if position == cursor {

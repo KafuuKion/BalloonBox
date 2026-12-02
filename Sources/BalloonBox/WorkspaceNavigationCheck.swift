@@ -64,8 +64,9 @@ enum WorkspaceNavigationCheck {
         let pannedUp = state.editorCamera
         field.selectText(nil)
         let editor = try OffscreenCheck.value(field.currentEditor() as? NSTextView, "actual field editor owns keyboard focus")
+        // No other action separates the held pan from the zoom, so it continues the zoom's look-around row.
         try OffscreenCheck.require(window.firstResponder === editor && pannedUp.focus.y > zoomed.focus.y &&
-                                   history.rows.last?.title == "平移视角",
+                                   history.rows.map(\.title) == ["平移视角", "缩放视角"] && !history.canRedo,
                                    "releasing navigation focus commits the held pan and yields to text editing")
         try send(.keyUp, up, in: window)
         try send(.keyDown, right, flags: [.numericPad, .function], in: window)
@@ -78,20 +79,22 @@ enum WorkspaceNavigationCheck {
 
         try OffscreenCheck.require(window.makeFirstResponder(viewport), "return focus to the viewport")
         try menu(.undo, in: window, history: history)
-        try OffscreenCheck.require(state.editorCamera == zoomed && field.stringValue != "42", "viewport Undo preserves the edited field")
+        try OffscreenCheck.require(state.editorCamera == panned && field.stringValue != "42",
+                                   "viewport Undo takes back the zoom and held pan together and preserves the edited field")
         try menu(.undo, in: window, history: history)
-        try OffscreenCheck.require(state.editorCamera == panned, "the next Undo restores the independent zoom step")
+        try OffscreenCheck.require(state.editorCamera == camera, "the next Undo restores the pan recorded before Redo")
         try menu(.redo, in: window, history: history)
-        try OffscreenCheck.require(state.editorCamera == zoomed, "step forward to the zoom again")
+        try menu(.redo, in: window, history: history)
+        try OffscreenCheck.require(state.editorCamera == pannedUp, "step forward through the look-around again")
 
-        var imported = zoomed
+        var imported = pannedUp
         imported.yaw += 0.25
         state.applyViewCamera(imported, action: .importPhotoCamera)
         viewport.syncForOffscreenCheck(state)
         try OffscreenCheck.require(state.editorCamera == imported && !history.canRedo && history.rows.last?.title == "应用照片相机参数",
                                    "new camera application creates one independent action and branches history")
         try menu(.undo, in: window, history: history)
-        try OffscreenCheck.require(state.editorCamera == zoomed, "undo of a camera proposal affects only the camera pose")
+        try OffscreenCheck.require(state.editorCamera == pannedUp, "undo of a camera proposal affects only the camera pose")
         let beforeLens = state.editorCamera
         state.applyViewFocalLength(85)
         state.applyViewFocalLength(85)
