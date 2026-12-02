@@ -395,31 +395,7 @@ struct BalloonWorkspaceView: View {
         } message: {
             Text(sceneFileMessage ?? "")
         }
-        .task { await runSimulation() }
-    }
-
-    private func runSimulation() async {
-        let clock = ContinuousClock()
-        var lastFrame = clock.now
-        var deadline = lastFrame
-        var revision = state.simulationClockRevision
-        while !Task.isCancelled {
-            // Keep a 60 Hz cadence: the step's own work no longer adds to the wait.
-            // After a long step, still leave the main actor half a frame for input and drawing.
-            deadline = max(deadline + .nanoseconds(16_666_667), clock.now + .milliseconds(8))
-            do {
-                try await clock.sleep(until: deadline, tolerance: .milliseconds(1))
-            } catch {
-                return
-            }
-            let frame = clock.now
-            let elapsed = (frame - lastFrame).components
-            let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
-            let currentRevision = state.simulationClockRevision
-            if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
-            revision = currentRevision
-            lastFrame = frame
-        }
+        .background { SimulationClock(state: state) }
     }
 
     private func choosePhoto() {
