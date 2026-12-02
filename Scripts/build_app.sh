@@ -2,6 +2,29 @@
 set -euo pipefail
 
 project_root="$(cd "$(dirname "$0")/.." && pwd -P)"
+
+# Command Line Tools ship without the SwiftUIMacros plugin. SDKs whose SwiftUI
+# declares @State as a macro then fail to compile, so fall back to the newest
+# installed SDK that still uses the property wrapper. Xcode installs are unaffected.
+if [[ -z ${SDKROOT:-} ]]; then
+    toolchain_plugins="$(dirname "$(xcrun --find swift)")/../lib/swift/host/plugins"
+    if [[ ! -e $toolchain_plugins/libSwiftUIMacros.dylib ]]; then
+        swiftui_needs_plugin() {
+            grep -q 'macro State()' "$1/System/Library/Frameworks/SwiftUICore.framework/Modules/SwiftUICore.swiftmodule/arm64e-apple-macos.swiftinterface" 2>/dev/null
+        }
+        default_sdk="$(xcrun --sdk macosx --show-sdk-path)"
+        if swiftui_needs_plugin "$default_sdk"; then
+            for candidate in $(ls -d "$(dirname "$default_sdk")"/MacOSX[0-9]*.sdk 2>/dev/null | sort -rV); do
+                if [[ ! -L $candidate ]] && ! swiftui_needs_plugin "$candidate"; then
+                    export SDKROOT="$candidate"
+                    printf 'Using %s (toolchain has no SwiftUIMacros plugin)\n' "$SDKROOT" >&2
+                    break
+                fi
+            done
+        fi
+    fi
+fi
+
 output="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox.XXXXXXXX")"
 scratch_path="$output/.build"
 export CLANG_MODULE_CACHE_PATH="$output/clang-cache"
