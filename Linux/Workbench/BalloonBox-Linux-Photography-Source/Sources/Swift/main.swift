@@ -8,15 +8,14 @@ struct PhotoCheckError: LocalizedError {
 func asURL(_ p:String)->URL { URL(fileURLWithPath:p) }
 func run() throws {
     let args=Array(CommandLine.arguments.dropFirst())
-    if (args.count == 6 && args[0] == "prepare-psd-backdrop" ||
-        (args.count == 7 || args.count == 9) && args[0] == "prepare-psd-photo"),
+    if (args.count == 7 || args.count == 9) && args[0] == "prepare-psd-photo",
        let width = Int(args[4]), width > 0, let height = Int(args[5]), height > 0 {
         let bytes = try Data(contentsOf: asURL(args[1]))
         let identity = try DepthBrushRecord.SourceIdentity(bytes)
         guard identity.heicSHA256 == args[2] else {
             throw PhotoCheckError("背景原文件已变化，请重联原背景。")
         }
-        let folder = args[0] == "prepare-psd-photo" ? asURL(args[3]) : nil
+        let folder = asURL(args[3])
         var position = (0.5, 0.5)
         if args.count == 9 {
             guard let x = Double(args[7]), let y = Double(args[8]),
@@ -25,14 +24,12 @@ func run() throws {
             }
             position = (x, y)
         }
-        if let folder {
-            try PSDPhotoDepth.write(bytes, identity: identity, depthEdit: args[6] == "-" ? nil : asURL(args[6]),
-                                    width: width, height: height, directory: folder, position: position)
-        }
+        try PSDPhotoDepth.write(bytes, identity: identity, depthEdit: args[6] == "-" ? nil : asURL(args[6]),
+                                width: width, height: height, directory: folder, position: position)
         if try LinuxAppleHDRSource.hasOpaqueAppleGainForPSD(bytes) {
             let hdr = try LinuxAppleHDRSource.read(bytes)
             try LinuxAppleHDRPreview(source: hdr).writePSDBackdrop(width: width, height: height,
-                to: folder?.appendingPathComponent("backdrop-linear-p3.rgbf32") ?? asURL(args[3]), position: position)
+                to: folder.appendingPathComponent("backdrop-linear-p3.rgbf32"), position: position)
         }
         return
     }
@@ -141,20 +138,6 @@ func run() throws {
         }
         return
     }
-    if args.count==2 && args[0]=="read" {
-        let a=try LinuxPhotoHDRDepthPNG.readAuxiliary(Data(contentsOf:asURL(args[1])))
-        let edited=try LinuxPhotoHDRDepthPNG.recoveredDepth(a)
-        let cells=edited.map { raster in
-            zip(a.nativeDisparity.samples,raster.samples).enumerated().compactMap { i,v in
-                v.0==v.1 ? nil : [i%raster.width,i/raster.width,Int(v.0),Int(v.1)]
-            }
-        } ?? []
-        print(String(decoding:try JSONSerialization.data(withJSONObject:[
-            "nativeDepth":[a.nativeDisparity.width,a.nativeDisparity.height],
-            "gain":[a.appleGain.width,a.appleGain.height],
-            "changed":cells,"sparseBytes":a.nativeDepthRepairs?.count ?? 0]),as:UTF8.self))
-        return
-    }
     if args.count == 7 && args[0] == "write-registered-foreground",
        let near = UInt8(args[5]), let far = UInt8(args[6]) {
         let record = args[2] == "-" ? nil : try DepthBrushRecord.read(asURL(args[2]))
@@ -223,7 +206,6 @@ func run() throws {
     var report:[String:Any]=["publicFrame":[result.width,result.height],"sizeBytes":result.bytes,
                              "changedNativeDepth":result.touched,"newlyVisiblePhotographicPixels":result.newlyVisible]
     if let info=result.registeredPixels { report["scenePixels"]=info.visible; report["sceneHidden"]=info.hidden; report["scenePartialOcclusionPixels"]=info.partialEdge }
-    if let p=result.sample { report["sample"]=["xy":[p.x,p.y],"linearResult":p.rgb,"linearBeforeModel":p.sourceRGB] }
     print(String(decoding:try JSONSerialization.data(withJSONObject:report,options:[.sortedKeys]),as:UTF8.self))
 }
 

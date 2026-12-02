@@ -12,7 +12,6 @@ enum EditHDRExport {
     }
     struct Report {
         let bytes, width, height, touched, newlyVisible: Int
-        let sample: (x:Int,y:Int,rgb:[Float],sourceRGB:[Float])?
         let registeredPixels: (visible:Int,hidden:Int,partialEdge:Int)?
         let png: Data
     }
@@ -53,7 +52,6 @@ enum EditHDRExport {
             }
         }
         var newlyVisible=0
-        var sample:(x:Int,y:Int,rgb:[Float],sourceRGB:[Float])?
         var registeredPixels:(visible:Int,hidden:Int,partialEdge:Int)?
         var composedDepth=grid.editedSourceRaster
         if let registered {
@@ -61,10 +59,8 @@ enum EditHDRExport {
             registeredPixels=(aligned.scenePixels,aligned.hiddenScenePixels,aligned.partialEdgePixels)
             composedDepth=aligned.composedSourceDepth
         } else if let recorded=record.projection,let projection {
-            let mapped=try blend(&frame, source:base, width:w,height:h, depth:grid, original:sourceGrid,
-                                 placement:recorded, layer:projection)
-            newlyVisible=mapped.newlyVisible
-            sample=mapped.sample
+            newlyVisible=try blend(&frame, source:base, width:w,height:h, depth:grid, original:sourceGrid,
+                                   placement:recorded, layer:projection)
         } else if record.projection != nil {
             throw LinuxHEICAuxiliaryError(message:"含投影的编辑记录需要确切的原投影 PNG，避免漏掉合成内容。")
         }
@@ -85,13 +81,12 @@ enum EditHDRExport {
         let capture=PNG.BackgroundCapture(exifTIFF:hdr.captureEXIFTIFF,sourceXMP:hdr.captureXMP,rasterIsUpright:true)
         let png=try PNG.encode(width:w,height:h,linearP3RGB:frame,auxiliary:auxiliary,plan:plan,background:capture)
         return .init(bytes:png.count,width:w,height:h,touched:repairs.map { ($0.count-4)/5 } ?? 0,
-                     newlyVisible:newlyVisible,sample:sample,registeredPixels:registeredPixels,png:png)
+                     newlyVisible:newlyVisible,registeredPixels:registeredPixels,png:png)
     }
 
     private static func blend(_ frame:inout [Float],source:LinuxAppleHDRSource.Raster,width w:Int,height h:Int,
                               depth:LinuxRelativeDisparityGrid,original:LinuxRelativeDisparityGrid,
-                              placement p:DepthBrushRecord.Projection,layer:ProjectionInput) throws
-    -> (newlyVisible:Int,sample:(x:Int,y:Int,rgb:[Float],sourceRGB:[Float])?) {
+                              placement p:DepthBrushRecord.Projection,layer:ProjectionInput) throws -> Int {
         guard layer.width>0,layer.height>0,layer.rgba.count==layer.width*layer.height*4 else {
             throw LinuxPhotoRelativeComposite.InputError.invalidProjection
         }
@@ -116,7 +111,7 @@ enum EditHDRExport {
         let iw=nativeW*Double(w)/Double(depth.width), ih=nativeH*Double(h)/Double(depth.height)
         let x0=max(0,Int(px.rounded())), y0=max(0,Int(py.rounded()))
         let x1=min(w,Int((px+iw).rounded())), y1=min(h,Int((py+ih).rounded()))
-        guard x0<x1,y0<y1 else { return (0,nil) }
+        guard x0<x1,y0<y1 else { return 0 }
         var guidance=Data(count:w*h*4)
         guidance.withUnsafeMutableBytes { (dst:UnsafeMutableRawBufferPointer) in
             source.data.withUnsafeBytes { (rgb:UnsafeRawBufferPointer) in
@@ -132,7 +127,6 @@ enum EditHDRExport {
             }
         }
         var revealed=0
-        var sample:(x:Int,y:Int,rgb:[Float],sourceRGB:[Float])?
         guidance.withUnsafeBytes { g in
             for y in y0..<y1 {
                 let v=min(Double(layer.height-1),max(0,((Double(y)+0.5-py)/ih)*Double(layer.height)-0.5))
@@ -153,16 +147,12 @@ enum EditHDRExport {
                     let i=(y*w+x)*3
                     let repaired=depth.isEdited(displayX:dx,displayY:dy)
                         && (original.code(displayX:dx,displayY:dy) ?? 0)>p.relativeDisparityCode
-                    let old=[frame[i],frame[i+1],frame[i+2]]
                     if repaired { revealed+=1 }
                     for k in 0..<3 { frame[i+k]=rgba[k]*visible+frame[i+k]*(1-rgba.w*visible) }
-                    if repaired && sample==nil && rgba.w>0.8 {
-                        sample=(x,y,[frame[i],frame[i+1],frame[i+2]],old)
-                    }
                 }
             }
         }
-        return (revealed,sample)
+        return revealed
     }
 }
 #endif

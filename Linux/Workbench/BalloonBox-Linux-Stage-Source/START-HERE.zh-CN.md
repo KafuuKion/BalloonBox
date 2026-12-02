@@ -4,7 +4,7 @@
 
 ## 启动
 
-1. 准备 Swift 6.2 或更新版本、zlib 与 OpenSSL 开发头文件（Debian/Ubuntu 为 `zlib1g-dev`、`libssl-dev`），以及 PyQt5（系统包 `python3-pyqt5`）。不用改项目本身。
+1. 准备 Swift 6.2 或更新版本、zlib 与 OpenSSL 开发头文件（Debian/Ubuntu 为 `zlib1g-dev`、`libssl-dev`），以及 Qt Python 所需的 PyQt5 与 NumPy（系统包 `python3-pyqt5`、`python3-numpy`）。不用改项目本身。
 2. 准备一个带 NumPy 和 EGL 的 VTK Python。核验环境是 VTK 9.6.2；也可复用已有支持 EGL 的同级安装。要打开 USDZ，同一个渲染 Python 中还需要 OpenUSD（核验为 25.11）。没有 OpenUSD 不影响 GLB 和 VRM。
 3. 解开 tar.gz，进入 `BalloonBox-Linux-Stage-Source`，运行：
 

@@ -17,20 +17,18 @@ Usage: bash generate.sh ORIGINAL.HEIC EDIT.depth-edit.json OUTPUT.heic [OPTIONS]
   --quality PERCENT|lossless  Remember color quality. p3-444 supports lossless.
                               main10 uses numeric quality and always subsamples color.
   --exif on|off               Remember whether source capture EXIF is included.
-  --mode full|slice            Full frame by default; slice uses the D84 sample crop.
   --help                      Show these options without compiling or opening data.
 
 Depth is kept losslessly in either profile. No output is published on failure
-or if a destination already exists. Full frames require their verified
-original HEIC and associated native disparity. The optional sample slice
-uses the legacy D84 fixture only. It does not emit a rendition gain map
-or claim Apple Photos / iPhone lock-screen compatibility.
+or if a destination already exists. Every export encodes the full frame and
+requires its verified original HEIC and associated native disparity. It does
+not emit a rendition gain map or claim Apple Photos / iPhone lock-screen
+compatibility.
 HELP
 }
 if [[ $# == 1 && ("$1" == --help || "$1" == -h) ]]; then usage; exit 0; fi
 if [[ $# -lt 3 ]]; then usage >&2; exit 64; fi
 source="$1"; record="$2"; out="$3"; shift 3
-mode=full
 profile=p3-444
 projection=()
 registered=''
@@ -46,12 +44,11 @@ while [[ $# -gt 0 ]]; do
     --exif) capture="$2"; [[ "$capture" == on || "$capture" == off ]] || exit 64;;
     --quality) quality="$2";;
     --profile) profile="$2"; [[ "$profile" == p3-444 || "$profile" == main10 || "$profile" == sdr-depth ]] || { echo "Unknown export profile: $profile" >&2; exit 64; };;
-    --mode) mode="$2"; [[ "$mode" == full || "$mode" == slice ]] || exit 64;;
     *) echo "Unknown option: $1" >&2; exit 64;;
   esac
   shift 2
 done
-if [[ "$profile" == sdr-depth && ( -z "$registered_sdr" || -n "$registered" || "$mode" != full || "$quality" == lossless ) ||
+if [[ "$profile" == sdr-depth && ( -z "$registered_sdr" || -n "$registered" || "$quality" == lossless ) ||
       "$profile" != sdr-depth && -n "$registered_sdr" ]]; then
   echo "SDR depth export requires a full registered SDR bundle and numeric quality." >&2
   exit 64
@@ -60,7 +57,7 @@ if [[ "$record" == - && "${#projection[@]}" != 0 ]]; then
   echo "An external legacy projection needs its own edit record." >&2
   exit 64
 fi
-if [[ -n "$registered" && ( "${#projection[@]}" != 0 || "$mode" != full ) ]]; then
+if [[ -n "$registered" && "${#projection[@]}" != 0 ]]; then
   echo "A registered HDR frame is already composed and uses its whole source photo." >&2
   exit 64
 fi
@@ -99,20 +96,16 @@ else
   if [[ -n "$quality" ]]; then "$root/build/render-hdr" heic-quality-option "$quality"; fi
   color_quality="$("$root/build/render-hdr" heic-quality)"
 fi
-proof=()
-if [[ "$mode" == full ]]; then
-  "$root/build/render-hdr" registered-photo-proof "$source" "$(sha256sum -- "$source" | cut -d ' ' -f 1)" "$record" > "$work/source-proof.json"
-  proof=("$work/source-proof.json")
-fi
+"$root/build/render-hdr" registered-photo-proof "$source" "$(sha256sum -- "$source" | cut -d ' ' -f 1)" "$record" > "$work/source-proof.json"
 frame="$registered"
 if [[ -z "$frame" ]]; then
   frame="$work/frame.png"
   # Bind the private encoder input to the actual original. Ordinary user
   # PNG exports do not inherit this handoff flag or a new identity chunk.
-  BB_EXPORT_ENCODER_HANDOFF="$mode" "$py" "$root/Tools/export_depth_png.py" "$root/build/render-hdr" "$source" "$record" "$frame" "${projection[@]}"
+  BB_EXPORT_ENCODER_HANDOFF=full "$py" "$root/Tools/export_depth_png.py" "$root/build/render-hdr" "$source" "$record" "$frame" "${projection[@]}"
 fi
-"$py" "$root/Tools/source_frames.py" "$source" "$frame" "$work" "$mode" "$profile" "$record" "${proof[@]}"
-stage="$work/$mode"
+"$py" "$root/Tools/source_frames.py" "$source" "$frame" "$work" "$profile" "$record" "$work/source-proof.json"
+stage="$work/full"
 read -r w h dw dh < "$stage/dims"
 if [[ "$("$root/build/render-hdr" capture-enabled)" == on ]]; then
   "$root/build/write-heic" capture "$source" "$stage/source-exif.tiff"

@@ -81,28 +81,19 @@ def confirm_main10(heic):
             return
     raise ValueError("HEIF bitstream did not declare actual Main 10 4:2:0 PQ; not publishing.")
 
-def prepare(orig,png,work,mode,profile,orientation=1,proof=None):
+def prepare(orig,png,work,profile,orientation,proof):
     source=orig.read_bytes()
     identity=sha256(source).hexdigest()
     props=dict(properties_by_item(source))
     rgb,parts=png_parts(png)
     dw,dh=struct.unpack_from('>II',parts[b'bbDP'])
-    if proof is not None and b'bbID' in parts:
-        if (mode!='full' or parts[b'bbID']!=identity.encode() or proof['source']!=identity
-                or proof['orientation']!=orientation
-                or sha256(parts[b'bbDP'][8:]).hexdigest()!=proof['nativeDepthSHA256']):
-            raise ValueError("The full HDR frame and the source photo/disparity do not match.")
-        depth_item=proof['depthItem']
-        if rgb.shape[:2]!=(proof['height'],proof['width']):
-            raise ValueError("The full HDR colour frame does not match the original photo's oriented dimensions.")
-    else:
-        proof=None  # Older D84 frames use their original independent fixture proofs.
-        if (identity!="fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef"
-                or (dw,dh)!=(576,768)
-                or sha256(parts[b'bbDP'][8:]).hexdigest()!='8cdfc4822d0e3464eebfa2ca0ffbdc9793fe6058c61e521738cad2a995ced396'
-                or sha256(parts[b'bbIC']).hexdigest()!='20789fdbea9835251a4f0796c8bf45cbd964896044886540da21ffc7457af0ab'):
-            raise ValueError("Unregistered or older encoded frame does not match the verified legacy original.")
-        depth_item=53
+    if (parts.get(b'bbID')!=identity.encode() or proof['source']!=identity
+            or proof['orientation']!=orientation
+            or sha256(parts[b'bbDP'][8:]).hexdigest()!=proof['nativeDepthSHA256']):
+        raise ValueError("The full HDR frame and the source photo/disparity do not match.")
+    depth_item=proof['depthItem']
+    if rgb.shape[:2]!=(proof['height'],proof['width']):
+        raise ValueError("The full HDR colour frame does not match the original photo's oriented dimensions.")
     aux=dict(props[depth_item])[b'auxC']
     assert aux[4:].startswith(b'urn:mpeg:hevc:2015:auxid:2\0') and len(aux)>4+len('urn:mpeg:hevc:2015:auxid:2')+1
     dep=np.frombuffer(parts[b'bbDP'][8:],np.uint8).copy()
@@ -114,41 +105,26 @@ def prepare(orig,png,work,mode,profile,orientation=1,proof=None):
     # The Swift PNG already physically orients its public color plane, but its
     # private disparity and edit offsets always stay on the acquisition grid.
     # Apply exact repairs above, then orient the complete depth raster once.
-    crop=(352,468,80,80)
     if orientation==6:
-        x,y,w,h=crop
-        crop=(dh-y-h,x,h,w)
         dep=np.rot90(dep,k=-1)
     elif orientation!=1:
         raise ValueError("The Swift HDR edit pipeline does not support this orientation.")
     view_h,view_w=dep.shape
-    if proof is None and rgb.shape[:2]!=(view_h*21//4,view_w*21//4):
-        raise ValueError("Rendered color dimensions disagree with the saved edit orientation.")
-    for group,rect in [('slice',crop),('full',(0,0,view_w,view_h))]:
-        if mode not in ('both',group):continue
-        wd=work/group;wd.mkdir(parents=True,exist_ok=True)
-        x,y,w,h=rect
-        if group=='full':
-            hh,ww=rgb.shape[:2]
-            xx=yy=0
-        else:
-            # The legacy source's 21/4 calibration is for the sampling demo alone.
-            assert all(a%4==0 for a in rect)
-            xx,yy,ww,hh=(a*21//4 for a in rect)
-        frame=rgb[yy:yy+hh,xx:xx+ww]
-        if profile=='main10':
-            main10_frame(frame,wd/'yuv420p10le.raw')
-        else:
-            data=((frame.astype('u4')*1023+32767)//65535).astype('<u2')
-            (wd/'rgb10le.raw').write_bytes(data.tobytes())
-        max_p3_code=int((int(frame.max())*1023+32767)//65535)
-        (wd/'depth.u8').write_bytes(dep[y:y+h,x:x+w].tobytes())
-        (wd/'depth-auxC.bin').write_bytes(aux)
-        (wd/'original.icc').write_bytes(parts[b'bbIC'])
-        (wd/'dims').write_text(f'{ww} {hh} {w} {h}\n')
-        (wd/'source.json').write_text(json.dumps(dict(editedRectangles=edit,rgbRect=[xx,yy,ww,hh],depthRect=rect,
-              auxCPayloadSHA256=sha256(aux).hexdigest(),P3PQMaxCode10=max_p3_code,
-              numberOfAuthoredDisparities=len(edit)),indent=2))
+    hh,ww=rgb.shape[:2]
+    wd=work/'full';wd.mkdir(parents=True,exist_ok=True)
+    if profile=='main10':
+        main10_frame(rgb,wd/'yuv420p10le.raw')
+    else:
+        data=((rgb.astype('u4')*1023+32767)//65535).astype('<u2')
+        (wd/'rgb10le.raw').write_bytes(data.tobytes())
+    max_p3_code=int((int(rgb.max())*1023+32767)//65535)
+    (wd/'depth.u8').write_bytes(dep.tobytes())
+    (wd/'depth-auxC.bin').write_bytes(aux)
+    (wd/'original.icc').write_bytes(parts[b'bbIC'])
+    (wd/'dims').write_text(f'{ww} {hh} {view_w} {view_h}\n')
+    (wd/'source.json').write_text(json.dumps(dict(editedRectangles=edit,rgbRect=[0,0,ww,hh],depthRect=[0,0,view_w,view_h],
+          auxCPayloadSHA256=sha256(aux).hexdigest(),P3PQMaxCode10=max_p3_code,
+          numberOfAuthoredDisparities=len(edit)),indent=2))
 
 def prepare_registered_sdr_aux(source, bundle, output):
     raw = source.read_bytes()
@@ -167,12 +143,13 @@ if __name__=='__main__':
     elif len(sys.argv)==3 and sys.argv[1]=='confirm-main10':
         confirm_main10(Path(sys.argv[2]))
     else:
+        if len(sys.argv)!=7:
+            raise SystemExit("Usage: source_frames.py ORIGINAL.HEIC FRAME.png WORK PROFILE RECORD|- PROOF.json")
         orig,png,output=map(Path,sys.argv[1:4])
-        mode=sys.argv[4]
-        profile=sys.argv[5] if len(sys.argv)>5 else 'p3-444'
-        assert mode in ('slice','full','both') and profile in ('p3-444','main10')
+        profile=sys.argv[4]
+        assert profile in ('p3-444','main10')
         # Without a repair record the export preserves the verified primary orientation.
-        record = sys.argv[6] if len(sys.argv)>6 else "-"
+        record = sys.argv[5]
         orientation = 1 if record == "-" else json.loads(Path(record).read_text())['displayOrientation']
-        proof = json.loads(Path(sys.argv[7]).read_text()) if len(sys.argv)>7 else None
-        prepare(orig,png,output,mode,profile,orientation,proof)
+        proof = json.loads(Path(sys.argv[6]).read_text())
+        prepare(orig,png,output,profile,orientation,proof)

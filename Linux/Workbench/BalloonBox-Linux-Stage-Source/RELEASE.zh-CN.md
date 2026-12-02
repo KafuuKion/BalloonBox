@@ -4,7 +4,7 @@
 
 ## 启动
 
-准备 Swift 6.2 或更新版本、OpenSSL 与 zlib 开发头文件（Debian/Ubuntu：`libssl-dev`、`zlib1g-dev`）、PyQt5，以及含 NumPy 和 EGL 的 VTK Python。已在 Debian 13、Swift 6.4.3、PyQt5、VTK 9.6.2 EGL 运行。准备打开静态 USDZ 时，同一个渲染 Python 还需 OpenUSD（此前实际使用 25.11）；不装不影响 GLB 和 VRM。没有远程 Swift 包依赖，不需要 Blender。
+准备 Swift 6.2 或更新版本、OpenSSL 与 zlib 开发头文件（Debian/Ubuntu：`libssl-dev`、`zlib1g-dev`）、带 PyQt5 和 NumPy 的 Qt Python，以及含 NumPy 和 EGL 的 VTK Python。已在 Debian 13、Swift 6.4.3、PyQt5、VTK 9.6.2 EGL 运行。准备打开静态 USDZ 时，同一个渲染 Python 还需 OpenUSD（此前实际使用 25.11）；不装不影响 GLB 和 VRM。没有远程 Swift 包依赖，不需要 Blender。
 
     export BB_VTK_PYTHON=/path/to/vtk-python
     ./launch-stage.sh

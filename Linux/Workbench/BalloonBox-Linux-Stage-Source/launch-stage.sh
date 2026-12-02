@@ -21,6 +21,10 @@ if ! "$qt_python" -c 'from PyQt5.QtWidgets import QApplication' >/dev/null 2>&1;
     printf '%s\n' 'Qt Python 未提供 PyQt5。请安装系统 Qt 绑定，或设置 BB_QT_PYTHON。' >&2
     exit 1
 fi
+if ! "$qt_python" -c 'import numpy' >/dev/null 2>&1; then
+    printf '%s\n' 'Qt Python 未提供 NumPy，工作台界面启动需要它。请为该 Python 安装 NumPy（Debian/Ubuntu：python3-numpy），或设置 BB_QT_PYTHON。' >&2
+    exit 1
+fi
 if ! "$render_python" -c 'import numpy; from vtkmodules.vtkRenderingOpenGL2 import vtkEGLRenderWindow; from vtkmodules.vtkIOCore import vtkFileResourceStream' >/dev/null 2>&1; then
     printf '%s\n' '渲染 Python 未提供 NumPy 或带 EGL 的 VTK。请设置 BB_VTK_PYTHON。' >&2
     exit 1
