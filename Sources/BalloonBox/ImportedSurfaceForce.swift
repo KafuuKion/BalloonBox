@@ -114,6 +114,8 @@ struct ImportedSurfaceForce {
 
         func shared(_ id: Int) -> Int { Int(shared[id]) }
         func copies(of id: Int) -> [Int] { copies[Int32(id)]?.map(Int.init) ?? [id] }
+        /// The stored copies of a welded vertex, itself included, without a new array; nil when it has none.
+        func storedCopies(of id: Int) -> [Int32]? { copies[Int32(id)] }
     }
 
     /// Edge neighbours of welded vertices. A local patch grows from the touched point along
@@ -173,6 +175,7 @@ struct ImportedSurfaceForce {
 
         func shared(_ id: Int) -> Int { weld?.shared(id) ?? id }
         func copies(of id: Int) -> [Int] { weld?.copies(of: id) ?? [id] }
+        func storedCopies(of id: Int) -> [Int32]? { weld?.storedCopies(of: id) }
 
         func neighbours(of shared: Int) -> ArraySlice<Int32> {
             neighbours[Int(offsets[shared])..<Int(offsets[shared + 1])]

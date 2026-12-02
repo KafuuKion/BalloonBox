@@ -2761,8 +2761,8 @@ final class SceneState {
             importedDoublePresses[object.id] = prototype
             return
         }
-        guard var membrane = importedMembranes[object.id], let shell = Self.balloonShell(for: object) else { return }
-        if membrane.conforms {
+        guard importedMembranes[object.id] != nil, let shell = Self.balloonShell(for: object) else { return }
+        if importedMembranes[object.id]?.conforms == true {
             // Every prop near the shell presses with its own finite triangles, in the balloon's frame.
             let frame = MembranePose(object)
             let tools = obstacles.compactMap { obstacle -> ImportedSheetPress.Tool? in
@@ -2771,10 +2771,11 @@ final class SceneState {
                 return .init(id: obstacle.id, shape: shape, origin: frame.local(pose.origin),
                              rotation: frame.rotation.inverse * pose.rotation)
             }
-            membrane.advance(tools: tools, by: Double(Self.step))
-            importedMembranes[object.id] = membrane
+            // In place: a copy would duplicate the press's per-vertex arrays every step.
+            importedMembranes[object.id]?.advance(tools: tools, by: Double(Self.step))
             return
         }
+        guard var membrane = importedMembranes[object.id] else { return }
         let loadedPatch = membrane.loadedPressPatch
         let bearingBalloon: (modelID: UUID, pose: MembranePose)?
         if loadedPatch != nil, membrane.checkpoint.chamber == nil, importedSurfaceAnchors[object.id] == nil,

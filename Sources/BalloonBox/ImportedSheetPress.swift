@@ -40,11 +40,6 @@ struct ImportedSheetPress {
         }
     }
 
-    private struct Motion {
-        var offset: SIMD3<Double>
-        var velocity: SIMD3<Double>
-    }
-
     /// The props near the shell and their poses; an unchanged key reuses the last target.
     private struct PoseKey: Equatable {
         let id: UUID
@@ -58,9 +53,15 @@ struct ImportedSheetPress {
     private let sheet: ImportedSurfaceForce.Adjacency
     private let scale: Double
     private var clearance: [UUID: Double] = [:]
-    private var motions: [Int: Motion] = [:]
+    // The moving welded vertices as a sparse set over the mesh: each one's motion and the push it
+    // follows (zero once its prop has left). Dense arrays keep a step free of hashing however
+    // large the press.
+    private var slots: [Int32]
+    private var live: [Int] = []
+    private var offsets: [SIMD3<Double>] = []
+    private var velocities: [SIMD3<Double>] = []
+    private var targets: [SIMD3<Double>] = []
     private var targetKey: [PoseKey]?
-    private var target: [Int: SIMD3<Double>] = [:]
     private var touching: [Tool] = []
     // Props whose settled, unmoved press has been confirmed clear of the shell.
     private var verified: Set<UUID> = []
@@ -68,6 +69,9 @@ struct ImportedSheetPress {
     private var displaced: [SIMD3<Float>]
     private var edited: [Bool]
     private var editedCopies: [Int] = []
+    // The rim's shortest paths along the sheet, back at infinity and -1 after each use.
+    private var rimDistance: [Double] = []
+    private var rimSource: [Int32] = []
     private var settled = false
     private(set) var surface: ImportedMembraneSurface?
     private(set) var contactCenter: SIMD3<Double>?
@@ -87,25 +91,57 @@ struct ImportedSheetPress {
         self.scale = scale
         displaced = mesh.positions
         edited = [Bool](repeating: false, count: mesh.positions.count)
+        slots = [Int32](repeating: -1, count: mesh.positions.count)
         for motion in saved?.motions ?? [] {
             guard mesh.positions.indices.contains(motion.vertex), sheet.shared(motion.vertex) == motion.vertex else {
                 return nil
             }
-            motions[motion.vertex] = Motion(offset: motion.offsetMetres, velocity: motion.velocityMetresPerSecond)
+            let entry = slot(for: motion.vertex)
+            offsets[entry] = motion.offsetMetres
+            velocities[entry] = motion.velocityMetresPerSecond
         }
         publish()
     }
 
     var state: State? {
-        guard !motions.isEmpty else { return nil }
-        return State(motions: motions.keys.sorted().compactMap { vertex in
-            motions[vertex].map { .init(vertex: vertex, offsetMetres: $0.offset, velocityMetresPerSecond: $0.velocity) }
+        guard !live.isEmpty else { return nil }
+        return State(motions: live.indices.sorted { live[$0] < live[$1] }.map {
+            .init(vertex: live[$0], offsetMetres: offsets[$0], velocityMetresPerSecond: velocities[$0])
         })
     }
 
-    var largestDisplacement: Double { motions.values.reduce(0) { max($0, simd_length($1.offset)) } }
+    var largestDisplacement: Double { offsets.reduce(0) { max($0, simd_length($1)) } }
 
     private var baseClearance: Double { 0.002 * scale }
+
+    /// The slot of a welded vertex in the moving set, added at rest with no push if absent.
+    private mutating func slot(for vertex: Int) -> Int {
+        let existing = Int(slots[vertex])
+        if existing >= 0 { return existing }
+        slots[vertex] = Int32(live.count)
+        live.append(vertex)
+        offsets.append(.zero)
+        velocities.append(.zero)
+        targets.append(.zero)
+        return live.count - 1
+    }
+
+    /// Drop a vertex from the moving set; the last vertex takes its slot.
+    private mutating func remove(at slot: Int) {
+        let last = live.count - 1
+        slots[live[slot]] = -1
+        if slot != last {
+            live[slot] = live[last]
+            offsets[slot] = offsets[last]
+            velocities[slot] = velocities[last]
+            targets[slot] = targets[last]
+            slots[live[slot]] = Int32(slot)
+        }
+        live.removeLast()
+        offsets.removeLast()
+        velocities.removeLast()
+        targets.removeLast()
+    }
 
     mutating func advance(tools all: [Tool], by seconds: Double) {
         guard seconds.isFinite, seconds > 0, let shellBounds = index.nodes.first?.bounds else { return }
@@ -114,56 +150,47 @@ struct ImportedSheetPress {
             PoseKey(id: $0.id, origin: $0.origin, rotation: $0.rotation.vector, clearance: clearance[$0.id] ?? baseClearance)
         }
         let moved = key != targetKey
+        // Vertices this step's pushes add come after these; they had no motion before.
+        let earlier = live.count
         if moved {
-            var contact: [Int: SIMD3<Double>] = [:]
-            touching = []
-            for tool in tools {
-                let pushes = self.pushes(by: tool, clearance: clearance[tool.id] ?? baseClearance)
-                guard !pushes.isEmpty else { continue }
-                touching.append(tool)
-                for (vertex, push) in pushes where simd_length_squared(push) > simd_length_squared(contact[vertex] ?? .zero) {
-                    contact[vertex] = push
-                }
-            }
-            let touchingIDs = Set(touching.map(\.id))
-            clearance = clearance.filter { touchingIDs.contains($0.key) }
-            verified = verified.intersection(touchingIDs)
-            target = contact
-            spreadRim(into: &target, from: contact)
+            retarget(tools)
             targetKey = key
         }
         let rate = ImportedLocalMembrane.responseRate
         let decay = exp(-rate * seconds)
         let quiet = Double(Float(scale).ulp) * 4
         var changed = false
-        // A settled sheet under unmoved props has nothing to integrate.
-        let vertices = !moved && settled ? [] : Set(motions.keys).union(target.keys)
-        for vertex in vertices {
-            let before = motions[vertex]
-            var motion = motions[vertex] ?? Motion(offset: .zero, velocity: .zero)
-            let push = target[vertex] ?? .zero
+        // A settled sheet under unmoved props has nothing to integrate. Go backwards, so a
+        // removal moves an already integrated vertex into the freed slot.
+        for slot in (!moved && settled ? 0..<0 : live.indices).reversed() {
+            let push = targets[slot]
+            var offset = offsets[slot]
+            var velocity = velocities[slot]
             let length = simd_length(push)
-            let along = length > 0 ? simd_dot(motion.offset, push / length) : 0
+            let along = length > 0 ? simd_dot(offset, push / length) : 0
             if length > 0, along < length - quiet {
                 // The rigid prop moves the sheet at once; keep any sideways part of the motion.
-                motion.offset += (length - along) * (push / length)
-                motion.velocity = .zero
+                offset += (length - along) * (push / length)
+                velocity = .zero
             } else {
-                let residual = motion.offset - push
-                let slope = motion.velocity + rate * residual
-                motion.offset = push + (residual + seconds * slope) * decay
-                motion.velocity = (motion.velocity - rate * seconds * slope) * decay
+                let residual = offset - push
+                let slope = velocity + rate * residual
+                offset = push + (residual + seconds * slope) * decay
+                velocity = (velocity - rate * seconds * slope) * decay
                 // Settle exactly once the remaining motion is below mesh precision.
-                if simd_length(motion.offset - push) <= quiet, simd_length(motion.velocity) <= rate * quiet {
-                    motion.offset = push
-                    motion.velocity = .zero
+                if simd_length(offset - push) <= quiet, simd_length(velocity) <= rate * quiet {
+                    offset = push
+                    velocity = .zero
                 }
             }
-            if !(0..<3).allSatisfy({ motion.offset[$0].isFinite && motion.velocity[$0].isFinite }) ||
-                (push == .zero && simd_length(motion.offset) <= quiet && simd_length(motion.velocity) <= rate * quiet) {
-                if motions.removeValue(forKey: vertex) != nil { changed = true }
-            } else if before?.offset != motion.offset || before?.velocity != motion.velocity {
-                motions[vertex] = motion
+            let added = slot >= earlier
+            if !(0..<3).allSatisfy({ offset[$0].isFinite && velocity[$0].isFinite }) ||
+                (push == .zero && simd_length(offset) <= quiet && simd_length(velocity) <= rate * quiet) {
+                remove(at: slot)
+                if !added { changed = true }
+            } else if added || offset != offsets[slot] || velocity != velocities[slot] {
+                offsets[slot] = offset
+                velocities[slot] = velocity
                 changed = true
             }
         }
@@ -200,10 +227,44 @@ struct ImportedSheetPress {
         return result
     }
 
+    /// Push every enclosed vertex out of the props, the deepest push where props overlap, then
+    /// spread a rim around them. Replaces the last pushes; vertices they leave spring back.
+    private mutating func retarget(_ tools: [Tool]) {
+        for slot in targets.indices { targets[slot] = .zero }
+        if rimDistance.isEmpty {
+            rimDistance = [Double](repeating: .infinity, count: mesh.positions.count)
+            rimSource = [Int32](repeating: -1, count: mesh.positions.count)
+        }
+        touching = []
+        // Each contact vertex is its own rim source at distance zero.
+        var contact: [Int] = []
+        for tool in tools {
+            let pushes = self.pushes(by: tool, clearance: clearance[tool.id] ?? baseClearance)
+            guard !pushes.isEmpty else { continue }
+            touching.append(tool)
+            for (vertex, push) in pushes where simd_length_squared(push) > 0 {
+                if rimSource[vertex] != Int32(vertex) {
+                    rimSource[vertex] = Int32(vertex)
+                    rimDistance[vertex] = 0
+                    contact.append(vertex)
+                    let entry = slot(for: vertex)
+                    targets[entry] = push
+                } else {
+                    let slot = Int(slots[vertex])
+                    if simd_length_squared(push) > simd_length_squared(targets[slot]) { targets[slot] = push }
+                }
+            }
+        }
+        let touchingIDs = Set(touching.map(\.id))
+        clearance = clearance.filter { touchingIDs.contains($0.key) }
+        verified = verified.intersection(touchingIDs)
+        spreadRim(from: contact)
+    }
+
     /// How far, and which way, each enclosed welded vertex must move to clear the prop.
-    private func pushes(by tool: Tool, clearance: Double) -> [Int: SIMD3<Double>] {
+    private func pushes(by tool: Tool, clearance: Double) -> [(vertex: Int, push: SIMD3<Double>)] {
         guard let toolBounds = tool.shape.nodes.first?.bounds, let shellBounds = index.nodes.first?.bounds,
-              let normals = mesh.normals else { return [:] }
+              let normals = mesh.normals else { return [] }
         let lower = SIMD3<Double>(toolBounds.lower), upper = SIMD3<Double>(toolBounds.upper)
         var low = SIMD3<Double>(repeating: .infinity)
         var high = SIMD3<Double>(repeating: -.infinity)
@@ -215,7 +276,7 @@ struct ImportedSheetPress {
             high = simd_max(high, point)
         }
         guard simd_reduce_min(simd_min(high - SIMD3<Double>(shellBounds.lower),
-                                       SIMD3<Double>(shellBounds.upper) - low)) >= 0 else { return [:] }
+                                       SIMD3<Double>(shellBounds.upper) - low)) >= 0 else { return [] }
         let inverse = tool.rotation.inverse
         // Both walls give way in the press direction: from the prop toward the balloon's middle.
         // A shell with inner and outer walls has opposite normals on the two walls, so each
@@ -230,8 +291,9 @@ struct ImportedSheetPress {
         // shell's diagonal is not a press of this shell.
         let extent = SIMD3<Double>(shellBounds.upper) - SIMD3<Double>(shellBounds.lower)
         let search = simd_length(extent)
-        var result: [Int: SIMD3<Double>] = [:]
-        // Shell vertices of the faces inside the prop's box, each welded vertex once.
+        // Shell vertices of the faces inside the prop's box that lie inside its own bounds, each
+        // welded vertex once.
+        var inside: [(vertex: Int, local: SIMD3<Double>)] = []
         var seen = [Bool](repeating: false, count: mesh.positions.count)
         let boxLow = SIMD3<Float>(low), boxHigh = SIMD3<Float>(high)
         func overlaps(_ bounds: ImportedRigidContact.Bounds) -> Bool {
@@ -255,60 +317,83 @@ struct ImportedSheetPress {
                     let point = SIMD3<Double>(mesh.positions[shared])
                     let local = inverse.act(point - tool.origin)
                     guard simd_reduce_min(simd_min(local - lower, upper - local)) >= 0 else { continue }
+                    inside.append((shared, local))
+                }
+            }
+        }
+        // The rays are pure math on the prop's own triangles, one vertex at a time, so they
+        // spread over the cores. Each vertex writes only its own slot; zero means no way out.
+        let candidates = inside, shape = tool.shape
+        var found = [SIMD3<Double>](repeating: .zero, count: candidates.count)
+        found.withUnsafeMutableBufferPointer { output in
+            guard let pushes = SlotWriter(output) else { return }
+            let chunk = 128
+            DispatchQueue.concurrentPerform(iterations: (candidates.count + chunk - 1) / chunk) { block in
+                for slot in block * chunk..<min(candidates.count, (block + 1) * chunk) {
+                    let (vertex, local) = candidates[slot]
                     // Leave the prop the shorter way toward the middle: along the wall's own normal,
                     // or along the press. A wall whose normal runs along the prop's face, such as
                     // the side of a small balloon under a wide prop, leaves through that face
                     // instead of across the prop.
                     var way: (exit: Double, direction: SIMD3<Double>)?
-                    let normal = SIMD3<Double>(normals[shared])
+                    let normal = SIMD3<Double>(normals[vertex])
                     let length = simd_length(normal)
                     if length.isFinite, length > 0 {
                         let unit = normal / length
                         let inward = hasApproach && simd_dot(unit, approach) > 0 ? unit : -unit
-                        if let exit = tool.shape.exitDistance(from: local, along: inverse.act(inward), within: search) {
+                        if let exit = shape.exitDistance(from: local, along: inverse.act(inward), within: search) {
                             way = (exit, inward)
                         }
                     }
-                    if let press, let exit = tool.shape.exitDistance(from: local, along: inverse.act(press),
-                                                                     within: way?.exit ?? search) {
+                    if let press, let exit = shape.exitDistance(from: local, along: inverse.act(press),
+                                                                within: way?.exit ?? search) {
                         way = (exit, press)
                     }
                     guard let way else { continue }
                     // A deeper press holds the wall at its limit rather than letting it spring back.
                     let limit = 0.5 * simd_dot(simd_abs(way.direction), extent)
-                    result[shared] = min(way.exit + clearance, limit) * way.direction
+                    pushes.write(min(way.exit + clearance, limit) * way.direction, at: slot)
                 }
             }
         }
-        return result
+        return zip(candidates, found).compactMap { candidate, push in
+            push == .zero ? nil : (vertex: candidate.vertex, push: push)
+        }
     }
 
-    /// A smooth rim around the contact, along the sheet, wider for a deeper press.
-    private func spreadRim(into target: inout [Int: SIMD3<Double>], from contact: [Int: SIMD3<Double>]) {
+    /// A smooth rim around the contact vertices (their own rim sources at distance zero), along
+    /// the sheet, wider for a deeper press. Leaves the rim scratch reset.
+    private mutating func spreadRim(from contact: [Int]) {
         guard !contact.isEmpty else { return }
-        let deepest = contact.values.reduce(0) { max($0, simd_length($1)) }
+        let deepest = contact.reduce(0) { max($0, simd_length(targets[Int(slots[$1])])) }
         let width = min(0.25 * scale, max(0.03 * scale, deepest))
-        var reached: [Int: (distance: Double, source: Int)] = [:]
+        var reached = contact
         var heap = DistanceHeap()
-        for vertex in contact.keys {
-            reached[vertex] = (0, vertex)
-            heap.push(0, vertex)
-        }
+        for vertex in contact { heap.push(0, vertex) }
         while let (distance, vertex) = heap.pop() {
-            guard let entry = reached[vertex], entry.distance == distance else { continue }
+            guard rimDistance[vertex] == distance else { continue }
+            let source = rimSource[vertex]
             let point = SIMD3<Double>(mesh.positions[vertex])
             for next in sheet.neighbours(of: vertex) {
                 let neighbour = Int(next)
                 let along = distance + simd_distance(point, SIMD3<Double>(mesh.positions[neighbour]))
-                guard along < width, along < (reached[neighbour]?.distance ?? .infinity) else { continue }
-                reached[neighbour] = (along, entry.source)
+                guard along < width, along < rimDistance[neighbour] else { continue }
+                if rimDistance[neighbour] == .infinity { reached.append(neighbour) }
+                rimDistance[neighbour] = along
+                rimSource[neighbour] = source
                 heap.push(along, neighbour)
             }
         }
-        for (vertex, entry) in reached where contact[vertex] == nil {
-            guard let source = contact[entry.source] else { continue }
-            let x = entry.distance / width
-            target[vertex] = (1 - x * x) * (1 - x * x) * source
+        for vertex in reached {
+            let source = Int(rimSource[vertex])
+            if source != vertex {
+                let x = rimDistance[vertex] / width
+                let push = (1 - x * x) * (1 - x * x) * targets[Int(slots[source])]
+                let entry = slot(for: vertex)
+                targets[entry] = push
+            }
+            rimDistance[vertex] = .infinity
+            rimSource[vertex] = -1
         }
     }
 
@@ -319,27 +404,35 @@ struct ImportedSheetPress {
             displaced[copy] = mesh.positions[copy]
             edited[copy] = false
         }
-        var centre = SIMD3<Double>.zero
-        var weight = 0.0
         var count = 0
-        for (vertex, motion) in motions {
-            let rest = SIMD3<Double>(mesh.positions[vertex])
-            let moved = SIMD3<Float>(rest + motion.offset)
+        func mark(_ copy: Int, _ moved: SIMD3<Float>) {
+            displaced[copy] = moved
+            if !edited[copy] { count += 1 }
+            edited[copy] = true
+        }
+        for slot in live.indices {
+            let vertex = live[slot]
+            let moved = SIMD3<Float>(SIMD3<Double>(mesh.positions[vertex]) + offsets[slot])
             guard (0..<3).allSatisfy({ moved[$0].isFinite }), moved != mesh.positions[vertex] else { continue }
-            for copy in sheet.copies(of: vertex) {
-                displaced[copy] = moved
-                if !edited[copy] { count += 1 }
-                edited[copy] = true
+            if let copies = sheet.storedCopies(of: vertex) {
+                for copy in copies { mark(Int(copy), moved) }
+            } else {
+                mark(vertex, moved)
             }
-            let length = simd_length(motion.offset)
-            centre += length * rest
-            weight += length
         }
         // Emit edits in vertex order, so an unchanged press compares equal from step to step.
         var copies: [Int] = []
         copies.reserveCapacity(count)
         if count > 0 { for vertex in edited.indices where edited[vertex] { copies.append(vertex) } }
         editedCopies = copies
+        // The contact centre weighs each moved welded vertex by its motion, in vertex order.
+        var centre = SIMD3<Double>.zero
+        var weight = 0.0
+        for copy in copies where sheet.shared(copy) == copy {
+            let length = simd_length(offsets[Int(slots[copy])])
+            centre += length * SIMD3<Double>(mesh.positions[copy])
+            weight += length
+        }
         guard !copies.isEmpty, weight > 0 else {
             surface = nil
             contactCenter = nil
@@ -347,35 +440,60 @@ struct ImportedSheetPress {
         }
         let anchor = centre / weight
         contactCenter = anchor
-        let (second, third) = mesh.reversesWinding ? (2, 1) : (1, 2)
-        // Twice the area vector change of a face, between rest and displayed corners.
-        func change(of face: Int32) -> SIMD3<Double> {
-            let start = Int(face) * 3
-            let a = Int(mesh.indices[start]), b = Int(mesh.indices[start + second]), c = Int(mesh.indices[start + third])
-            let pa = SIMD3<Double>(displaced[a]), pb = SIMD3<Double>(displaced[b]), pc = SIMD3<Double>(displaced[c])
-            let ra = SIMD3<Double>(mesh.positions[a]), rb = SIMD3<Double>(mesh.positions[b]), rc = SIMD3<Double>(mesh.positions[c])
-            return simd_cross(pb - pa, pc - pa) - simd_cross(rb - ra, rc - ra)
-        }
         var support = 0.0
         var amplitude = 0.0
-        let normals = mesh.normals
-        let edits = copies.map { copy -> ImportedMembraneSurface.VertexEdit in
-            let position = displaced[copy]
+        for copy in copies {
             let rest = SIMD3<Double>(mesh.positions[copy])
             support = max(support, simd_distance(rest, anchor))
-            amplitude = max(amplitude, simd_distance(SIMD3<Double>(position), rest))
-            var normal: SIMD3<Float>?
-            if let normals {
-                let star = sheet.star(of: sheet.shared(copy))
-                let turned = star.faces.reduce(SIMD3<Double>.zero) { $0 + change(of: $1) }
-                let area = Double(star.dualArea)
-                let adjusted = SIMD3<Double>(normals[copy]) + (area > 0 ? turned / (6 * area) : .zero)
-                normal = ImportedSurfaceForce.Control.unit(adjusted).map { SIMD3<Float>($0) }
+            amplitude = max(amplitude, simd_distance(SIMD3<Double>(displaced[copy]), rest))
+        }
+        // Each normal reads only the displayed and rest corners around its own vertex, so they
+        // spread over the cores; each copy writes only its own slot.
+        var turned = [SIMD3<Float>?](repeating: nil, count: copies.count)
+        if let normals = mesh.normals {
+            let (second, third) = mesh.reversesWinding ? (2, 1) : (1, 2)
+            let shown = displaced, rest = mesh.positions, indices = mesh.indices, adjacency = self.sheet, order = copies
+            // Twice the area vector change of a face, between rest and displayed corners.
+            @Sendable func change(of face: Int32) -> SIMD3<Double> {
+                let start = Int(face) * 3
+                let a = Int(indices[start]), b = Int(indices[start + second]), c = Int(indices[start + third])
+                let pa = SIMD3<Double>(shown[a]), pb = SIMD3<Double>(shown[b]), pc = SIMD3<Double>(shown[c])
+                let ra = SIMD3<Double>(rest[a]), rb = SIMD3<Double>(rest[b]), rc = SIMD3<Double>(rest[c])
+                return simd_cross(pb - pa, pc - pa) - simd_cross(rb - ra, rc - ra)
             }
-            return .init(index: copy, position: position, normal: normal)
+            turned.withUnsafeMutableBufferPointer { output in
+                guard let results = SlotWriter(output) else { return }
+                let chunk = 256
+                DispatchQueue.concurrentPerform(iterations: (order.count + chunk - 1) / chunk) { block in
+                    for slot in block * chunk..<min(order.count, (block + 1) * chunk) {
+                        let copy = order[slot]
+                        let star = adjacency.star(of: adjacency.shared(copy))
+                        let change = star.faces.reduce(SIMD3<Double>.zero) { $0 + change(of: $1) }
+                        let area = Double(star.dualArea)
+                        let adjusted = SIMD3<Double>(normals[copy]) + (area > 0 ? change / (6 * area) : .zero)
+                        results.write(ImportedSurfaceForce.Control.unit(adjusted).map { SIMD3<Float>($0) }, at: slot)
+                    }
+                }
+            }
+        }
+        let edits = copies.indices.map {
+            ImportedMembraneSurface.VertexEdit(index: copies[$0], position: displaced[copies[$0]], normal: turned[$0])
         }
         surface = ImportedMembraneSurface(anchor: anchor, amplitude: amplitude, supportRadius: support, edits: edits)
     }
+}
+
+/// Results written from concurrent iterations into an initialized buffer that outlives them,
+/// each iteration to its own slots only.
+private struct SlotWriter<Element>: @unchecked Sendable {
+    private let base: UnsafeMutablePointer<Element>
+
+    init?(_ buffer: UnsafeMutableBufferPointer<Element>) {
+        guard let base = buffer.baseAddress else { return nil }
+        self.base = base
+    }
+
+    func write(_ value: Element, at slot: Int) { base[slot] = value }
 }
 
 /// A binary min-heap of (distance, vertex) for the rim's shortest paths along the sheet.
