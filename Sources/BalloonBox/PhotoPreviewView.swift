@@ -14,6 +14,7 @@ struct WorkspaceViewport: View {
     @State private var delivery = PhotoPreviewDelivery()
     @State private var exportError: String?
     @State private var cancellableExportTask: Task<Void, Never>?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let showsPhoto = photography.showsPreview
@@ -45,6 +46,11 @@ struct WorkspaceViewport: View {
                                  photoSelectionSource: $photoSelectionSource, exportError: $exportError,
                                  exporting: $exporting, cancellableExportTask: $cancellableExportTask)
             }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { area in
+            // While the photography pane is hidden, an object export from the studio uses this window area.
+            guard !photography.showsPreview else { return }
+            photography.setStudioWindowSize(PhotoBackground.studioCanvas.windowPixels(in: area, displayScale: displayScale))
         }
         .onChange(of: showsPhoto) { _, visible in
             if !visible { photoSelectionSource = nil }
@@ -96,7 +102,8 @@ private struct PhotoPreviewView: View {
     @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
     @Environment(\.displayScale) private var displayScale
-    @State private var initialStudioPreview: (source: UUID, size: PhotoPreviewSize)?
+    @State private var studioWindowSource: UUID?
+    @State private var studioWindowTask: Task<Void, Never>?
     @State private var windowPreviewSize: PhotoPreviewSize?
     @State private var showsPreviewSize = false
     @State private var previewWidth = ""
@@ -141,9 +148,9 @@ private struct PhotoPreviewView: View {
     }
 
     private var renderRevision: PhotoPreviewDelivery.Revision {
-        let source = photography.photoSourceRevision
-        let studio = photography.isStudio && photography.editingPreviewQuality == .standard &&
-            initialStudioPreview?.source == source ? initialStudioPreview?.size : nil
+        // The studio frame follows the settled preview area. Lighter tiers only draw a smaller preview of it.
+        let studio = photography.isStudio
+            ? photography.studioWindowSize?.limited(to: photography.editingPreviewQuality.editingLongestEdge) : nil
         return .init(scene: scene, photography: photography, vrm: vrm, previewSize: photography.editingPreviewSize ?? studio)
     }
 
@@ -368,7 +375,7 @@ private struct PhotoPreviewView: View {
                                 }
                             }
                         }
-                        .disabled(editing || !revision.unavailableResourceNames.isEmpty || exporting || isSelectingOnPhoto)
+                        .disabled(editing || revision.backgroundUnavailable || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
@@ -414,6 +421,11 @@ private struct PhotoPreviewView: View {
                         Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
                             .foregroundStyle(.secondary)
                     }
+                    if !revision.unavailableResourceNames.isEmpty {
+                        Text(revision.backgroundUnavailable ? "重新关联背景照片后可保存照片。"
+                             : "缺失的「\(revision.unavailableResourceNames.joined(separator: "、"))」不会出现在保存的照片和导出的物体中。")
+                            .foregroundStyle(.secondary)
+                    }
                     if let models = frame?.incompleteModels, !models.isEmpty {
                         Text("\(models.joined(separator: "、"))的部分几何无法预览。")
                             .foregroundStyle(.secondary)
@@ -455,8 +467,8 @@ private struct PhotoPreviewView: View {
                     }
                     return
                 }
-                if photography.isStudio && revision.quality == .standard && revision.previewSize == nil {
-                    return // Establish the default from the first laid-out studio image.
+                if photography.isStudio && revision.previewSize == nil {
+                    return // Establish the studio frame from the laid-out preview area.
                 }
                 if editing || scene.sceneHistory?.holdsPhotographyPreview == true {
                     rendering = false
@@ -525,7 +537,7 @@ private struct PhotoPreviewView: View {
         .popover(isPresented: $showsPreviewSize) {
             let windowSize = windowPreviewSize
             VStack(alignment: .leading, spacing: 10) {
-                Text("预览分辨率").font(.headline)
+                Text(photography.isStudio ? "摄影棚分辨率" : "预览分辨率").font(.headline)
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("宽（像素）")
@@ -546,18 +558,32 @@ private struct PhotoPreviewView: View {
                 }
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { applyManualPreviewSize() }
-                Text("宽高随原画幅联动。保存照片时使用原画幅的完整像素。")
+                Text(photography.isStudio
+                     ? "宽高按摄影棚画幅联动。保存照片和导出物体使用此尺寸；恢复默认后跟随预览区域。"
+                     : "宽高随原画幅联动。保存照片时使用原画幅的完整像素。")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let windowPreviewSize {
                     Text("当前预览区域：\(windowPreviewSize.width)×\(windowPreviewSize.height) 像素")
                         .monospacedDigit()
+                }
+                if let limit = photography.editingPreviewLimit {
+                    if let pendingPreviewSize, pendingPreviewSize.longestEdge > limit.longestEdge {
+                        let applied = photography.limitedEditingSize(pendingPreviewSize)
+                        Text("超出本机上限，应用时改为 \(applied.width)×\(applied.height) 像素。")
+                            .monospacedDigit()
+                    } else {
+                        Text("本机上限：\(limit.width)×\(limit.height) 像素")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 HStack {
                     Button("恢复默认") { applyPreviewSize(nil) }
                     Button("应用窗口尺寸") { if let windowSize { applyPreviewSize(windowSize) } }
                         .disabled(windowSize == nil)
                     Button("应用") { applyManualPreviewSize() }
-                        .disabled(pendingPreviewSize?.renderStorageBytes == nil)
+                        .disabled(pendingPreviewSize.map(photography.limitedEditingSize)?.renderStorageBytes == nil)
                 }
             }
             .padding(12)
@@ -565,12 +591,33 @@ private struct PhotoPreviewView: View {
         }
     }
 
+    /// Without a manual size the studio frame follows the window. Apply the first layout
+    /// at once, and a resize after it settles so dragging does not restart the render.
+    private func followStudioWindow(_ size: PhotoPreviewSize?) {
+        studioWindowTask?.cancel()
+        studioWindowTask = nil
+        let source = photography.photoSourceRevision
+        let first = studioWindowSource != source
+        studioWindowSource = source
+        guard let size, photography.studioWindowSize != size else { return }
+        if first || photography.studioWindowSize == nil {
+            photography.setStudioWindowSize(size)
+            return
+        }
+        studioWindowTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, photography.photoSourceRevision == source else { return }
+            photography.setStudioWindowSize(size)
+        }
+    }
+
     private func applyManualPreviewSize() {
-        guard let pendingPreviewSize, pendingPreviewSize.renderStorageBytes != nil else { return }
-        applyPreviewSize(pendingPreviewSize)
+        guard let size = pendingPreviewSize.map(photography.limitedEditingSize), size.renderStorageBytes != nil else { return }
+        applyPreviewSize(size)
     }
 
     private func applyPreviewSize(_ size: PhotoPreviewSize?) {
+        let size = size.map(photography.limitedEditingSize)
         let returnsFromOutputSize = outputSizeRevision == renderRevision
         outputSizeRevision = nil
         showsPreviewSize = false
@@ -813,11 +860,9 @@ private struct PhotoPreviewView: View {
             sourceSize.windowPixels(in: proxy.size, displayScale: screenScale)
         } action: { size in
             windowPreviewSize = size
-            let source = photography.photoSourceRevision
-            if photography.isStudio, initialStudioPreview?.source != source, let size {
-                initialStudioPreview = (source, size)
-            }
+            if photography.isStudio { followStudioWindow(size) }
         }
+        .onDisappear { studioWindowTask?.cancel() }
         .background(.black)
         .accessibilityLabel(isEditingReceiver ? "局部接收面选区" :
             isEditingGroundShadow ? "地面投影校正选点" : "固定机位照片预览")

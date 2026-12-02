@@ -31,16 +31,20 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
         case .png:
             let image = try renderer.render(Set(objects.map(\.id))).pngImage(framing: framing)
             try Task.checkCancellation()
-            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                throw PhotoCheckError("无法创建透明 PNG 暂存文件。")
-            }
-            guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, contentType.identifier as CFString, 1, nil)
+            let encoded = NSMutableData()
+            guard let encoder = CGImageDestinationCreateWithData(encoded, contentType.identifier as CFString, 1, nil)
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
             CGImageDestinationAddImage(encoder, image, nil)
             try Task.checkCancellation()
             let finished = CGImageDestinationFinalize(encoder)
             try Task.checkCancellation()
             guard finished else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
+            // Use the remembered lossless PNG compression, as when saving the photograph.
+            let compressed = try PhotoExportPreferences.pngCompression().recompress(encoded as Data)
+            try Task.checkCancellation()
+            guard FileManager.default.createFile(atPath: url.path, contents: compressed) else {
+                throw PhotoCheckError("无法创建透明 PNG 暂存文件。")
+            }
         case .psd:
             let subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
             try renderer.writePSD(subjects, framing: framing, to: url)
@@ -79,18 +83,28 @@ struct WorkspaceObjectExport: Sendable {
     static func capture(selection ids: Set<UUID>, in scene: SceneState, photography: PhotoBackground,
                         layout: ObjectExportLayout, framing: ObjectExportFraming, format: ObjectExportFormat) throws -> Self? {
         guard !ids.isEmpty else { return nil }
-        let missing = scene.unavailableResourceNames(photography: photography, avatarStage: scene.vrm)
-        guard missing.isEmpty else {
-            throw PhotoCheckError("请先重新关联：" + missing.joined(separator: "、"))
+        // Other missing resources are simply absent from the render, as in the preview. Only the
+        // background photograph and the selected objects themselves must be available.
+        if let photo = photography.unavailableDocumentPhotography {
+            throw PhotoCheckError("请先重新关联背景照片「\(photo.resource.filename)」。")
         }
-        let objects = scene.workspaceRows.compactMap { row -> Object? in
-            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
-            return Object(id: object.id, name: object.name)
+        var objects: [Object] = []
+        var missing: [String] = []
+        for row in scene.workspaceRows where ids.contains(row.id) {
+            switch row {
+            case .object(let object): objects.append(Object(id: object.id, name: object.name))
+            case .unavailable(let record): missing.append(record.name)
+            case .unavailableAvatar(let record): missing.append(record.resource.filename)
+            }
+        }
+        guard missing.isEmpty else {
+            throw PhotoCheckError("所选物体的原件缺失，请先重新关联：" + missing.joined(separator: "、"))
         }
         guard objects.count == ids.count else { return nil }
-        let request = try photography.prepareRender(objects: scene.objects, avatars: scene.vrm.subjects,
-            allowHiddenStudio: true, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+        // Use the final photograph's mode, so 写实静帧, membrane materials and the lens apply.
+        let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
+            avatars: scene.vrm.subjects, allowHiddenStudio: true, workspaceCamera: scene.editorCamera,
+            membraneSurfaces: scene.membraneSurfaces, importedMembranes: scene.importedMembraneSurfaces)
         return Self(request: request, objects: objects, layout: layout, framing: framing, format: format)
     }
 
@@ -120,8 +134,8 @@ struct WorkspaceObjectExport: Sendable {
             panel = folder
         }
         panel.canCreateDirectories = true
-        panel.message = format == .psd ? "只写入所选物体。关闭图层蒙版可显露导出画幅内被遮住的像素。"
-            : "沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
+        panel.message = format == .psd ? "按保存照片的效果渲染，只写入所选物体。关闭图层蒙版可显露导出画幅内被遮住的像素。"
+            : "按保存照片的效果渲染，沿用当前场景和已对齐照片的遮挡，只写入所选物体的像素。"
         let response: NSApplication.ModalResponse
         if let window {
             response = await panel.beginSheetModal(for: window)
@@ -133,12 +147,12 @@ struct WorkspaceObjectExport: Sendable {
         return response == .OK ? panel.url : nil
     }
 
-    func write(to destination: URL) throws -> Result {
+    func write(to destination: URL) async throws -> Result {
         try Task.checkCancellation()
         guard destination.isFileURL, !objects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
         let access = destination.startAccessingSecurityScopedResource()
         defer { if access { destination.stopAccessingSecurityScopedResource() } }
-        let renderer = try request.objectLayerRenderer()
+        let renderer = try await request.objectLayerRenderer(subjects: objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) })
         switch layout {
         case .merged:
             try request.checkObjectExportDestination(destination)

@@ -34,6 +34,8 @@ final class PhotoBackground {
         let photoDepth: PhotoDepthSnapshot?
         var cameraGeometry: PhotoCameraGeometry? = nil
         var layerExport: PhotoLayerExport? = nil
+        // Object exports replay this frame's lens on the selected objects alone.
+        var objectLens: PhotoObjectLens? = nil
 
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
@@ -77,8 +79,10 @@ final class PhotoBackground {
         fileprivate let fixedPhoto: Bool
         fileprivate let recordedIntrinsics: PhotoIntrinsics?
         fileprivate let useProjectionScale: Bool
+        // The studio's plate is a flat color. Its output frame comes from the user or the window.
+        fileprivate var studioOutputSize: PhotoPreviewSize? = nil
 
-        var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
+        var nativeSize: PhotoPreviewSize { studioOutputSize ?? PhotoPreviewSize(photo.color) }
         var hasCaptureMetadata: Bool { photo.captureMetadata != nil }
 
         func checkObjectExportDestination(_ destination: URL) throws {
@@ -92,17 +96,12 @@ final class PhotoBackground {
             }
         }
 
-        func objectLayerRenderer() throws -> PhotoObjectLayerRenderer {
-            try Task.checkCancellation()
-            guard incompleteModels.isEmpty else {
-                throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
-            }
-            let size = nativeSize
-            let intrinsics = projectionIntrinsics(for: size)
-            let objects = try posedPhotoObjects()
-            return try PhotoObjectLayerRenderer(objects: objects, camera: camera, intrinsics: intrinsics,
-                                                size: size, lighting: lighting, photoDepth: photoDepth,
-                                                photoColor: fixedPhoto ? photo.color : nil)
+        /// Render the final photograph in this request's mode, size and lens, capturing layers
+        /// for the given subjects only. Other objects stay in the plate as holdouts.
+        func objectLayerRenderer(subjects: [PhotoLayerSubject]) async throws -> PhotoObjectLayerRenderer {
+            guard !subjects.isEmpty else { throw PhotoCheckError("请选择要导出的场景物体。") }
+            let frame = try await renderFrame(captureLayers: true, objectSubjects: subjects, requiresSDRPresentation: false)
+            return try PhotoObjectLayerRenderer(frame: frame)
         }
 
         func posedPhotoObjects() throws -> [PhotoObject] {
@@ -163,6 +162,7 @@ final class PhotoBackground {
                                  previewInputs: PhotoPreviewCache.Inputs? = nil,
                                  recordsPreviewDepth: Bool = true,
                                  onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false,
+                                 objectSubjects: [PhotoLayerSubject]? = nil,
                                  dragProjection: PhotoDragProjection? = nil,
                                  requiresSDRPresentation: Bool) async throws -> Frame {
             try Task.checkCancellation()
@@ -176,7 +176,8 @@ final class PhotoBackground {
             let depthScale = photoDepth?.scale
             let (width, height) = (size.width, size.height)
             if captureLayers {
-                try PhotoPSD.checkCanvas(width: width, height: height)
+                // An object PNG has no PSD canvas limit. Its PSD writer checks the exported crop.
+                if objectSubjects == nil { try PhotoPSD.checkCanvas(width: width, height: height) }
                 guard incompleteModels.isEmpty else {
                     throw PhotoCheckError("以下物体的摄影网格不完整：" + incompleteModels.joined(separator: "、"))
                 }
@@ -188,7 +189,7 @@ final class PhotoBackground {
             let hasCommonLensDepth = photo.depth?.accuracy != .relative || depthScale != nil
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
                 let renderObjects = try posedPhotoObjects()
-                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: layerSubjects) : nil
+                let layerCapture = captureLayers ? PhotoLayerCapture(subjects: objectSubjects ?? layerSubjects) : nil
                 let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
                     PhotoOcclusionSampling.supports(map: depth, width: width, height: height) {
                     previewInputs.cache.occlusionEdges(for: depth, revision: previewInputs.depthRevision)
@@ -240,6 +241,7 @@ final class PhotoBackground {
                     }
                 }
                 var linear = try image.cgImage()
+                var objectLens: PhotoObjectLens?
                 if developsLens {
                     if case .preview = mode, let onPreviewLensInput {
                         // Show the actual occlusion composite while the lens is processing
@@ -266,6 +268,12 @@ final class PhotoBackground {
                     } else {
                         nil
                     }
+                    if objectSubjects != nil {
+                        objectLens = PhotoObjectLens(visibleDepth: lensDepth, surface: surface, photoDepth: photo.depth,
+                                                     depthScale: depthScale, lens: lens, focalPixels: focalPixels,
+                                                     relativeRange: relativeRange,
+                                                     opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
+                    }
                     linear = try CameraLensFrame.apply(to: linear, visibleDepth: lensDepth, surface: surface,
                                                        photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
@@ -280,7 +288,7 @@ final class PhotoBackground {
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
-                             cameraGeometry: cameraGeometry, layerExport: layerExport)
+                             cameraGeometry: cameraGeometry, layerExport: layerExport, objectLens: objectLens)
             }
             return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         }
@@ -352,7 +360,40 @@ final class PhotoBackground {
         }
     }
     private(set) var editingPreviewSize: PhotoPreviewSize?
+    /// The measured photography area at the studio's aspect ratio. Session only, not saved in the project.
+    private(set) var studioWindowSize: PhotoPreviewSize?
     var showsPreview = false
+
+    static let studioCanvas = studioPhoto.map { PhotoPreviewSize($0.color) } ?? PhotoPreviewSize(width: 960, height: 640)
+
+    /// Without a photographed raster, the studio saves and exports at the manual size,
+    /// otherwise at the current preview area. Preview quality tiers do not change it.
+    var studioOutputSize: PhotoPreviewSize? {
+        isStudio ? editingPreviewSize ?? studioWindowSize : nil
+    }
+
+    func setStudioWindowSize(_ size: PhotoPreviewSize?) {
+        guard let size = size.map(limitedEditingSize), size.renderStorageBytes != nil, studioWindowSize != size else { return }
+        studioWindowSize = size
+    }
+
+    /// The largest manual preview, or studio frame, at the current background's aspect ratio.
+    var editingPreviewLimit: PhotoPreviewSize? {
+        if let photo {
+            // Save always renders the photographed pixels. A preview may supersample them up to twice.
+            let native = PhotoPreviewSize(photo.color)
+            let edge = max(native.longestEdge, min(2 * native.longestEdge, native.memoryLimitedLongestEdge))
+            return native.scaled(toLongestEdge: edge)
+        }
+        guard isStudio else { return nil }
+        let canvas = Self.studioCanvas
+        return canvas.scaled(toLongestEdge: min(PhotoPreviewSize.studioLongestEdgeLimit, canvas.memoryLimitedLongestEdge))
+    }
+
+    /// Applied when typed, restored from a project or replayed from history.
+    func limitedEditingSize(_ size: PhotoPreviewSize) -> PhotoPreviewSize {
+        size.limited(to: editingPreviewLimit?.longestEdge ?? size.memoryLimitedLongestEdge)
+    }
 
     var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
     var previewPhoto: FixedCameraPhoto? { photo ?? (showsPreview ? Self.studioPhoto : nil) }
@@ -375,6 +416,12 @@ final class PhotoBackground {
     var canUndoDepthStroke: Bool {
         _ = depthEditRevision
         return depthEditing.canUndo
+    }
+
+    /// The oldest depth edits no longer have their own 撤销一笔 step.
+    var mergedEarlierDepthStrokes: Bool {
+        _ = depthEditRevision
+        return depthEditing.mergedEarlierEdits
     }
 
     func sampleEditedDepth(at point: SIMD2<Float>) -> Float? {
@@ -741,6 +788,7 @@ final class PhotoBackground {
     }
 
     func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
+        let size = size.map(limitedEditingSize)
         guard editingPreviewSize != size, size == nil || size?.renderStorageBytes != nil else { return }
         editingPreviewSize = size
         refresh()
@@ -897,7 +945,8 @@ final class PhotoBackground {
             if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
             isPhotorealistic = configuration.isPhotorealistic
-            if let size = configuration.editingPreviewSize, size.renderStorageBytes != nil {
+            // An oversized saved size would stall every reopen. Restore it within this Mac's limit.
+            if let size = configuration.editingPreviewSize.map(limitedEditingSize), size.renderStorageBytes != nil {
                 editingPreviewSize = size
             }
         }
@@ -1181,7 +1230,7 @@ final class PhotoBackground {
         for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
             subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))
         }
-        return RenderRequest(photo: photo, photoDepth: photoDepth,
+        var request = RenderRequest(photo: photo, photoDepth: photoDepth,
                              photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,
                              camera: camera, avatars: avatars, mode: mode,
                              captureEvidence: captureEvidence, lighting: usesPhotoLighting ? photoLighting : nil,
@@ -1190,6 +1239,8 @@ final class PhotoBackground {
                              sourceResource: photoResource, hdrEnabled: isHDREnabled, lens: lensSettings,
                              fixedPhoto: fixedPhoto, recordedIntrinsics: recordedIntrinsics,
                              useProjectionScale: useProjectionScale)
+        request.studioOutputSize = studioOutputSize
+        return request
     }
 
     #if BALLOONBOX_OFFSCREEN

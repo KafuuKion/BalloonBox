@@ -12,11 +12,13 @@ struct PhotoObjectLayer: Sendable {
         guard framing == .tight else { return try PhotoOutput.sdrPNGImage(image) }
         guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
 
-        // Render only the float-alpha bounds, then trim any margins that vanish in 8-bit alpha.
+        // Render only the float-alpha bounds, then trim any margins that vanish in the PNG's 16-bit alpha.
         let sdr = try PhotoOutput.sdrPNGImage(image, croppingTo: visibleBounds)
         try Task.checkCancellation()
-        guard let alpha = CGContext(data: nil, width: sdr.width, height: sdr.height, bitsPerComponent: 8,
-                                    bytesPerRow: 0, space: nil, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)),
+        let bitmapInfo = CGBitmapInfo.byteOrder16Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let space = sdr.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3),
+              let alpha = CGContext(data: nil, width: sdr.width, height: sdr.height, bitsPerComponent: 16,
+                                    bytesPerRow: 0, space: space, bitmapInfo: bitmapInfo),
               let data = alpha.data else {
             throw PhotoCheckError("无法读取导出图像的透明度。")
         }
@@ -24,11 +26,11 @@ struct PhotoObjectLayer: Sendable {
         alpha.draw(sdr, in: CGRect(x: 0, y: 0, width: sdr.width, height: sdr.height))
         var bounds = PhotoPixelBounds(top: sdr.height, left: sdr.width, bottom: 0, right: 0)
         try withExtendedLifetime(alpha) {
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            let samples = data.assumingMemoryBound(to: UInt16.self)
             for y in 0..<sdr.height {
                 try Task.checkCancellation()
-                let row = y * alpha.bytesPerRow
-                for x in 0..<sdr.width where bytes[row + x] != 0 {
+                let row = y * alpha.bytesPerRow / 2
+                for x in 0..<sdr.width where UInt16(littleEndian: samples[row + 4 * x + 3]) != 0 {
                     bounds.include(x: x, y: y)
                 }
             }
@@ -60,177 +62,165 @@ enum ObjectExportFraming: String, CaseIterable, Sendable, Hashable {
     var label: String { self == .canvas ? "整画幅" : "仅物体（紧裁）" }
 }
 
-/// Frozen camera, meshes and optional photo depth. A writer may render one object,
-/// a set, or each object separately from the very same capture.
-struct PhotoObjectLayerRenderer: Sendable {
-    let objects: [PhotoObject]
-    let camera: WorkspaceCamera
-    let intrinsics: PhotoIntrinsics?
-    let size: PhotoPreviewSize
-    let lighting: PhotoLighting?
-    let photoDepth: PhotoDepthSnapshot?
-    private let occlusion: PhotoOcclusionSampling?
-    private let occlusionPlate: LinearPhotoImage?
+/// The final photograph's lens, replayed on the selected objects' pixels alone.
+struct PhotoObjectLens: Sendable {
+    let visibleDepth: PhotoFrameDepth?
+    let surface: ProjectedSurface?
+    let photoDepth: ScreenDepth?
+    let depthScale: Float?
+    let lens: CameraLensSettings
+    let focalPixels: Double?
+    let relativeRange: ClosedRange<Double>?
+    let opticalCenter: SIMD2<Double>
 
-    init(objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, size: PhotoPreviewSize,
-         lighting: PhotoLighting?, photoDepth: PhotoDepthSnapshot?, photoColor: CGImage? = nil) throws {
-        guard size.renderStorageBytes != nil else { throw PhotoCheckError("摄影画幅尺寸无效。") }
-        self.objects = objects
-        self.camera = camera
-        self.intrinsics = intrinsics
-        self.size = size
-        self.lighting = lighting
-        self.photoDepth = photoDepth
-        let sampling = PhotoOcclusionSampling(map: photoDepth?.map, scale: photoDepth?.scale,
-                                              width: size.width, height: size.height, edges: nil)
-        occlusion = sampling
-        if sampling != nil, let photoColor {
-            occlusionPlate = try LinearPhotoImage(photoColor, width: size.width, height: size.height)
-        } else {
-            occlusionPlate = nil
-        }
+    func develop(_ image: CGImage) throws -> CGImage {
+        try CameraLensFrame.apply(to: image, visibleDepth: visibleDepth, surface: surface, photoDepth: photoDepth,
+                                  depthScale: depthScale, lens: lens, extendedOutput: true,
+                                  resolvedFocalPixels: focalPixels, preparedRelativeRange: relativeRange,
+                                  opticalCenter: opticalCenter)
+    }
+}
+
+/// Layers captured from one render of the final photograph, in its mode, size and lens.
+/// A writer may export one object, a set, or each object separately from the very same capture.
+struct PhotoObjectLayerRenderer: Sendable {
+    let subjects: [PhotoLayerSubject]
+    let size: PhotoPreviewSize
+    private let capture: PhotoLayerCapture.Result
+    private let sharp: LinearPhotoImage
+    private let lens: PhotoObjectLens?
+    private let headroom: Float
+    private let projection: PhotoIntrinsics?
+
+    init(frame: PhotoBackground.Frame) throws {
+        guard let layers = frame.layerExport else { throw PhotoCheckError("无法获取所选物体的摄影图层。") }
+        subjects = layers.subjects
+        capture = layers.capture
+        sharp = layers.sharp
+        size = PhotoPreviewSize(width: layers.sharp.width, height: layers.sharp.height)
+        lens = layers.hasLens ? frame.objectLens : nil
+        // Every export of an object tone-maps with the whole composite's highlights,
+        // so single, merged, batch and full-frame files agree.
+        headroom = frame.image.contentHeadroom > 1 ? frame.image.contentHeadroom : 1
+        projection = frame.projectionIntrinsics
     }
 
     func render(_ ids: Set<UUID>, includesDepth: Bool = false) throws -> PhotoObjectLayer {
-        let result = try composite(ids, includesDepth: includesDepth)
-        let bounds = result.bounds.map { CGRect(x: $0.left, y: $0.top, width: $0.width, height: $0.height) }
-        return try PhotoObjectLayer(image: result.color.cgImage(), visibleBounds: bounds, visibleDepth: result.depth)
+        let isolated = try isolate(owners(of: ids), includesDepth: includesDepth)
+        var image = try isolated.color.cgImage()
+        var bounds = isolated.bounds
+        if let lens {
+            image = try lens.develop(image)
+            bounds = try Self.coverage(of: image)
+        }
+        guard let tagged = CGImageCreateCopyWithContentHeadroom(headroom, image) else {
+            throw PhotoCheckError("无法标记物体图层的高光范围。")
+        }
+        let visibleBounds = bounds.map { CGRect(x: $0.left, y: $0.top, width: $0.width, height: $0.height) }
+        return PhotoObjectLayer(image: tagged, visibleBounds: visibleBounds, visibleDepth: isolated.depth)
     }
 
     func writePSD(_ subjects: [PhotoLayerSubject], framing: ObjectExportFraming, to url: URL) throws {
         if framing == .canvas { try PhotoPSD.checkCanvas(width: size.width, height: size.height) }
-        let indices = Dictionary(uniqueKeysWithValues: subjects.enumerated().map { ($0.element.id, Int32($0.offset)) })
-        let result = try composite(Set(indices.keys), includesDepth: true, indices: indices)
+        let selected = try owners(of: Set(subjects.map(\.id)), ordered: subjects)
+        let isolated = try isolate(selected, includesDepth: true)
+        let developed = try lens.map { try $0.develop(isolated.color.cgImage()) }
         let crop: PhotoPixelBounds?
         switch framing {
         case .canvas: crop = nil
         case .tight:
-            if let bounds = result.bounds {
-                crop = bounds
-            } else {
-                // A hidden object can still have editable source pixels under its mask.
-                var bounds = PhotoPixelBounds(top: size.height, left: size.width, bottom: 0, right: 0)
-                if let sources = result.sources {
-                    for subject in subjects {
-                        guard let region = sources.bounds[subject.id], !region.isEmpty else { continue }
-                        try sources.visit(subject.id, region, { _, _ in true }) { x, y, pixel in
-                            if pixel.w > 0 { bounds.include(x: x, y: y) }
-                        }
-                    }
-                }
-                guard !bounds.isEmpty else { throw PhotoObjectLayerError.noVisiblePixels }
-                crop = bounds
+            // Keep hidden but recoverable source pixels, which the editable masks can reveal.
+            let canvas = PhotoPixelBounds(top: 0, left: 0, bottom: size.height, right: size.width)
+            var bounds = isolated.bounds ?? PhotoPixelBounds(top: size.height, left: size.width, bottom: 0, right: 0)
+            if let developed, let blurred = try Self.coverage(of: developed) { bounds = bounds.union(blurred) }
+            for subject in subjects {
+                guard let region = capture.sources?.bounds[subject.id]?.intersection(canvas), !region.isEmpty else { continue }
+                bounds = bounds.union(region)
             }
+            guard !bounds.isEmpty else { throw PhotoObjectLayerError.noVisiblePixels }
+            try PhotoPSD.checkCanvas(width: bounds.width, height: bounds.height)
+            crop = bounds
         }
-        guard let pixels = result.pixels else { throw PhotoCheckError("无法获取所选物体的PSD图层。") }
-        let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: size.width, height: size.height)
-        let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                         center: SIMD2<Float>(geometry.center / geometry.dimensions),
-                                         screenOrientation: geometry.screenOrientation)
-        let capture = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: result.depth, sources: result.sources)
-        let export = PhotoLayerExport(subjects: subjects, capture: capture, sharp: result.color, hasLens: false)
-        try export.writePSD(to: url, projection: projection, crop: crop)
+        // Renumber the chosen owners. Other captured objects become holdouts, as in a separate render.
+        let remap = Dictionary(uniqueKeysWithValues: selected.enumerated().map { ($0.element, Int32($0.offset)) })
+        let pixels = remap.count == self.subjects.count && remap.allSatisfy({ $0.key == $0.value })
+            ? capture.pixels : Self.remapped(capture.pixels, remap)
+        let layers = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: isolated.depth, sources: capture.sources)
+        let export = PhotoLayerExport(subjects: subjects, capture: layers, sharp: isolated.color, hasLens: developed != nil)
+        try export.writePSD(to: url, master: developed, projection: projection, crop: crop)
     }
 
-    private func composite(_ ids: Set<UUID>, includesDepth: Bool, indices: [UUID: Int32]? = nil) throws
-        -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?, pixels: PhotoLayerPixels?, sources: PhotoLayerSources?) {
-        let (width, height) = (size.width, size.height)
-        guard !ids.isEmpty, ids.isSubset(of: Set(objects.compactMap(\.objectID))) else {
-            throw PhotoCheckError("部分所选物体没有可用的摄影网格。")
+    /// Captured owner indices, in the requested order.
+    private func owners(of ids: Set<UUID>, ordered: [PhotoLayerSubject]? = nil) throws -> [Int32] {
+        let index = Dictionary(uniqueKeysWithValues: subjects.enumerated().map { ($0.element.id, Int32($0.offset)) })
+        let order = ordered?.map(\.id) ?? subjects.map(\.id).filter(ids.contains)
+        let owners = order.compactMap { index[$0] }
+        guard !ids.isEmpty, owners.count == ids.count, Set(order) == ids else {
+            throw PhotoCheckError("部分所选物体没有可用的摄影图层。")
         }
+        return owners
+    }
 
-        // Resolve depth ties in the same projection as the full photograph. Only the winning
-        // owner publishes opaque color, even when identical surfaces are exported separately.
-        let owners = indices ?? Dictionary(uniqueKeysWithValues: ids.map { ($0, Int32(0)) })
-        let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: intrinsics,
-                                              width: width, height: height, lighting: lighting, ownersByID: owners)
-        var result = LinearPhotoImage(width: width, height: height)
-        var depth = includesDepth ? [Float](repeating: .infinity, count: width * height) : []
+    /// Premultiplied pixels the chosen owners contribute to the final photograph, before the lens.
+    private func isolate(_ owners: [Int32], includesDepth: Bool) throws
+        -> (color: LinearPhotoImage, bounds: PhotoPixelBounds?, depth: PhotoFrameDepth?) {
+        let (width, height) = (size.width, size.height)
+        let chosen = Set(owners)
+        let pixels = capture.pixels
+        let sceneDepth = includesDepth ? capture.depth : nil
+        var color = LinearPhotoImage(width: width, height: height)
         var bounds = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
-        var pixels = indices.map { _ in PhotoLayerPixels(count: width * height) }
-        var contributions: [PhotoLayerContribution] = []
-
+        var depth = sceneDepth == nil ? [] : [Float](repeating: .infinity, count: width * height)
         for y in 0..<height {
             try Task.checkCancellation()
             for x in 0..<width {
-                let index = y * width + x
-                let opaqueDepth = surface.cameraDepth[index]
-                let opaqueOwner = surface.owners[index]
-                let transparent = surface.fragments[index]
-                let selectedTransparent = transparent?.filter { $0.objectID.map(ids.contains) == true }
-                guard opaqueOwner >= 0 || selectedTransparent?.isEmpty == false else { continue }
-                let fragments = (transparent ?? []).filter { $0.depth > 0 && $0.depth < opaqueDepth }
-                    .sorted(by: ProjectedFragment.fartherFirst)
-                contributions.removeAll(keepingCapacity: true)
-                func composite(plateDepth: Float, weight: Float) -> (color: SIMD4<Float>, depth: Float) {
-                    let opaqueSelected = opaqueOwner >= 0 && opaqueDepth < plateDepth
-                    var color: SIMD4<Float> = opaqueSelected ? surface.color[index] : .zero
-                    if let indices {
-                        let owner = opaqueSelected ? opaqueOwner : PhotoLayerPixels.plate
-                        contributions.addVisible(fragments: fragments, before: plateDepth, indices: indices,
-                                                 opaqueOwner: owner, opaqueColor: color, weight: weight)
-                    }
-                    var depth: Float = opaqueSelected ? opaqueDepth : .infinity
-                    // Only selected fragments contribute color. Other translucent meshes are holdouts.
-                    for fragment in fragments where fragment.depth < plateDepth {
-                        let alpha = fragment.color.w
-                        color *= 1 - alpha
-                        if alpha == 1 { depth = .infinity }
-                        if let id = fragment.objectID, ids.contains(id), alpha > 0 {
-                            color += PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
-                            depth = min(depth, fragment.depth)
-                        }
-                    }
-                    return (color, depth)
+                let i = y * width + x
+                let owner = pixels.owners[i]
+                var value = SIMD4<Float>.zero
+                if owner >= 0 {
+                    let pixel = sharp[i]
+                    guard chosen.contains(owner), pixel.w > 0 else { continue }
+                    value = SIMD4(pixel.x / pixel.w, pixel.y / pixel.w, pixel.z / pixel.w, 1)
+                } else if owner == PhotoLayerPixels.weighted, let mixture = pixels.mixtures[i] {
+                    for item in mixture where chosen.contains(item.owner) { value += item.value }
+                    value.w = min(value.w, 1)
                 }
-
-                let center = photoDepth?.cameraDepth(x: x, y: y, width: width, height: height) ?? .infinity
-                let covered = edgePixel(x: x, y: y, center: center, opaqueDepth: opaqueOwner >= 0 ? opaqueDepth : .infinity,
-                                        fragments: selectedTransparent, composite: composite)
-                    ?? composite(plateDepth: center, weight: 1)
-                guard Float16(covered.color.w) > 0 else { continue }
-                result[index] = covered.color
-                if includesDepth { depth[index] = covered.depth }
+                guard Float16(value.w) > 0 else { continue }
+                color[i] = value
                 bounds.include(x: x, y: y)
-                pixels?.record(index, contributions: contributions)
+                if let sceneDepth { depth[i] = sceneDepth.metres[i] }
             }
         }
-
-        return (result, bounds.isEmpty ? nil : bounds,
-                includesDepth ? PhotoFrameDepth(width: width, height: height, metres: depth) : nil, pixels,
-                indices == nil ? nil : surface.layerSources)
+        let objectDepth = sceneDepth.map {
+            PhotoFrameDepth(width: width, height: height, metres: depth, isRelative: $0.isRelative,
+                            relativeDepthIsInSceneMetres: $0.relativeDepthIsInSceneMetres)
+        }
+        return (color, bounds.isEmpty ? nil : bounds, objectDepth)
     }
 
-    private func edgePixel(x: Int, y: Int, center: Float, opaqueDepth: Float, fragments: [ProjectedFragment]?,
-                           composite: (Float, Float) -> (color: SIMD4<Float>, depth: Float))
-        -> (color: SIMD4<Float>, depth: Float)? {
-        guard let occlusion, let occlusionPlate, center.isFinite else { return nil }
-        let flags = occlusion.flags(x: x, y: y)
-        guard flags != 0 else { return nil }
-        let guide = occlusion.guide(x: x, y: y, color: occlusionPlate, flags: flags)
-        let range = if let guide { guide.nearDepth...guide.farDepth } else { occlusion.depthRange(x: x, y: y) }
-        let near = min(range.lowerBound, center)
-        let far = max(range.upperBound, center)
-        func crosses(_ depth: Float) -> Bool { depth >= near && depth < far }
-        guard near < far, crosses(opaqueDepth) || fragments?.contains(where: { $0.color.w > 0 && crosses($0.depth) }) == true
-        else { return nil }
-
-        if let guide {
-            if guide.nearCoverage == 1 { return composite(guide.nearDepth, 1) }
-            if guide.farCoverage == 1 { return composite(guide.farDepth, 1) }
-            let front = composite(guide.nearDepth, guide.nearCoverage)
-            let back = composite(guide.farDepth, guide.farCoverage)
-            return (front.color * guide.nearCoverage + back.color * guide.farCoverage, min(front.depth, back.depth))
+    private static func remapped(_ pixels: PhotoLayerPixels, _ remap: [Int32: Int32]) -> PhotoLayerPixels {
+        var result = PhotoLayerPixels(count: pixels.owners.count)
+        for (index, owner) in pixels.owners.enumerated() where owner >= 0 {
+            if let kept = remap[owner] { result.owners[index] = kept }
         }
-
-        let point = SIMD2(Double(x), Double(y))
-        var color = SIMD4<Float>.zero
-        var depth = Float.infinity
-        for offset in PhotoOcclusionSampling.offsets {
-            let sample = composite(occlusion.depth(at: point + offset, fallback: center), 0.25)
-            color += sample.color
-            depth = min(depth, sample.depth)
+        for (index, mixture) in pixels.mixtures {
+            result.record(index, contributions: mixture.compactMap { item in
+                remap[item.owner].map { PhotoLayerContribution(owner: $0, value: item.value) }
+            })
         }
-        return (color / Float(PhotoOcclusionSampling.offsets.count), depth)
+        return result
+    }
+
+    /// The lens spreads coverage beyond the sharp pixels.
+    private static func coverage(of image: CGImage) throws -> PhotoPixelBounds? {
+        let pixels = try CameraLensFrame.readLinear(image)
+        var bounds = PhotoPixelBounds(top: image.height, left: image.width, bottom: 0, right: 0)
+        for y in 0..<image.height {
+            try Task.checkCancellation()
+            for x in 0..<image.width where Float16(pixels[y * image.width + x].w) > 0 {
+                bounds.include(x: x, y: y)
+            }
+        }
+        return bounds.isEmpty ? nil : bounds
     }
 }

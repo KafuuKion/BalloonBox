@@ -38,20 +38,20 @@ enum WorkspaceObjectExportCheck {
             .init(request: capture, objects: objects, layout: layout, framing: framing, format: .png)
         }
         let first = directory.appendingPathComponent("single.png")
-        _ = try job([objects[0]], .merged, .canvas).write(to: first)
+        _ = try await job([objects[0]], .merged, .canvas).write(to: first)
         scene.setPosition([8, 8, 0], for: box)
         let afterMove = try OffscreenCheck.value(scene.workspaceObject(box), "current workspace placement differs from frozen capture")
 
         let merged = directory.appendingPathComponent("merged.png")
-        _ = try job(objects, .merged, .canvas).write(to: merged)
+        _ = try await job(objects, .merged, .canvas).write(to: merged)
         let cropped = directory.appendingPathComponent("merged-tight.png")
-        _ = try job(objects, .merged, .tight).write(to: cropped)
+        _ = try await job(objects, .merged, .tight).write(to: cropped)
         let batch = directory.appendingPathComponent("batch", isDirectory: true)
         try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
         let existing = batch.appendingPathComponent("Object.png")
         let marker = Data("existing file".utf8)
         try marker.write(to: existing, options: .withoutOverwriting)
-        let files = try job(objects, .separate, .canvas).write(to: batch).files
+        let files = try await job(objects, .separate, .canvas).write(to: batch).files
         let preservedBytes = try Data(contentsOf: existing)
         try OffscreenCheck.require(files.map(\.lastPathComponent) == ["Object-2.png", "Object-3.png"] && preservedBytes == marker,
                                    "batch keeps an existing file and disambiguates repeated object names")
@@ -71,7 +71,7 @@ enum WorkspaceObjectExportCheck {
             foreground += a[i].w > 0 ? 1 : 0
             transparent += a[i].w == 0 ? 1 : 0
         }
-        let renderer = try capture.objectLayerRenderer()
+        let renderer = try await capture.objectLayerRenderer(subjects: objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) })
         let layer = try renderer.render([box, sphere], includesDepth: true)
         let bounds = try OffscreenCheck.value(layer.visibleBounds, "alpha boundary of the selected meshes")
         let depth = try OffscreenCheck.value(layer.visibleDepth, "selected depths for writers that request them")
@@ -88,7 +88,7 @@ enum WorkspaceObjectExportCheck {
         try FileManager.default.createDirectory(at: mixedFolder, withIntermediateDirectories: true)
         let mixedJob = WorkspaceObjectExport(request: movedCapture, objects: objects, layout: .separate,
                                              framing: .tight, format: .png)
-        let mixed = try mixedJob.write(to: mixedFolder)
+        let mixed = try await mixedJob.write(to: mixedFolder)
         try OffscreenCheck.require(mixed.items.map(\.object.id) == [box, sphere] &&
                                    mixed.skipped.map(\.object.id) == [box] &&
                                    mixed.files == [mixedFolder.appendingPathComponent("Object.png")],
@@ -97,7 +97,7 @@ enum WorkspaceObjectExportCheck {
         let cancelledFolder = directory.appendingPathComponent("cancelled", isDirectory: true)
         try FileManager.default.createDirectory(at: cancelledFolder, withIntermediateDirectories: true)
         let rows = history.rows.map(\.id), cursor = history.cursor
-        let cancelled = Task { try mixedJob.write(to: cancelledFolder) }
+        let cancelled = Task { try await mixedJob.write(to: cancelledFolder) }
         cancelled.cancel()
         do {
             _ = try await cancelled.value

@@ -151,7 +151,9 @@ struct BalloonWorkspaceView: View {
             VStack(spacing: 4) {
                 if !missing.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复资源后可导出照片。")
+                        Text(photography.unavailableDocumentPhotography == nil
+                             ? "暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑、保存项目和导出，导出中不含缺失的内容。"
+                             : "暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复背景照片后可导出照片。")
                         if let photo = photography.unavailableDocumentPhotography, let reason = photography.unavailablePhotoReason {
                             Text("照片「\(photo.resource.filename)」：\(reason)")
                                 .foregroundStyle(.secondary)
@@ -1083,7 +1085,7 @@ struct BalloonWorkspaceView: View {
                 }
                 guard let destination = await job.chooseDestination(window: window), !Task.isCancelled else { return }
                 objectExportIsWriting = true
-                let worker = Task.detached(priority: .userInitiated) { try job.write(to: destination) }
+                let worker = Task.detached(priority: .userInitiated) { try await job.write(to: destination) }
                 do {
                     let result = try await withTaskCancellationHandler {
                         try await worker.value
