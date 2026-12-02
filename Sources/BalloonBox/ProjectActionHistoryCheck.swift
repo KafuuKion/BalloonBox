@@ -23,17 +23,21 @@ enum ProjectActionHistoryCheck {
             try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
         }
 
-        func expect(_ document: SceneDocument, _ description: String) throws {
+        /// `view` is given where a camera-only row restores just the framing and the scene keeps its live state.
+        func expect(_ document: SceneDocument, view: SceneDocument? = nil, _ description: String) throws {
             let current = try snapshot()
-            guard current != document else { return }
+            if view == nil, current == document { return }
+            let framing = view ?? document
             let keys: [(String, Bool)] = [
                 ("version", current.version == document.version), ("objects", current.objects == document.objects),
                 ("selection", current.selectedID == document.selectedID), ("paused", current.isPaused == document.isPaused),
-                ("camera", current.camera == document.camera), ("photo", current.photography == document.photography),
+                ("camera", current.camera == framing.camera && current.selectedCameraViewID == framing.selectedCameraViewID),
+                ("photo", current.photography == document.photography),
                 ("avatar", current.avatar == document.avatar), ("physics", current.checkpoint == document.checkpoint)
             ]
-            let mismatches = keys.filter { !$0.1 }.map { $0.0 }.joined(separator: ", ")
-            throw OffscreenCheck(step: "\(description) [\(mismatches)]")
+            let mismatches = keys.filter { !$0.1 }.map { $0.0 }
+            if view != nil, mismatches.isEmpty { return }
+            throw OffscreenCheck(step: "\(description) [\(mismatches.joined(separator: ", "))]")
         }
 
         let initial = try snapshot()
@@ -64,20 +68,24 @@ enum ProjectActionHistoryCheck {
         let afterCamera = try snapshot()
         scene.advance(by: 1 / 90)
         let nextPhysicsStep = try snapshot()
+        // A view-only row restores the framing alone; objects and physics keep running (Docs/Action-History.md).
         try await history.undo()
-        try expect(beforeCamera, "undo while running restores the exact pre-camera checkpoint, including elapsed time between edits")
+        try expect(nextPhysicsStep, view: beforeCamera, "undo while running restores the pre-camera view and leaves the live physics where it ran")
         try await history.redo()
-        try expect(afterCamera, "redo returns to camera release with its original velocity and integrator remainder")
+        try expect(nextPhysicsStep, "redo returns to the zoomed view without rewinding velocity or integrator remainder")
         scene.advance(by: 1 / 90)
-        try expect(nextPhysicsStep, "the next live physical step after redo matches direct continuation")
+        let continued = try snapshot()
+        try OffscreenCheck.require(!continued.isPaused && continued.checkpoint != nextPhysicsStep.checkpoint,
+                                   "the simulation keeps running after camera undo and redo")
         history.perform("相同相机值") { scene.setViewCamera(camera) }
         try OffscreenCheck.require(history.rows.count == 2, "setting an unchanged camera value consumes no undo slot")
 
         // Branch from an earlier row using a different type of user operation.
         try await history.jump(to: 0)
         try expect(initial, "jump directly over two actions to the starting snapshot")
+        // The camera row records no physics, so the jump lands on the drag's recorded end with the zoomed view.
         try await history.jump(to: 2)
-        try expect(afterCamera, "jump forward to the recorded camera and physical state")
+        try expect(afterDrag, view: afterCamera, "jump forward to the last recorded physical state and the camera row's view")
         try await history.undo()
         let folded = WorkspacePanelActions.Layout(sceneVisible: false, sceneWidth: 200,
                                                   inspectorVisible: true, inspectorWidth: 310)
@@ -87,7 +95,7 @@ enum ProjectActionHistoryCheck {
                                    scene.editorCamera == beforeCamera.camera.value,
                                    "a different panel edit discards the abandoned camera redo")
         try await history.undo()
-        try expect(beforeCamera, "undoing the branch restores both the panels and the live physics at its starting point")
+        try expect(afterDrag, view: beforeCamera, "undoing the branch restores both the panels and the physics at its starting point")
         try await history.redo()
         try expect(afterFold, "redo restores the folded panel layout")
 
@@ -186,7 +194,7 @@ enum ProjectActionHistoryCheck {
             try OffscreenCheck.require(!photography.canUndoDepthStroke, "redo also restores the exhausted stroke stack")
             print("Project action history passed photographic depth stroke and interleaved local and global undo/redo: \(photoURL.lastPathComponent)")
         }
-        print("Project action history passed: drag, selection, camera, redo continuation, multi-step jumps, branch, cancellation and limit reduction")
+        print("Project action history passed: drag, selection, camera-only undo and redo while running, multi-step jumps, branch, cancellation and limit reduction")
     }
 
     static func checkNamedCameraViewSelection() async throws {
