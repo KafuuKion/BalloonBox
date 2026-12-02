@@ -151,6 +151,13 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-bash "$project_root/Extensions/ProjectQuickLook/build.sh" "$contents" "$build_dir/cache/quicklook"
+if [[ $variant == offscreen ]]; then
+    # Its own identity keeps diagnostics out of the user's BalloonBox preferences, and
+    # without document types or Quick Look it never offers itself in Finder.
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.balloonbox.offscreen' \
+        -c 'Set :CFBundleName BalloonBox Offscreen' -c 'Delete :CFBundleDocumentTypes' "$contents/Info.plist"
+else
+    bash "$project_root/Extensions/ProjectQuickLook/build.sh" "$contents" "$build_dir/cache/quicklook"
+fi
 codesign --force --sign - "$app"
 printf '\n%s\n' "$app"
