@@ -1489,6 +1489,15 @@ private struct ObjectInspector: View {
         case force(UUID)
     }
 
+    private func localMembraneToggle(for object: SceneObject) -> some View {
+        Toggle("局部试验膜", isOn: Binding(
+            get: { state.importedMembraneEnabled(for: object.id) },
+            set: { value in state.edit("切换局部试验膜") { state.setImportedMembrane(value, for: object.id) } }
+        ))
+        .disabled(!object.fixed)
+        .help("固定中心时，导入道具或预设球体、方块压住气球，原网格局部随之凹陷，移开后回弹。3D视口和摄影使用同一形变。")
+    }
+
     private func chamberFailureMessage(for id: UUID) -> String {
         let tools = state.doublePressTrialToolIDs(for: id)
         if tools.contains(where: { state.workspaceObject($0) == nil }) {
@@ -1518,14 +1527,9 @@ private struct ObjectInspector: View {
                             }
                             LabeledContent("动力学", value: "刚体平移")
                             LabeledContent("USDZ道具接触", value: model.rigidContact == nil ? "无可用三角面" : "原网格三角面")
-                            if model.localMembraneMesh != nil {
-                                Toggle("局部试验膜", isOn: Binding(
-                                    get: { state.importedMembraneEnabled(for: object.id) },
-                                    set: { value in state.edit("切换局部试验膜") { state.setImportedMembrane(value, for: object.id) } }
-                                ))
-                                .disabled(!object.fixed)
-                                .help("固定中心时，可用导入的USDZ道具压动原网格的局部内外膜。")
-                                if state.importedMembraneEnabled(for: object.id) {
+                            if state.supportsImportedMembrane(on: object.id) {
+                                localMembraneToggle(for: object)
+                                if model.isDonutCarrier, state.importedMembraneEnabled(for: object.id) {
                                     DoublePressTrialSetup(state: state, balloonID: object.id)
                                         .id(InspectorDraftID.doublePress(object.id))
                                     Picker("试验气室", selection: Binding(
@@ -1551,7 +1555,7 @@ private struct ObjectInspector: View {
                                     }
                                 }
                             } else {
-                                LabeledContent("膜形变", value: "此网格尚未接入")
+                                LabeledContent("膜形变", value: "需要完整的静态三角网格")
                             }
                         } else {
                             let membrane = state.membraneDisplaySurfaces[object.id]
@@ -1559,11 +1563,15 @@ private struct ObjectInspector: View {
                                            ?? SceneViewport.balloonGeometryName)
                             LabeledContent("材质", value: "预览材质")
                             LabeledContent("动力学", value: membrane == nil ? "几何代理" : "有限面膜形变 · 中心代理")
+                            if SceneViewport.canAuthorBuiltinHeartSculpt, state.supportsImportedMembrane(on: object.id) {
+                                localMembraneToggle(for: object)
+                            }
                             Toggle("试验膜碰撞", isOn: Binding(
                                 get: { state.membraneDisplaySurfaces[object.id] != nil },
                                 set: { value in state.edit("切换试验膜碰撞") { state.setExperimentalMembrane(value, for: object.id) } }
                             ))
-                            .help("使用可识别的导入闭合凸面求解试验膜接触。3D视口和摄影共用形变轮廓。")
+                            .disabled(!state.canSetExperimentalMembrane(true, for: object.id) && membrane == nil)
+                            .help("整体试验膜，只与可识别的导入闭合凸面求接触。与局部试验膜二选一。")
                         }
                     } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
@@ -1598,7 +1606,7 @@ private struct ObjectInspector: View {
                     .id(InspectorDraftID.force(object.id))
                 } else if state.parkedImportedSurfaceForces[object.id] != nil {
                     Section("局部持续施力（试验）") {
-                        Label("已停放，暂不作用。重新固定气球，需要时开启局部试验膜，即恢复原设置。",
+                        Label("已停放，暂不作用。重新固定气球，或关闭整体试验膜，即恢复原设置。",
                               systemImage: "parkingsign.circle")
                             .foregroundStyle(.secondary)
                     }

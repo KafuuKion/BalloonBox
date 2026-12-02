@@ -98,8 +98,13 @@ struct ImportedSurfaceSculptEditor: View {
         return "\(p.x.formatted(format)), \(p.y.formatted(format)), \(p.z.formatted(format)) mm"
     }
 
+    /// A balloon's surface scale, or nil for the millimetre-scale prototypes and their 3 mm, 1 mm example.
+    private var scale: Double? { scene.surfaceAuthoringScale(on: objectID) }
+
     private func adopt(_ pick: SceneState.SurfaceSculptPick) {
-        if draft.anchor == nil { draft.setVector(0.001 * pick.frame.localInward, locale: locale) }
+        // A quarter of the default footprint radius, along the inward normal.
+        let peak = scale.map { 0.25 * 0.08 * $0 } ?? 0.001
+        if draft.anchor == nil { draft.setVector(peak * pick.frame.localInward, locale: locale) }
         draft.anchor = pick.anchor
         draft.frame = pick.frame
     }
@@ -115,7 +120,8 @@ struct ImportedSurfaceSculptEditor: View {
             draft.area = Number(applied.footprint.projectedSquareMetres, scale: 1e6, locale: locale)
             draft.setVector(applied.localDisplacementMetres, locale: locale)
         } else {
-            draft.area = Number(.pi * 0.003 * 0.003, scale: 1e6, locale: locale)
+            let radius = scale.map { 0.08 * $0 } ?? 0.003
+            draft.area = Number(.pi * radius * radius, scale: 1e6, locale: locale)
         }
         if let pending { adopt(pending) }
         actionFailed = false

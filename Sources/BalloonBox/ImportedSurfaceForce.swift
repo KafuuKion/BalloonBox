@@ -16,30 +16,33 @@ struct ImportedSurfaceForce {
 
     /// The source's content SHA and an explicit byte representation of the
     /// centered native mesh. An importer change must never silently remap a surface edit.
+    /// Any static mesh qualifies; the fingerprint, not an asset list, keys saved state.
     struct GeometryIdentity: Codable, Equatable, Sendable {
         let assetSHA256: String
         let meshSHA256: String
         let vertexCount: Int
         let faceCount: Int
 
-        static func supportsDirectSculpt(assetSHA256: String) -> Bool {
-            assetSHA256 == ImportedModel.localMembraneSourceSHA256 || assetSHA256 == RoundNormalH.carrierSHA256 ||
-                assetSHA256 == HeartPreviewMesh.sculptAssetSHA256
+        /// Assets whose surface behaviour predates the generic shell. They keep their exact earlier
+        /// patch rules (no seam welding, Round's paired walls), so their saved states replay unchanged.
+        var isLegacyAsset: Bool {
+            assetSHA256 == ImportedModel.donutCarrierSHA256 || isRoundNormalAsset || isBuiltinHeartAsset
         }
-
         var isRoundNormalAsset: Bool { assetSHA256 == RoundNormalH.carrierSHA256 }
-        var isSustainedForceAsset: Bool { assetSHA256 == ImportedModel.localMembraneSourceSHA256 || isRoundNormalAsset }
         var isBuiltinHeartAsset: Bool { assetSHA256 == HeartPreviewMesh.sculptAssetSHA256 }
 
         var isValid: Bool {
-            Self.supportsDirectSculpt(assetSHA256: assetSHA256) &&
-                meshSHA256.utf8.count == 64 && meshSHA256.utf8.allSatisfy {
-                    (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
-                } && vertexCount > 0 && faceCount > 0 && faceCount <= Int.max / 3
+            Self.isDigest(assetSHA256) && Self.isDigest(meshSHA256) &&
+                vertexCount > 0 && faceCount > 0 && faceCount <= Int.max / 3
         }
 
-        static func make(assetSHA256: String, mesh: PhotoMesh) -> Self? {
-            guard Self.supportsDirectSculpt(assetSHA256: assetSHA256),
+        private static func isDigest(_ text: String) -> Bool {
+            text.utf8.count == 64 && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+        }
+
+        static func make(assetSHA256 source: String, mesh: PhotoMesh) -> Self? {
+            let assetSHA256 = source.lowercased()
+            guard isDigest(assetSHA256),
                   !mesh.positions.isEmpty, !mesh.indices.isEmpty, mesh.indices.count.isMultiple(of: 3),
                   mesh.normals.map({ $0.count == mesh.positions.count }) ?? true else { return nil }
             if assetSHA256 == RoundNormalH.carrierSHA256 {
@@ -47,7 +50,6 @@ struct ImportedSurfaceForce {
                     positions: mesh.positions.count, normals: mesh.normals?.count,
                     reversesWinding: mesh.reversesWinding) else { return nil }
             }
-            if assetSHA256 == HeartPreviewMesh.sculptAssetSHA256 && !HeartPreviewMesh.verifiesSculptTopology(mesh) { return nil }
             var hash = SHA256()
             hash.update(data: Data("BalloonBox.BX33.native-mesh.v1".utf8))
             var header = [UInt64(mesh.positions.count), UInt64(mesh.indices.count),
@@ -81,6 +83,121 @@ struct ImportedSurfaceForce {
     struct AnchorFrame: Equatable {
         let localPointMetres: Point
         let localInward: Point
+    }
+
+    /// Coincident source vertices. A patch accumulates, solves and moves each shared
+    /// point once and writes every copy, so UV or material seams neither stop nor crack it.
+    struct Weld: Sendable {
+        private let shared: [Int32]
+        private let copies: [Int32: [Int32]]
+
+        init?(_ positions: [SIMD3<Float>]) {
+            guard positions.count < Int(Int32.max) else { return nil }
+            var first: [SIMD3<Float>: Int32] = [:]
+            first.reserveCapacity(positions.count)
+            var shared = [Int32](repeating: 0, count: positions.count)
+            var copies: [Int32: [Int32]] = [:]
+            for (index, point) in positions.enumerated() {
+                let id = Int32(index)
+                if let owner = first[point] {
+                    shared[index] = owner
+                    copies[owner, default: [owner]].append(id)
+                } else {
+                    first[point] = id
+                    shared[index] = id
+                }
+            }
+            guard !copies.isEmpty else { return nil }
+            self.shared = shared
+            self.copies = copies
+        }
+
+        func shared(_ id: Int) -> Int { Int(shared[id]) }
+        func copies(of id: Int) -> [Int] { copies[Int32(id)]?.map(Int.init) ?? [id] }
+    }
+
+    /// Edge neighbours of welded vertices. A local patch grows from the touched point along
+    /// the sheet and stays inside its support, so it never jumps to a far wall or another part.
+    struct Adjacency: Sendable {
+        private let weld: Weld?
+        private let offsets: [Int32]
+        private let neighbours: [Int32]
+        // Faces around each welded vertex, for its dual area and displaced normal.
+        private let faceOffsets: [Int32]
+        private let incident: [Int32]
+        private let dualAreas: [Float]
+
+        init?(mesh: PhotoMesh, weld: Weld?) {
+            let count = mesh.positions.count
+            guard count < Int(Int32.max), mesh.indices.count / 3 * 6 < Int(Int32.max) else { return nil }
+            func id(_ index: UInt32) -> Int { weld?.shared(Int(index)) ?? Int(index) }
+            var degree = [Int32](repeating: 0, count: count + 1)
+            for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                let a = id(mesh.indices[face]), b = id(mesh.indices[face + 1]), c = id(mesh.indices[face + 2])
+                guard max(a, b, c) < count else { return nil }
+                degree[a] += 2; degree[b] += 2; degree[c] += 2
+            }
+            var offsets = [Int32](repeating: 0, count: count + 1)
+            var faceOffsets = [Int32](repeating: 0, count: count + 1)
+            for vertex in 0..<count {
+                offsets[vertex + 1] = offsets[vertex] + degree[vertex]
+                faceOffsets[vertex + 1] = faceOffsets[vertex] + degree[vertex] / 2
+            }
+            var cursor = offsets
+            var faceCursor = faceOffsets
+            var neighbours = [Int32](repeating: 0, count: Int(offsets[count]))
+            var incident = [Int32](repeating: 0, count: Int(faceOffsets[count]))
+            var dualAreas = [Float](repeating: 0, count: count)
+            func link(_ from: Int, _ to: Int) {
+                neighbours[Int(cursor[from])] = Int32(to)
+                cursor[from] += 1
+            }
+            for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                let a = id(mesh.indices[face]), b = id(mesh.indices[face + 1]), c = id(mesh.indices[face + 2])
+                link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b)
+                let p = mesh.positions[a], q = mesh.positions[b], r = mesh.positions[c]
+                let share = simd_length(simd_cross(q - p, r - p)) / 6
+                for vertex in [a, b, c] {
+                    incident[Int(faceCursor[vertex])] = Int32(face / 3)
+                    faceCursor[vertex] += 1
+                    dualAreas[vertex] += share.isFinite ? share : 0
+                }
+            }
+            self.weld = weld
+            self.offsets = offsets
+            self.neighbours = neighbours
+            self.faceOffsets = faceOffsets
+            self.incident = incident
+            self.dualAreas = dualAreas
+        }
+
+        func shared(_ id: Int) -> Int { weld?.shared(id) ?? id }
+        func copies(of id: Int) -> [Int] { weld?.copies(of: id) ?? [id] }
+
+        func neighbours(of shared: Int) -> ArraySlice<Int32> {
+            neighbours[Int(offsets[shared])..<Int(offsets[shared + 1])]
+        }
+
+        /// Faces (source ordinals) around a welded vertex, and a third of their area.
+        func star(of shared: Int) -> (faces: ArraySlice<Int32>, dualArea: Float) {
+            (incident[Int(faceOffsets[shared])..<Int(faceOffsets[shared + 1])], dualAreas[shared])
+        }
+
+        /// Every vertex (with its coincident copies) reachable from `seeds` through vertices in `support`.
+        func connected(from seeds: [Int], within vertices: Set<Int>) -> Set<Int> {
+            let support = weld.map { weld in Set(vertices.map { weld.shared($0) }) } ?? vertices
+            var visited: Set<Int> = []
+            var pending = seeds.map { weld?.shared($0) ?? $0 }.filter { support.contains($0) }
+            while let vertex = pending.popLast() {
+                guard visited.insert(vertex).inserted else { continue }
+                for slot in Int(offsets[vertex])..<Int(offsets[vertex + 1]) {
+                    let next = Int(neighbours[slot])
+                    if !visited.contains(next), support.contains(next) { pending.append(next) }
+                }
+            }
+            guard let weld else { return visited }
+            return Set(visited.flatMap { weld.copies(of: $0) })
+        }
     }
 
     struct SourceAnchor: Codable, Equatable, Sendable {
@@ -131,7 +248,7 @@ struct ImportedSurfaceForce {
         let motions: [VertexMotion]
 
         var isValid: Bool {
-            guard geometry.isValid, geometry.isSustainedForceAsset, definition != nil || !motions.isEmpty,
+            guard geometry.isValid, definition != nil || !motions.isEmpty,
                   definition?.isValid(in: geometry) != false, lastFootprint?.isValid(in: geometry) != false,
                   motions.isEmpty || lastFootprint != nil,
                   !geometry.isRoundNormalAsset || lastFootprint.map({
@@ -306,6 +423,7 @@ struct ImportedSurfaceForce {
     let geometryIdentity: GeometryIdentity
     private let mesh: PhotoMesh
     private let index: ImportedRigidContact
+    private let weld: Weld?
     private var attemptedKey: PatchKey?
     private var attemptedSourceFootprint: SourceFootprint?
     private var definition: Definition?
@@ -317,17 +435,18 @@ struct ImportedSurfaceForce {
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
     private var visibleInnerNormals: [Int: Vertex] = [:]
 
-    init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity) {
+    init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity, weld: Weld? = nil) {
         self.modelID = modelID
         self.geometryIdentity = geometry
         self.mesh = mesh
         self.index = index
+        self.weld = weld
     }
 
     init?(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact,
-          geometry: GeometryIdentity, restoring saved: Checkpoint) {
+          geometry: GeometryIdentity, weld: Weld? = nil, restoring saved: Checkpoint) {
         guard saved.isValid, saved.geometry == geometry else { return nil }
-        self.init(modelID: modelID, mesh: mesh, index: index, geometry: geometry)
+        self.init(modelID: modelID, mesh: mesh, index: index, geometry: geometry, weld: weld)
         if let definition = saved.definition {
             guard let anchor = runtimeAnchor(definition.region.anchor) else { return nil }
             control = Control(anchor: anchor, footprint: definition.region.footprint,
@@ -370,7 +489,7 @@ struct ImportedSurfaceForce {
 
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
-            guard geometryIdentity.isSustainedForceAsset, candidate.isValid,
+            guard candidate.isValid,
                   candidate.load.isRoundResponse == geometryIdentity.isRoundNormalAsset,
                   supportsForceAnchor(candidate.anchor) else { return false }
             let source = candidate.anchor == control?.anchor ? definition?.region.anchor : nil
@@ -573,13 +692,15 @@ struct ImportedSurfaceForce {
             let moved = SIMD3<Float>(Point(rest) + offset)
             guard (0..<3).allSatisfy({ moved[$0].isFinite }) else { return nil }
             if moved != rest {
-                positions[id] = moved
-                offsets[id] = offset
+                for copy in copies(id) {
+                    positions[copy] = moved
+                    offsets[copy] = offset
+                }
             }
         }
         guard let surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
-                                        vertexFor: { patch.vertices[$0] }) else { return nil }
-        return DisplacementLayer(surface: surface, bounds: displayedBounds(of: surface) { patch.vertices[$0] },
+                                        vertexFor: { patch.vertices[welded($0)] }) else { return nil }
+        return DisplacementLayer(surface: surface, bounds: displayedBounds(of: surface) { patch.vertices[welded($0)] },
                                  offsets: offsets, vertices: patch.vertices)
     }
 
@@ -654,8 +775,11 @@ struct ImportedSurfaceForce {
             composed[id] = point == rest ? nil : point
         }
         return makeDisplay(composed, origin: sculpt.surface.anchor, reach: sculpt.surface.supportRadius,
-                           vertexFor: { motions[$0]?.vertex ?? visibleInnerNormals[$0] ?? sculpt.vertices[$0] })
+                           vertexFor: { motions[welded($0)]?.vertex ?? visibleInnerNormals[$0] ?? sculpt.vertices[welded($0)] })
     }
+
+    private func welded(_ id: Int) -> Int { weld?.shared(id) ?? id }
+    private func copies(_ id: Int) -> [Int] { weld?.copies(of: id) ?? [id] }
 
     /// Materialize only once after the frame's fixed steps. The originals and the
     /// rigid pose are never edited; these are the existing photo/viewport sparse edits.
@@ -680,18 +804,20 @@ struct ImportedSurfaceForce {
                     innerNormals[mate.index] = mate.normals
                 }
             }
-            if moved != original && (0..<3).allSatisfy({ moved[$0].isFinite }) { positions[id] = moved }
+            if moved != original && (0..<3).allSatisfy({ moved[$0].isFinite }) {
+                for copy in copies(id) { positions[copy] = moved }
+            }
         }
         visiblePositions = positions
         visibleInnerNormals = innerNormals
         surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
-                              vertexFor: { motions[$0]?.vertex ?? innerNormals[$0] })
+                              vertexFor: { motions[welded($0)]?.vertex ?? innerNormals[$0] })
     }
 
     // Include both the original incident triangles and the displaced vertices.
     // Checking only the selected point or painted vertices misses edge crossings.
     var displayedBounds: ImportedRigidContact.Bounds? {
-        surface.map { displayedBounds(of: $0) { motions[$0]?.vertex ?? visibleInnerNormals[$0] } }
+        surface.map { displayedBounds(of: $0) { motions[welded($0)]?.vertex ?? visibleInnerNormals[$0] } }
     }
 
     private func displayedBounds(of surface: ImportedMembraneSurface, vertexFor: (Int) -> Vertex?)
@@ -802,7 +928,7 @@ struct ImportedSurfaceForce {
             let cross = simd_cross(t.b - t.a, t.c - t.a)
             let ids = index.triangles[face].corners
             guard !paired || RoundNormalBodyPairing.allowsOuterFace(ids) else { return }
-            for i in 0..<3 { edges[Edge(ids[i], ids[(i + 1) % 3]), default: []].append(face) }
+            for i in 0..<3 { edges[Edge(welded(ids[i]), welded(ids[(i + 1) % 3])), default: []].append(face) }
             guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
             let xyz = [t.a - origin, t.b - origin, t.c - origin]
             let uv = xyz.map { SIMD2(simd_dot($0, x) / span.x, simd_dot($0, y) / span.y) }
@@ -830,9 +956,9 @@ struct ImportedSurfaceForce {
             let measure = Self.integrate(polygon, region: region, ellipse: ellipse)
             guard simd_reduce_add(measure) > 0 else { continue }
             for i in 0..<3 {
-                weights[ids[i], default: 0] += measure[i]
+                weights[welded(ids[i]), default: 0] += measure[i]
                 let j = (i + 1) % 3
-                if let shared = edges[Edge(ids[i], ids[j])], shared.count == 2,
+                if let shared = edges[Edge(welded(ids[i]), welded(ids[j]))], shared.count == 2,
                    Self.edgeHasInterior(region.planes, i, j) {
                     queue.append(contentsOf: shared)
                 }
@@ -891,12 +1017,13 @@ struct ImportedSurfaceForce {
         var dual: [Int: Double] = [:]
         index.visitSurfaceFaces(where: { $0.overlapsBox(lower: vertexLow, upper: vertexHigh) }) { face in
             let ids = index.triangles[face].corners
-            guard (0..<3).contains(where: { active.contains(ids[$0]) }) else { return }
+            let shared = SIMD3(welded(ids.x), welded(ids.y), welded(ids.z))
+            guard (0..<3).contains(where: { active.contains(shared[$0]) }) else { return }
             let t = index[face]
             let share = simd_length(simd_cross(t.b - t.a, t.c - t.a)) / 6
-            for i in 0..<3 where active.contains(ids[i]) {
-                stars[ids[i], default: []].append(face)
-                dual[ids[i], default: 0] += share
+            for i in 0..<3 where active.contains(shared[i]) {
+                stars[shared[i], default: []].append(face)
+                dual[shared[i], default: 0] += share
             }
         }
         return (stars, dual)

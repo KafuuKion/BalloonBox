@@ -733,8 +733,8 @@ final class SceneState {
         let live = importedDoublePresses.filter { $0.value.toolIDs.contains(removed) }
         for (balloonID, press) in live {
             importedDoublePresses.removeValue(forKey: balloonID)
-            if case .imported(let model)? = workspaceObject(balloonID)?.kind,
-               let membrane = Self.restoreImportedMembrane(remainingPress(press.checkpoint), model: model) {
+            if let balloon = workspaceObject(balloonID),
+               let membrane = Self.restoreImportedMembrane(remainingPress(press.checkpoint), object: balloon) {
                 importedMembranes[balloonID] = membrane
             }
             importedMembraneSurfaces[balloonID] = displayImportedSurface(on: balloonID)
@@ -742,8 +742,8 @@ final class SceneState {
         let missing = unavailableImportedDoublePresses.filter { $0.value.presses.contains { $0.toolID == removed } }
         for (balloonID, press) in missing {
             unavailableImportedDoublePresses.removeValue(forKey: balloonID)
-            if press.requiresAllSourceMeshes, case .imported(let model)? = workspaceObject(balloonID)?.kind,
-               let membrane = Self.restoreImportedMembrane(remainingPress(press), model: model) {
+            if press.requiresAllSourceMeshes, let balloon = workspaceObject(balloonID),
+               let membrane = Self.restoreImportedMembrane(remainingPress(press), object: balloon) {
                 importedMembranes[balloonID] = membrane
             } else {
                 unavailableImportedMembranes[balloonID] = remainingPress(press)
@@ -800,17 +800,23 @@ final class SceneState {
     private func refreshPlacementPenetrations(for balloons: Set<UUID>? = nil) {
         let previousRoundPlacements = runningRoundPlacements
         runningRoundPlacements.removeAll()
-        let showsRoundForce = importedSurfaceForces.contains { id, force in
-            force.geometryIdentity.isRoundNormalAsset && importedMembraneSurfaces[id] != nil
-        }
+        let showsForce = importedSurfaceForces.keys.contains { importedMembraneSurfaces[$0] != nil }
         let checksRigidProps = objects.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
-        let checksImportedBalloons = objects.contains(where: \.importedAsBalloon)
-        let previewBalloons = balloons == nil ? objects.filter { $0.kind == .balloon && membranes[$0.id] == nil } : []
-        let previewIDs = Set(previewBalloons.map(\.id))
         let showsAnchor = importedSurfaceAnchors.contains { id, anchor in
             anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id)
         }
-        if balloons == nil && importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsRoundForce && !showsAnchor {
+        // A built-in balloon with a live shell is judged on its real triangles, like an imported balloon.
+        let shellBalloons = Set(objects.filter { object in
+            object.kind == .balloon && membranes[object.id] == nil &&
+                (importedMembranes[object.id] != nil || importedSurfaceForces[object.id] != nil ||
+                 importedSurfaceAnchors[object.id]?.checkpoint.isEnabled == true)
+        }.map(\.id))
+        let checksImportedBalloons = objects.contains(where: \.importedAsBalloon) || !shellBalloons.isEmpty
+        let previewBalloons = balloons == nil ? objects.filter {
+            $0.kind == .balloon && membranes[$0.id] == nil && !shellBalloons.contains($0.id)
+        } : []
+        let previewIDs = Set(previewBalloons.map(\.id))
+        if balloons == nil && importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsForce && !showsAnchor {
             // A newly linked mesh has a new model identity even at the same pose.
             let inputs = objects.compactMap { object -> RigidPlacement? in
                 let importedCollider: Bool
@@ -819,7 +825,8 @@ final class SceneState {
                 } else {
                     importedCollider = false
                 }
-                guard importedCollider || previewIDs.contains(object.id) || (checksImportedBalloons && object.kind == .box) ||
+                guard importedCollider || previewIDs.contains(object.id) ||
+                        (checksImportedBalloons && (object.kind == .box || object.kind == .sphere)) ||
                         (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
                 return RigidPlacement(object)
@@ -829,16 +836,18 @@ final class SceneState {
         } else {
             validatedRigidPlacement = nil
         }
-        let props: [(placement: RigidPlacement, shape: ImportedRigidContact, isBox: Bool)] =
+        // Preset sphere and box press balloon shells with finite triangles, so they are judged on them too.
+        let props: [(placement: RigidPlacement, shape: ImportedRigidContact, isPreset: Bool)] =
             checksImportedBalloons || !previewBalloons.isEmpty ? objects.compactMap { object in
-                let isBox = object.kind == .box
-                guard !object.isBalloon, checksImportedBalloons || !isBox,
-                      let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return nil }
-                return (RigidPlacement(object), shape, isBox)
+                let isPreset = object.kind == .box || object.kind == .sphere
+                guard !object.isBalloon, checksImportedBalloons || !isPreset,
+                      let shape = PropRigidDynamics.finitePlacementMesh(for: object) ?? Self.pressShape(for: object)?.shape
+                else { return nil }
+                return (RigidPlacement(object), shape, isPreset)
             } : []
         var affected = checksRigidProps ? PropRigidDynamics.propPenetrations(in: objects) : []
         for balloon in previewBalloons {
-            for prop in props where !prop.isBox {
+            for prop in props where !prop.isPreset {
                 let center = prop.placement.pose.local(MembranePoint(balloon.position))
                 if prop.shape.hasPlacementPenetration(at: center, sphereRadius: Double(balloon.collisionRadius)) {
                     affected.insert(balloon.id)
@@ -847,8 +856,16 @@ final class SceneState {
             }
         }
         if checksImportedBalloons && !props.isEmpty {
-            for balloon in objects where balloon.importedAsBalloon && (balloons?.contains(balloon.id) ?? true) {
-                guard case .imported(let model) = balloon.kind, let shell = model.rigidContact else { continue }
+            for balloon in objects where (balloon.importedAsBalloon || shellBalloons.contains(balloon.id)) &&
+                (balloons?.contains(balloon.id) ?? true) {
+                let shell: ImportedRigidContact
+                if case .imported(let model) = balloon.kind, let index = model.rigidContact {
+                    shell = index
+                } else if balloon.kind == .balloon, let surface = Self.balloonShell(for: balloon)?.surface {
+                    shell = surface.index
+                } else {
+                    continue
+                }
                 let display = importedMembraneSurfaces[balloon.id]
                 let basePositions = importedDoublePresses[balloon.id]?.collisionPositions ??
                     importedMembranes[balloon.id]?.collisionPositions ?? [:]
@@ -857,12 +874,12 @@ final class SceneState {
                 var positions = basePositions
                 var appliesDisplay = false
                 if let displayed = display {
-                    let isRoundForce = importedSurfaceForces[balloon.id]?.geometryIdentity.isRoundNormalAsset == true
+                    let hasForce = importedSurfaceForces[balloon.id] != nil
                     let combinesOpenPressure = importedDoublePresses[balloon.id] == nil &&
                         importedMembranes[balloon.id]?.surface.map { displayed.edits.count > $0.edits.count } == true
                     // Check the whole frozen display, even if a paused tool was just
                     // moved into a previously clear force or sculpt area.
-                    if balloons != nil || isRoundForce || combinesOpenPressure ||
+                    if balloons != nil || hasForce || combinesOpenPressure ||
                         (importedSurfaceAnchors[balloon.id]?.checkpoint.isEnabled == true &&
                          canSolveSurfaceAnchor(on: balloon.id)) {
                         appliesDisplay = true
@@ -1518,12 +1535,14 @@ final class SceneState {
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
         if !fixed {
-            if objects[index].importedAsBalloon {
+            if objects[index].isBalloon {
                 if case .imported(let model) = objects[index].kind, model.isExactRoundNormalCarrier {
                     // A held pad belongs to the fixed centre, including while its source is offline.
                     roundPadSupports.removeValue(forKey: id)
                     unresolvedRoundHeldPads.removeValue(forKey: id)
-                    parkImportedSurfaceForce(for: id)
+                }
+                // A free balloon keeps its authored force without acting until it is fixed again.
+                if parkImportedSurfaceForce(for: id) {
                     importedMembraneSurfaces[id] = displayImportedSurface(on: id)
                     membraneGeometryRevision = UUID()
                 }
@@ -1571,30 +1590,60 @@ final class SceneState {
         return importedMembranes[id] != nil
     }
 
+    /// Where the local press currently pushes the shell, in the balloon's local metres, and how far.
+    func importedPress(for id: UUID) -> (anchor: SIMD3<Double>, displacement: Double)? {
+        importedMembranes[id]?.pressSummary
+    }
+
     var enabledImportedMembranes: Set<UUID> {
         _ = membraneMembershipRevision
         _ = importedSurfaceForceRevision
         _ = importedSurfaceAnchorRevision
-        let round = importedSurfaceForces.compactMap { id, force in force.geometryIdentity.isRoundNormalAsset ? id : nil }
         let anchored = importedSurfaceAnchors.compactMap { id, anchor in
             anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id) ? id : nil
         }
-        return Set(importedMembranes.keys).union(round).union(anchored)
+        return Set(importedMembranes.keys).union(importedSurfaceForces.keys).union(anchored)
             .union(importedSurfaceSculpts.keys.filter { canDisplayImportedSculpt(on: $0) })
+    }
+
+    /// The deformable shell of a balloon: every visible part of an imported static balloon, or
+    /// the built-in Heart at its size. Press, sculpt, force and anchors all address this mesh.
+    static func balloonShell(for object: SceneObject) -> (surface: BalloonSurface, modelID: UUID)? {
+        switch object.kind {
+        case .balloon:
+            return HeartPreviewMesh.balloonSurface(size: object.size).map { ($0, object.id) }
+        case .imported(let model) where object.importedAsBalloon:
+            return model.balloonSurface.map { ($0, model.id) }
+        default:
+            return nil
+        }
+    }
+
+    /// Whether the inspector can offer the local press membrane for this balloon.
+    func supportsImportedMembrane(on id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        guard let object = workspaceObject(id), object.isBalloon, membranes[id] == nil else { return false }
+        // The Round carrier's paired walls keep their own held-pad solver.
+        if case .imported(let model) = object.kind, model.isExactRoundNormalCarrier { return false }
+        return Self.balloonShell(for: object) != nil
+    }
+
+    private static func localMembrane(on surface: BalloonSurface, checkpoint: ImportedLocalMembrane.Checkpoint = .rest,
+                                      chamber: DonutAirChamber? = nil) -> ImportedLocalMembrane {
+        ImportedLocalMembrane(mesh: surface.mesh, indexedBy: surface.index, checkpoint: checkpoint, chamber: chamber,
+                              sheet: surface.sheet, scale: surface.characteristicLength)
     }
 
     func setImportedMembrane(_ enabled: Bool, for id: UUID) {
         guard enabled != (importedMembranes[id] != nil) else { return }
         if enabled {
-            guard let object = objects.first(where: { $0.id == id }), object.importedAsBalloon, object.fixed,
-                  case .imported(let model) = object.kind, let mesh = model.localMembraneMesh,
-                  let index = model.rigidContact else { return }
-            importedMembranes[id] = ImportedLocalMembrane(mesh: mesh, indexedBy: index)
+            guard let object = objects.first(where: { $0.id == id }), object.isBalloon, object.fixed,
+                  membranes[id] == nil, let shell = Self.balloonShell(for: object) else { return }
+            importedMembranes[id] = Self.localMembrane(on: shell.surface)
             restoreParkedImportedSurfaceForce(for: id)
         } else {
             importedMembranes.removeValue(forKey: id)
             importedDoublePresses.removeValue(forKey: id)
-            parkImportedSurfaceForce(for: id)
             importedMembraneSurfaces[id] = displayImportedSurface(on: id)
             membraneGeometryRevision = UUID()
         }
@@ -1641,14 +1690,13 @@ final class SceneState {
     }
 
     func supportsSurfaceAnchor(on id: UUID) -> Bool {
-        guard let object = workspaceObject(id), object.importedAsBalloon,
-              case .imported(let model) = object.kind else { return false }
-        return model.localSurfaceForceMesh != nil
+        guard let object = workspaceObject(id), object.isBalloon else { return false }
+        return Self.balloonShell(for: object) != nil
     }
 
     func canSolveSurfaceAnchor(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
-        return importedDoublePresses[id] == nil && importedMembranes[id]?.checkpoint.chamber == nil
+        return importedDoublePresses[id] == nil && importedMembranes[id]?.checkpoint.chamber == nil && membranes[id] == nil
     }
 
     func canAddSurfaceAnchor(at hit: WorkspaceSurfacePicker.Hit) -> Bool {
@@ -1661,20 +1709,20 @@ final class SceneState {
     @discardableResult
     func addSurfaceAnchor(at hit: WorkspaceSurfacePicker.Hit) -> Bool {
         let id = hit.objectID
-        guard canAddSurfaceAnchor(at: hit),
-              let object = workspaceObject(id), object.importedAsBalloon,
-              case .imported(let model) = object.kind, let mesh = model.localSurfaceForceMesh,
-              let index = model.rigidContact,
-              let identity = model.localSurfaceForceGeometry(for: mesh) else { return false }
-        let geometry = ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity)
-        guard let bound = geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
-                                          barycentric: hit.triangle.barycentric) else { return false }
-        let source = ImportedSurfaceForce.SourceAnchor(sourceFace: hit.triangle.sourceFace,
+        guard canAddSurfaceAnchor(at: hit), let object = workspaceObject(id),
+              let shell = Self.balloonShell(for: object),
+              let triangle = shell.surface.sourceTriangle(hit.triangle) else { return false }
+        let surface = shell.surface
+        let geometry = surface.kernel(modelID: shell.modelID)
+        guard let bound = geometry.anchor(onSourceFace: triangle.face, corners: triangle.corners,
+                                          barycentric: triangle.barycentric) else { return false }
+        let source = ImportedSurfaceForce.SourceAnchor(sourceFace: triangle.face,
                                                         corners: bound.corners, barycentric: bound.barycentric)
-        let checkpoint = ImportedSurfaceAnchor.Checkpoint(geometry: identity, source: source,
-            worldTargetMetres: SIMD3<Double>(hit.point), isEnabled: true)
-        guard let anchor = ImportedSurfaceAnchor(restoring: checkpoint, mesh: mesh, index: index,
-                                                geometry: geometry) else { return false }
+        let checkpoint = ImportedSurfaceAnchor.Checkpoint(geometry: surface.identity, source: source,
+            worldTargetMetres: SIMD3<Double>(hit.point), isEnabled: true,
+            radiusMetres: ImportedSurfaceAnchor.Checkpoint.radius(for: surface))
+        guard let anchor = ImportedSurfaceAnchor(restoring: checkpoint, mesh: surface.mesh, index: surface.index,
+                                                geometry: geometry, sheet: surface.sheet) else { return false }
         importedSurfaceAnchors[id] = anchor
         publishSurfaceAnchorEdit(on: id)
         return true
@@ -1736,11 +1784,9 @@ final class SceneState {
 
     private static func bindSurfaceAnchor(_ saved: ImportedSurfaceAnchor.Checkpoint, to object: SceneObject)
         -> ImportedSurfaceAnchor? {
-        guard object.importedAsBalloon, case .imported(let model) = object.kind,
-              let mesh = model.localSurfaceForceMesh, let index = model.rigidContact,
-              let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
-        let geometry = ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity)
-        return ImportedSurfaceAnchor(restoring: saved, mesh: mesh, index: index, geometry: geometry)
+        guard let shell = balloonShell(for: object) else { return nil }
+        return ImportedSurfaceAnchor(restoring: saved, mesh: shell.surface.mesh, index: shell.surface.index,
+                                     geometry: shell.surface.kernel(modelID: shell.modelID), sheet: shell.surface.sheet)
     }
 
     struct SurfaceSculptPick: Equatable {
@@ -1759,7 +1805,7 @@ final class SceneState {
         guard canDisplayImportedSculpt(on: id), let object = workspaceObject(id) else { return false }
         switch object.kind {
         case .balloon: return HeartPreviewMesh.hasSculptSource && (0..<3).allSatisfy { object.size[$0] > 0 }
-        case .imported(let model): return model.localSculptMesh != nil
+        case .imported(let model): return model.balloonSurface != nil
         default: return false
         }
     }
@@ -1788,9 +1834,11 @@ final class SceneState {
     private func resolvedSculptPick(from hit: WorkspaceSurfacePicker.Hit) -> SurfaceSculptPick? {
         let id = hit.objectID
         guard canEditImportedSurfaceSculpt(on: id), importedMembranes[id]?.surface == nil,
-              let object = workspaceObject(id), let geometry = Self.sculptGeometry(object),
-              let anchor = geometry.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
-                                           barycentric: hit.triangle.barycentric),
+              let object = workspaceObject(id), let shell = Self.balloonShell(for: object),
+              let triangle = shell.surface.sourceTriangle(hit.triangle) else { return nil }
+        let geometry = shell.surface.kernel(modelID: shell.modelID)
+        guard let anchor = geometry.anchor(onSourceFace: triangle.face, corners: triangle.corners,
+                                           barycentric: triangle.barycentric),
               let frame = geometry.frame(for: anchor) else { return nil }
         return SurfaceSculptPick(objectID: id, anchor: anchor, frame: frame)
     }
@@ -1820,17 +1868,17 @@ final class SceneState {
     }
 
     private static func sculptGeometry(_ object: SceneObject) -> ImportedSurfaceForce? {
-        switch object.kind {
-        case .balloon: HeartPreviewMesh.sculptKernel(objectID: object.id, size: object.size)
-        case .imported(let model): sculptGeometry(model)
-        default: nil
-        }
+        balloonShell(for: object).map { $0.surface.kernel(modelID: $0.modelID) }
     }
 
-    private static func sculptGeometry(_ model: ImportedModel) -> ImportedSurfaceForce? {
-        guard let mesh = model.localSculptMesh, let index = model.rigidContact,
-              let identity = model.localSurfaceSculptGeometry(for: mesh) else { return nil }
-        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity)
+    /// A starting footprint radius and peak for new force and sculpt drafts. The earlier
+    /// single-asset prototypes keep their millimetre defaults; others scale with the balloon.
+    func surfaceAuthoringScale(on id: UUID) -> Double? {
+        guard let object = workspaceObject(id), let shell = Self.balloonShell(for: object),
+              shell.surface.identity.assetSHA256 != ImportedModel.donutCarrierSHA256,
+              !shell.surface.identity.isRoundNormalAsset else { return nil }
+        let length = shell.surface.characteristicLength
+        return length.isFinite && length > 0 ? length : nil
     }
 
     private func canDisplayImportedSculpt(on id: UUID) -> Bool {
@@ -1857,7 +1905,7 @@ final class SceneState {
     func canEditImportedSurfaceForce(on id: UUID) -> Bool {
         _ = membraneMembershipRevision
         guard let object = workspaceObject(id) else { return false }
-        return surfaceForceModel(for: object) != nil
+        return surfaceForceShell(for: object) != nil
     }
 
     func usesRelativeImportedSurfaceForce(on id: UUID) -> Bool {
@@ -1874,16 +1922,18 @@ final class SceneState {
         guard let object = workspaceObject(id) else { return false }
         let point = SIMD3<Float>(MembranePose(object).local(SIMD3<Double>(hit.point)))
         let bounds = ImportedRigidContact.Bounds(lower: point, upper: point)
-        return Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: objects)
+        return Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure,
+                                        conforming: importedMembranes[id]?.conforms == true, on: object, obstacles: objects)
     }
 
     @discardableResult
     func stageImportedSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
         let id = hit.objectID
         guard canStageImportedSurfaceForcePick(hit), let object = workspaceObject(id),
+              let triangle = Self.balloonShell(for: object)?.surface.sourceTriangle(hit.triangle),
               let force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
-              let anchor = force.anchor(onSourceFace: hit.triangle.sourceFace, corners: hit.triangle.corners,
-                                       barycentric: hit.triangle.barycentric),
+              let anchor = force.anchor(onSourceFace: triangle.face, corners: triangle.corners,
+                                       barycentric: triangle.barycentric),
               force.supportsForceAnchor(anchor), let frame = force.frame(for: anchor) else { return false }
         pendingSurfaceForcePick = SurfaceForcePick(objectID: id, anchor: anchor, frame: frame)
         return true
@@ -1898,8 +1948,7 @@ final class SceneState {
         importedSurfaceForces[id]?.frame(for: anchor)
     }
 
-    /// Opt-in BX-33 on the same verified, single-mesh open Donut used
-    /// by the imported membrane. A miss (including through the hole) stays a miss.
+    /// Pick a force point on the balloon's real triangles. A miss (including through a hole) stays a miss.
     func pickImportedSurfaceForceAnchor(on id: UUID, from worldOrigin: SIMD3<Double>,
                                         along worldDirection: SIMD3<Double>) -> ImportedSurfaceForce.Anchor? {
         guard let object = workspaceObject(id), importedMembranes[id]?.surface == nil,
@@ -1924,23 +1973,24 @@ final class SceneState {
         if removed || removedUnavailable || removedParked { importedSurfaceForceRevision = UUID() }
     }
 
-    /// Unfixing a balloon or turning its local membrane off keeps the authored force without its
-    /// motion. It does not act while parked and returns once the balloon can carry it again.
-    private func parkImportedSurfaceForce(for id: UUID) {
-        guard let force = importedSurfaceForces.removeValue(forKey: id) else { return }
+    /// Unfixing a balloon (or a mode that cannot carry the force) keeps the authored force without
+    /// its motion. It does not act while parked and returns once the balloon can carry it again.
+    @discardableResult
+    private func parkImportedSurfaceForce(for id: UUID) -> Bool {
+        guard let force = importedSurfaceForces.removeValue(forKey: id) else { return false }
         if let saved = force.checkpoint, saved.definition != nil {
             parkedImportedSurfaceForces[id] = ImportedSurfaceForce.Checkpoint(geometry: saved.geometry,
                 definition: saved.definition, lastFootprint: nil, motions: [])
         }
         clearImportedSurfaceForcePick(on: id)
         importedSurfaceForceRevision = UUID()
+        return true
     }
 
     private func restoreParkedImportedSurfaceForce(for id: UUID) {
         guard importedSurfaceForces[id] == nil, let saved = parkedImportedSurfaceForces[id],
-              let object = workspaceObject(id), surfaceForceModel(for: object) != nil,
-              case .imported(let model) = object.kind,
-              let force = Self.restoreImportedSurfaceForce(saved, model: model) else { return }
+              let object = workspaceObject(id), surfaceForceShell(for: object) != nil,
+              let force = Self.restoreImportedSurfaceForce(saved, object: object) else { return }
         parkedImportedSurfaceForces.removeValue(forKey: id)
         importedSurfaceForces[id] = force
         importedSurfaceForceRevision = UUID()
@@ -1957,24 +2007,22 @@ final class SceneState {
         guard var force = importedSurfaceForces[id] ?? surfaceForceBinding(for: object),
               force.setControl(control) else { return false }
         importedSurfaceForces[id] = force
+        // A live force supersedes one kept parked from an earlier mode.
+        parkedImportedSurfaceForces.removeValue(forKey: id)
         importedSurfaceForceRevision = UUID()
         return true
     }
 
-    private func surfaceForceModel(for object: SceneObject) -> (ImportedModel, PhotoMesh, ImportedRigidContact)? {
-        guard object.fixed, object.importedAsBalloon, case .imported(let model) = object.kind else { return nil }
-        if !model.isExactRoundNormalCarrier {
-            guard let membrane = importedMembranes[object.id], membrane.checkpoint.chamber == nil,
-                  importedDoublePresses[object.id] == nil else { return nil }
-        }
-        guard let mesh = model.localSurfaceForceMesh, let index = model.rigidContact else { return nil }
-        return (model, mesh, index)
+    /// A fixed balloon carries a sustained force on its own shell, with or without the local press.
+    /// Only the Donut's sealed chamber, its two-pad trial and the built-in whole-body membrane exclude it.
+    private func surfaceForceShell(for object: SceneObject) -> (surface: BalloonSurface, modelID: UUID)? {
+        guard object.fixed, object.isBalloon, membranes[object.id] == nil, importedDoublePresses[object.id] == nil,
+              importedMembranes[object.id]?.checkpoint.chamber == nil else { return nil }
+        return Self.balloonShell(for: object)
     }
 
     private func surfaceForceBinding(for object: SceneObject) -> ImportedSurfaceForce? {
-        guard let (model, mesh, index) = surfaceForceModel(for: object),
-              let geometry = model.localSurfaceForceGeometry(for: mesh) else { return nil }
-        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: geometry)
+        surfaceForceShell(for: object).map { $0.surface.kernel(modelID: $0.modelID) }
     }
 
     /// Opt-in two-pad prototype used by the isolated diagnostics.
@@ -1983,7 +2031,7 @@ final class SceneState {
               importedDoublePresses[balloonID]?.checkpoint.chamber == nil,
               tools.count == 2, Set(tools).count == tools.count,
               let balloon = workspaceObject(balloonID), case .imported(let model) = balloon.kind,
-              let mesh = model.localMembraneMesh, let index = model.rigidContact else { return false }
+              let mesh = model.donutCarrierMesh, let index = model.rigidContact else { return false }
         for id in tools {
             guard let tool = workspaceObject(id), tool.fixed, !tool.isBalloon,
                   case .imported(let prop) = tool.kind, prop.rigidContact != nil,
@@ -2050,7 +2098,7 @@ final class SceneState {
               importedDoublePresses[balloonID] == nil, importedMembranes[balloonID]?.checkpoint == .rest,
               importedSurfaceForces[balloonID] == nil, importedSurfaceSculpts[balloonID] == nil
         else { return .notReady }
-        guard case let .imported(model) = balloon.kind, let membrane = model.localMembraneMesh,
+        guard case let .imported(model) = balloon.kind, let membrane = model.donutCarrierMesh,
               let shell = model.rigidContact, let chamber = DonutAirChamber(mesh: membrane, collectPairedSource: true)
         else { return .unpairedSource }
         refreshPlacementPenetrations()
@@ -2195,10 +2243,19 @@ final class SceneState {
         (membraneSolids[id] != nil, membraneSolids[id]?.isComplete ?? false)
     }
 
+    /// The built-in balloon's earlier whole-body membrane, against convex imported solids only.
+    /// It and the generic local press are alternatives on the same balloon.
+    func canSetExperimentalMembrane(_ enabled: Bool, for id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        return !enabled || importedMembranes[id] == nil
+    }
+
     func setExperimentalMembrane(_ enabled: Bool, for id: UUID) {
         guard let object = objects.first(where: { $0.id == id }), object.kind == .balloon,
-              enabled != (membranes[id] != nil) else { return }
+              enabled != (membranes[id] != nil), canSetExperimentalMembrane(enabled, for: id) else { return }
         if enabled {
+            // The whole-body membrane replaces the shell display; a sustained force waits parked.
+            parkImportedSurfaceForce(for: id)
             if membranes.isEmpty {
                 for candidate in objects {
                     if case .imported(let model) = candidate.kind { prepareMembranePlatform(candidate, model: model) }
@@ -2214,9 +2271,11 @@ final class SceneState {
                 membraneSolids.removeAll()
                 membranePlatformPoses.removeAll()
             }
+            restoreParkedImportedSurfaceForce(for: id)
         }
         if enabled { clearImportedSurfaceSculptPick(on: id) }
-        if importedSurfaceSculpts[id] != nil { importedMembraneSurfaces[id] = displayImportedSurface(on: id) }
+        importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+        membraneGeometryRevision = UUID()
         membraneMembershipRevision = UUID()
         schedulePlacementValidation()
     }
@@ -2292,10 +2351,11 @@ final class SceneState {
         guard !isPaused else { return }
         vrm.advance(by: Double(delta))
         let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
-        let roundForces = importedSurfaceForces.compactMap { id, force in
-            force.geometryIdentity.isRoundNormalAsset && force.hasWork ? id : nil
+        // A force on a balloon without the local press steps on its own shell.
+        let standaloneForces = importedSurfaceForces.compactMap { id, force in
+            force.hasWork && importedMembranes[id] == nil ? id : nil
         }
-        guard !activeBodies.isEmpty || hasActiveMembranes || !roundForces.isEmpty else {
+        guard !activeBodies.isEmpty || hasActiveMembranes || !standaloneForces.isEmpty else {
             simulationRemainder = 0
             return
         }
@@ -2342,9 +2402,10 @@ final class SceneState {
                     if let pressure = importedMembranes[object.id]?.surface {
                         // Real contact always solves first. A remote force may still
                         // run independently; the rigid-pad solver never sees it.
+                        let conforming = importedMembranes[object.id]?.conforms == true
                         importedSurfaceForces[object.id]?.advance(by: Double(Self.step), paused: false,
                             allowsContactFootprint: { bounds, padding in
-                                Self.openLayerIsSeparate(bounds, padding: padding, from: pressure,
+                                Self.openLayerIsSeparate(bounds, padding: padding, from: pressure, conforming: conforming,
                                                          on: object, obstacles: obstacles)
                             })
                     } else {
@@ -2352,16 +2413,19 @@ final class SceneState {
                     }
                 }
             }
-            for id in roundForces {
-                guard let object = updated.first(where: { $0.id == id }), object.fixed,
-                      case .imported(let model) = object.kind, model.isExactRoundNormalCarrier
+            for id in standaloneForces {
+                guard let object = updated.first(where: { $0.id == id }), surfaceForceShell(for: object) != nil
                 else { continue }
-                // Only the affected triangles plus their requested motion can block
-                // this preview; rest-shell placement is validated separately.
-                importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false,
-                    allowsContactFootprint: { footprint, padding in
-                        Self.roundForceAreaClear(footprint, padding: padding, on: object, among: updated)
-                    })
+                if case .imported(let model) = object.kind, model.isExactRoundNormalCarrier {
+                    // Only the affected triangles plus their requested motion can block
+                    // this preview; rest-shell placement is validated separately.
+                    importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false,
+                        allowsContactFootprint: { footprint, padding in
+                            Self.roundForceAreaClear(footprint, padding: padding, on: object, among: updated)
+                        })
+                } else {
+                    importedSurfaceForces[id]?.advance(by: Double(Self.step), paused: false)
+                }
             }
             simulationRemainder -= Self.step
         }
@@ -2396,11 +2460,23 @@ final class SceneState {
         }
     }
 
+    /// Whether an authored force or sculpt area stays clear of the live press and of nearby props.
+    /// A conforming press edits exactly the touched sheet and its rim, so its own extent is the test;
+    /// the Donut's single patch is judged by its support sphere.
     private static func openLayerIsSeparate(_ footprint: ImportedRigidContact.Bounds, padding: SIMD3<Double>,
-                                            from pressure: ImportedMembraneSurface, on object: SceneObject,
-                                            obstacles: [SceneObject]) -> Bool {
-        let radius = pressure.supportRadius + pressure.amplitude
-        guard footprint.distanceSquared(to: pressure.anchor, padding: padding) > radius * radius else { return false }
+                                            from pressure: ImportedMembraneSurface, conforming: Bool = false,
+                                            on object: SceneObject, obstacles: [SceneObject]) -> Bool {
+        if conforming {
+            var pressed = ImportedRigidContact.Bounds()
+            for edit in pressure.edits { pressed.include(.init(lower: edit.position, upper: edit.position)) }
+            let low = SIMD3<Double>(pressed.lower) - padding, high = SIMD3<Double>(pressed.upper) + padding
+            let overlaps = simd_reduce_min(simd_min(SIMD3<Double>(footprint.upper) - low,
+                                                    high - SIMD3<Double>(footprint.lower))) >= 0
+            guard !overlaps else { return false }
+        } else {
+            let radius = pressure.supportRadius + pressure.amplitude
+            guard footprint.distanceSquared(to: pressure.anchor, padding: padding) > radius * radius else { return false }
+        }
         let frame = MembranePose(object)
         for obstacle in obstacles where !obstacle.isBalloon {
             guard case .imported(let model) = obstacle.kind, let root = model.rigidContact?.nodes.first else { continue }
@@ -2475,15 +2551,17 @@ final class SceneState {
             var edits = pressure.edits
             var authoringLayers: ImportedMembraneSurface.AuthoringLayers = []
             var shownForceBounds: ImportedRigidContact.Bounds?
+            let conforming = importedMembranes[id]?.conforms == true
             if let surface = force?.surface, let bounds = force?.displayedBounds,
-               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: placements) {
+               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, conforming: conforming,
+                                        on: object, obstacles: placements) {
                 edits += surface.edits
                 authoringLayers.insert(.force)
                 shownForceBounds = bounds
             }
             if let sculpt, canDisplayImportedSculpt(on: id),
-               Self.openLayerIsSeparate(sculpt.layer.bounds, padding: .zero,
-                                        from: pressure, on: object, obstacles: placements) {
+               Self.openLayerIsSeparate(sculpt.layer.bounds, padding: .zero, from: pressure, conforming: conforming,
+                                        on: object, obstacles: placements) {
                 let bounds = sculpt.layer.bounds
                 // Keep the pressure and existing force display unchanged. A
                 // conflicting sculpt stays authored, but is not shown on this frame.
@@ -2538,12 +2616,25 @@ final class SceneState {
             importedDoublePresses[object.id] = prototype
             return
         }
-        guard var membrane = importedMembranes[object.id] else { return }
+        guard var membrane = importedMembranes[object.id], let shell = Self.balloonShell(for: object) else { return }
+        if membrane.conforms {
+            // Every prop near the shell presses with its own finite triangles, in the balloon's frame.
+            let frame = MembranePose(object)
+            let tools = obstacles.compactMap { obstacle -> ImportedSheetPress.Tool? in
+                guard !obstacle.isBalloon, let shape = Self.pressShape(for: obstacle)?.shape else { return nil }
+                let pose = MembranePose(obstacle)
+                return .init(id: obstacle.id, shape: shape, origin: frame.local(pose.origin),
+                             rotation: frame.rotation.inverse * pose.rotation)
+            }
+            membrane.advance(tools: tools, by: Double(Self.step))
+            importedMembranes[object.id] = membrane
+            return
+        }
         let loadedPatch = membrane.loadedPressPatch
         let bearingBalloon: (modelID: UUID, pose: MembranePose)?
         if loadedPatch != nil, membrane.checkpoint.chamber == nil, importedSurfaceAnchors[object.id] == nil,
-           object.fixed, manipulatedID != object.id, case .imported(let model) = object.kind {
-            bearingBalloon = (model.id, MembranePose(object))
+           object.fixed, manipulatedID != object.id {
+            bearingBalloon = (shell.modelID, MembranePose(object))
         } else {
             bearingBalloon = nil
         }
@@ -2552,9 +2643,9 @@ final class SceneState {
         var staticBearing: ImportedLocalMembrane.StaticBearing?
         for obstacle in obstacles {
             let key: ImportedLocalMembrane.StaticBearing.Key?
-            if let bearingBalloon, obstacle.fixed, manipulatedID != obstacle.id, case .imported(let prop) = obstacle.kind {
+            if let bearingBalloon, obstacle.fixed, manipulatedID != obstacle.id, let tool = Self.pressShape(for: obstacle) {
                 key = .init(balloonModelID: bearingBalloon.modelID, balloonPose: bearingBalloon.pose,
-                            toolID: obstacle.id, toolModelID: prop.id, toolPose: MembranePose(obstacle))
+                            toolID: obstacle.id, toolModelID: tool.modelID, toolPose: MembranePose(obstacle))
             } else {
                 key = nil
             }
@@ -2579,11 +2670,21 @@ final class SceneState {
         importedMembranes[object.id] = membrane
     }
 
+    /// The finite triangle shape a prop presses with: an imported prop's own mesh, or the
+    /// preset sphere and box at their size. Its identity keys the static-bearing cache.
+    static func pressShape(for obstacle: SceneObject) -> (shape: ImportedRigidContact, modelID: UUID)? {
+        switch obstacle.kind {
+        case .imported(let prop): prop.rigidContact.map { ($0, prop.id) }
+        case .sphere, .box: PresetPressShapes.shape(for: obstacle).map { ($0, obstacle.id) }
+        default: nil
+        }
+    }
+
     func importedMembraneContact(on object: SceneObject, with obstacle: SceneObject,
                                  loadedPatch: ImportedRigidContact.LoadedPressPatch? = nil) -> ImportedRigidContact.SurfaceContact? {
-        guard let membrane = importedMembranes[object.id], case .imported(let model) = object.kind,
-              let shape = model.rigidContact, !obstacle.isBalloon,
-              case .imported(let prop) = obstacle.kind, let toolMesh = prop.rigidContact else { return nil }
+        guard let membrane = importedMembranes[object.id], !obstacle.isBalloon,
+              let shape = Self.balloonShell(for: object)?.surface.index,
+              let toolMesh = Self.pressShape(for: obstacle)?.shape else { return nil }
         let pose = MembranePose(object)
         let tool = MembranePose(obstacle)
         var positions = importedDoublePresses[object.id]?.collisionPositions ?? membrane.collisionPositions
@@ -2856,7 +2957,7 @@ extension SceneState {
             if let saved = obliqueCheckpoints[record.id] ?? diskCompatible ?? unavailableImportedDoublePresses[record.id],
                saved.containsPersistentTrial {
                 doublePresses.append(.init(objectID: record.id, state: saved))
-            } else if let saved = importedMembranes[record.id]?.checkpoint ?? unavailableImportedMembranes[record.id] {
+            } else if let saved = importedMembranes[record.id]?.persistentCheckpoint ?? unavailableImportedMembranes[record.id] {
                 imported.append(.init(objectID: record.id, state: saved))
             }
         }
@@ -2951,6 +3052,7 @@ extension SceneState {
         let surfaceAnchorStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceAnchors ?? []).map {
             ($0.objectID, $0.state)
         })
+        let parkedForceIDs = Set((checkpoint?.parkedSurfaceForces ?? []).map(\.objectID))
         let importedProps = checkpoint?.requiredImportedPropIDs ?? []
         var restored: [SceneObject] = []
         var missing: [SceneDocument.Object] = []
@@ -2986,11 +3088,23 @@ extension SceneState {
                 }
             }
             let object = restoredObject(record, kind: kind, size: size, body: bodies[record.id])
+            let hasSurfaceState = [importedStates[record.id] != nil, surfaceForceStates[record.id] != nil,
+                                   sculptStates[record.id] != nil, surfaceAnchorStates[record.id] != nil,
+                                   parkedForceIDs.contains(record.id)].contains(true)
+            if hasSurfaceState, object.importedAsBalloon, case .imported(let model) = kind {
+                // Build a large shell away from the main actor before binding its saved states.
+                try await model.prepareBalloonSurface()
+            }
+            // A bundled Heart has no external original to relink. Its saved state must bind here.
+            func unavailable() throws {
+                if kind == .balloon { throw SceneDocument.DocumentError.invalidContents }
+                missing.append(record)
+            }
             let boundAnchor: ImportedSurfaceAnchor?
             if let saved = surfaceAnchorStates[record.id] {
                 guard let anchor = Self.bindSurfaceAnchor(saved, to: object) else {
                     // Preserve the authored point with its unavailable original.
-                    missing.append(record)
+                    try unavailable()
                     continue
                 }
                 boundAnchor = anchor
@@ -2998,9 +3112,8 @@ extension SceneState {
                 boundAnchor = nil
             }
             if let saved = importedStates[record.id] {
-                guard case .imported(let model) = kind,
-                      let membrane = Self.restoreImportedMembrane(saved, model: model) else {
-                    missing.append(record)
+                guard let membrane = Self.restoreImportedMembrane(saved, object: object) else {
+                    try unavailable()
                     continue
                 }
                 guard membrane.isBoundToMesh else { throw SceneDocument.DocumentError.invalidContents }
@@ -3016,11 +3129,12 @@ extension SceneState {
                 restoredDoublePresses[record.id] = prototype
             }
             if let saved = surfaceForceStates[record.id] {
-                guard case .imported(let model) = kind, let force = Self.restoreImportedSurfaceForce(saved, model: model) else {
+                guard let force = Self.restoreImportedSurfaceForce(saved, object: object) else {
                     // Keep the original checkpoint visible as an unavailable resource,
                     // never transfer it to different triangle/vertex numbering.
                     restoredImportedMembranes.removeValue(forKey: record.id)
-                    missing.append(record)
+                    restoredDoublePresses.removeValue(forKey: record.id)
+                    try unavailable()
                     continue
                 }
                 restoredSurfaceForces[record.id] = force
@@ -3118,6 +3232,9 @@ extension SceneState {
                                                  uniquingKeysWith: { first, _ in first })
         importedSurfaceSculpts = restoredSculpts
         importedSurfaceAnchors = restoredSurfaceAnchors
+        // Earlier files parked a Donut force while its local press was off. A fixed balloon
+        // now carries a force without the press, so the same authored force resumes on it.
+        for id in Array(parkedImportedSurfaceForces.keys) { restoreParkedImportedSurfaceForce(for: id) }
         discardRoundPadPreparations()
         roundPadSupports = restoredPads
         unresolvedRoundHeldPads = unresolvedPads
@@ -3156,24 +3273,26 @@ extension SceneState {
     }
 
     private static func restoreImportedMembrane(_ saved: ImportedLocalMembrane.Checkpoint,
-                                                model: ImportedModel) -> ImportedLocalMembrane? {
-        guard let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
-        let chamber = saved.chamber == nil ? nil : model.localAirChamber()
-        guard saved.chamber == nil || chamber != nil else { return nil }
-        return ImportedLocalMembrane(mesh: mesh, indexedBy: index, checkpoint: saved, chamber: chamber)
+                                                object: SceneObject) -> ImportedLocalMembrane? {
+        guard let shell = balloonShell(for: object) else { return nil }
+        var chamber: DonutAirChamber?
+        if saved.chamber != nil {
+            // Only the Donut's own faces bound a sealed chamber.
+            guard case .imported(let model) = object.kind, let sealed = model.localAirChamber() else { return nil }
+            chamber = sealed
+        }
+        return localMembrane(on: shell.surface, checkpoint: saved, chamber: chamber)
     }
 
     private static func restoreImportedSurfaceForce(_ saved: ImportedSurfaceForce.Checkpoint,
-                                                     model: ImportedModel) -> ImportedSurfaceForce? {
-        guard let mesh = model.localSurfaceForceMesh, let index = model.rigidContact,
-              let identity = model.localSurfaceForceGeometry(for: mesh) else { return nil }
-        return ImportedSurfaceForce(modelID: model.id, mesh: mesh, index: index, geometry: identity, restoring: saved)
+                                                     object: SceneObject) -> ImportedSurfaceForce? {
+        balloonShell(for: object).flatMap { $0.surface.kernel(modelID: $0.modelID, restoring: saved) }
     }
 
     private static func restoreImportedDoublePress(_ saved: ImportedDoublePressMembrane.Checkpoint,
                                                     model: ImportedModel) throws
         -> (ImportedLocalMembrane, ImportedDoublePressMembrane)? {
-        guard let mesh = model.localMembraneMesh, let index = model.rigidContact else { return nil }
+        guard let mesh = model.donutCarrierMesh, let index = model.rigidContact else { return nil }
         let chamber = saved.chamber == nil ? nil : model.localAirChamber()
         guard saved.chamber == nil || chamber != nil else { return nil }
         guard let prototype = ImportedDoublePressMembrane(mesh: mesh, index: index, checkpoint: saved,
@@ -3190,7 +3309,7 @@ extension SceneState {
         let toolIDs = saved.presses.map(\.toolID)
         let selected = toolIDs.compactMap { id in objects.first { $0.id == id } }
         guard let balloon = objects.first(where: { $0.id == balloonID }), selected.count == toolIDs.count else { return nil }
-        guard balloon.fixed, case .imported(let model) = balloon.kind, let mesh = model.localMembraneMesh,
+        guard balloon.fixed, case .imported(let model) = balloon.kind, let mesh = model.donutCarrierMesh,
               let index = model.rigidContact, let chamber = DonutAirChamber(mesh: mesh, collectPairedSource: true) else {
             throw SceneDocument.DocumentError.invalidContents
         }
@@ -3324,10 +3443,11 @@ extension SceneState {
                 relinkedPaired[balloonID] = trial
             }
         }
+        if object.importedAsBalloon { try await model.prepareBalloonSurface() }
         // Bind the exact force before changing any of the missing resource's live state.
         let relinkedForce: ImportedSurfaceForce?
         if let saved = unavailableImportedSurfaceForces[id] {
-            guard let force = Self.restoreImportedSurfaceForce(saved, model: model) else {
+            guard let force = Self.restoreImportedSurfaceForce(saved, object: object) else {
                 throw SceneDocument.DocumentError.invalidContents
             }
             relinkedForce = force
@@ -3336,7 +3456,7 @@ extension SceneState {
         }
         let relinkedSculpt: ImportedSurfaceSculpt?
         if let saved = unavailableImportedSurfaceSculpts[id] {
-            guard let geometry = Self.sculptGeometry(model),
+            guard let geometry = Self.sculptGeometry(object),
                   let sculpt = ImportedSurfaceSculpt(restoring: saved, geometry: geometry) else {
                 throw SceneDocument.DocumentError.invalidContents
             }
@@ -3374,7 +3494,7 @@ extension SceneState {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
         }
         if let saved = unavailableImportedMembranes[id] {
-            guard let membrane = Self.restoreImportedMembrane(saved, model: model), membrane.isBoundToMesh else {
+            guard let membrane = Self.restoreImportedMembrane(saved, object: object), membrane.isBoundToMesh else {
                 throw SceneDocument.DocumentError.invalidContents
             }
             importedMembranes[id] = membrane

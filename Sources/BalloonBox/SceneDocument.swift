@@ -30,6 +30,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // Never emit the old ambiguous V18 header for a new oblique project.
     // V20 also carries actor spring force and combines earlier wall and actor records.
     private static let combinedCheckpointVersion = 20
+    // V21 carries surface states on any balloon shell, keyed by source fingerprint rather than an
+    // asset list. Earlier readers would reject them as invalid contents; they now see a newer version.
+    private static let genericBalloonSurfaceVersion = 21
 
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
@@ -430,32 +433,19 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let toolBindings = Dictionary(grouping: doublePresses.flatMap { $0.state.presses.map(\.toolID) }, by: { $0 })
             let requiredProps = importedMembraneProps ?? []
             let surfaceForces = importedSurfaceForces ?? []
-            let openMembranes = Set(imported.filter { $0.state.chamber == nil }.map(\.objectID))
             let forceIDs = Set(surfaceForces.map(\.objectID))
             let parked = parkedSurfaceForces ?? []
             let parkedIDs = Set(parked.map(\.objectID))
-            let balloonDigests = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
-                guard object.kind == .usdBalloon, let digest = object.resource?.sha256?.lowercased() else { return nil }
-                return (object.id, digest)
-            })
             let sculpts = importedSurfaceSculpts ?? []
             let sculptIDs = Set(sculpts.map(\.objectID))
-            // An authored shape is allowed to remain parked while its object is temporarily free.
-            let sculptSources = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
-                if object.kind == .balloon { return (object.id, HeartPreviewMesh.sculptAssetSHA256) }
-                guard object.kind == .usdBalloon, let digest = object.resource?.sha256?.lowercased(),
-                      digest != HeartPreviewMesh.sculptAssetSHA256,
-                      ImportedSurfaceForce.GeometryIdentity.supportsDirectSculpt(assetSHA256: digest) else { return nil }
-                return (object.id, digest)
-            })
-            let eligibleImports = Set(objects.filter {
+            let sources = Self.balloonSources(in: objects)
+            let fixedBalloons = Set(objects.filter { $0.fixed && sources[$0.id] != nil }.map(\.id))
+            // Only the Donut's own faces bound its sealed chamber and two-pad trial.
+            let fixedDonuts = Set(objects.filter {
                 $0.kind == .usdBalloon && $0.fixed &&
-                    $0.resource?.sha256?.lowercased() == ImportedModel.localMembraneSourceSHA256
+                    $0.resource?.sha256?.lowercased() == ImportedModel.donutCarrierSHA256
             }.map(\.id))
-            let eligibleRoundForces = Set(objects.filter {
-                $0.kind == .usdBalloon && $0.fixed &&
-                    $0.resource?.sha256?.lowercased() == RoundNormalH.carrierSHA256
-            }.map(\.id))
+            let sealedOrTrial = Set(imported.filter { $0.state.chamber != nil }.map(\.objectID) + doublePresses.map(\.objectID))
             let verifiedFixedProps = Set(objects.filter {
                 $0.kind == .usdProp && $0.fixed && $0.resource?.sha256 != nil
             }.map(\.id))
@@ -474,10 +464,13 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     kinds[$0.objectID] == .balloon && $0.state.isValid
                 } && (platforms.isEmpty || !membranes.isEmpty) && Set(platformIDs).count == platformIDs.count &&
                 platforms.allSatisfy { kinds[$0.objectID] == .usdProp && $0.isValid } &&
-                importedIDs.count == imported.count + doublePresses.count &&
-                imported.allSatisfy { eligibleImports.contains($0.objectID) && $0.state.isValid } &&
+                importedIDs.count == imported.count + doublePresses.count && importedIDs.isDisjoint(with: membraneIDs) &&
+                imported.allSatisfy {
+                    fixedBalloons.contains($0.objectID) && $0.state.isValid &&
+                        ($0.state.chamber == nil || fixedDonuts.contains($0.objectID))
+                } &&
                 doublePresses.allSatisfy { entry in
-                    guard eligibleImports.contains(entry.objectID), entry.state.isValid, entry.state.containsPersistentTrial,
+                    guard fixedDonuts.contains(entry.objectID), entry.state.isValid, entry.state.containsPersistentTrial,
                           !entry.state.requiresAllSourceMeshes || !sculptIDs.contains(entry.objectID),
                           entry.state.presses.allSatisfy({
                               verifiedFixedProps.contains($0.toolID) &&
@@ -487,15 +480,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 } &&
                 parkedIDs.count == parked.count && parkedIDs.isDisjoint(with: forceIDs) && parked.allSatisfy { entry in
                     entry.state.isValid && entry.state.definition != nil && entry.state.motions.isEmpty &&
-                        entry.state.lastFootprint == nil && balloonDigests[entry.objectID] != nil
+                        entry.state.lastFootprint == nil && Self.matches(entry.state.geometry, sources[entry.objectID])
                 } &&
+                // A fixed balloon carries a force on its own shell, with or without the local press,
+                // but not during the Donut's sealed chamber or two-pad trial.
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
-                    entry.state.isValid && (entry.state.geometry.isRoundNormalAsset ?
-                        eligibleRoundForces.contains(entry.objectID) :
-                        eligibleImports.contains(entry.objectID) && openMembranes.contains(entry.objectID))
+                    entry.state.isValid && fixedBalloons.contains(entry.objectID) &&
+                        !sealedOrTrial.contains(entry.objectID) && Self.matches(entry.state.geometry, sources[entry.objectID])
                 } &&
+                // An authored shape is allowed to remain parked while its object is temporarily free.
                 sculptIDs.count == sculpts.count && sculpts.allSatisfy {
-                    sculptSources[$0.objectID] == $0.state.geometry.assetSHA256 && $0.state.isValid
+                    $0.state.isValid && Self.matches($0.state.geometry, sources[$0.objectID])
                 } &&
                 (requiredProps.isEmpty || !imported.isEmpty || doublePresses.contains { $0.state.hasObliqueWall }) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
@@ -521,12 +516,34 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
         private func anchorsMatchSources(in objects: [Object]) -> Bool {
             guard let anchors = importedSurfaceAnchors, !anchors.isEmpty else { return true }
-            let source = Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, String)? in
-                guard object.kind == .usdBalloon, let digest = object.resource?.sha256 else { return nil }
-                return (object.id, digest.lowercased())
-            })
+            let sources = Self.balloonSources(in: objects)
             return Set(anchors.map(\.objectID)).count == anchors.count && anchors.allSatisfy {
-                $0.state.isValid && source[$0.objectID] == $0.state.geometry.assetSHA256
+                $0.state.isValid && Self.matches($0.state.geometry, sources[$0.objectID])
+            }
+        }
+
+        /// Where a balloon's saved surface state comes from. An imported balloon is keyed by its source
+        /// fingerprint. The bundled Heart has no file fingerprint here; binding checks its mesh identity.
+        fileprivate enum BalloonSource: Equatable {
+            case file(String)
+            case builtin
+        }
+
+        fileprivate static func balloonSources(in objects: [Object]) -> [UUID: BalloonSource] {
+            Dictionary(uniqueKeysWithValues: objects.compactMap { object -> (UUID, BalloonSource)? in
+                switch object.kind {
+                case .balloon: return (object.id, .builtin)
+                case .usdBalloon: return object.resource?.sha256.map { (object.id, .file($0.lowercased())) }
+                default: return nil
+                }
+            })
+        }
+
+        fileprivate static func matches(_ geometry: ImportedSurfaceForce.GeometryIdentity, _ source: BalloonSource?) -> Bool {
+            switch source {
+            case .file(let digest): geometry.assetSHA256 == digest
+            case .builtin: true
+            case nil: false
             }
         }
     }
@@ -721,7 +738,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.builtinHeartSculptVersion || version == Self.roundPairedForceVersion ||
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
-                version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion else {
+                version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion ||
+                version == Self.genericBalloonSurfaceVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -821,8 +839,34 @@ struct SceneDocument: Codable, Equatable, Sendable {
         return avatars.count > 1 ? multipleAvatarsVersion : nil
     }
 
+    /// Surface states an earlier reader rejected: the local press, force or anchor on a balloon other
+    /// than the Donut and Round prototypes, a sculpt on any other shell, a Donut force without its
+    /// local press, or an anchor with its own support radius.
+    private static func usesGenericBalloonSurface(objects: [Object], checkpoint: Checkpoint?) -> Bool {
+        guard let checkpoint else { return false }
+        let donut = ImportedModel.donutCarrierSHA256
+        let donutIDs = Set(objects.filter {
+            $0.kind == .usdBalloon && $0.resource?.sha256?.lowercased() == donut
+        }.map(\.id))
+        let openPress = Set((checkpoint.importedMembranes ?? []).filter { $0.state.chamber == nil }.map(\.objectID))
+        func isPrototypeForce(_ entry: Checkpoint.ImportedSurfaceForceState, parked: Bool) -> Bool {
+            let geometry = entry.state.geometry
+            return geometry.isRoundNormalAsset ||
+                (geometry.assetSHA256 == donut && (parked || openPress.contains(entry.objectID)))
+        }
+        return (checkpoint.importedMembranes ?? []).contains { !donutIDs.contains($0.objectID) } ||
+            (checkpoint.importedSurfaceForces ?? []).contains { !isPrototypeForce($0, parked: false) } ||
+            (checkpoint.parkedSurfaceForces ?? []).contains { !isPrototypeForce($0, parked: true) } ||
+            (checkpoint.importedSurfaceSculpts ?? []).contains { !$0.state.geometry.isLegacyAsset } ||
+            (checkpoint.importedSurfaceAnchors ?? []).contains { record in
+                let geometry = record.state.geometry
+                return record.state.radiusMetres != nil || !(geometry.assetSHA256 == donut || geometry.isRoundNormalAsset)
+            }
+    }
+
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if usesGenericBalloonSurface(objects: objects, checkpoint: checkpoint) { return genericBalloonSurfaceVersion }
         let actor = actorVersion(for: avatars)
         if hasObliqueWall(checkpoint) || (hasPairedWall(checkpoint) && actor != nil) ||
             checkpoint?.importedSurfaceAnchors?.isEmpty == false || checkpoint?.roundHeldPads?.isEmpty == false {

@@ -1262,14 +1262,18 @@ final class PhotoBackground {
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }
                 let surface = importedMembranes[object.id]
+                // A deformed shell numbers all parts' vertices in this same order.
+                var vertexOffset = 0
                 projection.append(contentsOf: geometry.parts.map { part in
+                    let offset = vertexOffset
+                    vertexOffset += part.mesh.positions.count
                     if let rounded = surface?.roundPad, let roles = rounded.basis.photoRoles,
                        part.roundNormalHRoles != nil, part.opaqueFaceRanges.isEmpty {
                         return PhotoObject(mesh: rounded.displayedMesh(), position: object.position, size: .one,
                             orientation: object.orientation, color: part.color, objectID: object.id,
                             material: part.material, roundNormalHRoles: roles)
                     }
-                    return PhotoObject(mesh: surface?.deform(part.mesh) ?? part.mesh,
+                    return PhotoObject(mesh: surface?.deform(part.mesh, vertexOffset: offset) ?? part.mesh,
                         position: object.position, size: .one, orientation: object.orientation, color: part.color,
                         objectID: object.id, material: part.material, opaqueFaceRanges: part.opaqueFaceRanges,
                         roundNormalHRoles: part.roundNormalHRoles)

@@ -6,7 +6,8 @@ import RealityKit
 import simd
 
 struct ImportedModel: Equatable {
-    static let localMembraneSourceSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
+    /// Donut P r866. Its sealed air chamber and two-pad trial address this mesh's own faces.
+    static let donutCarrierSHA256 = "d8d60e43261d6b855e24bb3f561adfefd5051df146e28cdbb6c9cb20f0e301a5"
 
     // Exact static USDZ carrier from Docs/Heart-Normal-2-Static-USDZ.md.
     private static let heartNormalStaticSourceSHA256 = "0630bc3eb36967ec4b4d719177d44dae5972a68db6ce1783ee39f1ca87647a91"
@@ -17,12 +18,22 @@ struct ImportedModel: Equatable {
     // The static USDZ carrier preserves the GLB's triangle order (zero-based).
     private static let roundPOpaqueRollFaces = [113188..<139300, 252488..<279112]
 
+    /// Where a photo part's material lives in the workspace entity: the n-th enabled
+    /// model node in depth-first order, and the material index of that node's part.
+    struct MaterialSlot: Equatable, Sendable {
+        let node: Int
+        let material: Int
+    }
+
     struct PhotoPart {
         let mesh: PhotoMesh
         let color: SIMD4<UInt8>
         var material: PhotoMaterial? = nil
         var opaqueFaceRanges: [Range<Int>] = []
         var roundNormalHRoles: Data? = nil
+        var materialSlot = MaterialSlot(node: 0, material: 0)
+        /// Source UVs in RealityKit's convention, for the deformed workspace copy.
+        var viewportUVs: [SIMD2<Float>]? = nil
     }
 
     @MainActor
@@ -30,7 +41,8 @@ struct ImportedModel: Equatable {
         var result: (parts: [PhotoPart], isIncomplete: Bool)?
         var coverage: [ImportedOpacityTextures.PartKey: ImportedOpacityTextures.Coverage] = [:]
         var airChamber: DonutAirChamber?
-        var bx33GeometryIdentity: ImportedSurfaceForce.GeometryIdentity?
+        // Built once per loaded model; `.some(nil)` records a model without a usable shell.
+        var surface: BalloonSurface??
     }
 
     // Only the verified Donut is eligible. A model or solver owns the geometry
@@ -71,32 +83,59 @@ struct ImportedModel: Equatable {
         ["usdz", "glb", "gltf"].contains((name as NSString).pathExtension.lowercased())
     }
 
+    /// The deformable shell for local press, direct sculpt, sustained force and anchors:
+    /// all visible parts in rigid-contact order. Any complete static mesh with a contact index qualifies.
     @MainActor
-    var localMembraneMesh: PhotoMesh? {
-        guard sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256, rigidContact != nil else { return nil }
+    var balloonSurface: BalloonSurface? {
+        if let cached = photoPartsCache.surface { return cached }
+        let surface = surfaceSource.flatMap { BalloonSurface.make(assetSHA256: $0.sha, parts: $0.parts, index: $0.index) }
+        photoPartsCache.surface = .some(surface)
+        return surface
+    }
+
+    /// Build the shell away from the main actor, ahead of the first edit on a large mesh.
+    @MainActor
+    @discardableResult
+    func prepareBalloonSurface() async throws -> BalloonSurface? {
+        if let cached = photoPartsCache.surface { return cached }
+        guard let source = surfaceSource else {
+            photoPartsCache.surface = .some(nil)
+            return nil
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            BalloonSurface.make(assetSHA256: source.sha, parts: source.parts, index: source.index)
+        }
+        let surface = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        try Task.checkCancellation()
+        if photoPartsCache.surface == nil { photoPartsCache.surface = .some(surface) }
+        return photoPartsCache.surface ?? surface
+    }
+
+    @MainActor
+    private var surfaceSource: (sha: String, parts: [BalloonSurface.Source], index: ImportedRigidContact)? {
+        guard let rigidContact, let sha = (sceneResource?.sha256 ?? sourceSHA256)?.lowercased() else { return nil }
+        let geometry = photoParts()
+        guard !geometry.isIncomplete, !geometry.parts.isEmpty else { return nil }
+        return (sha, geometry.parts.map {
+            BalloonSurface.Source(mesh: $0.mesh, materialSlot: $0.materialSlot, viewportUVs: $0.viewportUVs)
+        }, rigidContact)
+    }
+
+    /// The exact single-mesh Donut, for its sealed air chamber and two-pad trial only.
+    @MainActor
+    var donutCarrierMesh: PhotoMesh? {
+        guard sceneResource?.sha256?.lowercased() == Self.donutCarrierSHA256, rigidContact != nil else { return nil }
         let geometry = photoParts()
         guard !geometry.isIncomplete, geometry.parts.count == 1 else { return nil }
         return geometry.parts.first?.mesh
     }
 
-    /// Static surface work does not enable the Donut's membrane force or air solver.
-    @MainActor
-    var localSculptMesh: PhotoMesh? {
-        if let mesh = localMembraneMesh { return mesh }
-        guard sceneResource?.sha256?.lowercased() == RoundNormalH.carrierSHA256,
-              sourceSHA256 == RoundNormalH.carrierSHA256, rigidContact != nil else { return nil }
-        let geometry = photoParts()
-        // The existing role attachment certifies the ordered geometry on import,
-        // regardless of the chosen (or unselected) photography material.
-        guard !geometry.isIncomplete, geometry.parts.count == 1,
-              let part = geometry.parts.first, part.roundNormalHRoles != nil else { return nil }
-        return part.mesh
-    }
+    var isDonutCarrier: Bool { sourceSHA256 == Self.donutCarrierSHA256 }
 
     // A neutral window drop uses exact source identity. USDZ itself carries no scene role.
     var isKnownBalloonAsset: Bool {
         switch sourceSHA256 {
-        case Self.localMembraneSourceSHA256, Self.roundPOpenSourceSHA256, RoundNormalH.carrierSHA256,
+        case Self.donutCarrierSHA256, Self.roundPOpenSourceSHA256, RoundNormalH.carrierSHA256,
              Self.heartNormalStaticSourceSHA256:
             return true
         default:
@@ -116,33 +155,9 @@ struct ImportedModel: Equatable {
     }
 
     @MainActor
-    var localSurfaceForceMesh: PhotoMesh? { isExactRoundNormalCarrier ? localSculptMesh : localMembraneMesh }
-
-    @MainActor
-    func localSurfaceForceGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
-        guard isExactRoundNormalCarrier || sceneResource?.sha256?.lowercased() == Self.localMembraneSourceSHA256 else { return nil }
-        return surfaceIdentity(for: mesh)
-    }
-
-    @MainActor
-    func localSurfaceSculptGeometry(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
-        surfaceIdentity(for: mesh)
-    }
-
-    /// Cache the full centered positions/order/normals fingerprint on first edit or restore.
-    @MainActor
-    private func surfaceIdentity(for mesh: PhotoMesh) -> ImportedSurfaceForce.GeometryIdentity? {
-        if let identity = photoPartsCache.bx33GeometryIdentity { return identity }
-        guard let hash = sceneResource?.sha256?.lowercased(),
-              let identity = ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh) else { return nil }
-        photoPartsCache.bx33GeometryIdentity = identity
-        return identity
-    }
-
-    @MainActor
     func localAirChamber() -> DonutAirChamber? {
         if let cached = photoPartsCache.airChamber { return cached }
-        guard let mesh = localMembraneMesh else { return nil }
+        guard let mesh = donutCarrierMesh else { return nil }
         if let shared = Self.sharedAirChamber, shared.matchesGeometry(mesh) {
             photoPartsCache.airChamber = shared
             return shared
@@ -382,15 +397,6 @@ struct ImportedModel: Equatable {
             try Task.checkCancellation()
             if !contact.isEmpty { imported.rigidContact = contact }
         }
-        if let mesh = imported.localSurfaceForceMesh, let hash = resource?.sha256?.lowercased() {
-            // Authoring can authenticate the mesh before the first pointer edit.
-            let worker = Task.detached(priority: .userInitiated) {
-                ImportedSurfaceForce.GeometryIdentity.make(assetSHA256: hash, mesh: mesh)
-            }
-            let identity = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            try Task.checkCancellation()
-            cache.bx33GeometryIdentity = identity
-        }
         return imported
     }
 
@@ -418,19 +424,18 @@ struct ImportedModel: Equatable {
         let bridge: ImportedMembraneViewportMesh
     }
 
+    /// Only an already built shell. Reading this never builds one on the main actor.
     @MainActor
     var membraneViewportIdentity: ImportedSurfaceForce.GeometryIdentity? {
-        guard let identity = photoPartsCache.bx33GeometryIdentity,
-              identity.assetSHA256 == Self.localMembraneSourceSHA256 else { return nil }
-        return identity
+        photoPartsCache.surface??.identity
     }
 
     @MainActor
     func prepareMembraneViewport() async throws -> PreparedMembraneViewport? {
-        guard let identity = membraneViewportIdentity, let mesh = localMembraneMesh else { return nil }
-        let bridge = try? await ImportedMembraneViewportMesh.prepare(part: mesh)
+        guard let surface = try await prepareBalloonSurface() else { return nil }
+        let bridge = try? await ImportedMembraneViewportMesh.prepare(surface: surface)
         try Task.checkCancellation()
-        return bridge.map { PreparedMembraneViewport(identity: identity, bridge: $0) }
+        return bridge.map { PreparedMembraneViewport(identity: surface.identity, bridge: $0) }
     }
 
     @MainActor
@@ -444,10 +449,13 @@ struct ImportedModel: Equatable {
         if let result = photoPartsCache.result { return result }
         var parts: [PhotoPart] = []
         var isIncomplete = false
+        var modelNode = 0
 
         func collect(from node: Entity) {
             guard node.isEnabled else { return }
             if let model = node.components[ModelComponent.self] {
+                let nodeOrdinal = modelNode
+                modelNode += 1
                 let contents = model.mesh.contents
                 let nodeTransform = node.transformMatrix(relativeTo: content)
                 if contents.instances.isEmpty { isIncomplete = true }
@@ -487,10 +495,13 @@ struct ImportedModel: Equatable {
                         let texcoords = photoMaterial?.baseColorTexture == nil ? [:] : [
                             0: (part.textureCoordinates?.elements ?? []).map { SIMD2($0.x, 1 - $0.y) }
                         ]
+                        let uvs = part.textureCoordinates?.elements
                         parts.append(PhotoPart(mesh: PhotoMesh(positions: positions, indices: indices,
                                                               normals: normals, texcoords: texcoords,
                                                               reversesWinding: determinant < 0),
-                                               color: color, material: photoMaterial))
+                                               color: color, material: photoMaterial,
+                                               materialSlot: MaterialSlot(node: nodeOrdinal, material: part.materialIndex),
+                                               viewportUVs: uvs?.count == sourcePositions.count ? uvs : nil))
                     }
                 }
             }
@@ -616,12 +627,17 @@ private extension StaticGLTF {
     }
 
     func centeredPhotoParts(at center: SIMD3<Float>) -> [ImportedModel.PhotoPart] {
-        parts.map { part in
+        parts.enumerated().map { ordinal, part in
             let mesh = part.mesh
             let centered = PhotoMesh(positions: mesh.positions.map { $0 - center }, indices: mesh.indices,
                                      normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
                                      reversesWinding: mesh.reversesWinding)
-            return .init(mesh: centered, color: part.color, material: part.material)
+            // makeEntity gives each part its own model node and flips glTF UVs the same way.
+            let uvSet = (part.material.baseColorTexture ?? part.material.emission?.texture)?.texCoord
+            let uvs = uvSet.flatMap { mesh.texcoords[$0] }.map { $0.map { SIMD2($0.x, 1 - $0.y) } }
+            return .init(mesh: centered, color: part.color, material: part.material,
+                         materialSlot: .init(node: ordinal, material: 0),
+                         viewportUVs: uvs?.count == mesh.positions.count ? uvs : nil)
         }
     }
 }
