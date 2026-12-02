@@ -258,6 +258,16 @@ enum TransformTool: String, CaseIterable, Identifiable {
     }
 }
 
+extension CollisionFilter {
+    /// The workspace's collision shapes exist for hit tests only. A ray cast matches both sides
+    /// of the filter, so the mask keeps every group except this one: casts still find the shapes,
+    /// while two picking shapes never pair, so overlapping objects cost no contacts.
+    static var pickingOnly: CollisionFilter {
+        let picking = CollisionGroup(rawValue: 1 << 20)
+        return CollisionFilter(group: picking, mask: CollisionGroup.all.subtracting(picking))
+    }
+}
+
 private struct RealityViewportRepresentable: NSViewRepresentable {
     let state: SceneState
     /// Only invalidates the representable; `updateNSView` reads the current objects.
@@ -755,6 +765,7 @@ final class WorkspaceARView: ARView {
             for child in root.children { child.isEnabled = false }
             let surface = ModelEntity(mesh: mesh, materials: [balloonMaterial()])
             surface.generateCollisionShapes(recursive: false)
+            Self.limitToPicking(surface)
             root.scale = .one
             root.addChild(surface)
             membraneVisuals[object.id] = (surface, display.mesh)
@@ -792,23 +803,65 @@ final class WorkspaceARView: ARView {
         )
         anchor.addChild(floor)
 
-        let grid = Entity()
-        let horizontal = MeshResource.generateBox(size: [14, 0.002, 0.009])
-        let vertical = MeshResource.generateBox(size: [0.009, 0.002, 14])
+        // One entity with one part per line colour, instead of an entity per line.
         let regular = UnlitMaterial(color: color(0.21, 0.25, 0.29))
         let center = UnlitMaterial(color: color(0.26, 0.30, 0.35))
+        var lines = [GridLines(material: 0), GridLines(material: 1)]
         for line in -14...14 {
-            let material = line.isMultiple(of: 4) ? center : regular
             let offset = Float(line) / 2
-            let x = ModelEntity(mesh: horizontal, materials: [material])
-            x.position = [0, 0.003, offset]
-            grid.addChild(x)
-
-            let z = ModelEntity(mesh: vertical, materials: [material])
-            z.position = [offset, 0.003, 0]
-            grid.addChild(z)
+            let part = line.isMultiple(of: 4) ? 1 : 0
+            lines[part].addBox(center: [0, 0.003, offset], size: [14, 0.002, 0.009])
+            lines[part].addBox(center: [offset, 0.003, 0], size: [0.009, 0.002, 14])
         }
-        anchor.addChild(grid)
+        guard let mesh = try? MeshResource.generate(from: lines.map(\.descriptor)) else { return }
+        anchor.addChild(ModelEntity(mesh: mesh, materials: [regular, center]))
+    }
+
+    /// Boxes merged into one mesh part, each with its own flat-shaded faces.
+    private struct GridLines {
+        let material: UInt32
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+
+        mutating func addBox(center: SIMD3<Float>, size: SIMD3<Float>) {
+            let half = size / 2
+            for axis in 0..<3 {
+                for sign: Float in [-1, 1] {
+                    // u × v points along the face normal, so each face winds counter-clockwise from outside.
+                    let (first, second) = sign > 0 ? ((axis + 1) % 3, (axis + 2) % 3) : ((axis + 2) % 3, (axis + 1) % 3)
+                    var normal = SIMD3<Float>.zero
+                    normal[axis] = sign
+                    var u = SIMD3<Float>.zero
+                    u[first] = half[first]
+                    var v = SIMD3<Float>.zero
+                    v[second] = half[second]
+                    let face = center + normal * half[axis]
+                    let base = UInt32(positions.count)
+                    positions += [face - u - v, face + u - v, face + u + v, face - u + v]
+                    normals += Array(repeating: normal, count: 4)
+                    indices += [base, base + 1, base + 2, base, base + 2, base + 3]
+                }
+            }
+        }
+
+        var descriptor: MeshDescriptor {
+            var descriptor = MeshDescriptor(name: "Workspace grid")
+            descriptor.positions = MeshBuffers.Positions(positions)
+            descriptor.normals = MeshBuffers.Normals(normals)
+            descriptor.primitives = .triangles(indices)
+            descriptor.materials = .allFaces(material)
+            return descriptor
+        }
+    }
+
+    /// Picking-only shapes: hit tests still find them, but RealityKit pairs them with no other shape.
+    private static func limitToPicking(_ entity: Entity) {
+        if var collision = entity.components[CollisionComponent.self] {
+            collision.filter = .pickingOnly
+            entity.components.set(collision)
+        }
+        for child in entity.children { limitToPicking(child) }
     }
 
     private func addLight(from position: SIMD3<Float>, intensity: Float, color: NSColor) {
@@ -875,6 +928,7 @@ final class WorkspaceARView: ARView {
         }
 
         root.generateCollisionShapes(recursive: true)
+        Self.limitToPicking(root)
         switch object.kind {
         case .imported: break
         default: root.scale = object.size
@@ -1252,22 +1306,53 @@ final class WorkspaceARView: ARView {
         return group
     }
 
+    /// One tube per axis along the same 64 chords as before. Handle picking projects the
+    /// ring mathematically (`handle(at:objectHit:)`), so the meshes carry no picking role.
     private func makeRotationHandles() -> Entity {
         let group = Entity()
-        let segments = 64
-        let segment = MeshResource.generateCylinder(height: 2 * Float.pi / Float(segments), radius: 0.014)
         for axis in Axis.allCases {
-            let material = axis.material
-            for index in 0..<segments {
-                let start = axis.circlePoint(angle: 2 * .pi * Float(index) / Float(segments))
-                let end = axis.circlePoint(angle: 2 * .pi * Float(index + 1) / Float(segments))
-                let piece = ModelEntity(mesh: segment, materials: [material])
-                piece.position = (start + end) / 2
-                piece.orientation = simd_quatf(from: [0, 1, 0], to: simd_normalize(end - start))
-                group.addChild(piece)
-            }
+            guard let mesh = Self.ringMesh(axis) else { continue }
+            group.addChild(ModelEntity(mesh: mesh, materials: [axis.material]))
         }
         return group
+    }
+
+    private static func ringMesh(_ axis: Axis) -> MeshResource? {
+        let segments = 64
+        let sides = 16
+        let radius: Float = 0.014
+        var positions: [SIMD3<Float>] = []
+        var normals: [SIMD3<Float>] = []
+        for index in 0..<segments {
+            let point = axis.circlePoint(angle: 2 * .pi * Float(index) / Float(segments))
+            let next = axis.circlePoint(angle: 2 * .pi * Float(index + 1) / Float(segments))
+            let previous = axis.circlePoint(angle: 2 * .pi * Float(index - 1) / Float(segments))
+            // A right-handed frame (outward, along, side) keeps every quad counter-clockwise from outside.
+            let outward = simd_normalize(point)
+            let along = simd_normalize(next - previous)
+            let side = simd_normalize(simd_cross(outward, along))
+            for step in 0..<sides {
+                let angle = 2 * Float.pi * Float(step) / Float(sides)
+                let normal = cos(angle) * outward + sin(angle) * side
+                positions.append(point + radius * normal)
+                normals.append(normal)
+            }
+        }
+        var indices: [UInt32] = []
+        for index in 0..<segments {
+            let ring = UInt32(index * sides)
+            let nextRing = UInt32(((index + 1) % segments) * sides)
+            for step in 0..<sides {
+                let a = UInt32(step)
+                let b = UInt32((step + 1) % sides)
+                indices += [ring + a, nextRing + a, nextRing + b, ring + a, nextRing + b, ring + b]
+            }
+        }
+        var descriptor = MeshDescriptor(name: "Rotation ring")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.normals = MeshBuffers.Normals(normals)
+        descriptor.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [descriptor])
     }
 
     private func springTailGrab(at point: CGPoint, in state: SceneState) -> SpringTailDrag? {
