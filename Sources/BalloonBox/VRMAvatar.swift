@@ -1042,6 +1042,8 @@ final class VRMPhotoStage {
     private(set) var activeID: UUID?
     private var active: Character? { activeID.flatMap { characters[$0] } }
     var subject: VRMPhotoSubject? { active?.subject }
+    /// The active subject, observing its structure only; its placement and pose are current but untracked.
+    var subjectIgnoringPose: VRMPhotoSubject? { active?.subjectIgnoringPose }
     var characterIDs: [UUID] { order }
     var subjects: [VRMPhotoSubject] { order.compactMap { characters[$0]?.subject } }
     /// Like `subjects`, observing each character's identity and edits but not its placement or pose.
@@ -1591,7 +1593,7 @@ final class VRMPhotoStage {
         active?.selectedPoseLimb = limb
     }
 
-    func supportsLimbPose(_ limb: VRMLimbPose.Limb) -> Bool { subject?.avatar.limbJointIndices(limb) != nil }
+    func supportsLimbPose(_ limb: VRMLimbPose.Limb) -> Bool { subjectIgnoringPose?.avatar.limbJointIndices(limb) != nil }
 
     func limbPoseSnapshot(_ limb: VRMLimbPose.Limb) -> VRMLimbPose.Snapshot? {
         guard let subject, let indices = subject.avatar.limbJointIndices(limb), let input = try? subject.springInput() else { return nil }
