@@ -802,17 +802,38 @@ final class SceneState {
         if !paused { pendingRoundAnchorPlacement.formUnion(roundAnchors) }
         guard (paused || !pendingRoundAnchorPlacement.isEmpty), !placementValidationScheduled else { return }
         placementValidationScheduled = true
+        // A paused drag publishes a pose per pointer event. Judge the latest pose at a bounded
+        // rate while it lasts; releasing the drag judges the released pose at once (endManipulation).
+        var wait = Duration.zero
+        if paused, manipulatedID != nil, let last = lastPausedPlacementValidation {
+            wait = Self.manipulationValidationInterval - (ContinuousClock.now - last)
+        }
+        placementValidationDeferred = wait > .zero
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.placementValidationScheduled = false
-            if self.paused {
-                self.pendingRoundAnchorPlacement.removeAll()
-                self.refreshPlacementPenetrations()
-                // A pad put back exactly where its running press left it is judged like that press.
-                if self.settleRestoredRoundPadCrossings() { self.refreshPlacementPenetrations() }
-            } else {
-                self.validateRunningRoundAnchorPlacement()
-            }
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            self?.runScheduledPlacementValidation()
+        }
+    }
+
+    /// shortcut: 10 Hz keeps the drag highlight current without a narrow phase on every pointer
+    /// event; the release and the resume gate still judge the exact final pose.
+    private static let manipulationValidationInterval: Duration = .milliseconds(100)
+    @ObservationIgnored private var placementValidationDeferred = false
+    @ObservationIgnored private var lastPausedPlacementValidation: ContinuousClock.Instant?
+
+    private func runScheduledPlacementValidation() {
+        // A flush at drag release may already have run this request.
+        guard placementValidationScheduled else { return }
+        placementValidationScheduled = false
+        placementValidationDeferred = false
+        if paused {
+            lastPausedPlacementValidation = .now
+            pendingRoundAnchorPlacement.removeAll()
+            refreshPlacementPenetrations()
+            // A pad put back exactly where its running press left it is judged like that press.
+            if settleRestoredRoundPadCrossings() { refreshPlacementPenetrations() }
+        } else {
+            validateRunningRoundAnchorPlacement()
         }
     }
 
@@ -2345,6 +2366,8 @@ final class SceneState {
         manipulatedID = nil
         let start = manipulationStart
         manipulationStart = nil
+        // Judge the released pose now rather than when the drag's rate limit would have.
+        if placementValidationDeferred { runScheduledPlacementValidation() }
         // Drag frames reuse unchanged pair results. Judge a released, actually moved pose once
         // without them; a plain click or a cancelled drag leaves the placement as it was judged.
         if paused, let object = workspaceObject(id), start != RigidPlacement(object) { recheckPlacementWithoutReuse() }
