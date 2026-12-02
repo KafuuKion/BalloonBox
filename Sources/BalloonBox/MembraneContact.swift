@@ -255,10 +255,17 @@ struct MembraneSweepHit {
     let inside: Sample
 }
 
+/// The box around a membrane prediction's start and target points. A step's edges share it.
+func membraneSweepBounds(points: [MembranePoint], targets: [MembranePoint]) -> (lower: MembranePoint, upper: MembranePoint) {
+    (points.reduce(targets.reduce(targets[0], simd_min), simd_min),
+     points.reduce(targets.reduce(targets[0], simd_max), simd_max))
+}
+
 /// Search a finite edge's rigid orbit against the affine triangular membrane prediction.
+/// `bounds` is `membraneSweepBounds(points:targets:)`, computed once for all edges of a step.
 func sweepMembraneEdge(_ a: MembranePoint, _ b: MembranePoint, motion: MembraneRigidMotion,
-                       points: [MembranePoint], targets: [MembranePoint], faces: [SIMD3<Int>]) -> MembraneSweepHit? {
-    let delta = zip(targets, points).map { $0 - $1 }
+                       points: [MembranePoint], targets: [MembranePoint], faces: [SIMD3<Int>],
+                       bounds: (lower: MembranePoint, upper: MembranePoint)? = nil) -> MembraneSweepHit? {
     let edgeAtStart = (motion.start.world(a), motion.start.world(b))
     let sourceAcceleration = max(motion.derivatives(at: 0, point: edgeAtStart.0).accelerationBound,
                                  motion.derivatives(at: 0, point: edgeAtStart.1).accelerationBound)
@@ -269,10 +276,11 @@ func sweepMembraneEdge(_ a: MembranePoint, _ b: MembranePoint, motion: MembraneR
     let extent = 0.5 * simd_max(simd_abs(motion.derivatives(at: 0.5, point: x).velocity),
                                simd_abs(motion.derivatives(at: 0.5, point: y).velocity))
         + (sourceAcceleration / 8 + tolerance)
-    let lower = points.reduce(targets.reduce(targets[0], simd_min), simd_min)
-    let upper = points.reduce(targets.reduce(targets[0], simd_max), simd_max)
+    let (lower, upper) = bounds ?? membraneSweepBounds(points: points, targets: targets)
     guard !(0..<3).contains(where: { simd_max(x, y)[$0] + extent[$0] < lower[$0] ||
         simd_min(x, y)[$0] - extent[$0] > upper[$0] }) else { return nil }
+    // Only an edge that reaches the membrane's box needs the per-vertex motion.
+    let delta = zip(targets, points).map { $0 - $1 }
     var first: MembraneSweepHit.Sample?
     var inside: MembraneSweepHit.Sample?
     var remainingIntervals = 4_096

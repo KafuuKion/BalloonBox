@@ -344,7 +344,7 @@ final class VRMWorkspaceEntity {
             let center = part.lower + extent / 2
             return ShapeResource.generateBox(size: simd_max(extent, .init(repeating: 0.002))).offsetBy(translation: center)
         }
-        root.components.set(CollisionComponent(shapes: shapes))
+        root.components.set(CollisionComponent(shapes: shapes, filter: .pickingOnly))
         pickingShapes = shapes
         bounds = newBounds
     }

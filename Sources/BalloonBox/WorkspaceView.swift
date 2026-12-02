@@ -397,31 +397,7 @@ struct BalloonWorkspaceView: View {
         } message: {
             Text(sceneFileMessage ?? "")
         }
-        .task { await runSimulation() }
-    }
-
-    private func runSimulation() async {
-        let clock = ContinuousClock()
-        var lastFrame = clock.now
-        var deadline = lastFrame
-        var revision = state.simulationClockRevision
-        while !Task.isCancelled {
-            // Keep a 60 Hz cadence: the step's own work no longer adds to the wait.
-            // After a long step, still leave the main actor half a frame for input and drawing.
-            deadline = max(deadline + .nanoseconds(16_666_667), clock.now + .milliseconds(8))
-            do {
-                try await clock.sleep(until: deadline, tolerance: .milliseconds(1))
-            } catch {
-                return
-            }
-            let frame = clock.now
-            let elapsed = (frame - lastFrame).components
-            let duration = Float(elapsed.seconds) + Float(elapsed.attoseconds) * 1e-18
-            let currentRevision = state.simulationClockRevision
-            if revision == currentRevision { state.advance(by: min(duration, 0.05)) }
-            revision = currentRevision
-            lastFrame = frame
-        }
+        .background { SimulationClock(state: state) }
     }
 
     private func choosePhoto() {
@@ -1202,6 +1178,22 @@ private struct ObjectEditorOwner: Hashable {
     let objectID: UUID
 }
 
+/// A namesake model's rounded position. Kept apart so moving an object re-evaluates this text, not the list.
+private struct NamesakeModelDetail: View {
+    let state: SceneState
+    let rows: [SceneState.WorkspaceRow]
+    let objectID: UUID
+
+    var body: some View {
+        if let detail = SceneDocumentPanels.namesakeModelDetails(in: rows, scene: state)[objectID] {
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
 private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
@@ -1214,7 +1206,7 @@ private struct SceneObjectList: View {
 
     var body: some View {
         let rows = state.workspaceRows
-        let modelDetails = SceneDocumentPanels.namesakeModelDetails(in: rows, scene: state)
+        let namesakes = SceneDocumentPanels.namesakeModelIDs(in: rows)
         List(selection: Binding(get: { state.listSelectionIDs }, set: { selected in
             guard state.listSelectionIDs != selected else { return }
             state.edit("选择对象") { state.selectWorkspaceRows(selected) }
@@ -1227,11 +1219,8 @@ private struct SceneObjectList: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(object.name)
-                                if let detail = modelDetails[object.id] {
-                                    Text(detail)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                if namesakes.contains(object.id) {
+                                    NamesakeModelDetail(state: state, rows: rows, objectID: object.id)
                                 }
                             }
                         } icon: {
@@ -1287,7 +1276,7 @@ private struct SceneObjectList: View {
             }
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
-            if ids.count == 1, let id = ids.first, let object = state.workspaceObject(id), object.supportsFixing {
+            if ids.count == 1, let id = ids.first, let object = state.workspaceObjectIgnoringPose(id), object.supportsFixing {
                 let fixed = !object.fixed
                 let title = if object.isBalloon {
                     fixed ? "固定几何中心" : "解除几何中心固定"
@@ -1317,7 +1306,7 @@ private struct SceneObjectList: View {
                 }
                 .disabled(!canExport)
                 if ids.count == 1, let id = ids.first,
-                   let object = state.workspaceObject(id), object.kind != .vrm {
+                   let object = state.workspaceObjectIgnoringPose(id), object.kind != .vrm {
                     Button("重命名对象…", systemImage: "pencil") {
                         renameDraft = object.name
                         renameTarget = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
@@ -1493,7 +1482,7 @@ private struct ObjectInspector: View {
 
     private func chamberFailureMessage(for id: UUID) -> String {
         let tools = state.doublePressTrialToolIDs(for: id)
-        if tools.contains(where: { state.workspaceObject($0) == nil }) {
+        if tools.contains(where: { state.workspaceObjectIgnoringPose($0) == nil }) {
             return "请先在场景列表中重新关联缺少的压具。"
         }
         if state.importedMembraneSurfaces[id] != nil {
@@ -1503,7 +1492,8 @@ private struct ObjectInspector: View {
     }
 
     var body: some View {
-        if let object = state.selectedObject {
+        // ObjectPoseFields shows the pose; this form observes the object's other fields only.
+        if let object = state.selectedObjectIgnoringPose {
             Form {
                 Section {
                     nameEditor(for: object)
@@ -1570,7 +1560,7 @@ private struct ObjectInspector: View {
                     } else if case .imported(let model) = object.kind {
                         LabeledContent("格式", value: "USDZ")
                         Toggle("用作摄影布景", isOn: Binding(
-                            get: { state.objects.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
+                            get: { state.objectsIgnoringPose.first(where: { $0.id == object.id })?.isPhotographySet ?? false },
                             set: { value in state.edit("切换摄影布景") { state.setPhotographySet(value, for: object.id) } }
                         ))
                         .help("在布景表面拖动可环绕相机。从层级选中后可用手柄或检查器调整布景。")
@@ -1581,7 +1571,7 @@ private struct ObjectInspector: View {
                     }
                     if object.supportsFixing {
                         Toggle(object.isBalloon ? "固定几何中心" : "固定", isOn: Binding(
-                            get: { state.workspaceObject(object.id)?.fixed ?? object.fixed },
+                            get: { state.workspaceObjectIgnoringPose(object.id)?.fixed ?? object.fixed },
                             set: { state.editFixed($0, for: object.id) }
                         ))
                         .help(object.isBalloon ? "解除固定后，此气球受重力和场景碰撞影响。"
@@ -1646,10 +1636,10 @@ private struct ObjectInspector: View {
                     }
                 }
                 Section("位置（米）") {
-                    coordinates(for: object, rotation: false)
+                    ObjectPoseFields(state: state, objectID: object.id, rotation: false)
                 }
                 Section("旋转（度）") {
-                    coordinates(for: object, rotation: true)
+                    ObjectPoseFields(state: state, objectID: object.id, rotation: true)
                 }
                 if object.kind == .vrm, let subject = state.vrm.subject(withID: object.id) {
                     Section {
@@ -1684,8 +1674,22 @@ private struct ObjectInspector: View {
             .id(owner)
         }
     }
+}
 
-    private func coordinates(for object: SceneObject, rotation: Bool) -> some View {
+/// The selected object's position or rotation. The inspector reads no pose itself, so a drag
+/// or a running step re-evaluates only these fields, which still show the exact live values.
+private struct ObjectPoseFields: View {
+    let state: SceneState
+    let objectID: UUID
+    let rotation: Bool
+
+    var body: some View {
+        if let object = state.workspaceObject(objectID) {
+            coordinates(for: object)
+        }
+    }
+
+    private func coordinates(for object: SceneObject) -> some View {
         // A reopened project or restored snapshot may contain the same object ID.
         let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
         return ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
@@ -1838,7 +1842,7 @@ private struct DoublePressTrialSetup: View {
     private func boundTool(_ id: UUID, at index: Int) -> some View {
         let title = index == 0 ? "第一件压具" : "第二件压具"
         return LabeledContent(title) {
-            if state.workspaceObject(id) != nil {
+            if state.workspaceObjectIgnoringPose(id) != nil {
                 Button(label(for: id)) {
                     state.edit("选择压具") { state.selection = id }
                 }
@@ -1860,7 +1864,7 @@ private struct DoublePressTrialSetup: View {
     }
 
     private func label(for id: UUID) -> String {
-        if let object = state.workspaceObject(id), let index = state.workspaceRows.firstIndex(where: { $0.id == id }) {
+        if let object = state.workspaceObjectIgnoringPose(id), let index = state.workspaceRows.firstIndex(where: { $0.id == id }) {
             return object.name + " · 场景第" + String(index + 1) + "项"
         }
         return state.unavailableResources.first(where: { $0.id == id })?.name ?? "未找到压具"

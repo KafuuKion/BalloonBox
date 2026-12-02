@@ -128,13 +128,22 @@ enum SceneDocumentPanels {
         return "X \(rounded[0]) Y \(rounded[1]) Z \(rounded[2]) 米" + (sequence ?? "")
     }
 
-    static func namesakeModelDetails(in rows: [SceneState.WorkspaceRow], scene: SceneState) -> [UUID: String] {
+    private static func namesakeModelGroups(in rows: [SceneState.WorkspaceRow]) -> [[SceneState.WorkspaceObjectRow]] {
         let models = rows.compactMap { row -> SceneState.WorkspaceObjectRow? in
             guard case .object(let object) = row, case .imported = object.kind else { return nil }
             return object
         }
+        return Dictionary(grouping: models, by: \.name).values.filter { $0.count > 1 }
+    }
+
+    /// The models whose rows show a position; this reads no pose.
+    static func namesakeModelIDs(in rows: [SceneState.WorkspaceRow]) -> Set<UUID> {
+        Set(namesakeModelGroups(in: rows).joined().map(\.id))
+    }
+
+    static func namesakeModelDetails(in rows: [SceneState.WorkspaceRow], scene: SceneState) -> [UUID: String] {
         var details: [UUID: String] = [:]
-        for namesakes in Dictionary(grouping: models, by: \.name).values where namesakes.count > 1 {
+        for namesakes in namesakeModelGroups(in: rows) {
             let objects = namesakes.compactMap { scene.workspaceObject($0.id) }
             let byPosition = Dictionary(grouping: objects) { roundedPosition($0.position) }
             for (position, objects) in byPosition {
