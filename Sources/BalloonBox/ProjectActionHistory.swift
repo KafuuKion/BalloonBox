@@ -158,10 +158,6 @@ final class ProjectActionHistory {
         self.limit = max(0, preferences?.object(forKey: Self.preferenceKey) as? Int ?? 32)
     }
 
-    func reportFileImportFailures(_ failures: [String]) {
-        if !failures.isEmpty { lastErrorMessage = failures.joined(separator: "\n\n") }
-    }
-
     /// Hands a recorded failure to a caller that reports it in its own dialog, instead of the passing banner.
     func takeErrorMessage() -> String? {
         defer { lastErrorMessage = nil }

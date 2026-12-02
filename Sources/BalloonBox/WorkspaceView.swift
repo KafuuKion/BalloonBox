@@ -848,14 +848,22 @@ struct BalloonWorkspaceView: View {
             var failures = loadFailures
             var batch = WorkspaceFileBatch(files)
             let dropBatch = UUID()
-            while let file = batch.next() {
+            func skip(_ skipped: [WorkspaceDroppedFile], reason: String) {
+                failures += skipped.map { "「\($0.failureName(in: files))」\n已跳过：\(reason)" }
+            }
+            // A message left by an earlier action is not about this batch.
+            _ = history.takeErrorMessage()
+            // A cancelled batch belongs to a closing window, so nothing is reported.
+            batchFiles: while let file = batch.next() {
                 guard !Task.isCancelled else { return }
+                let name = file.failureName(in: files)
                 let reportFailure: (Error) -> Void = { error in
-                    failures.append("「\(file.failureName(in: files))」\n\(error.localizedDescription)")
+                    failures.append("「\(name)」\n\(error.localizedDescription)")
                 }
                 do {
                     switch try await file.resolvedKind() {
                     case .project:
+                        // Declining is explained in the replacement prompt, so only failures are listed.
                         let replaced = try await replaceDroppedProject(file.url, history: history,
                                                                        hasDependentFiles: batch.hasDependentFiles)
                         if !replaced { batch.skipDependentFiles() }
@@ -866,7 +874,11 @@ struct BalloonWorkspaceView: View {
                             needsRole = $0
                         }, onError: reportFailure)
                         await loading?.value
-                        guard !Task.isCancelled, state.projectSession === session else { return }
+                        guard !Task.isCancelled else { return }
+                        guard state.projectSession === session else {
+                            skip(batch.skipRemaining(), reason: "处理期间已换到其他项目。")
+                            break batchFiles
+                        }
                         if let model = needsRole {
                             let pending = SceneDocumentPanels.ProjectSession.PendingModelRole(model: model, dropBatch: dropBatch)
                             if batch.hasPendingPose {
@@ -883,13 +895,21 @@ struct BalloonWorkspaceView: View {
                         try await replaceDroppedPose(file.url)
                     }
                 } catch is CancellationError {
-                    return
+                    guard !Task.isCancelled else { return }
+                    // A choice that no longer applies, such as one for a project that undo has since left.
+                    skip(batch.skipRemaining(), reason: "处理期间已换到其他项目。")
+                    break batchFiles
                 } catch {
                     reportFailure(error)
-                    if file.kind == .project { batch.skipDependentFiles() }
+                    if file.kind == .project {
+                        skip(batch.skipDependentFiles(), reason: "项目「\(name)」未能打开。")
+                    }
                 }
+                // Import commits report through the history, and the next file's action would clear it.
+                if let message = history.takeErrorMessage() { failures.append("「\(name)」\n\(message)") }
             }
-            history.reportFileImportFailures(failures)
+            guard !Task.isCancelled, !failures.isEmpty else { return }
+            importError = failures.joined(separator: "\n\n")
         }
     }
 
@@ -919,7 +939,7 @@ struct BalloonWorkspaceView: View {
         default: throw CancellationError()
         }
         history.commitDroppedModel(pending.model, asBalloon: asBalloon, dropBatch: pending.dropBatch)
-        if let message = history.lastErrorMessage { throw PhotoCheckError(message) }
+        if let message = history.takeErrorMessage() { throw PhotoCheckError(message) }
     }
 
     private func replaceDroppedProject(_ url: URL, history: ProjectActionHistory, hasDependentFiles: Bool) async throws -> Bool {

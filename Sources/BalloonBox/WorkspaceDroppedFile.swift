@@ -111,8 +111,17 @@ struct WorkspaceFileBatch {
 
     mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
 
-    mutating func skipDependentFiles() {
+    /// The files that were waiting on a project, so a report can name them.
+    @discardableResult
+    mutating func skipDependentFiles() -> [WorkspaceDroppedFile] {
+        let skipped = remaining.filter { $0.kind != .project }
         remaining.removeAll { $0.kind != .project }
+        return skipped
+    }
+
+    mutating func skipRemaining() -> [WorkspaceDroppedFile] {
+        defer { remaining.removeAll() }
+        return Array(remaining)
     }
 }
 
