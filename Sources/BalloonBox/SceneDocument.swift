@@ -66,6 +66,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let fixed: Bool
         let isPhotographySet: Bool
         let resource: Resource?
+        /// BX-38: present and true only when the object was taken out of physics. Older files
+        /// have no key and keep physics on; older apps ignore the key.
+        var physicsOff: Bool? = nil
 
         fileprivate var isValid: Bool {
             position.allFinite && rotationDegrees.allFinite && size.allFinite &&

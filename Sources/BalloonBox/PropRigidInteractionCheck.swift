@@ -10,6 +10,7 @@ enum PropRigidInteractionCheck {
         try checkFixedPush()
         try checkFreeImpact()
         try checkBoxSupport()
+        try checkPhysicsSwitch()
     }
 
     private static func checkFixedPush() throws {
@@ -90,6 +91,43 @@ enum PropRigidInteractionCheck {
                                    simd_length(upper.velocity) < 0.015 && simd_length(base.velocity) < 0.015,
                                    "the two released boxes remain stacked on the scene floor")
         print("Box support heights \(supported.position.y) m fixed, \(base.position.y) and \(upper.position.y) m released.")
+    }
+
+    /// BX-38: an object out of physics stays put and neither supports nor pushes anything.
+    private static func checkPhysicsSwitch() throws {
+        let scene = makeScene()
+        let baseID = scene.add(.box)
+        let upperID = scene.add(.box)
+        scene.setPosition([0, 0.35, 0], for: baseID)
+        scene.setPosition([0, 1.9, 0], for: upperID)
+        scene.setFixed(false, for: baseID)
+        scene.setPhysicsEnabled(false, for: baseID)
+        scene.setFixed(false, for: upperID)
+        scene.isPaused = false
+        for _ in 0..<240 { scene.advance(by: step) }
+        let base = try object(baseID, in: scene)
+        let fallen = try object(upperID, in: scene)
+        try OffscreenCheck.require(!base.physicsEnabled && base.position == [0, 0.35, 0] && base.velocity == .zero,
+                                   "an unfixed box out of physics keeps its pose under gravity")
+        try OffscreenCheck.require(abs(fallen.position.y - 0.35) < 0.001,
+                                   "a falling box passes through the box out of physics and lands on the floor")
+        scene.isPaused = true
+        scene.setPosition([0, 1.9, 0], for: upperID)
+        scene.setPhysicsEnabled(true, for: baseID)
+        scene.isPaused = false
+        for _ in 0..<240 { scene.advance(by: step) }
+        let rejoined = try object(baseID, in: scene)
+        let supported = try object(upperID, in: scene)
+        try OffscreenCheck.require(abs(rejoined.position.y - 0.35) < 0.001 && abs(supported.position.y - 1.05) < 0.001,
+                                   "after rejoining physics the box supports the falling box again")
+        let record = try OffscreenCheck.value(scene.makeDocument().objects.first { $0.id == baseID },
+                                              "document record")
+        try OffscreenCheck.require(record.physicsOff == nil, "a box in physics saves no physicsOff key")
+        scene.setPhysicsEnabled(false, for: baseID)
+        let off = try OffscreenCheck.value(scene.makeDocument().objects.first { $0.id == baseID },
+                                           "document record")
+        try OffscreenCheck.require(off.physicsOff == true, "a box out of physics saves physicsOff")
+        print("Physics switch: fell through to \(fallen.position.y) m, rejoined support at \(supported.position.y) m.")
     }
 
     private static func makeScene() -> SceneState {

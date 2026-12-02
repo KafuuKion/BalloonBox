@@ -34,8 +34,17 @@ struct SceneObject: Identifiable, Equatable {
     var angularVelocity: SIMD3<Float> = .zero
     var isPhotographySet = false
     var importedAsBalloon = false
+    /// BX-38: an object can leave physics entirely. It keeps its place, still shows in the
+    /// viewport and in photography, and is neither moved by nor an obstacle to anything.
+    /// Independent of `fixed` and the global pause.
+    var physicsEnabled = true
 
     var isBalloon: Bool { kind == .balloon || importedAsBalloon }
+
+    /// Takes part in physics: moves when free, blocks others, and counts for penetration.
+    var participatesInPhysics: Bool { physicsEnabled && kind != .vrm }
+
+    var supportsPhysicsToggle: Bool { kind != .vrm }
 
     var supportsFixing: Bool {
         switch kind {
@@ -69,7 +78,8 @@ struct SceneObject: Identifiable, Equatable {
     /// Identity, geometry and display fields.
     func hasSameStructure(as other: Self) -> Bool {
         id == other.id && kind == other.kind && name == other.name && size == other.size && fixed == other.fixed &&
-            isPhotographySet == other.isPhotographySet && importedAsBalloon == other.importedAsBalloon
+            isPhotographySet == other.isPhotographySet && importedAsBalloon == other.importedAsBalloon &&
+            physicsEnabled == other.physicsEnabled
     }
 }
 
@@ -95,6 +105,7 @@ final class SceneState {
         let isBalloon: Bool
         let isPhotographySet: Bool
         let fixed: Bool
+        let physicsEnabled: Bool
 
         init(_ object: SceneObject) {
             id = object.id
@@ -103,6 +114,7 @@ final class SceneState {
             isBalloon = object.isBalloon
             isPhotographySet = object.isPhotographySet
             fixed = object.fixed
+            physicsEnabled = object.physicsEnabled
         }
     }
 
@@ -874,27 +886,29 @@ final class SceneState {
     }
 
     private func refreshPlacementPenetrations(for balloons: Set<UUID>? = nil) {
+        // Objects out of physics (BX-38) never count as penetrating or as obstacles.
+        let physical = objects.filter(\.participatesInPhysics)
         let previousRoundPlacements = runningRoundPlacements
         runningRoundPlacements.removeAll()
         let showsForce = importedSurfaceForces.keys.contains { importedMembraneSurfaces[$0] != nil }
-        let checksRigidProps = objects.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
+        let checksRigidProps = physical.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
         let showsAnchor = importedSurfaceAnchors.contains { id, anchor in
             anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id)
         }
         // A built-in balloon with a live shell is judged on its real triangles, like an imported balloon.
-        let shellBalloons = Set(objects.filter { object in
+        let shellBalloons = Set(physical.filter { object in
             object.kind == .balloon && membranes[object.id] == nil &&
                 (importedMembranes[object.id] != nil || importedSurfaceForces[object.id] != nil ||
                  importedSurfaceAnchors[object.id]?.checkpoint.isEnabled == true)
         }.map(\.id))
-        let checksImportedBalloons = objects.contains(where: \.importedAsBalloon) || !shellBalloons.isEmpty
-        let previewBalloons = balloons == nil ? objects.filter {
+        let checksImportedBalloons = physical.contains(where: \.importedAsBalloon) || !shellBalloons.isEmpty
+        let previewBalloons = balloons == nil ? physical.filter {
             $0.kind == .balloon && membranes[$0.id] == nil && !shellBalloons.contains($0.id)
         } : []
         let previewIDs = Set(previewBalloons.map(\.id))
         if balloons == nil && importedMembranes.isEmpty && importedDoublePresses.isEmpty && !showsForce && !showsAnchor {
             // A newly linked mesh has a new model identity even at the same pose.
-            let inputs = objects.compactMap { object -> RigidPlacement? in
+            let inputs = physical.compactMap { object -> RigidPlacement? in
                 let importedCollider: Bool
                 if case .imported(let model) = object.kind {
                     importedCollider = model.rigidContact != nil
@@ -914,14 +928,14 @@ final class SceneState {
         }
         // Preset sphere and box press balloon shells with finite triangles, so they are judged on them too.
         let props: [(placement: RigidPlacement, shape: ImportedRigidContact, isPreset: Bool)] =
-            checksImportedBalloons || !previewBalloons.isEmpty ? objects.compactMap { object in
+            checksImportedBalloons || !previewBalloons.isEmpty ? physical.compactMap { object in
                 let isPreset = object.kind == .box || object.kind == .sphere
                 guard !object.isBalloon, checksImportedBalloons || !isPreset,
                       let shape = PropRigidDynamics.finitePlacementMesh(for: object) ?? Self.pressShape(for: object)?.shape
                 else { return nil }
                 return (RigidPlacement(object), shape, isPreset)
             } : []
-        var affected = checksRigidProps ? PropRigidDynamics.propPenetrations(in: objects) : []
+        var affected = checksRigidProps ? PropRigidDynamics.propPenetrations(in: physical) : []
         for balloon in previewBalloons {
             for prop in props where !prop.isPreset {
                 let center = prop.placement.pose.local(MembranePoint(balloon.position))
@@ -932,7 +946,7 @@ final class SceneState {
             }
         }
         if checksImportedBalloons && !props.isEmpty {
-            for balloon in objects where (balloon.importedAsBalloon || shellBalloons.contains(balloon.id)) &&
+            for balloon in physical where (balloon.importedAsBalloon || shellBalloons.contains(balloon.id)) &&
                 (balloons?.contains(balloon.id) ?? true) {
                 let shell: ImportedRigidContact
                 if case .imported(let model) = balloon.kind, let index = model.rigidContact {
@@ -1629,6 +1643,37 @@ final class SceneState {
             restoreParkedImportedSurfaceForce(for: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
+        refreshMissingPhysicsResources()
+        if !paused && !physicsResumeBlockers.isEmpty { isPaused = true }
+    }
+
+    /// BX-38. VRM actors have their own hair-physics pause; the Donut two-pad trial binds its
+    /// balloon and both tools into one solver, so it has to be removed before any of them leaves.
+    func canSetPhysicsEnabled(_ enabled: Bool, for object: SceneObject) -> Bool {
+        guard object.supportsPhysicsToggle, object.physicsEnabled != enabled else { return false }
+        guard !enabled else { return true }
+        return !isBoundToDoublePressTrial(object.id)
+    }
+
+    func isBoundToDoublePressTrial(_ id: UUID) -> Bool {
+        importedDoublePresses[id] != nil || unavailableImportedDoublePresses[id] != nil ||
+            importedDoublePresses.values.contains { $0.toolIDs.contains(id) } ||
+            unavailableImportedDoublePresses.values.contains { state in state.presses.contains { $0.toolID == id } }
+    }
+
+    func editPhysicsEnabled(_ enabled: Bool, for id: UUID) {
+        guard let object = workspaceObject(id), canSetPhysicsEnabled(enabled, for: object) else { return }
+        edit(enabled ? "让\(object.name)参与物理" : "让\(object.name)退出物理") { setPhysicsEnabled(enabled, for: id) }
+    }
+
+    /// Leaving physics keeps the pose and any current deformation; nothing moves it, presses it
+    /// or is pushed by it until it rejoins. Photography renders it as before.
+    func setPhysicsEnabled(_ enabled: Bool, for id: UUID) {
+        guard let index = objects.firstIndex(where: { $0.id == id }),
+              canSetPhysicsEnabled(enabled, for: objects[index]) else { return }
+        objects[index].physicsEnabled = enabled
+        objects[index].velocity = .zero
+        objects[index].angularVelocity = .zero
         refreshMissingPhysicsResources()
         if !paused && !physicsResumeBlockers.isEmpty { isPaused = true }
     }
@@ -2428,10 +2473,15 @@ final class SceneState {
         validateRunningRoundAnchorPlacement()
         guard !isPaused else { return }
         vrm.advance(by: Double(delta))
-        let activeBodies = objects.indices.filter { !objects[$0].fixed && objects[$0].id != manipulatedID }
+        // Objects taken out of physics (BX-38) keep their pose and surface and are skipped
+        // as bodies, obstacles, platforms and membranes alike.
+        let outOfPhysics = Set(objects.lazy.filter { !$0.participatesInPhysics }.map(\.id))
+        let activeBodies = objects.indices.filter {
+            !objects[$0].fixed && objects[$0].id != manipulatedID && objects[$0].participatesInPhysics
+        }
         // A force on a balloon without the local press steps on its own shell.
         let standaloneForces = importedSurfaceForces.compactMap { id, force in
-            force.hasWork && importedMembranes[id] == nil ? id : nil
+            force.hasWork && importedMembranes[id] == nil && !outOfPhysics.contains(id) ? id : nil
         }
         guard !activeBodies.isEmpty || hasActiveMembranes || !standaloneForces.isEmpty else {
             simulationRemainder = 0
@@ -2442,9 +2492,12 @@ final class SceneState {
         guard simulationRemainder >= Self.step else { return }
         let activeBalloons = activeBodies.filter { objects[$0].isBalloon }
         let hasFreeProp = activeBodies.count != activeBalloons.count
-        let fixedObstacles = objects.filter { !$0.isBalloon && ($0.fixed || $0.id == manipulatedID) }
-        let compliantBalloons = Set(membranes.keys).union(importedMembranes.keys)
+        let fixedObstacles = objects.filter {
+            !$0.isBalloon && ($0.fixed || $0.id == manipulatedID) && $0.participatesInPhysics
+        }
+        let compliantBalloons = Set(membranes.keys).union(importedMembranes.keys).subtracting(outOfPhysics)
         let completeSolids = membraneSolids.compactMapValues { $0.isComplete ? $0.solids : nil }
+            .filter { !outOfPhysics.contains($0.key) }
         var updated = objects
         var membraneChanged = false
         var pairedExperimentNeedsPause = false
@@ -2460,10 +2513,10 @@ final class SceneState {
                                           compliantBalloonIDs: compliantBalloons)
             }
             if !membranes.isEmpty {
-                let platforms = takeMembranePlatforms(at: updated)
+                let platforms = takeMembranePlatforms(at: updated.filter(\.participatesInPhysics))
                 for index in updated.indices {
                     let id = updated[index].id
-                    guard var membrane = membranes[id] else { continue }
+                    guard !outOfPhysics.contains(id), var membrane = membranes[id] else { continue }
                     if previous[index].position != updated[index].position { membraneChanged = true }
                     membrane.advance(from: MembranePose(previous[index]), to: MembranePose(updated[index]),
                                      duration: Double(Self.step), platforms: platforms)
@@ -2471,8 +2524,8 @@ final class SceneState {
                 }
             }
             if !importedMembranes.isEmpty {
-                let obstacles = hasFreeProp ? updated.filter { !$0.isBalloon } : fixedObstacles
-                for object in updated where importedMembranes[object.id] != nil {
+                let obstacles = hasFreeProp ? updated.filter { !$0.isBalloon && $0.participatesInPhysics } : fixedObstacles
+                for object in updated where importedMembranes[object.id] != nil && object.participatesInPhysics {
                     advanceImportedMembrane(on: object, obstacles: obstacles)
                     if importedDoublePresses[object.id]?.pairedWallIssue != nil {
                         pairedExperimentNeedsPause = true
@@ -2992,7 +3045,8 @@ extension SceneState {
             return SceneDocument.Object(id: object.id, kind: kind, name: object.name,
                                         position: object.position, rotationDegrees: object.rotationDegrees,
                                         size: object.size, fixed: object.fixed,
-                                        isPhotographySet: object.isPhotographySet, resource: resource)
+                                        isPhotographySet: object.isPhotographySet, resource: resource,
+                                        physicsOff: object.physicsEnabled ? nil : true)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
         let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint)
@@ -3415,13 +3469,14 @@ extension SceneState {
                               (checkpoint.importedSurfaceForces ?? []).map(\.objectID))
         let importedProps = checkpoint.requiredImportedPropIDs
         let enabledAnchorIDs = Set((checkpoint.importedSurfaceAnchors ?? []).filter(\.state.isEnabled).map(\.objectID))
-        let hasFreeProp = records.contains { !$0.fixed && !$0.kind.isBalloon }
+        let hasFreeProp = records.contains { !$0.fixed && !$0.kind.isBalloon && $0.physicsOff != true }
         // Free bodies test all imported props. Membranes also use props with saved finite collision surfaces.
+        // A missing object taken out of physics (BX-38) cannot hold physics back.
         return Set(missing.lazy.filter { object in
-            bodyIDs.contains(object.id) || importedIDs.contains(object.id) || importedProps.contains(object.id) ||
+            object.physicsOff != true && (bodyIDs.contains(object.id) || importedIDs.contains(object.id) || importedProps.contains(object.id) ||
                 enabledAnchorIDs.contains(object.id) ||
                 (object.kind == .usdProp && (!bodyIDs.isEmpty || platformIDs.contains(object.id))) ||
-                (object.kind == .usdBalloon && hasFreeProp)
+                (object.kind == .usdBalloon && hasFreeProp))
         }.map(\.id))
     }
 
@@ -3652,6 +3707,7 @@ extension SceneState {
                                  rotationDegrees: record.rotationDegrees, size: size, fixed: record.fixed)
         object.importedAsBalloon = record.kind == .usdBalloon
         object.isPhotographySet = record.isPhotographySet
+        object.physicsEnabled = record.physicsOff != true || kind == .vrm
         object.velocity = body?.velocity ?? .zero
         object.angularVelocity = body?.angularVelocity ?? .zero
         return object

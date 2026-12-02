@@ -1245,6 +1245,12 @@ private struct SceneObjectList: View {
                                 .help(object.isBalloon ? "几何中心已固定" : "已固定")
                                 .accessibilityLabel(object.isBalloon ? "几何中心已固定" : "已固定")
                         }
+                        if !object.physicsEnabled {
+                            Image(systemName: "circle.slash")
+                                .foregroundStyle(.secondary)
+                                .help("已退出物理：不受重力、不碰撞，摄影照常显示")
+                                .accessibilityLabel("已退出物理")
+                        }
                         if springPaused {
                             Image(systemName: "pause.fill")
                                 .foregroundStyle(.secondary)
@@ -1287,6 +1293,14 @@ private struct SceneObjectList: View {
                     state.editFixed(fixed, for: id)
                 }
                 .disabled(!state.canSetFixed(fixed, for: object))
+            }
+            if ids.count == 1, let id = ids.first, let object = state.workspaceObjectIgnoringPose(id),
+               object.supportsPhysicsToggle {
+                let enable = !object.physicsEnabled
+                Button(enable ? "参与物理" : "退出物理", systemImage: enable ? "atom" : "circle.slash") {
+                    state.editPhysicsEnabled(enable, for: id)
+                }
+                .disabled(!state.canSetPhysicsEnabled(enable, for: object))
             }
             if !ids.isEmpty {
                 if ids.count == 1, let id = ids.first, state.vrm.hasSpringPlayback(for: id) {
@@ -1589,6 +1603,17 @@ private struct ObjectInspector: View {
                         ))
                         .help(object.isBalloon ? "解除固定后，此气球受重力和场景碰撞影响。"
                               : "固定后仍可手动移动和旋转。解除固定后，道具受重力和场景碰撞影响。")
+                    }
+                    if object.supportsPhysicsToggle {
+                        let enabled = state.workspaceObjectIgnoringPose(object.id)?.physicsEnabled ?? object.physicsEnabled
+                        Toggle("参与物理", isOn: Binding(
+                            get: { enabled },
+                            set: { state.editPhysicsEnabled($0, for: object.id) }
+                        ))
+                        .disabled(enabled && !state.canSetPhysicsEnabled(false, for: object))
+                        .help(enabled && state.isBoundToDoublePressTrial(object.id)
+                              ? "此物体属于双压具试验，先移除试验再退出物理。"
+                              : "关闭后物体停在原处，不受重力，不碰撞、不挤压其他物体，也不参与穿模判定；3D视口和摄影照常显示。与固定、全局暂停分开控制。")
                     }
                 }
                 if state.canEditImportedSurfaceSculpt(on: object.id),

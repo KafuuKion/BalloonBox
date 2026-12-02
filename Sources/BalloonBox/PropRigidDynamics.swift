@@ -101,7 +101,8 @@ enum PropRigidDynamics {
         private var orientedBounds: (centerOffset: Point, half: Point)?
 
         init?(_ object: SceneObject, isManipulated: Bool, isCompliant: Bool) {
-            guard let shape = Shape(object) else { return nil }
+            // An object out of physics (BX-38) neither moves nor blocks anything.
+            guard object.participatesInPhysics, let shape = Shape(object) else { return nil }
             self.shape = shape
             bounds = shape.localBounds
             let size = Point(object.size)
@@ -234,7 +235,7 @@ enum PropRigidDynamics {
 
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
                         compliantBalloonIDs: Set<UUID> = []) {
-        guard objects.contains(where: { !$0.fixed && !$0.isBalloon && $0.kind != .vrm && $0.id != manipulatedID })
+        guard objects.contains(where: { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID })
         else { return }
         var bodies = objects.map {
             Body($0, isManipulated: $0.id == manipulatedID, isCompliant: compliantBalloonIDs.contains($0.id))
