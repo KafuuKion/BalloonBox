@@ -431,6 +431,9 @@ struct ImportedSurfaceForce {
     private var attemptedSourceFootprint: SourceFootprint?
     private var definition: Definition?
     private var patch: Patch?
+    // The load patch of the current control, built when the control is set or restored (paused)
+    // instead of on the first physics step, where a dense shell's patch stalled the resume.
+    private var preparedPatch: (key: PatchKey, patch: Patch?)?
     private var motions: [Int: Motion] = [:]
     private(set) var control: Control?
     private(set) var surface: ImportedMembraneSurface?
@@ -463,6 +466,7 @@ struct ImportedSurfaceForce {
             attemptedSourceFootprint = last
             patch = makePatch(key, paired: geometry.isRoundNormalAsset)
         }
+        prepareLoadPatch()
         // The current chart can have moved. Rebind the previous vertex stars
         // too, rather than discarding the still-settling earlier indentation.
         let indices = saved.motions.map(\.vertex)
@@ -503,7 +507,16 @@ struct ImportedSurfaceForce {
             definition = nil
         }
         control = candidate
+        prepareLoadPatch()
         return true
+    }
+
+    /// Build the patch a loaded control will need on its next step, unless that step reuses the current one.
+    private mutating func prepareLoadPatch() {
+        guard let control, control.load.value > 0 else { return }
+        let key = PatchKey(anchor: control.anchor, footprint: control.footprint)
+        guard key != attemptedKey, preparedPatch?.key != key else { return }
+        preparedPatch = (key, makePatch(key, paired: geometryIdentity.isRoundNormalAsset))
     }
 
     private func sourceCorners(_ face: Int) -> SIMD3<Int> {
@@ -611,7 +624,12 @@ struct ImportedSurfaceForce {
             if key != attemptedKey {
                 attemptedKey = key
                 attemptedSourceFootprint = definition?.region
-                patch = makePatch(key, paired: geometryIdentity.isRoundNormalAsset)
+                if let prepared = preparedPatch, prepared.key == key {
+                    patch = prepared.patch
+                } else {
+                    patch = makePatch(key, paired: geometryIdentity.isRoundNormalAsset)
+                }
+                preparedPatch = nil
             }
             if let patch {
                 let result = patch.load(control)
@@ -879,6 +897,20 @@ struct ImportedSurfaceForce {
         init(_ a: Int, _ b: Int) { first = min(a, b); last = max(a, b) }
     }
 
+    /// The faces on one welded edge in visiting order: the first two and how many there are.
+    private struct EdgeFaces {
+        let first: Int
+        private(set) var second = -1
+        private(set) var count = 1
+
+        init(_ face: Int) { first = face }
+
+        mutating func add(_ face: Int) {
+            if count == 1 { second = face }
+            count += 1
+        }
+    }
+
     private struct FaceRegion {
         let area: Double
         let uv: [SIMD2<Double>]
@@ -925,24 +957,33 @@ struct ImportedSurfaceForce {
         let lower = origin - reach
         let upper = origin + reach
         var candidates: [Int: FaceRegion] = [:]
-        var edges: [Edge: [Int]] = [:]
+        // Every face in the box enters the edge map, so it holds no per-edge arrays.
+        var edges: [Edge: EdgeFaces] = [:]
         index.visitSurfaceFaces(where: { $0.overlapsBox(lower: lower, upper: upper) }) { face in
             let t = index[face]
             let cross = simd_cross(t.b - t.a, t.c - t.a)
             let ids = index.triangles[face].corners
             guard !paired || RoundNormalBodyPairing.allowsOuterFace(ids) else { return }
-            for i in 0..<3 { edges[Edge(welded(ids[i]), welded(ids[(i + 1) % 3])), default: []].append(face) }
-            guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
-            let xyz = [t.a - origin, t.b - origin, t.c - origin]
-            let uv = xyz.map { SIMD2(simd_dot($0, x) / span.x, simd_dot($0, y) / span.y) }
-            let z = Point(simd_dot(xyz[0], normal), simd_dot(xyz[1], normal), simd_dot(xyz[2], normal))
-            var cuts = planes.map { plane in
-                Point(bound - simd_dot(uv[0], plane), bound - simd_dot(uv[1], plane), bound - simd_dot(uv[2], plane))
+            for i in 0..<3 {
+                let edge = Edge(welded(ids[i]), welded(ids[(i + 1) % 3]))
+                if edges[edge]?.add(face) == nil { edges[edge] = EdgeFaces(face) }
             }
-            cuts.append(Point(repeating: depth) - z)
-            cuts.append(Point(repeating: depth) + z)
-            guard !cuts.contains(where: { simd_reduce_max($0) <= 0 }) else { return }
-            candidates[face] = FaceRegion(area: simd_length(cross) / 2, uv: uv, planes: cuts)
+            guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
+            func chart(_ corner: Point) -> SIMD2<Double> {
+                let offset = corner - origin
+                return SIMD2(simd_dot(offset, x) / span.x, simd_dot(offset, y) / span.y)
+            }
+            let uv = (chart(t.a), chart(t.b), chart(t.c))
+            let z = Point(simd_dot(t.a - origin, normal), simd_dot(t.b - origin, normal), simd_dot(t.c - origin, normal))
+            func cut(_ plane: SIMD2<Double>) -> Point {
+                Point(bound - simd_dot(uv.0, plane), bound - simd_dot(uv.1, plane), bound - simd_dot(uv.2, plane))
+            }
+            let near = Point(repeating: depth) - z, far = Point(repeating: depth) + z
+            func outside(_ cut: Point) -> Bool { simd_reduce_max(cut) <= 0 }
+            // Most faces in the box lie outside the footprint; reject them before building their region.
+            guard !outside(near), !outside(far), !planes.contains(where: { outside(cut($0)) }) else { return }
+            candidates[face] = FaceRegion(area: simd_length(cross) / 2, uv: [uv.0, uv.1, uv.2],
+                                          planes: planes.map(cut) + [near, far])
         }
         var queue = [key.anchor.face]
         var visited = Set<Int>()
@@ -963,7 +1004,8 @@ struct ImportedSurfaceForce {
                 let j = (i + 1) % 3
                 if let shared = edges[Edge(welded(ids[i]), welded(ids[j]))], shared.count == 2,
                    Self.edgeHasInterior(region.planes, i, j) {
-                    queue.append(contentsOf: shared)
+                    queue.append(shared.first)
+                    queue.append(shared.second)
                 }
             }
         }
