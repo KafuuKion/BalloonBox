@@ -244,11 +244,7 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         if let destinationIdentity {
             guard try DestinationIdentity(at: url) == destinationIdentity else { throw ArchiveError.destinationChanged }
             if destinationIdentity == .absent {
-                guard renamex_np(draft.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
-                    let code = errno
-                    if code == EEXIST { throw ArchiveError.destinationChanged }
-                    throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
-                }
+                try publishNew(draft, at: url)
                 return
             }
         }
@@ -259,6 +255,48 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
             _ = try FileManager.default.replaceItemAt(url, withItemAt: draft)
         } else {
             guard rename(draft.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+    }
+
+    /// Moves a finished draft to a path that must still be free; a file appearing there is `destinationChanged`.
+    /// exFAT, SMB and some other volumes lack RENAME_EXCL. They publish through a hard link instead, or,
+    /// without links, by replacing an exclusively created empty placeholder once it is confirmed unchanged.
+    static func publishNew(_ draft: URL, at destination: URL) throws {
+        func failure(_ code: Int32) -> Error {
+            code == EEXIST ? ArchiveError.destinationChanged : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        if renamex_np(draft.path, destination.path, UInt32(RENAME_EXCL)) == 0 { return }
+        var code = errno
+        guard [ENOTSUP, EOPNOTSUPP, EINVAL].contains(code) else { throw failure(code) }
+
+        if link(draft.path, destination.path) == 0 {
+            // The draft's own folder is removed after publishing, so a leftover draft name is harmless.
+            unlink(draft.path)
+            return
+        }
+        code = errno
+        guard [ENOTSUP, EOPNOTSUPP, EINVAL, EPERM].contains(code) else { throw failure(code) }
+
+        let placeholder = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard placeholder >= 0 else { throw failure(errno) }
+        var created = stat()
+        let described = fstat(placeholder, &created)
+        code = errno
+        close(placeholder)
+        guard described == 0 else {
+            unlink(destination.path)
+            throw failure(code)
+        }
+        func holdsPlaceholder() -> Bool {
+            var current = stat()
+            return lstat(destination.path, &current) == 0 && current.st_dev == created.st_dev &&
+                current.st_ino == created.st_ino && current.st_mode & S_IFMT == S_IFREG && current.st_size == 0
+        }
+        guard holdsPlaceholder() else { throw ArchiveError.destinationChanged }
+        guard rename(draft.path, destination.path) == 0 else {
+            code = errno
+            if holdsPlaceholder() { unlink(destination.path) }
+            throw failure(code)
         }
     }
 
