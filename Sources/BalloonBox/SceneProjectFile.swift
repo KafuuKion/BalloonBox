@@ -44,29 +44,49 @@ struct SceneProjectFile: Sendable {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let scene = try document.encodedJSON()
+            func write(_ photo: ProjectAttachmentArchive.PhotoInput?) throws {
+                try ProjectAttachmentArchive.write(scene: scene, photo: photo, preview: preview, compressed: compressed,
+                                                   to: url, destinationIdentity: destinationIdentity)
+            }
             if embedPhoto, let record = document.photography {
                 guard let fingerprint = record.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
-                if let originalPhoto {
-                    try ProjectAttachmentArchive.write(scene: scene, photo: .embedded(originalPhoto, fingerprint: fingerprint),
-                                                       preview: preview, compressed: compressed, to: url, destinationIdentity: destinationIdentity)
-                } else {
+                func writeExternalOriginal() throws {
                     let source = try record.resource.resolve()
                     let sourceScoped = source.startAccessingSecurityScopedResource()
                     defer { if sourceScoped { source.stopAccessingSecurityScopedResource() } }
                     if record.resource.requiresSecurityScope && !sourceScoped { throw SceneDocument.DocumentError.scopeUnavailable }
-                    try ProjectAttachmentArchive.write(scene: scene, photo: .file(source, fingerprint: fingerprint),
-                                                       preview: preview, compressed: compressed, to: url, destinationIdentity: destinationIdentity)
+                    try write(.file(source, fingerprint: fingerprint))
+                }
+                if let originalPhoto {
+                    do {
+                        try write(.embedded(originalPhoto, fingerprint: fingerprint))
+                    } catch let damaged as ProjectAttachmentArchive.ArchiveError where damaged == .originalChanged || damaged == .invalidArchive {
+                        // A damaged attachment can still be replaced by the verified external original.
+                        do {
+                            try writeExternalOriginal()
+                        } catch let error as ProjectAttachmentArchive.ArchiveError where error != .originalChanged {
+                            throw error
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            throw PhotoCheckError("项目内嵌的背景原图已损坏，外部原图也不可用或内容已改变。请恢复外部原图后再保存。")
+                        }
+                    }
+                } else {
+                    try writeExternalOriginal()
                 }
                 guard let savedOriginal = (try? ProjectAttachmentArchive.open(at: url))?.originalPhoto else {
                     throw PhotoCheckError("项目文件已写出，但无法重新读取内嵌背景原图。未保存的更改仍在工作区，请确认目标后重新保存。")
                 }
                 return savedOriginal
             }
-            if originalPhoto != nil, let resource = document.photography?.resource {
+            // Dropping an attachment, whether this session holds it or the file being overwritten does,
+            // leaves the external original as the photo's only source.
+            if let resource = document.photography?.resource,
+               originalPhoto != nil || (try? ProjectAttachmentArchive.open(at: url))?.originalPhoto != nil {
                 try await verifyExternalPhotoBeforeRemovingAttachment(resource)
             }
-            try ProjectAttachmentArchive.write(scene: scene, photo: nil, preview: preview, compressed: compressed,
-                                               to: url, destinationIdentity: destinationIdentity)
+            try write(nil)
             return nil
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }

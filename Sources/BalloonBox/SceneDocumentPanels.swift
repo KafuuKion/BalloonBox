@@ -37,6 +37,18 @@ enum SceneDocumentPanels {
         private(set) var savedDocument: SceneDocument?
         private(set) var embedPhoto = false
         private(set) var compressed = false
+        /// Background originals this project has read from or written into its file, by content fingerprint.
+        /// Undo and redo bring back earlier photos, not earlier files, so these stay outside history snapshots.
+        @ObservationIgnored private var embeddedOriginals: [String: ProjectAttachmentArchive.Photo] = [:]
+
+        func rememberEmbeddedOriginal(_ original: ProjectAttachmentArchive.Photo?, of photography: SceneDocument.Photography?) {
+            guard let original, let fingerprint = photography?.resource.sha256?.lowercased() else { return }
+            embeddedOriginals[fingerprint] = original
+        }
+
+        func embeddedOriginal(of photography: SceneDocument.Photography?) -> ProjectAttachmentArchive.Photo? {
+            photography?.resource.sha256.flatMap { embeddedOriginals[$0.lowercased()] }
+        }
 
         func rememberOpen(_ file: ProjectFile, document: SceneDocument?, embedPhoto: Bool, compressed: Bool) {
             self.file = file
