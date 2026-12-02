@@ -25,7 +25,8 @@ enum PhotoOutput {
         return tagged
     }
 
-    /// The optional crop uses top-left coordinates in the original image.
+    /// SDR PNGs keep Display P3 and its ICC profile. 16 bits per channel avoid banding
+    /// across the wider gamut. The optional crop uses top-left coordinates in the original image.
     static func sdrPNGImage(_ master: CGImage, croppingTo crop: CGRect? = nil) throws -> CGImage {
         if master.bitsPerComponent == 8 && master.colorSpace == sRGB {
             if let crop {
@@ -36,7 +37,7 @@ enum PhotoOutput {
             }
             return master
         }
-        return try sdrImage(master, format: .RGBA8, colorSpace: sRGB, croppingTo: crop)
+        return try sdrImage(master, format: .RGBA16, colorSpace: displayP3, croppingTo: crop)
     }
 
     static func hdrPNGImage(_ master: CGImage) throws -> CGImage {

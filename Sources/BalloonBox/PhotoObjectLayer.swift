@@ -12,11 +12,13 @@ struct PhotoObjectLayer: Sendable {
         guard framing == .tight else { return try PhotoOutput.sdrPNGImage(image) }
         guard let visibleBounds else { throw PhotoObjectLayerError.noVisiblePixels }
 
-        // Render only the float-alpha bounds, then trim any margins that vanish in 8-bit alpha.
+        // Render only the float-alpha bounds, then trim any margins that vanish in the PNG's 16-bit alpha.
         let sdr = try PhotoOutput.sdrPNGImage(image, croppingTo: visibleBounds)
         try Task.checkCancellation()
-        guard let alpha = CGContext(data: nil, width: sdr.width, height: sdr.height, bitsPerComponent: 8,
-                                    bytesPerRow: 0, space: nil, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)),
+        let bitmapInfo = CGBitmapInfo.byteOrder16Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let space = sdr.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3),
+              let alpha = CGContext(data: nil, width: sdr.width, height: sdr.height, bitsPerComponent: 16,
+                                    bytesPerRow: 0, space: space, bitmapInfo: bitmapInfo),
               let data = alpha.data else {
             throw PhotoCheckError("无法读取导出图像的透明度。")
         }
@@ -24,11 +26,11 @@ struct PhotoObjectLayer: Sendable {
         alpha.draw(sdr, in: CGRect(x: 0, y: 0, width: sdr.width, height: sdr.height))
         var bounds = PhotoPixelBounds(top: sdr.height, left: sdr.width, bottom: 0, right: 0)
         try withExtendedLifetime(alpha) {
-            let bytes = data.assumingMemoryBound(to: UInt8.self)
+            let samples = data.assumingMemoryBound(to: UInt16.self)
             for y in 0..<sdr.height {
                 try Task.checkCancellation()
-                let row = y * alpha.bytesPerRow
-                for x in 0..<sdr.width where bytes[row + x] != 0 {
+                let row = y * alpha.bytesPerRow / 2
+                for x in 0..<sdr.width where UInt16(littleEndian: samples[row + 4 * x + 3]) != 0 {
                     bounds.include(x: x, y: y)
                 }
             }

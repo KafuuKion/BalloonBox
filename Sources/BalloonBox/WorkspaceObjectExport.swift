@@ -31,16 +31,20 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
         case .png:
             let image = try renderer.render(Set(objects.map(\.id))).pngImage(framing: framing)
             try Task.checkCancellation()
-            guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                throw PhotoCheckError("无法创建透明 PNG 暂存文件。")
-            }
-            guard let encoder = CGImageDestinationCreateWithURL(url as CFURL, contentType.identifier as CFString, 1, nil)
+            let encoded = NSMutableData()
+            guard let encoder = CGImageDestinationCreateWithData(encoded, contentType.identifier as CFString, 1, nil)
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
             CGImageDestinationAddImage(encoder, image, nil)
             try Task.checkCancellation()
             let finished = CGImageDestinationFinalize(encoder)
             try Task.checkCancellation()
             guard finished else { throw PhotoCheckError("无法完成透明 PNG 编码。") }
+            // Use the remembered lossless PNG compression, as when saving the photograph.
+            let compressed = try PhotoExportPreferences.pngCompression().recompress(encoded as Data)
+            try Task.checkCancellation()
+            guard FileManager.default.createFile(atPath: url.path, contents: compressed) else {
+                throw PhotoCheckError("无法创建透明 PNG 暂存文件。")
+            }
         case .psd:
             let subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
             try renderer.writePSD(subjects, framing: framing, to: url)
