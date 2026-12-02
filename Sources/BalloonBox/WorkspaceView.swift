@@ -582,11 +582,12 @@ struct BalloonWorkspaceView: View {
             }()
             let preview = await projectPreview.captureForSave(scene: state, photography: photography)
             try Task.checkCancellation()
+            let session = state.projectSession
             let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
                                                                   compressed: selection.compressed,
-                                                                  originalPhoto: photography.embeddedOriginal, preview: preview,
-                                                                  destinationIdentity: destinationIdentity)
-            photography.retainEmbeddedOriginal(embeddedOriginal)
+                                                                  originalPhoto: session.embeddedOriginal(of: document.photography),
+                                                                  preview: preview, destinationIdentity: destinationIdentity)
+            session.rememberEmbeddedOriginal(embeddedOriginal, of: document.photography)
             rememberProjectSave(selection, document: document, preview: preview)
             return true
         } catch is CancellationError {
@@ -689,7 +690,8 @@ struct BalloonWorkspaceView: View {
             let preview = await projectPreview.captureForSave(scene: state, photography: photography)
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(current, using: copy,
-                                                         originalPhoto: photography.embeddedOriginal, preview: preview)
+                                                         originalPhoto: state.projectSession.embeddedOriginal(of: current.photography),
+                                                         preview: preview)
             return true
         case .alertSecondButtonReturn:
             return replacement == nil
@@ -712,9 +714,12 @@ struct BalloonWorkspaceView: View {
             ?? document.photography?.showsPreview ?? false
         let existingSession = reloadingCurrent ? state.projectSession : nil
         func rememberOpen(in session: SceneDocumentPanels.ProjectSession) {
+            // The file keeps embedding its original even when that copy could not be decoded and the
+            // verified external file was used instead; the next save rewrites the attachment.
             session.rememberOpen(openedFile,
                                  document: try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout),
-                                 embedPhoto: photography.embeddedOriginal != nil, compressed: project.isCompressed)
+                                 embedPhoto: project.originalPhoto != nil, compressed: project.isCompressed)
+            session.rememberEmbeddedOriginal(project.originalPhoto, of: document.photography)
         }
         let applied = try await state.asyncEdit(action) {
             try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview, projectURL: openedFile.url,
@@ -870,7 +875,7 @@ struct BalloonWorkspaceView: View {
                                           message: message, buttons: buttons)
         if response == .alertFirstButtonReturn {
             let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            let embeddedOriginal = photography.embeddedOriginal
+            let embeddedOriginal = state.projectSession.embeddedOriginal(of: copy.photography)
             guard let selection = await chooseProjectSave(for: copy, asCopy: true)
             else { return false }
             try Task.checkCancellation()

@@ -296,7 +296,6 @@ final class PhotoBackground {
         let sourceURL: URL?
         let lighting: PhotoLighting?
         let resource: SceneDocument.Resource?
-        var embeddedOriginal: ProjectAttachmentArchive.Photo? = nil
     }
 
     enum DocumentRestore {
@@ -322,7 +321,6 @@ final class PhotoBackground {
 
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
     private(set) var unavailablePhotoReason: String?
-    private(set) var embeddedOriginal: ProjectAttachmentArchive.Photo?
     private var photoResource: SceneDocument.Resource?
     private var sourceURL: URL?
     // Scene-only lighting is opt-in. Keep its settings when switching to a photo background.
@@ -628,7 +626,7 @@ final class PhotoBackground {
         let restore: DocumentRestore
         if let record, let photo {
             let loaded = LoadedPhoto(photo: photo, sourceURL: sourceURL, lighting: initialPhotoLighting,
-                                     resource: photoResource, embeddedOriginal: embeddedOriginal)
+                                     resource: photoResource)
             restore = .available(record, loaded, reference, shadowReceiver, nil)
         } else if let record {
             restore = .unavailable(record, reason: unavailablePhotoReason)
@@ -682,10 +680,6 @@ final class PhotoBackground {
         } catch {
             return .unavailable(saved, reason: error.localizedDescription)
         }
-    }
-
-    func retainEmbeddedOriginal(_ original: ProjectAttachmentArchive.Photo?) {
-        if let original { embeddedOriginal = original }
     }
 
     static func prepareRelinkedPhotography(_ saved: SceneDocument.Photography, to url: URL) async throws -> DocumentRestore {
@@ -926,7 +920,6 @@ final class PhotoBackground {
         filename = loaded?.resource?.filename ?? loaded?.sourceURL?.lastPathComponent ?? ""
         self.camera = Self.projectionCamera(camera)
         photoResource = loaded?.resource
-        embeddedOriginal = loaded?.embeddedOriginal
         unavailableDocumentPhotography = nil
         unavailablePhotoReason = nil
         reference = nil
@@ -951,7 +944,7 @@ final class PhotoBackground {
             }
         }
         let (photo, lighting) = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-        return LoadedPhoto(photo: photo, sourceURL: nil, lighting: lighting, resource: resource, embeddedOriginal: original)
+        return LoadedPhoto(photo: photo, sourceURL: nil, lighting: lighting, resource: resource)
     }
 
     private static func readPhoto(from url: URL, savedResource: SceneDocument.Resource? = nil) async throws -> LoadedPhoto {
