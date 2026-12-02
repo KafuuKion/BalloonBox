@@ -139,33 +139,48 @@ struct PhotoCameraExif: Equatable, Sendable {
     }
 }
 
-enum PhotoFramingMetadata {
-    static func hasCropEvidence(_ metadata: CGImageMetadata?) -> Bool {
-        guard let metadata, let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] else { return false }
-        let neutral: [String: Double] = ["CropLeft": 0, "CropTop": 0, "CropRight": 1, "CropBottom": 1, "CropAngle": 0]
-        var cropEnabled = false
-        var neutralComponents = Set<String>()
-        var changedEdges = false
+struct PhotoFramingMetadata {
+    private let settings: [String: String]
+
+    init(_ metadata: CGImageMetadata?) {
+        let tags = metadata.flatMap { CGImageMetadataCopyTags($0) as? [CGImageMetadataTag] } ?? []
+        var settings: [String: String] = [:]
         for tag in tags where CGImageMetadataTagCopyNamespace(tag) as String? == "http://ns.adobe.com/camera-raw-settings/1.0/" {
             guard let name = CGImageMetadataTagCopyName(tag) as String? else { continue }
-            let raw = (CGImageMetadataTagCopyValue(tag) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if name == "HasCrop" {
-                // Explicitly disabled crop settings can retain a draft crop rectangle.
-                switch raw?.lowercased() {
-                case "false", "0": return false
-                case "true", "1": cropEnabled = true
-                default: return true
-                }
-            } else if let expected = neutral[name] {
-                if raw.flatMap(Double.init) == expected {
-                    neutralComponents.insert(name)
-                } else {
-                    changedEdges = true
-                }
-            }
+            settings[name] = (CGImageMetadataTagCopyValue(tag) as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
-        // An enabled crop may still describe the original frame after a reset.
-        // Require all four edges and the angle before trusting that frame.
-        return changedEdges || (cropEnabled && neutralComponents.count != neutral.count)
+        self.settings = settings
+    }
+
+    static func hasCropEvidence(_ metadata: CGImageMetadata?) -> Bool {
+        Self(metadata).hasCropEvidence
+    }
+
+    var hasCropEvidence: Bool {
+        let enabled = settings["HasCrop"]?.lowercased()
+        if enabled == "false" || enabled == "0" { return false }
+        if let enabled, enabled != "true" && enabled != "1" { return true }
+        let neutral: [String: Double] = ["CropLeft": 0, "CropTop": 0, "CropRight": 1, "CropBottom": 1, "CropAngle": 0]
+        if enabled != nil { return neutral.contains { Double(settings[$0.key] ?? "") != $0.value } }
+        return neutral.contains { name, value in settings[name].map { Double($0) != value } == true }
+    }
+
+    func bakedPixelCrop(originalWidth: Int, originalHeight: Int, width: Int, height: Int) -> CGRect? {
+        guard hasCropEvidence, settings["CropAngle"].map({ Double($0) == 0 }) ?? true,
+              width != originalWidth || height != originalHeight else { return nil }
+
+        func edge(_ name: String, length: Int) -> Int? {
+            guard let normalized = settings[name].flatMap(Double.init), (0...1).contains(normalized) else { return nil }
+            let pixel = normalized * Double(length)
+            let rounded = pixel.rounded()
+            // Decimal XMP serialization may round an integer pixel boundary.
+            guard abs(pixel - rounded) < 0.01 else { return nil }
+            return Int(exactly: rounded)
+        }
+        guard let left = edge("CropLeft", length: originalWidth), let top = edge("CropTop", length: originalHeight),
+              let right = edge("CropRight", length: originalWidth), let bottom = edge("CropBottom", length: originalHeight),
+              right - left == width, bottom - top == height else { return nil }
+        return CGRect(x: left, y: top, width: width, height: height)
     }
 }

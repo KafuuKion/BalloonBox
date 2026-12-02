@@ -44,13 +44,23 @@ enum WorkspaceUndoCommand: String {
 }
 
 @MainActor
-enum WorkspaceSceneDeleteCommand {
+enum WorkspaceSceneSelectionCommand {
     @discardableResult
-    static func perform(in window: NSWindow?, event: NSEvent?, scene: SceneState) -> Bool {
-        guard let window, !(window is NSPanel), window.sheetParent == nil, window.attachedSheet == nil,
-              let responder = window.firstResponder, !WorkspaceKeyboardFocus.isTextEditing(responder),
+    static func remove(in window: NSWindow?, event: NSEvent?, scene: SceneState) -> Bool {
+        guard canHandle(in: window),
               event?.isARepeat != true, let history = scene.sceneHistory else { return false }
         return history.removeSceneObjects(scene.listSelectionIDs)
+    }
+
+    static func cancel(in window: NSWindow?, scene: SceneState) {
+        guard canHandle(in: window), !scene.listSelectionIDs.isEmpty else { return }
+        scene.edit("取消选择") { scene.selectWorkspaceRows([]) }
+    }
+
+    private static func canHandle(in window: NSWindow?) -> Bool {
+        guard let window, !(window is NSPanel), window.sheetParent == nil, window.attachedSheet == nil,
+              let responder = window.firstResponder else { return false }
+        return !WorkspaceKeyboardFocus.isTextEditing(responder)
     }
 }
 

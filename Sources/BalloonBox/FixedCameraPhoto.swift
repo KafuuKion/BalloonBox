@@ -68,6 +68,28 @@ struct ScreenDepth: Sendable {
         values = packed
     }
 
+    private init(width: Int, height: Int, values: [Float], accuracy: AVDepthData.Accuracy) {
+        self.width = width
+        self.height = height
+        self.values = values
+        self.accuracy = accuracy
+        intrinsics = nil
+    }
+
+    fileprivate func croppedFromOriginal(width originalWidth: Int, height originalHeight: Int, pixels: CGRect) -> Self? {
+        // BalloonBox's saved depth used the original color's pixel grid. An external
+        // attachment with different dimensions cannot establish the original sample positions.
+        guard width == originalWidth, height == originalHeight else { return nil }
+        let left = Int(pixels.minX), top = Int(pixels.minY), cropWidth = Int(pixels.width), cropHeight = Int(pixels.height)
+        var cropped: [Float] = []
+        cropped.reserveCapacity(cropWidth * cropHeight)
+        for y in top..<(top + cropHeight) {
+            let start = y * width + left
+            cropped.append(contentsOf: values[start..<(start + cropWidth)])
+        }
+        return Self(width: cropWidth, height: cropHeight, values: cropped, accuracy: accuracy)
+    }
+
     private static func photoIntrinsics(
         _ calibration: AVCameraCalibrationData, width: Int, height: Int
     ) -> PhotoIntrinsics? {
@@ -427,60 +449,95 @@ struct PhotoOcclusionSampling: Sendable {
     /// When color cannot locate an edge, integrate a resolved two-surface contour
     /// over the pixel instead of rounding its visibility to four ray votes.
     private func depthContourGuide(x: Int, y: Int, plate: SIMD4<Float>) -> Guide? {
+        guard mapPerPixel.x <= 1, mapPerPixel.y <= 1 else { return nil }
         let lower = SIMD2(Double(x), Double(y)) * mapPerPixel - 0.5
         let upper = lower + mapPerPixel
-        let cell = SIMD2(floor(lower.x), floor(lower.y))
-        let column = Int(cell.x), row = Int(cell.y)
-        guard column >= 0, row >= 0, column + 1 < map.width, row + 1 < map.height,
-              upper.x <= cell.x + 1, upper.y <= cell.y + 1 else { return nil }
-        let index = row * map.width + column
-        let samples = SIMD4(map.values[index], map.values[index + 1],
-                            map.values[index + map.width], map.values[index + map.width + 1])
-        guard simd_reduce_min(samples) > 0, samples.x.isFinite, samples.y.isFinite,
-              samples.z.isFinite, samples.w.isFinite else { return nil }
-
-        let sorted = [samples.x, samples.y, samples.z, samples.w].sorted()
-        let gaps = SIMD3(sorted[1] - sorted[0], sorted[2] - sorted[1], sorted[3] - sorted[2])
-        let gap = simd_reduce_max(gaps)
-        let split = gap == gaps.x ? 1 : (gap == gaps.y ? 2 : 3)
+        let first = SIMD2(Int(floor(lower.x)), Int(floor(lower.y)))
+        let last = SIMD2(Int(ceil(upper.x)) - 1, Int(ceil(upper.y)) - 1)
+        guard first.x >= 0, first.y >= 0, last.x + 1 < map.width, last.y + 1 < map.height else { return nil }
+        var sorted: [Float] = []
+        for row in first.y...(last.y + 1) {
+            for column in first.x...(last.x + 1) {
+                let value = map.values[row * map.width + column]
+                guard value.isFinite, value > 0 else { return nil }
+                sorted.append(value)
+            }
+        }
+        sorted.sort()
+        var split = 1
+        var gap = sorted[1] - sorted[0]
+        for i in 2..<sorted.count {
+            let candidate = sorted[i] - sorted[i - 1]
+            if candidate > gap {
+                gap = candidate
+                split = i
+            }
+        }
         let nearDepth = sorted[0], farDepth = sorted[split]
-        let variation = max(sorted[split - 1] - nearDepth, sorted[3] - farDepth)
+        let variation = max(sorted[split - 1] - nearDepth, sorted[sorted.count - 1] - farDepth)
         guard gap > max(Self.depthNoise(at: nearDepth), 2 * variation) else { return nil }
 
-        let lanes = SIMD4<Double>(samples.x < farDepth ? 1 : 0, samples.y < farDepth ? 1 : 0,
-                                  samples.z < farDepth ? 1 : 0, samples.w < farDepth ? 1 : 0)
+        // A pixel at a fractional output scale can cross a depth-cell boundary.
+        // Integrate each section against the same observed pair of surfaces.
+        var nearArea: Double = 0
+        for row in first.y...last.y {
+            for column in first.x...last.x {
+                let index = row * map.width + column
+                let corners = SIMD4(map.values[index], map.values[index + 1],
+                                    map.values[index + map.width], map.values[index + map.width + 1])
+                let lanes = SIMD4<Double>(corners.x < farDepth ? 1 : 0, corners.y < farDepth ? 1 : 0,
+                                          corners.z < farDepth ? 1 : 0, corners.w < farDepth ? 1 : 0)
+                let origin = SIMD2(Double(column), Double(row))
+                let start = simd_max(lower - origin, .zero)
+                let end = simd_min(upper - origin, .one)
+                guard let area = Self.nearContourArea(lanes, start: start, end: end) else { return nil }
+                nearArea += area
+            }
+        }
+        let coverage = Float(nearArea / (mapPerPixel.x * mapPerPixel.y))
+        guard 0 < coverage, coverage < 1 else { return nil }
+        return Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
+                     nearColor: plate, farColor: plate, nearCoverage: coverage)
+    }
+
+    private static func nearContourArea(_ lanes: SIMD4<Double>, start: SIMD2<Double>,
+                                        end: SIMD2<Double>) -> Double? {
+        let extent = end - start
+        let area = extent.x * extent.y
+        let nearCount = simd_reduce_add(lanes)
+        if nearCount == 0 { return 0 }
+        if nearCount == 4 { return area }
         // Opposite occupied corners describe a saddle, with no unique local edge.
         guard lanes.x + lanes.w != 2 || lanes.y + lanes.z != 0,
               lanes.y + lanes.z != 2 || lanes.x + lanes.w != 0 else { return nil }
-        let start = lower - cell, end = upper - cell
-        let nearCount = simd_reduce_add(lanes)
-        let coverage: Float
         if nearCount == 2 {
             let axis = lanes.x == lanes.y ? 1 : 0
-            guard start[axis] < 0.5, end[axis] > 0.5 else { return nil }
-            let leading = Float((0.5 - start[axis]) / mapPerPixel[axis])
-            coverage = lanes.x == 1 ? leading : 1 - leading
+            let leading = min(extent[axis], max(0, 0.5 - start[axis])) * extent[1 - axis]
+            return lanes.x == 1 ? leading : area - leading
+        }
+
+        // With one exceptional corner, reflect its weight to x*y. Integrate
+        // the part of this pixel where that corner wins the bilinear vote.
+        let corner = nearCount == 1 ? lanes : 1 - lanes
+        let flipX = corner.x == 1 || corner.z == 1
+        let flipY = corner.x == 1 || corner.y == 1
+        let a = SIMD2(flipX ? 1 - end.x : start.x, flipY ? 1 - end.y : start.y)
+        let b = SIMD2(flipX ? 1 - start.x : end.x, flipY ? 1 - start.y : end.y)
+        let exceptional: Double
+        if b.x * b.y <= 0.5 {
+            exceptional = 0
+        } else if a.x * a.y >= 0.5 {
+            exceptional = area
         } else {
-            // With one exceptional corner, reflect its weight to x*y. Integrate
-            // the part of this pixel where that corner wins the bilinear vote.
-            let corner = nearCount == 1 ? lanes : 1 - lanes
-            let flipX = corner.x == 1 || corner.z == 1
-            let flipY = corner.x == 1 || corner.y == 1
-            let a = SIMD2(flipX ? 1 - end.x : start.x, flipY ? 1 - end.y : start.y)
-            let b = SIMD2(flipX ? 1 - start.x : end.x, flipY ? 1 - start.y : end.y)
-            guard a.x * a.y < 0.5, b.x * b.y > 0.5 else { return nil }
             let fullStart = 0.5 / a.y
             let partialStart = max(a.x, 0.5 / b.y)
             let partialEnd = min(b.x, fullStart)
             // Integral of b.y - 0.5/x until the whole column is covered.
             let partialArea = b.y * (partialEnd - partialStart) - 0.5 * log(partialEnd / partialStart)
             let fullArea = max(0, b.x - fullStart) * (b.y - a.y)
-            let exceptional = Float((partialArea + fullArea) / (mapPerPixel.x * mapPerPixel.y))
-            coverage = nearCount == 1 ? exceptional : 1 - exceptional
+            exceptional = partialArea + fullArea
         }
-        guard 0 < coverage, coverage < 1 else { return nil }
-        return Guide(nearDepth: nearDepth * scale, farDepth: farDepth * scale,
-                     nearColor: plate, farColor: plate, nearCoverage: coverage)
+        return nearCount == 1 ? exceptional : area - exceptional
     }
 
     private func fitGuide(x: Int, y: Int, color: LinearPhotoImage, flags: UInt8,
@@ -604,6 +661,7 @@ struct FixedCameraPhoto: Sendable {
     let auxiliaryKind: AuxiliaryKind?
     let orientation: CGImagePropertyOrientation
     let auxiliaryUnavailable: Bool
+    private(set) var auxiliaryCropUnregistered = false
     private(set) var captureMetadata: PhotoCaptureMetadata? = nil
     private(set) var cameraExif: PhotoCameraExif? = nil
     private(set) var isRenderedComposite = false
@@ -612,7 +670,7 @@ struct FixedCameraPhoto: Sendable {
 
     func replacingDepth(_ depth: ScreenDepth?) -> Self {
         Self(color: color, depth: depth, auxiliaryKind: auxiliaryKind, orientation: orientation,
-             auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+             auxiliaryUnavailable: auxiliaryUnavailable, auxiliaryCropUnregistered: auxiliaryCropUnregistered, captureMetadata: captureMetadata, cameraExif: cameraExif,
              isRenderedComposite: isRenderedComposite, renderedProjection: renderedProjection,
              relativeDepthIsInSceneMetres: relativeDepthIsInSceneMetres)
     }
@@ -654,34 +712,51 @@ struct FixedCameraPhoto: Sendable {
         }
 
         let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil)
-        let composition = PhotoCompositionMetadata.read(from: metadata, properties: properties, orientation: orientation,
-                                                       width: color.width, height: color.height)
+        let framing = PhotoFramingMetadata(metadata)
+        let composition = PhotoCompositionMetadata.read(from: metadata, framing: framing, properties: properties,
+                                                        orientation: orientation, width: color.width, height: color.height)
+        let registration = composition?.depthRegistration ?? (framing.hasCropEvidence ? .unresolvedCrop : .asStored)
         let cameraExif = PhotoCameraExif(properties: properties, orientedWidth: color.width, orientedHeight: color.height,
                                          orientation: orientation, metadata: metadata, isRenderedComposite: composition != nil)
 
         let kinds: [(AuxiliaryKind, CFString)] = [(.depth, kCGImageAuxiliaryDataTypeDepth),
                                                  (.disparity, kCGImageAuxiliaryDataTypeDisparity)]
         var auxiliaryUnavailable = false
+        var auxiliaryCropUnregistered = false
         for (kind, key) in kinds {
-            if let data = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, key) as? [AnyHashable: Any] {
-                auxiliaryUnavailable = true
-                if let original = try? AVDepthData(fromDictionaryRepresentation: data),
-                   let depth = try? ScreenDepth(original.applyingExifOrientation(orientation)) {
-                    if isRegisteredDepthRaster(width: depth.width, height: depth.height, color: color) {
-                        let expectedRaster = composition?.backgroundDepthRaster ?? SIMD2(color.width, color.height)
-                        let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
-                            depth.accuracy == .relative && SIMD2(depth.width, depth.height) == expectedRaster
-                        return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
-                                    auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
-                                    isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
-                                    relativeDepthIsInSceneMetres: registeredScale)
-                    }
-                }
+            guard let data = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, key) as? [AnyHashable: Any] else { continue }
+            auxiliaryUnavailable = true
+            let depth: ScreenDepth?
+            switch registration {
+            case .asStored:
+                depth = Self.decodeDepth(data, orientation: orientation)
+            case .originalCrop(let width, let height, let pixels):
+                depth = Self.decodeDepth(data, orientation: orientation)?
+                    .croppedFromOriginal(width: width, height: height, pixels: pixels)
+                auxiliaryCropUnregistered = depth == nil
+            case .unresolvedCrop:
+                depth = nil
+                auxiliaryCropUnregistered = true
+            }
+            if let depth, Self.isRegisteredDepthRaster(width: depth.width, height: depth.height, color: color) {
+                let expectedRaster = composition?.backgroundDepthRaster ?? SIMD2(color.width, color.height)
+                let registeredScale = composition?.relativeDepthIsInSceneMetres == true &&
+                    depth.accuracy == .relative && SIMD2(depth.width, depth.height) == expectedRaster
+                return Self(color: color, depth: depth, auxiliaryKind: kind, orientation: orientation,
+                            auxiliaryUnavailable: false, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                            isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics,
+                            relativeDepthIsInSceneMetres: registeredScale)
             }
         }
         return Self(color: color, depth: nil, auxiliaryKind: nil, orientation: orientation,
-                    auxiliaryUnavailable: auxiliaryUnavailable, captureMetadata: captureMetadata, cameraExif: cameraExif,
+                    auxiliaryUnavailable: auxiliaryUnavailable, auxiliaryCropUnregistered: auxiliaryCropUnregistered,
+                    captureMetadata: captureMetadata, cameraExif: cameraExif,
                     isRenderedComposite: composition != nil, renderedProjection: composition?.intrinsics)
+    }
+
+    private static func decodeDepth(_ data: [AnyHashable: Any], orientation: CGImagePropertyOrientation) -> ScreenDepth? {
+        guard let original = try? AVDepthData(fromDictionaryRepresentation: data) else { return nil }
+        return try? ScreenDepth(original.applyingExifOrientation(orientation))
     }
 }
 

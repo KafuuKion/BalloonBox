@@ -8,43 +8,54 @@ final class WorkspaceProjectPreview {
         let image: CGImage
         let source: ProjectPreviewSnapshot.Source
         var isDepthEditing = false
+        var awaitingComposition = false
         var overlay: CGImage? = nil
         var overlayOpacity: CGFloat = 1
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.sourceID == rhs.sourceID && lhs.image === rhs.image && lhs.source == rhs.source &&
-                lhs.isDepthEditing == rhs.isDepthEditing &&
+                lhs.isDepthEditing == rhs.isDepthEditing && lhs.awaitingComposition == rhs.awaitingComposition &&
                 lhs.overlay === rhs.overlay && lhs.overlayOpacity == rhs.overlayOpacity
         }
     }
 
     weak var viewport: ARView?
-    private var photograph: (owner: UUID, value: Photograph)?
+    private var photograph: (owner: UUID, value: Photograph, preview: ProjectPreviewSnapshot?)?
 
     func show(_ photograph: Photograph, from owner: UUID) {
-        self.photograph = (owner, photograph)
+        let preview = self.photograph?.value == photograph ? self.photograph?.preview : nil
+        self.photograph = (owner, photograph, preview)
     }
 
     func clearPhotograph(from owner: UUID) {
         if photograph?.owner == owner { photograph = nil }
     }
 
-    func capture(photography: PhotoBackground) async -> ProjectPreviewSnapshot? {
+    func captureForSave(scene: SceneState, photography: PhotoBackground) async -> Data? {
+        guard scene.unavailableResourceNames(photography: photography, avatarStage: scene.vrm).isEmpty else {
+            return scene.savedProjectPreview
+        }
         if photography.showsPreview {
             let editingDepth = photography.photo?.depth != nil && photography.depthTools.isEditing
             if let photograph = photograph?.value, photograph.sourceID == photography.photoSourceRevision,
                photograph.isDepthEditing == editingDepth {
-                return ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source,
-                                              overlay: photograph.overlay, overlayOpacity: photograph.overlayOpacity)
+                if photograph.awaitingComposition, let saved = scene.savedProjectPreview { return saved }
+                if let preview = self.photograph?.preview { return preview.encoded() }
+                let preview = ProjectPreviewSnapshot(capturing: photograph.image, source: photograph.source,
+                                                     overlay: photograph.overlay, overlayOpacity: photograph.overlayOpacity)
+                self.photograph?.preview = preview
+                return preview?.encoded()
             }
-            // The new canvas shows its source image before a matching frame is registered.
+            // Hold the last saved composition while the canvas is only showing its source image.
+            if let saved = scene.savedProjectPreview { return saved }
             guard let image = photography.previewPhoto?.color else { return nil }
-            return ProjectPreviewSnapshot(capturing: image, source: .photography)
+            return ProjectPreviewSnapshot(capturing: image, source: .photography)?.encoded()
         }
+        let saved = scene.savedProjectPreview
         guard let viewport, viewport.window != nil, !viewport.isHiddenOrHasHiddenAncestor,
               viewport.bounds.width > 0, viewport.bounds.height > 0,
-              let image = await Self.currentViewportImage(from: viewport) else { return nil }
-        return ProjectPreviewSnapshot(capturing: image, source: .viewport)
+              let image = await Self.currentViewportImage(from: viewport) else { return saved }
+        return ProjectPreviewSnapshot(capturing: image, source: .viewport)?.encoded() ?? saved
     }
 
     /// Use RealityKit's existing view capture, the same API as the hidden-window viewport check.

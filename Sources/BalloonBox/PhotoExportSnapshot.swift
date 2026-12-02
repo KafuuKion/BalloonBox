@@ -49,6 +49,15 @@ struct PhotoExportSnapshot: Sendable {
         }
     }
 
+    func writeAdaptiveHEIC(to url: URL, includeCaptureMetadata: Bool = PhotoExportPreferences.includesCaptureMetadata,
+                           quality: Double = 0.97) throws {
+        try write(to: url) {
+            try PhotoOutput.gainMapData(image, format: .heic, depth: depth,
+                                        exif: includeCaptureMetadata ? captureMetadata : nil, projection: projection,
+                                        usesBackgroundDepthRaster: usesBackgroundDepthRaster, quality: quality)
+        }
+    }
+
     func writeJPEG(to url: URL, includeCaptureMetadata: Bool, quality: Double) throws {
         try write(to: url) {
             try PhotoOutput.jpegData(image, depth: depth, exif: includeCaptureMetadata ? captureMetadata : nil,

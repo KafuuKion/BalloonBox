@@ -1579,26 +1579,44 @@ final class VRMPhotoStage {
         return VRMPosePreset(edit: subject.edit, playback: playback)
     }
 
+    func makeAnchorOnlyPreset(for id: UUID) throws -> VRMPosePreset {
+        guard let character = characters[id], let subject = character.subject else { throw VRMPosePreset.Failure.changedSubject }
+        return try VRMPosePreset(anchors: character.anchors, modelSHA256: subject.avatar.modelFingerprint)
+    }
+
     struct PreparedPosePreset {
+        fileprivate enum Contents {
+            case anchors(PreparedSurfaceAnchors)
+            case manual(VRMAvatar.Edit)
+            case playback(VRMPhotoSubject, SpringPlayback, [SurfaceAnchor], Set<UUID>)
+        }
+        fileprivate let contents: Contents
         fileprivate let id: UUID
         fileprivate let startingPoseID: UUID
-        fileprivate let edit: VRMAvatar.Edit
-        fileprivate var restoredSpring: (subject: VRMPhotoSubject, playback: SpringPlayback, anchors: [SurfaceAnchor],
-                                         penetratingAnchorIDs: Set<UUID>)?
     }
 
     func preparePosePreset(_ preset: VRMPosePreset, to id: UUID, includePlayback: Bool = true) throws -> PreparedPosePreset {
         guard let character = characters[id], var subject = character.subject else { throw VRMPosePreset.Failure.changedSubject }
+        let startingPoseID = subject.poseID
+        func prepared(_ contents: PreparedPosePreset.Contents) -> PreparedPosePreset {
+            PreparedPosePreset(contents: contents, id: id, startingPoseID: startingPoseID)
+        }
+        if preset.isAnchorOnly {
+            guard includePlayback, let playback = preset.playback else { throw VRMPosePreset.Failure.playbackRequiresValidation }
+            let anchors = try playback.resolvedAnchors(modelSHA256: subject.avatar.modelFingerprint) {
+                subject.avatar.springAnchorBinding($0) != nil
+            }
+            return try prepared(.anchors(prepareSurfaceAnchors(anchors, for: id)))
+        }
         let edit = try preset.manualEdit(for: subject.avatar)
-        var prepared = PreparedPosePreset(id: id, startingPoseID: subject.poseID, edit: edit)
-        guard includePlayback, let playback = preset.playback else { return prepared }
+        guard includePlayback, let playback = preset.playback else { return prepared(.manual(edit)) }
         if playback.spring != nil && character.unavailableMotion != nil {
             throw VRMPosePlaybackSnapshot.Failure.differentAuthoredPose
         }
-        let savedAnchors = try playback.resolvedAnchors(modelSHA256: subject.avatar.modelFingerprint) {
+        // A full playback payload records the complete anchor list, including an empty list.
+        let anchors = try playback.resolvedAnchors(modelSHA256: subject.avatar.modelFingerprint) {
             subject.avatar.springAnchorBinding($0) != nil
         }
-        let anchors = savedAnchors.isEmpty ? character.anchors : savedAnchors
         subject.edit = edit
         let input = try subject.springInput()
         let pins = try SpringPlayback.surfacePins(anchors, for: subject)
@@ -1616,27 +1634,29 @@ final class VRMPhotoStage {
         try staged.setLocalForce(character.localForce, for: subject)
         subject.springPose = try staged.displayedPose()
         let penetrations = try subject.avatar.penetratingAnchors(anchors, skinPose: subject.springPose)
-        prepared.restoredSpring = (subject, staged, anchors, penetrations)
-        return prepared
+        return prepared(.playback(subject, staged, anchors, penetrations))
     }
 
     func applyPreparedPosePreset(_ prepared: PreparedPosePreset) throws {
         guard let character = characters[prepared.id], let subject = character.subject,
               subject.poseID == prepared.startingPoseID else { throw VRMPosePreset.Failure.changedSubject }
-        if let restored = prepared.restoredSpring {
-            var snapshot = restored.subject
+        switch prepared.contents {
+        case let .anchors(anchors):
+            try applySurfaceAnchors(anchors)
+        case let .manual(edit):
+            if subject.edit != edit { applyEdit(to: character) { $0.edit = edit } }
+        case let .playback(restored, playback, anchors, penetrations):
+            var snapshot = restored
             snapshot.followsPhotoCamera = subject.followsPhotoCamera
-            if subject.edit != prepared.edit || character.anchors.filter(\.isEnabled) != restored.anchors.filter(\.isEnabled) {
+            if subject.edit != snapshot.edit || character.anchors.filter(\.isEnabled) != anchors.filter(\.isEnabled) {
                 character.unavailableMotion?.checkpoint = nil
             }
-            character.spring = restored.playback
-            character.anchors = restored.anchors
-            character.penetratingAnchorIDs = restored.penetratingAnchorIDs
+            character.spring = playback
+            character.anchors = anchors
+            character.penetratingAnchorIDs = penetrations
             character.springError = nil
             character.subject = snapshot
             revision = UUID()
-        } else if subject.edit != prepared.edit {
-            applyEdit(to: character) { $0.edit = prepared.edit }
         }
     }
 

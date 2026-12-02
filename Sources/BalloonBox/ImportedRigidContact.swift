@@ -458,39 +458,72 @@ struct ImportedRigidContact: Sendable {
         return best
     }
 
+    private struct RayCrossingScratch {
+        var distances: [Double] = []
+        var nodeStack: [Int] = []
+    }
+
     private func encloses(_ point: Point, positions: [Int: SIMD3<Float>] = [:], padding: Point = .zero,
                           placementMaterialOnly: Bool = false) -> Bool {
         let hasClosedMaterial = placementMaterialOnly ? hasClosedPlacementComponents : isClosed
         guard hasClosedMaterial, let root = nodes.first,
               root.bounds.distanceSquared(to: point, padding: padding) == 0 else { return false }
+        var scratch = RayCrossingScratch()
+        return hasInteriorCrossings(from: point, positions: positions, padding: padding,
+                                    placementMaterialOnly: placementMaterialOnly, scratch: &scratch)
+    }
+
+    private func hasInteriorCrossings(from point: Point, positions: [Int: SIMD3<Float>] = [:],
+                                      padding: Point = .zero, placementMaterialOnly: Bool = false,
+                                      staticFacePadding: Double? = nil, scratch: inout RayCrossingScratch) -> Bool {
         let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
         // Require odd crossings on both ends of a line. Take parity across
         // all closed components together, so a nested inner shell stays a cavity.
         return oddCrossings(from: point, direction: direction, positions: positions, padding: padding,
-                            placementMaterialOnly: placementMaterialOnly) &&
+                            placementMaterialOnly: placementMaterialOnly, staticFacePadding: staticFacePadding,
+                         scratch: &scratch) &&
             oddCrossings(from: point, direction: -direction, positions: positions, padding: padding,
-                         placementMaterialOnly: placementMaterialOnly)
+                         placementMaterialOnly: placementMaterialOnly, staticFacePadding: staticFacePadding,
+                         scratch: &scratch)
     }
 
     private func oddCrossings(from point: Point, direction: Point, positions: [Int: SIMD3<Float>], padding: Point,
-                              placementMaterialOnly: Bool) -> Bool {
-        var distances: [Double] = []
-        var stack = [0]
-        while let index = stack.popLast() {
+                              placementMaterialOnly: Bool, staticFacePadding: Double?, scratch: inout RayCrossingScratch) -> Bool {
+        let staticRay = positions.isEmpty ? staticFacePadding.map {
+            (padding: Point(repeating: $0), inverseDirection: Point(repeating: 1) / direction)
+        } : nil
+        scratch.distances.removeAll(keepingCapacity: true)
+        scratch.nodeStack.removeAll(keepingCapacity: true)
+        scratch.nodeStack.append(0)
+        while let index = scratch.nodeStack.popLast() {
             let node = nodes[index]
             guard node.bounds.crossesRay(from: point, along: direction, padding: padding) else { continue }
             if let children = node.children {
-                stack.append(children.x)
-                stack.append(children.y)
+                scratch.nodeStack.append(children.x)
+                scratch.nodeStack.append(children.y)
             } else {
                 for face in node.range where !placementMaterialOnly || triangles[face].isClosedPlacementFace {
-                    if let hit = triangle(face, positions: positions).intersection(from: point, direction: direction), hit > 0 { distances.append(hit) }
+                    let candidate: Triangle
+                    if let ray = staticRay {
+                        let bounds = triangles[face].bounds
+                        let near = (Point(bounds.lower) - ray.padding - point) * ray.inverseDirection
+                        let far = (Point(bounds.upper) + ray.padding - point) * ray.inverseDirection
+                        let last = simd_reduce_min(simd_max(near, far))
+                        guard simd_reduce_max(simd_min(near, far)) <= last, last >= 0 else { continue }
+                        candidate = self[face]
+                    } else {
+                        candidate = triangle(face, positions: positions)
+                    }
+                    if let hit = candidate.intersection(from: point, direction: direction), hit > 0 {
+                        scratch.distances.append(hit)
+                    }
                 }
             }
         }
         var odd = false
         var previous: Double?
-        for distance in distances.sorted() {
+        scratch.distances.sort()
+        for distance in scratch.distances {
             // Merge the same intersection reported by triangles meeting at an edge.
             if let previous, distance - previous <= 16 * max(distance.ulp, previous.ulp) { continue }
             odd.toggle()
@@ -898,9 +931,16 @@ struct ImportedRigidContact: Sendable {
         var samplesByFace: [Int: [Point]] = [:]
         var samplesByRestPoint: [Point: (depth: Double, normal: Point)] = [:]
         var exposureByPoint: [Point: Bool] = [:]
+        // Float mesh bounds are expanded before the reciprocal ray test so a
+        // boundary sample still reaches the unchanged triangle intersection.
+        let toolScale = max(simd_reduce_max(simd_abs(toolBounds.lower)), simd_reduce_max(simd_abs(toolBounds.upper)))
+        let toolFacePadding = 16 * Double(toolScale.ulp)
+        var toolCrossings = RayCrossingScratch()
         func toolExit(from point: Point) -> Point {
             let local = inverseToolRotation * (point - obstacleOrigin)
-            guard obstacle.encloses(local), let nearest = obstacle.nearest(to: local, limit: .infinity) else { return .zero }
+            guard toolBounds.distanceSquared(to: local) == 0,
+                  obstacle.hasInteriorCrossings(from: local, staticFacePadding: toolFacePadding, scratch: &toolCrossings),
+                  let nearest = obstacle.nearest(to: local, limit: .infinity) else { return .zero }
             return pose.rotation * (nearest.point - local)
         }
 

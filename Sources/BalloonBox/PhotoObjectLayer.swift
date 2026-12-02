@@ -125,7 +125,8 @@ struct PhotoObjectLayerRenderer: Sendable {
         guard let pixels = result.pixels else { throw PhotoCheckError("无法获取所选物体的PSD图层。") }
         let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: size.width, height: size.height)
         let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                         center: SIMD2<Float>(geometry.center / geometry.dimensions))
+                                         center: SIMD2<Float>(geometry.center / geometry.dimensions),
+                                         screenOrientation: geometry.screenOrientation)
         let capture = PhotoLayerCapture.Result(pixels: pixels, background: nil, depth: result.depth, sources: result.sources)
         let export = PhotoLayerExport(subjects: subjects, capture: capture, sharp: result.color, hasLens: false)
         try export.writePSD(to: url, projection: projection, crop: crop)

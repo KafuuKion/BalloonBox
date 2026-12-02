@@ -30,10 +30,9 @@ final class WorkspacePanelActions {
             controller?.userActions = self
             guard let controller, controller !== oldValue else { return }
             if presets != nil { controller.preservePreferredWidths() }
-            if presets?.startupLayout != nil { controller.splitView.autosaveName = nil }
             if let initial = pendingLayout ?? presets?.startupLayout {
                 pendingLayout = nil
-                controller.restoreLayout(initial)
+                restoreLayout(initial)
             }
         }
     }
@@ -46,15 +45,26 @@ final class WorkspacePanelActions {
     }
 
     private var pendingLayout: Layout?
+    private var layoutBeforeFirstProject: Layout?
 
     var layout: Layout? { controller?.layout ?? pendingLayout }
+    var startupLayout: Layout? { presets?.startupLayout }
 
     func moveKeyboardFocus(in window: NSWindow?, forward: Bool) {
         guard let window, window.attachedSheet == nil, controller?.view.window === window else { return }
         controller?.moveKeyboardFocus(forward: forward)
     }
 
+    func restoreProjectLayout(_ savedLayout: Layout?) {
+        // A legacy project has no split layout. Use the workspace default it would get on a cold open.
+        let initial = layoutBeforeFirstProject ?? layout ?? WorkspacePanelController.standardLayout
+        layoutBeforeFirstProject = initial
+        let restored = savedLayout ?? startupLayout ?? initial
+        if savedLayout != nil || restored != layout { restoreLayout(restored) }
+    }
+
     func restoreLayout(_ layout: Layout) {
+        stopLegacyAutosave()
         if let controller {
             controller.restoreLayout(layout)
         } else {
@@ -72,22 +82,29 @@ final class WorkspacePanelActions {
 
     private func applyUserLayout(_ target: Layout, title: String) {
         guard target.isValid, layout != nil, sceneHistory?.isBusy != true else { return }
-        if let sceneHistory {
-            sceneHistory.performLayout(title) { restoreLayout(target) }
-        } else {
+        func apply() {
             restoreLayout(target)
+            rememberCurrentLayout()
         }
-        rememberCurrentLayout()
+        if let sceneHistory {
+            sceneHistory.performLayout(title, apply)
+        } else {
+            apply()
+        }
     }
 
-    func restorePanelLayoutInHistory(_ layout: Layout) {
-        restoreHistoryLayout(layout)
-        rememberCurrentLayout()
+    func restoreStartupLayoutInHistory(_ layout: Layout?) {
+        presets?.remember(layout)
+    }
+
+    private func stopLegacyAutosave() {
+        // AppKit still supplies the initial layout for older preferences.
+        // A project restore in this window must not write back to that slot.
+        if presets != nil { controller?.splitView.autosaveName = nil }
     }
 
     private func rememberCurrentLayout() {
         guard let presets, let layout else { return }
-        controller?.splitView.autosaveName = nil
         presets.remember(layout)
     }
 
@@ -97,22 +114,22 @@ final class WorkspacePanelActions {
     }
 
     func trackDivider(_ track: () -> Void) {
-        var changed = false
         func resize() {
             let before = layout
             let measured = controller?.measuredLayout
+            stopLegacyAutosave()
             track()
             controller?.view.layoutSubtreeIfNeeded()
             if let measured { controller?.finishDividerDrag(from: measured) }
-            changed = layout != before
+            if layout != before { rememberCurrentLayout() }
         }
         if let sceneHistory { sceneHistory.performLayout("调整面板宽度", resize) }
         else { resize() }
-        if changed { rememberCurrentLayout() }
     }
 
     func toggle(_ panel: WorkspacePanel) {
         guard let controller, sceneHistory?.isBusy != true else { return }
+        stopLegacyAutosave()
         guard let sceneHistory else {
             controller.toggle(panel)
             rememberCurrentLayout()
@@ -121,8 +138,8 @@ final class WorkspacePanelActions {
         sceneHistory.performLayout(panel == .scene ? "切换场景层级" : "切换检查器") {
             controller.toggle(panel)
             controller.view.layoutSubtreeIfNeeded()
+            rememberCurrentLayout()
         }
-        rememberCurrentLayout()
     }
 }
 

@@ -3,32 +3,39 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum PhotoExportFormat: String, CaseIterable {
-    case heic, jpeg, png, hdrPNG, psd
+    case heic, adaptiveHEIC, jpeg, png, hdrPNG, psd
 
     func label(hasDepth: Bool?) -> String {
         switch self {
         case .heic: hasDepth.map { $0 ? "HDR HEIC（含深度）" : "HDR HEIC（仅颜色）" } ?? "HDR HEIC"
+        case .adaptiveHEIC: hasDepth.map { $0 ? "自适应 HDR HEIC（含深度）" : "自适应 HDR HEIC（仅颜色）" } ?? "自适应 HDR HEIC"
         case .jpeg: hasDepth == true ? "JPEG（含深度）" : "JPEG"
         case .png: "SDR PNG"
-        case .hdrPNG: "HDR PNG（16 位 PQ）"
+        case .hdrPNG: "HDR PNG（16 位 PQ，仅颜色）"
         case .psd: "32位分图层 PSD（含深度）"
         }
     }
 
     var type: UTType {
         switch self {
-        case .heic: .heic
+        case .heic, .adaptiveHEIC: .heic
         case .jpeg: .jpeg
         case .png, .hdrPNG: .png
         case .psd: UTType(importedAs: "com.adobe.photoshop-image")
         }
     }
 
-    var filenameExtension: String { self == .hdrPNG ? "png" : rawValue }
+    var filenameExtension: String {
+        switch self {
+        case .adaptiveHEIC: "heic"
+        case .hdrPNG: "png"
+        default: rawValue
+        }
+    }
 
     var defaultQuality: Int? {
         switch self {
-        case .heic: 97
+        case .heic, .adaptiveHEIC: 97
         case .jpeg: 90
         case .png, .hdrPNG, .psd: nil
         }
@@ -104,6 +111,7 @@ final class PhotoExportMetadataOption: NSButton {
 final class PhotoExportOptions: NSStackView {
     enum Encoding: Sendable {
         case heic(quality: Double)
+        case adaptiveHEIC(quality: Double)
         case jpeg(quality: Double)
         case png(compression: PhotoPNGCompression)
         case hdrPNG(compression: PhotoPNGCompression)
@@ -122,6 +130,7 @@ final class PhotoExportOptions: NSStackView {
     var encoding: Encoding {
         switch format {
         case .heic: .heic(quality: Double(qualitySlider.integerValue) / 100)
+        case .adaptiveHEIC: .adaptiveHEIC(quality: Double(qualitySlider.integerValue) / 100)
         case .jpeg: .jpeg(quality: Double(qualitySlider.integerValue) / 100)
         case .png: .png(compression: pngCompression)
         case .hdrPNG: .hdrPNG(compression: pngCompression)
@@ -162,9 +171,9 @@ final class PhotoExportOptions: NSStackView {
             pngCompressionMenu.toolTip = "各档保留相同画面、透明度和色彩。更强压缩通常耗时更长。"
             addArrangedSubview(row([NSTextField(labelWithString: "PNG压缩（无损）"), pngCompressionMenu]))
         }
-        if format == .jpeg || format == .hdrPNG {
-            let text = format == .jpeg
-                ? "HDR高光以增益图保存，普通查看器显示SDR画面。"
+        if format == .jpeg || format == .adaptiveHEIC || format == .hdrPNG {
+            let text = format != .hdrPNG
+                ? "有HDR高光时一并保存增益图。普通查看器显示SDR画面，纯SDR画面按SDR保存。"
                 : "需要支持 BT.2100 PQ PNG 的查看器。此格式只保存颜色。"
             let note = NSTextField(labelWithString: text)
             note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)

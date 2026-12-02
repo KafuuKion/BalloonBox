@@ -187,4 +187,36 @@ enum ProjectActionHistoryCheck {
         }
         print("Project action history passed: drag, selection, camera, redo continuation, multi-step jumps, branch, cancellation and limit reduction")
     }
+
+    static func checkNamedCameraViewSelection() async throws {
+        let scene = SceneState()
+        let photography = PhotoBackground()
+        scene.installActionHistory(photography: photography, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install history for saved camera views")
+
+        var framing = scene.editorCamera
+        framing.observationPivot = SIMD3(0.21, 0.34, -0.17)
+        scene.setViewCamera(framing)
+        try OffscreenCheck.require(scene.saveCameraView(named: "前景构图"), "save a named view with its pivot")
+        let view = try OffscreenCheck.value(scene.cameraViews.first, "retrieve the named view")
+        var otherFraming = framing
+        otherFraming.distance *= 0.75
+        scene.setViewCamera(otherFraming)
+        try OffscreenCheck.require(scene.applyCameraView(id: view.id) && scene.selectedCameraViewID == view.id,
+                                   "mark the chosen camera view")
+
+        let document = try scene.makeProjectDocument(photography: photography)
+        let encoded = try JSONEncoder().encode(document)
+        let reopened = SceneState()
+        try await reopened.open(JSONDecoder().decode(SceneDocument.self, from: encoded))
+        try OffscreenCheck.require(reopened.selectedCameraViewID == view.id && reopened.editorCamera == framing,
+                                   "reopen the chosen view, framing and pivot")
+        try await history.undo()
+        try OffscreenCheck.require(scene.selectedCameraViewID == nil && scene.editorCamera == otherFraming,
+                                   "undo returns to unnamed framing")
+        try await history.redo()
+        try OffscreenCheck.require(scene.selectedCameraViewID == view.id && scene.editorCamera == framing,
+                                   "redo restores both camera and chosen name")
+        print("Named camera view passed: selection, round trip, pivot, undo and redo")
+    }
 }

@@ -291,27 +291,31 @@ func sweepMembraneEdge(_ a: MembranePoint, _ b: MembranePoint, motion: MembraneR
         let direction = y - x
         var remaining: [SIMD3<Int>] = []
         for face in candidates {
-            let triangle = [points[face.x] + mid * delta[face.x], points[face.y] + mid * delta[face.y],
-                            points[face.z] + mid * delta[face.z]]
-            let speeds = [delta[face.x], delta[face.y], delta[face.z]]
-            let ab = triangle[1] - triangle[0]
-            let bc = triangle[2] - triangle[1]
-            let ca = triangle[0] - triangle[2]
-            let normal = simd_cross(ab, bc)
-            let axes: [MembranePoint] = [[1, 0, 0], [0, 1, 0], [0, 0, 1], normal,
-                                        simd_cross(direction, ab), simd_cross(direction, bc), simd_cross(direction, ca),
-                                        simd_cross(normal, ab), simd_cross(normal, bc), simd_cross(normal, ca)]
-            let separated = axes.contains { axis in
+            let speedA = delta[face.x], speedB = delta[face.y], speedC = delta[face.z]
+            let vertexA = points[face.x] + mid * speedA
+            let vertexB = points[face.y] + mid * speedB
+            let vertexC = points[face.z] + mid * speedC
+
+            func separates(_ axis: MembranePoint) -> Bool {
                 let p = simd_dot(x, axis), q = simd_dot(y, axis)
-                let u = simd_dot(triangle[0], axis), v = simd_dot(triangle[1], axis), w = simd_dot(triangle[2], axis)
+                let u = simd_dot(vertexA, axis), v = simd_dot(vertexB, axis), w = simd_dot(vertexC, axis)
                 let clearance = max(min(p, q) - max(u, v, w), min(u, v, w) - max(p, q))
                 let padSpeed = max(abs(simd_dot(velocities.0, axis)), abs(simd_dot(velocities.1, axis)))
-                let shellSpeed = speeds.map { abs(simd_dot($0, axis)) }.max() ?? 0
+                let shellSpeed = max(abs(simd_dot(speedA, axis)), abs(simd_dot(speedB, axis)), abs(simd_dot(speedC, axis)))
                 return clearance > (padSpeed + shellSpeed) * half + (curvature + tolerance) * simd_length(axis)
             }
-            if separated { continue }
+
+            // Check the world axes before constructing triangle-dependent axes.
+            if separates([1, 0, 0]) || separates([0, 1, 0]) || separates([0, 0, 1]) { continue }
+            let ab = vertexB - vertexA, bc = vertexC - vertexB, ca = vertexA - vertexC
+            let normal = simd_cross(ab, bc)
+            if separates(normal) ||
+                separates(simd_cross(direction, ab)) || separates(simd_cross(direction, bc)) ||
+                separates(simd_cross(direction, ca)) || separates(simd_cross(normal, ab)) ||
+                separates(simd_cross(normal, bc)) || separates(simd_cross(normal, ca)) { continue }
             remaining.append(face)
-            if let hit = intersectMembraneTriangle(x, direction, triangle, tolerance: tolerance) {
+            if let hit = intersectMembraneTriangle(x, direction, a: vertexA, b: vertexB, c: vertexC,
+                                                  tolerance: tolerance) {
                 let sample = MembraneSweepHit.Sample(fraction: mid, point: hit)
                 if inside == nil { inside = sample }
                 if first.map({ mid < $0.fraction }) ?? true { first = sample }
@@ -330,13 +334,14 @@ func sweepMembraneEdge(_ a: MembranePoint, _ b: MembranePoint, motion: MembraneR
 }
 
 private func intersectMembraneTriangle(_ origin: MembranePoint, _ direction: MembranePoint,
-                                       _ triangle: [MembranePoint], tolerance: Double) -> MembranePoint? {
-    let ab = triangle[1] - triangle[0]
-    let ac = triangle[2] - triangle[0]
+                                       a: MembranePoint, b: MembranePoint, c: MembranePoint,
+                                       tolerance: Double) -> MembranePoint? {
+    let ab = b - a
+    let ac = c - a
     let perpendicular = simd_cross(direction, ac)
     let determinant = simd_dot(ab, perpendicular)
     guard abs(determinant) > tolerance else { return nil }
-    let offset = origin - triangle[0]
+    let offset = origin - a
     let u = simd_dot(offset, perpendicular) / determinant
     let cross = simd_cross(offset, ab)
     let v = simd_dot(direction, cross) / determinant

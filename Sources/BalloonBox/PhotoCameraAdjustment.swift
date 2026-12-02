@@ -68,10 +68,13 @@ struct PhotoCameraAdjustment: Codable, Equatable, Sendable {
 
     func apply(to camera: inout WorkspaceCamera, lens: inout CameraLensSettings, undo: Bool) {
         if let framing { camera.equivalentFocalLengthMM = undo ? framing.before : framing.applied }
-        if let focalLength { lens.focalLengthMM = (undo ? focalLength.before : focalLength.applied) ?? lens.focalLengthMM }
         if let aperture { lens.fNumber = (undo ? aperture.before : aperture.applied) ?? lens.fNumber }
-        if let focusDistance {
-            lens.focusDistanceMeters = (undo ? focusDistance.before : focusDistance.applied) ?? lens.focusDistanceMeters
+        let focal = (undo ? focalLength?.before : focalLength?.applied) ?? lens.focalLengthMM
+        let focus = (undo ? focusDistance?.before : focusDistance?.applied) ?? lens.focusDistanceMeters
+        // A later manual adjustment can make the recorded lens/focus pair incompatible.
+        if focus >= focal * 1.01 / 1_000 {
+            lens.focalLengthMM = focal
+            lens.focusDistanceMeters = focus
         }
     }
 

@@ -1210,7 +1210,8 @@ private struct VRMGeometryReader {
         }
         let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture, alphaMode: mode)
         var emission: PhotoMaterial.Emission?
-        if modernToon != nil, let color = definition.emissiveFactor, color.count == 3,
+        let isStaticGLTF = source.extensions?.VRMC_vrm == nil && source.extensions?.VRM == nil
+        if modernToon != nil || isStaticGLTF, let color = definition.emissiveFactor, color.count == 3,
            color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
             emission = .init(factor: SIMD3(color[0], color[1], color[2]),
                              texture: try texture(definition.emissiveTexture))

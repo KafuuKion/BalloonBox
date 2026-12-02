@@ -1,5 +1,7 @@
 import Foundation
+import ImageIO
 import simd
+import Synchronization
 
 func workspaceOrientation(_ degrees: SIMD3<Float>) -> simd_quatf {
     let radians = degrees * (.pi / 180)
@@ -66,6 +68,53 @@ struct PhotoIntrinsics: Sendable {
     // Each component is normalized by its image dimension. The origin is the top left.
     let focal: SIMD2<Float>
     let center: SIMD2<Float>
+    let screenOrientation: CGImagePropertyOrientation
+
+    init(focal: SIMD2<Float>, center: SIMD2<Float>) {
+        self.init(focal: focal, center: center, screenOrientation: .up)
+    }
+
+    init(focal: SIMD2<Float>, center: SIMD2<Float>, screenOrientation: CGImagePropertyOrientation) {
+        self.focal = focal
+        self.center = center
+        self.screenOrientation = screenOrientation
+    }
+}
+
+extension CGImagePropertyOrientation {
+    // Image offsets have a top-left origin and are relative to the principal point.
+    func orientPhotoOffset(_ offset: SIMD2<Double>) -> SIMD2<Double> {
+        switch self {
+        case .up: offset
+        case .upMirrored: [-offset.x, offset.y]
+        case .down: -offset
+        case .downMirrored: [offset.x, -offset.y]
+        case .leftMirrored: [offset.y, offset.x]
+        case .right: [-offset.y, offset.x]
+        case .rightMirrored: [-offset.y, -offset.x]
+        case .left: [offset.y, -offset.x]
+        @unknown default: offset
+        }
+    }
+
+    var inversePhotoOrientation: Self {
+        switch self {
+        case .right: .left
+        case .left: .right
+        default: self
+        }
+    }
+
+    func followedByPhotoOrientation(_ next: Self) -> Self {
+        if self == .up { return next }
+        if next == .up { return self }
+        // Both basis vectors uniquely identify each EXIF rotation or reflection.
+        let x = next.orientPhotoOffset(orientPhotoOffset([1, 0]))
+        let y = next.orientPhotoOffset(orientPhotoOffset([0, 1]))
+        return (1...8).compactMap(Self.init(rawValue:)).first {
+            $0.orientPhotoOffset([1, 0]) == x && $0.orientPhotoOffset([0, 1]) == y
+        } ?? .up
+    }
 }
 
 struct PhotoMesh: Equatable, Sendable {
@@ -156,7 +205,7 @@ private enum PhotoProjectionError: LocalizedError {
     }
 }
 
-struct PhotoCameraGeometry: Sendable {
+struct PhotoCameraGeometry: Equatable, Sendable {
     static let nearDepth = 0.01
 
     let eye: SIMD3<Double>
@@ -166,6 +215,7 @@ struct PhotoCameraGeometry: Sendable {
     let dimensions: SIMD2<Double>
     let focal: SIMD2<Double>
     let center: SIMD2<Double>
+    let screenOrientation: CGImagePropertyOrientation
 
     init(camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?, width: Int, height: Int) throws {
         let (pixelCount, overflow) = width.multipliedReportingOverflow(by: height)
@@ -183,6 +233,7 @@ struct PhotoCameraGeometry: Sendable {
         )
         up = simd_cross(right, forward)
         dimensions = SIMD2(Double(width), Double(height))
+        screenOrientation = intrinsics?.screenOrientation ?? .up
         if let intrinsics {
             guard intrinsics.focal.x.isFinite, intrinsics.focal.y.isFinite,
                   intrinsics.focal.x > 0, intrinsics.focal.y > 0,
@@ -204,11 +255,15 @@ struct PhotoCameraGeometry: Sendable {
     }
 
     func project(_ view: SIMD3<Double>) -> SIMD2<Double> {
-        center + focal * SIMD2(view.x, -view.y) / view.z
+        center + focal * screenOrientation.orientPhotoOffset([view.x, -view.y]) / view.z
+    }
+
+    func cameraOffset(for sample: SIMD2<Double>) -> SIMD2<Double> {
+        screenOrientation.inversePhotoOrientation.orientPhotoOffset((sample - center) / focal)
     }
 
     func direction(for sample: SIMD2<Double>) -> SIMD3<Double> {
-        let offset = (sample - center) / focal
+        let offset = cameraOffset(for: sample)
         return simd_normalize(forward + offset.x * right - offset.y * up)
     }
 }
@@ -242,6 +297,55 @@ func projectPhotoObjects(
                             owners: raster.owners, layerSources: sources)
 }
 
+/// Reuses only an unchanged leading portion of a single dragging gesture.
+final class PhotoDragProjection: Sendable {
+    private struct Entry {
+        let frame: PhotoCameraGeometry
+        let lighting: PhotoLighting?
+        let objects: [PhotoObject]
+        let surface: ProjectedSurface
+    }
+
+    private let movingID: UUID
+    private let entry = Mutex<Entry?>(nil)
+
+    init(movingID: UUID) {
+        self.movingID = movingID
+    }
+
+    func project(_ objects: [PhotoObject], camera: WorkspaceCamera, intrinsics: PhotoIntrinsics?,
+                 width: Int, height: Int, lighting: PhotoLighting?) throws -> ProjectedSurface {
+        let frame = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics, width: width, height: height)
+        let canvas = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
+        // An authored depth queue can hide draws later in the same actor. Keep
+        // those draws together in the live pass, with their original indices.
+        let prefix = objects.prefix { $0.objectID != movingID && $0.material?.authorTransparentDepthQueue == nil }
+        guard !prefix.isEmpty else {
+            entry.withLock { $0 = nil }
+            return try projectPhotoObjects(objects, camera: camera, intrinsics: intrinsics,
+                                           width: width, height: height, lighting: lighting)
+        }
+
+        let cached = entry.withLock { saved -> ProjectedSurface? in
+            guard let saved, saved.frame == frame, saved.lighting == lighting,
+                  saved.objects.elementsEqual(prefix) else { return nil }
+            return saved.surface
+        }
+        let initial: ProjectedSurface
+        if let cached {
+            initial = cached
+        } else {
+            let parts = Array(prefix)
+            initial = try projectPhotoObjects(parts, camera: camera, intrinsics: intrinsics,
+                                              width: width, height: height, lighting: lighting)
+            entry.withLock { $0 = Entry(frame: frame, lighting: lighting, objects: parts, surface: initial) }
+        }
+        let raster = try rasterizePhotoObjects(objects, frame: frame, region: canvas, lighting: lighting,
+                                               initialSurface: initial, skippingPrefix: prefix.count)
+        return ProjectedSurface(color: raster.color, cameraDepth: raster.depth, fragments: raster.fragments)
+    }
+}
+
 private struct PhotoProjectionRaster {
     struct OpaqueSample {
         var depth = Float.infinity
@@ -256,10 +360,11 @@ private struct PhotoProjectionRaster {
     var sparseOpaque: PhotoSourceRaster<OpaqueSample>?
     let region: PhotoPixelBounds
 
-    init(region: PhotoPixelBounds, width: Int, height: Int, recordOwners: Bool, sparse: Bool) {
+    init(region: PhotoPixelBounds, width: Int, height: Int, recordOwners: Bool, sparse: Bool,
+         initialSurface: ProjectedSurface?) {
         self.region = region
-        color = LinearPhotoImage(width: sparse ? 0 : width, height: sparse ? 0 : height)
-        depth = .init(repeating: .infinity, count: sparse ? 0 : width * height)
+        color = initialSurface?.color ?? LinearPhotoImage(width: sparse ? 0 : width, height: sparse ? 0 : height)
+        depth = initialSurface?.cameraDepth ?? .init(repeating: .infinity, count: sparse ? 0 : width * height)
         owners = recordOwners ? .init(repeating: PhotoLayerPixels.plate, count: width * height) : []
         sparseOpaque = sparse ? PhotoSourceRaster(width: region.width, empty: OpaqueSample()) : nil
     }
@@ -322,14 +427,16 @@ private func projectedLayerSources(_ objects: [PhotoObject], frame: PhotoCameraG
 
 private func rasterizePhotoObjects(
     _ objects: [PhotoObject], frame: PhotoCameraGeometry, region: PhotoPixelBounds, lighting: PhotoLighting?,
-    ownersByID: [UUID: Int32]? = nil, needsSource: ((Int, Int) -> Bool)? = nil
+    ownersByID: [UUID: Int32]? = nil, needsSource: ((Int, Int) -> Bool)? = nil,
+    initialSurface: ProjectedSurface? = nil, skippingPrefix: Int = 0
 ) throws -> PhotoProjectionRaster {
     let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
     let nearDepth = PhotoCameraGeometry.nearDepth
     let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
     let light = shading?.direction ?? simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
     var raster = PhotoProjectionRaster(region: region, width: width, height: height,
-                                       recordOwners: ownersByID != nil, sparse: needsSource != nil)
+                                       recordOwners: ownersByID != nil, sparse: needsSource != nil,
+                                       initialSurface: initialSurface)
 
     func pixelBounds(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, owner: Int32) -> PhotoPixelBounds? {
         let left = max(Double(region.left), ceil(min(a.x, b.x, c.x) - 0.5))
@@ -541,7 +648,7 @@ private func rasterizePhotoObjects(
                 let lit = shading?.linearColor(albedo, facing: normal) ?? albedo
                 var linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
                 if let matcap = material.toon?.matcap {
-                    let offset = (sample - frame.center) / frame.focal
+                    let offset = frame.cameraOffset(for: sample)
                     let towardsEye = SIMD3(-offset.x, offset.y, -1)
                     linearRGB += matcap.radiance(normal: normal, towardsEye: towardsEye)
                 }
@@ -582,14 +689,14 @@ private func rasterizePhotoObjects(
         return MaterialVertex(point: point, barycentric: a.barycentric + (b.barycentric - a.barycentric) * amount)
     }
 
-    var fragments: [Int: [ProjectedFragment]] = [:]
+    var fragments = initialSurface?.fragments ?? [:]
     let authorQueues = objects.map { $0.material?.authorTransparentDepthQueue }
     let lastQueueByActor = Dictionary(objects.indices.compactMap { index -> (UUID, Int)? in
         guard let actor = objects[index].objectID, let queue = authorQueues[index] else { return nil }
         return (actor, queue)
     }, uniquingKeysWith: max)
     var depthByActorAndQueue: [UUID: [Int: [Int: Float]]] = [:]
-    for (surfaceIndex, object) in objects.enumerated() where object.mesh.indices.count >= 3 {
+    for (surfaceIndex, object) in objects.enumerated().dropFirst(skippingPrefix) where object.mesh.indices.count >= 3 {
         try Task.checkCancellation()
         let owner = object.objectID.flatMap { ownersByID?[$0] } ?? PhotoLayerPixels.plate
         let offset = SIMD3<Double>(object.position) - frame.eye

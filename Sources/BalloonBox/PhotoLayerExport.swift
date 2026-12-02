@@ -155,7 +155,9 @@ struct PhotoLayerExport: Sendable {
 
         let depthEncoding = DepthEncoding(referenceCameraZ: closest.isFinite ? closest : nil,
                                           isRelative: depth?.isRelative ?? false)
+        let calibratedRelativeDepth = closest.isFinite && depth?.relativeDepthIsInSceneMetres == true
         let depthName = if !closest.isFinite { "深度（无有效样本）" }
+            else if calibratedRelativeDepth { "深度（相对，已对齐场景米制，近白）" }
             else if depthEncoding.isRelative { "深度（相对，近白）" }
             else { "深度（相机距离，近白）" }
         layers.append(.init(name: depthName, bounds: frameRect, hidden: true) { x, y in
@@ -173,10 +175,12 @@ struct PhotoLayerExport: Sendable {
             let output = SIMD2<Float>(Float(source.width), Float(source.height))
             let origin = SIMD2<Float>(Float(source.left), Float(source.top))
             return PhotoIntrinsics(focal: intrinsics.focal * prior / output,
-                                   center: (intrinsics.center * prior - origin) / output)
+                                   center: (intrinsics.center * prior - origin) / output,
+                                   screenOrientation: intrinsics.screenOrientation)
         }
         let metadata = try PhotoCompositionMetadata.make(projection: outputProjection, width: source.width,
-                                                         height: source.height, psdDepth: depthEncoding)
+                                                         height: source.height, psdDepth: depthEncoding,
+                                                         relativeDepthIsInSceneMetres: calibratedRelativeDepth)
         guard let xmp = CGImageMetadataCreateXMPData(metadata, nil) else {
             throw PhotoCheckError("无法编码PSD摄影元数据。")
         }

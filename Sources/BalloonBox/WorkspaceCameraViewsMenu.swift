@@ -20,8 +20,14 @@ struct WorkspaceCameraViewsMenu: View {
             if !scene.cameraViews.isEmpty {
                 Divider()
                 ForEach(scene.cameraViews) { view in
-                    Button(view.name) {
+                    Button {
                         scene.applyCameraView(id: view.id)
+                    } label: {
+                        if scene.selectedCameraViewID == view.id {
+                            Label(view.name, systemImage: "checkmark")
+                        } else {
+                            Text(view.name)
+                        }
                     }
                 }
             }
@@ -79,6 +85,7 @@ struct WorkspaceCameraViewsMenu: View {
         @State private var selectedID: String?
         @State private var isRenaming = false
         @State private var renameDraft = ""
+        @FocusState private var renameNameFocused: Bool
         @State private var pendingDeletion: SceneDocument.CameraView?
 
         private var selectedView: SceneDocument.CameraView? {
@@ -103,6 +110,8 @@ struct WorkspaceCameraViewsMenu: View {
                 if let view = selectedView {
                     if isRenaming {
                         TextField("取景名称", text: $renameDraft)
+                            .focused($renameNameFocused)
+                            .onExitCommand { isRenaming = false }
                         if let name = SceneDocument.CameraView.validName(renameDraft), name != view.name,
                            !scene.canRenameCameraView(id: view.id, to: renameDraft) {
                             Text("已有取景使用此名称。")
@@ -113,6 +122,7 @@ struct WorkspaceCameraViewsMenu: View {
                             Button("取消") {
                                 isRenaming = false
                             }
+                            .keyboardShortcut(.cancelAction)
                             Button("重命名") {
                                 if scene.renameCameraView(id: view.id, to: renameDraft) {
                                     isRenaming = false
@@ -131,6 +141,7 @@ struct WorkspaceCameraViewsMenu: View {
                             Button("重命名…") {
                                 renameDraft = view.name
                                 isRenaming = true
+                                renameNameFocused = true
                             }
                             Button("删除…", role: .destructive) {
                                 pendingDeletion = view
@@ -142,7 +153,7 @@ struct WorkspaceCameraViewsMenu: View {
                 HStack {
                     Spacer()
                     Button("完成") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(isRenaming ? nil : .cancelAction)
                 }
             }
             .padding(20)

@@ -8,6 +8,20 @@ final class WorkspaceDocumentOpenEvents: NSObject, NSApplicationDelegate {
     typealias Batch = (files: [WorkspaceDroppedFile], failures: [String])
 
     private var batches: [Batch] = []
+    @ObservationIgnored weak var workspace: WorkspaceFileDrop?
+    @ObservationIgnored private var terminationPending = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationPending { return .terminateLater }
+        guard let workspace else { return .terminateNow }
+        terminationPending = true
+        Task { @MainActor in
+            let allowed = await workspace.reviewDeparture()
+            terminationPending = false
+            sender.reply(toApplicationShouldTerminate: allowed)
+        }
+        return .terminateLater
+    }
     var pendingBatchCount: Int { batches.count }
 
     func application(_ application: NSApplication, open urls: [URL]) {

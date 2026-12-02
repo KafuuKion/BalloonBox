@@ -18,6 +18,9 @@ struct ObjectCoordinateField<Value: BinaryFloatingPoint>: View {
         .monospacedDigit()
         .focused($isFocused)
         .onSubmit(commit)
+        .onExitCommand {
+            if isFocused { draft = ObjectCoordinateDraft() }
+        }
         .onChange(of: isFocused) { _, focused in
             if !focused { commit() }
         }
@@ -48,10 +51,12 @@ struct ObjectCoordinateDraft<Value: BinaryFloatingPoint> {
 
     mutating func finish(current: Value, locale: Locale) -> Value? {
         defer { input = nil }
+        guard let input else { return nil }
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let format = FloatingPointFormatStyle<Value>(locale: locale)
-        guard let input,
-              let value = try? FloatingPointParseStrategy(format: format, lenient: false).parse(input),
-              value.isFinite, value != current else { return nil }
-        return value
+        guard let match = try? format.consuming(text, startingAt: text.startIndex, in: text.startIndex..<text.endIndex),
+              match.upperBound == text.endIndex,
+              match.output.isFinite, match.output != current else { return nil }
+        return match.output
     }
 }

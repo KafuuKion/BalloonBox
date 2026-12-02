@@ -1,10 +1,12 @@
 import AppKit
+import Observation
 
-enum WorkspaceNavigationCommand: String, CaseIterable, Identifiable {
+enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
     case orbitLeft = "向左环绕", orbitRight = "向右环绕", orbitUp = "向上环绕", orbitDown = "向下环绕"
     case panLeft = "向左平移", panRight = "向右平移", panUp = "向上平移", panDown = "向下平移"
     case zoomIn = "放大", zoomOut = "缩小"
     case frameSelected = "聚焦选中物体"
+    case clearObservationCenter = "清除观察中心"
 
     var id: Self { self }
 
@@ -14,7 +16,37 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Identifiable {
         case .orbitRight, .panRight: [1, 0]
         case .orbitUp, .panUp: [0, 1]
         case .orbitDown, .panDown: [0, -1]
-        case .zoomIn, .zoomOut, .frameSelected: .zero
+        case .zoomIn, .zoomOut, .frameSelected, .clearObservationCenter: .zero
+        }
+    }
+
+    var cameraAction: WorkspaceCameraAction {
+        switch self {
+        case .orbitLeft, .orbitRight, .orbitUp, .orbitDown: .orbit
+        case .panLeft, .panRight, .panUp, .panDown: .pan
+        case .zoomIn, .zoomOut: .zoom
+        case .frameSelected: .frame
+        case .clearObservationCenter: .observationCenter
+        }
+    }
+
+    func apply(to camera: inout WorkspaceCamera, target: SceneObject?, viewportSize: CGSize) {
+        switch self {
+        case .orbitLeft, .orbitRight, .orbitUp, .orbitDown:
+            let angles = direction * (Float.pi / 12)
+            camera.orbit(yawDelta: angles.x, tiltDelta: angles.y)
+        case .panLeft, .panRight, .panUp, .panDown:
+            let offset = direction * 24
+            camera.pan(horizontalPoints: offset.x, verticalPoints: offset.y,
+                       viewportWidth: Float(viewportSize.width), viewportHeight: Float(viewportSize.height))
+        case .zoomIn, .zoomOut:
+            camera.zoom(logarithmicDelta: self == .zoomIn ? -0.12 : 0.12, target: target)
+        case .frameSelected:
+            guard let target, viewportSize.width.isFinite, viewportSize.height.isFinite,
+                  viewportSize.width > 0, viewportSize.height > 0 else { return }
+            camera.frame(target, aspectRatio: Float(viewportSize.width / viewportSize.height))
+        case .clearObservationCenter:
+            camera.observationPivot = nil
         }
     }
 
@@ -24,56 +56,155 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Identifiable {
         guard navigationEnabled else { return false }
         let before = scene.editorCamera
         var next = before
-        let action: WorkspaceCameraAction
-        switch self {
-        case .orbitLeft, .orbitRight, .orbitUp, .orbitDown:
-            let angles = direction * (Float.pi / 12)
-            next.orbit(yawDelta: angles.x, tiltDelta: angles.y)
-            action = .orbit
-        case .panLeft, .panRight, .panUp, .panDown:
-            let offset = direction * 24
-            next.pan(horizontalPoints: offset.x, verticalPoints: offset.y,
-                     viewportWidth: Float(viewportSize.width), viewportHeight: Float(viewportSize.height))
-            action = .pan
-        case .zoomIn, .zoomOut:
-            next.zoom(logarithmicDelta: self == .zoomIn ? -0.12 : 0.12, target: scene.selectedObject)
-            action = .zoom
-        case .frameSelected:
-            guard let target = scene.selectedObject, viewportSize.width.isFinite, viewportSize.height.isFinite,
-                  viewportSize.width > 0, viewportSize.height > 0 else { return false }
-            next.frame(target, aspectRatio: Float(viewportSize.width / viewportSize.height))
-            action = .frame
-        }
-        scene.applyViewCamera(next, action: action)
+        apply(to: &next, target: scene.selectedObject, viewportSize: viewportSize)
+        scene.applyViewCamera(next, action: cameraAction)
         return scene.editorCamera != before
     }
 }
 
-enum WorkspaceNavigationKey {
-    case left, right, up, down, zoomIn, zoomOut
+@MainActor @Observable
+final class WorkspaceKeyboardNavigation {
+    struct Chord: Hashable, Codable {
+        let key: String
+        private let flags: UInt
 
-    init?(event: NSEvent) {
-        guard event.type == .keyDown || event.type == .keyUp else { return nil }
-        let modifiers = event.modifierFlags
-        guard modifiers.intersection([.command, .control, .option]).isEmpty else { return nil }
-
-        let characters = event.charactersIgnoringModifiers
-        if characters == "+" || characters == "=" {
-            self = .zoomIn
-            return
-        }
-        guard !modifiers.contains(.shift) else { return nil }
-        if characters == "-" {
-            self = .zoomOut
-            return
+        init(_ key: String, modifiers: NSEvent.ModifierFlags = []) {
+            self.key = key.lowercased()
+            flags = modifiers.rawValue
         }
 
-        switch event.specialKey {
-        case .leftArrow: self = .left
-        case .rightArrow: self = .right
-        case .upArrow: self = .up
-        case .downArrow: self = .down
-        default: return nil
+        init?(event: NSEvent) {
+            guard event.type == .keyDown, let key = event.charactersIgnoringModifiers, !key.isEmpty else { return nil }
+            var modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command, .function, .numericPad])
+            // AppKit supplies Fn and keypad flags for arrows and function keys.
+            if event.specialKey != nil { modifiers.subtract([.function, .numericPad]) }
+            self.init(key, modifiers: modifiers)
         }
+
+        private var modifiers: NSEvent.ModifierFlags { .init(rawValue: flags) }
+
+        var label: String {
+            let prefixes: [(NSEvent.ModifierFlags, String)] = [
+                (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
+                (.function, "Fn+"), (.numericPad, "数字键盘 ")
+            ]
+            let name: String
+            switch key {
+            case "\u{F700}": name = "↑"
+            case "\u{F701}": name = "↓"
+            case "\u{F702}": name = "←"
+            case "\u{F703}": name = "→"
+            case "\u{7F}", "\u{8}": name = "⌫"
+            case "\u{F728}": name = "⌦"
+            case "\u{1B}": name = "Esc"
+            case "\t", "\u{19}": name = "Tab"
+            case "\r", "\n", "\u{3}": name = "Return"
+            case " ": name = "空格"
+            default:
+                if key.unicodeScalars.count == 1, let value = key.unicodeScalars.first?.value,
+                   (0xF704...0xF726).contains(value) {
+                    name = "F\(value - 0xF703)"
+                } else {
+                    name = key.uppercased()
+                }
+            }
+            return prefixes.filter { modifiers.contains($0.0) }.map(\.1).joined() + name
+        }
+
+        fileprivate var reservedAction: String? {
+            switch self {
+            case Chord("z", modifiers: .command): "撤回"
+            case Chord("z", modifiers: [.command, .shift]): "重做"
+            case Chord("a", modifiers: .command): "全选"
+            case Chord("s", modifiers: .command): "保存项目"
+            case Chord("s", modifiers: [.command, .shift]): "项目另存为"
+            case Chord("\u{F709}"), Chord("\u{F709}", modifiers: .shift): "切换工作区焦点"
+            case Chord("\t"), Chord("\t", modifiers: .shift),
+                 Chord("\u{19}"), Chord("\u{19}", modifiers: .shift): "切换键盘焦点"
+            case Chord("\u{7F}"), Chord("\u{8}"), Chord("\u{F728}"): "移除选中物体"
+            case Chord("\u{1B}"): "取消当前动作"
+            default: nil
+            }
+        }
+    }
+
+    private struct Conflict: LocalizedError {
+        let key: Chord
+        let action: String
+
+        var errorDescription: String? { "「\(key.label)」已用于「\(action)」。" }
+    }
+
+    private static let originals: [WorkspaceNavigationCommand: [Chord]] = [
+        .panUp: [Chord("\u{F700}")], .panDown: [Chord("\u{F701}")],
+        .panLeft: [Chord("\u{F702}")], .panRight: [Chord("\u{F703}")],
+        .zoomIn: [Chord("="), Chord("+"), Chord("=", modifiers: .shift), Chord("+", modifiers: .shift),
+                  Chord("+", modifiers: .numericPad), Chord("=", modifiers: .numericPad)],
+        .zoomOut: [Chord("-"), Chord("-", modifiers: .numericPad)]
+    ]
+    static let shared = WorkspaceKeyboardNavigation()
+    private static let preferenceKey = "workspace.cameraKeyboard"
+    @ObservationIgnored private let defaults: UserDefaults
+    private var overrides: [WorkspaceNavigationCommand: [Chord]] = [:]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.preferenceKey),
+           let saved = try? JSONDecoder().decode([WorkspaceNavigationCommand: [Chord]].self, from: data) {
+            overrides = saved
+        }
+    }
+
+    var hasOverrides: Bool { !overrides.isEmpty }
+
+    func chords(for command: WorkspaceNavigationCommand) -> [Chord] {
+        overrides[command] ?? Self.originals[command] ?? []
+    }
+
+    func label(for command: WorkspaceNavigationCommand) -> String {
+        if command == .zoomIn, overrides[command] == nil { return "= / +" }
+        if command == .zoomOut, overrides[command] == nil { return "-" }
+        let keys = chords(for: command)
+        return keys.isEmpty ? "未设置" : keys.map(\.label).joined(separator: " / ")
+    }
+
+    func command(for event: NSEvent) -> WorkspaceNavigationCommand? {
+        guard let chord = Chord(event: event), chord.reservedAction == nil else { return nil }
+        return owner(of: chord)
+    }
+
+    func setShortcut(_ chord: Chord?, for command: WorkspaceNavigationCommand) throws {
+        if let chord {
+            if let reserved = chord.reservedAction ?? Self.menuOwner(of: chord, in: NSApp?.mainMenu) {
+                throw Conflict(key: chord, action: reserved)
+            }
+            if let existing = owner(of: chord), existing != command {
+                throw Conflict(key: chord, action: existing.rawValue)
+            }
+        }
+        var updated = overrides
+        let keys = chord.map { [$0] } ?? []
+        updated[command] = keys == (Self.originals[command] ?? []) ? nil : keys
+        guard updated != overrides else { return }
+        defaults.set(try JSONEncoder().encode(updated), forKey: Self.preferenceKey)
+        overrides = updated
+    }
+
+    func restoreDefaults() {
+        defaults.removeObject(forKey: Self.preferenceKey)
+        overrides = [:]
+    }
+
+    private func owner(of chord: Chord) -> WorkspaceNavigationCommand? {
+        WorkspaceNavigationCommand.allCases.first { chords(for: $0).contains(chord) }
+    }
+
+    private static func menuOwner(of chord: Chord, in menu: NSMenu?) -> String? {
+        for item in menu?.items ?? [] {
+            if !item.keyEquivalent.isEmpty,
+               Chord(item.keyEquivalent, modifiers: item.keyEquivalentModifierMask) == chord { return item.title }
+            if let owner = menuOwner(of: chord, in: item.submenu) { return owner }
+        }
+        return nil
     }
 }

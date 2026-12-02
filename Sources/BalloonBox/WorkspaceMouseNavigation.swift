@@ -57,6 +57,14 @@ final class WorkspaceMouseNavigation {
 
         init(rawValue: UInt8) { self.rawValue = rawValue }
 
+        var keyNames: [String] {
+            var names: [String] = []
+            if contains(.control) { names.append("Control") }
+            if contains(.option) { names.append("Option") }
+            if contains(.shift) { names.append("Shift") }
+            return names
+        }
+
         fileprivate init?(eventFlags: NSEvent.ModifierFlags) {
             // Ignore key-lock state and device-specific bits. Leave system chords
             // such as Command and Fn to AppKit.
@@ -72,13 +80,15 @@ final class WorkspaceMouseNavigation {
     struct Chord: Codable, Hashable {
         var button: Button
         var modifiers: Modifiers = []
+
+        var displayName: String { (modifiers.keyNames + [button.label]).joined(separator: "+") }
     }
 
     enum BindingError: LocalizedError {
         case unsupported(Action)
         case systemContextMenu(Action)
         case optionRequired(Action, Button)
-        case duplicate(Action, Action)
+        case duplicate(Chord, Action, Action)
 
         var errorDescription: String? {
             switch self {
@@ -88,8 +98,8 @@ final class WorkspaceMouseNavigation {
                 "Control+左键用于macOS快捷菜单。请为「\(action.label)」选择其他组合。"
             case .optionRequired(let action, let button):
                 "「\(action.label)」使用\(button.label)时需要Option，以保留物体选择和快捷菜单。"
-            case .duplicate(let first, let second):
-                "「\(first.label)」和「\(second.label)」使用了相同组合。请为其中一项更换按键。"
+            case .duplicate(let chord, let first, let second):
+                "「\(first.label)」和「\(second.label)」都使用了\(chord.displayName)。请更换其中一项的组合。"
             }
         }
     }
@@ -134,7 +144,7 @@ final class WorkspaceMouseNavigation {
                     throw BindingError.optionRequired(action, chord.button)
                 }
                 if let first = owners.updateValue(action, forKey: chord) {
-                    throw BindingError.duplicate(first, action)
+                    throw BindingError.duplicate(chord, first, action)
                 }
             }
         }
@@ -206,7 +216,10 @@ final class WorkspaceMouseNavigation {
         // current middle-button binding including all of its modifier keys.
         guard let button = Button(rawValue: buttonNumber == 3 ? Button.middle.rawValue : buttonNumber),
               let modifiers = Modifiers(eventFlags: modifiers) else { return nil }
-        let chord = Chord(button: button, modifiers: modifiers)
+        return action(for: Chord(button: button, modifiers: modifiers))
+    }
+
+    func action(for chord: Chord) -> Action? {
         if preset == .blender && chord == Chord(button: .left, modifiers: .option) { return .orbit }
         let bindings = active
         return Action.allCases.first { bindings[$0] == chord }

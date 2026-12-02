@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import zlib
 
@@ -16,12 +17,30 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         case invalidArchive
         case writeFailed
         case originalChanged
+        case destinationChanged
 
         var errorDescription: String? {
             switch self {
             case .invalidArchive: "项目容器不完整或无法识别。"
             case .writeFailed: "无法写入项目容器。"
             case .originalChanged: "背景原图的内容已改变。请选择原图或它的逐字节副本。"
+            case .destinationChanged: "确认保存后，目标文件已更换、移走或新建。未保存的更改仍在工作区。请选择「另存项目…」重新确认保存位置。"
+            }
+        }
+    }
+
+    enum DestinationIdentity: Equatable, Sendable {
+        case absent
+        case existing(device: dev_t, inode: ino_t)
+
+        init(at url: URL) throws {
+            var info = stat()
+            if lstat(url.path, &info) == 0 {
+                self = .existing(device: info.st_dev, inode: info.st_ino)
+            } else {
+                let code = errno
+                guard code == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+                self = .absent
             }
         }
     }
@@ -135,10 +154,14 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         // The saved image precedes the scene and photo attachment in both container variants.
-        guard let archive = try open(at: url, requiresCompleteArchive: false), archive.previewBytes > 0 else { return nil }
-        return try archive.withReader { reader in
-            try reader.seek(to: Int64(headerSize))
-            return try reader.readSection(count: archive.previewBytes)
+        return try open(at: url, requiresCompleteArchive: false)?.readPreview()
+    }
+
+    func readPreview() throws -> Data? {
+        guard previewBytes > 0 else { return nil }
+        return try withReader { reader in
+            try reader.seek(to: Int64(Self.headerSize))
+            return try reader.readSection(count: previewBytes)
         }
     }
 
@@ -177,7 +200,8 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         }
     }
 
-    static func write(scene: Data, photo: PhotoInput?, preview: Data?, compressed: Bool, to url: URL) throws {
+    static func write(scene: Data, photo: PhotoInput?, preview: Data?, compressed: Bool, to url: URL,
+                      destinationIdentity: DestinationIdentity? = nil) throws {
         let previewBytes = preview?.count ?? 0
         guard !scene.isEmpty, previewBytes <= maximumPreviewBytes else { throw ArchiveError.invalidArchive }
         let directory = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
@@ -217,6 +241,17 @@ final class ProjectAttachmentArchive: @unchecked Sendable {
         }
         try output.finish()
         try Task.checkCancellation()
+        if let destinationIdentity {
+            guard try DestinationIdentity(at: url) == destinationIdentity else { throw ArchiveError.destinationChanged }
+            if destinationIdentity == .absent {
+                guard renamex_np(draft.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                    let code = errno
+                    if code == EEXIST { throw ArchiveError.destinationChanged }
+                    throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+                }
+                return
+            }
+        }
         // The replacement directory is on the destination volume, so either path publishes in one operation.
         var existing = stat()
         if lstat(url.path, &existing) == 0, existing.st_mode & S_IFMT == S_IFREG {

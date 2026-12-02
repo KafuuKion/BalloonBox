@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PhotoLensControls: View {
     enum Context {
@@ -71,6 +72,7 @@ struct PhotoLensControls: View {
     @State private var showsMetricFocus = false
     @State private var showsOptics = false
     @State private var showsBokeh = false
+    @State private var presetPanelOpen = false
 
     init(photography: PhotoBackground, scene: SceneState, context: Context,
          sliderEditingChanged: @escaping (Bool) -> Void) {
@@ -102,6 +104,11 @@ struct PhotoLensControls: View {
                     replaceDraft(with: defaults)
                 }
                 .disabled(!draft.isEnabled)
+                Menu("设置文件") {
+                    Button("保存已应用的设置…", action: saveLensPreset)
+                    Button("载入镜头设置…", action: loadLensPreset)
+                }
+                .disabled(presetPanelOpen)
                 Spacer()
                 Button("应用景深") {
                     guard let candidate else { return }
@@ -218,7 +225,7 @@ struct PhotoLensControls: View {
                 }
             }
             .pickerStyle(.menu)
-            slider("焦外高光增益", value: $draft.highlightBoost)
+            slider("焦外高光增益", value: $draft.highlightBoost, range: CameraLensSettings.highlightBoostRange)
             slider("柔边", value: $draft.softness)
                 .help("柔化焦外光斑的边缘。")
             slider("焦外二线性", value: $draft.rim)
@@ -323,6 +330,62 @@ struct PhotoLensControls: View {
         synchronizedSettings = settings
     }
 
+    private func saveLensPreset() {
+        let preset = PhotoLensPreset(settings: settings)
+        let panel = NSSavePanel()
+        panel.title = "保存已应用的镜头设置"
+        panel.nameFieldStringValue = "BalloonBox-镜头设置.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        runPresetPanel(panel) { try preset.write(to: $0) }
+    }
+
+    private func loadLensPreset() {
+        let sourceID = photography.photoSourceRevision
+        let session = scene.projectSession
+        let panel = NSOpenPanel()
+        panel.title = "载入镜头设置"
+        panel.prompt = "载入"
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        runPresetPanel(panel) { url in
+            guard scene.projectSession === session else { throw CancellationError() }
+            let preset = try PhotoLensPreset.read(from: url)
+            try preset.apply(to: photography, in: scene, sourceID: sourceID)
+            synchronizeDraft()
+        }
+    }
+
+    private func runPresetPanel(_ panel: NSSavePanel, action: @escaping @MainActor (URL) throws -> Void) {
+        guard !presetPanelOpen else { return }
+        presetPanelOpen = true
+        let window = NSApp?.mainWindow ?? NSApp?.keyWindow
+        Task { @MainActor in
+            defer { presetPanelOpen = false }
+            let response = if let window, window.isVisible {
+                await panel.beginSheetModal(for: window)
+            } else {
+                await panel.begin()
+            }
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try action(url)
+            } catch is CancellationError {
+                return
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "镜头设置文件操作失败"
+                alert.informativeText = error.localizedDescription
+                if let window, window.isVisible {
+                    _ = await alert.beginSheetModal(for: window)
+                } else {
+                    _ = alert.runModal()
+                }
+            }
+        }
+    }
+
     private func changeImportedCamera(undo: Bool) {
         synchronizeDraft()
         let label = undo ? "撤回本次EXIF相机调整" : "重做本次EXIF相机调整"
@@ -353,7 +416,9 @@ private struct PhotoCameraAngleControls: View {
     @State private var convertedEquivalent: Double?
     @State private var rejected = false
 
-    private var camera: WorkspaceCamera { photography.isStudio ? scene.editorCamera : photography.camera }
+    private var camera: WorkspaceCamera {
+        photography.renderingCamera(workspaceCamera: scene.editorCamera)
+    }
     private var usesCalibration: Bool { photography.registeredCameraIntrinsics != nil }
     private var aspect: Double? {
         guard let frame = photography.previewPhoto?.color else { return nil }
@@ -468,6 +533,8 @@ private struct PhotoCameraAngleControls: View {
     private func formattedInput(_ equivalent: Double?, unit: EntryUnit) -> String {
         guard let equivalent else { return "" }
         if unit == .focalLength { return number(equivalent) }
+        // The current photo may have an off-center projection rather than a symmetric field.
+        if equivalent == camera.equivalentFocalLengthMM, let verticalAngle { return number(verticalAngle) }
         guard let aspect else { return "" }
         var proposed = camera
         proposed.equivalentFocalLengthMM = equivalent
@@ -484,13 +551,7 @@ private struct PhotoCameraAngleControls: View {
         guard canApply else { return }
         let value = requestedFocalLength(in: unit)
         guard scene.edit(WorkspaceCameraAction.fieldOfView.rawValue, {
-            guard photography.setEquivalentFocalLengthMM(value) else { return false }
-            if photography.isStudio {
-                var camera = scene.editorCamera
-                camera.equivalentFocalLengthMM = value
-                scene.setViewCamera(camera)
-            }
-            return true
+            photography.setEquivalentFocalLengthMM(value)
         }) == true else {
             rejected = true
             return

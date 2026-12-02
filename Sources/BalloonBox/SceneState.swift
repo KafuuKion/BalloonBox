@@ -22,8 +22,8 @@ struct SceneObject: Identifiable, Equatable {
     }
 
     let id: UUID
-    let kind: Kind
-    let name: String
+    fileprivate(set) var kind: Kind
+    fileprivate(set) var name: String
     var position: SIMD3<Float>
     var rotationDegrees: SIMD3<Float> = .zero
     // Full extents, in scene units. The world Y axis points up.
@@ -75,8 +75,26 @@ final class SceneState {
         }
     }
 
+    struct WorkspaceObjectRow: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        let kind: SceneObject.Kind
+        let isBalloon: Bool
+        let isPhotographySet: Bool
+        let fixed: Bool
+
+        init(_ object: SceneObject) {
+            id = object.id
+            name = object.name
+            kind = object.kind
+            isBalloon = object.isBalloon
+            isPhotographySet = object.isPhotographySet
+            fixed = object.fixed
+        }
+    }
+
     enum WorkspaceRow: Identifiable {
-        case object(SceneObject)
+        case object(WorkspaceObjectRow)
         case unavailable(SceneDocument.Object)
         case unavailableAvatar(SceneDocument.Avatar)
 
@@ -90,16 +108,35 @@ final class SceneState {
     }
 
     var sceneHistory: ProjectActionHistory?
+    var projectSession = SceneDocumentPanels.ProjectSession()
     private(set) var transformTool: TransformTool = .move
 
     func chooseTransformTool(_ requested: TransformTool) {
         guard requested != transformTool else { return }
-        edit("切换至" + requested.title + "工具") { transformTool = requested }
+        if let sceneHistory {
+            sceneHistory.changeTransformTool(to: requested)
+        } else {
+            restoreTransformTool(requested)
+        }
+    }
+
+    func restoreTransformTool(_ tool: TransformTool) {
+        guard transformTool != tool else { return }
+        transformTool = tool
     }
     let vrm = VRMPhotoStage()
     private(set) var objects: [SceneObject] = [] {
-        didSet { schedulePlacementValidation() }
+        didSet {
+            // Pose changes belong to the viewport and inspector. The scene list
+            // and material menu depend on the identity and display fields.
+            if workspaceObjectRows.count != objects.count ||
+                zip(workspaceObjectRows, objects).contains(where: { $0 != WorkspaceObjectRow($1) }) {
+                workspaceObjectRows = objects.map(WorkspaceObjectRow.init)
+            }
+            schedulePlacementValidation()
+        }
     }
+    private var workspaceObjectRows: [WorkspaceObjectRow] = []
     private(set) var placementPenetrationIDs: Set<UUID> = []
     var penetrationHighlightIDs: Set<UUID> { placementPenetrationIDs.union(vrm.anchorPenetrationActorIDs) }
     private(set) var unavailableResources: [SceneDocument.Object] = []
@@ -138,6 +175,8 @@ final class SceneState {
     private(set) var listSelectionIDs: Set<UUID> = []
     var selection: UUID? {
         didSet {
+            // Opening or restoring history reinstate their saved missing selection separately.
+            unavailableSelection = nil
             listSelectionIDs = selection.map { [$0] } ?? []
             if let ready = readyMembraneViewport, ready.identity != selectedMembraneViewportModel?.membraneViewportIdentity {
                 readyMembraneViewport = nil
@@ -385,10 +424,29 @@ final class SceneState {
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
     private var membraneSolids: [UUID: (solids: [MembraneSolid], isComplete: Bool)] = [:]
     @ObservationIgnored private var membranePlatformPoses: [UUID: MembranePose] = [:]
-    @ObservationIgnored private var documentOrder: [UUID] = []
-    @ObservationIgnored private var openedDocumentRevision = UUID()
+    private var documentOrder: [UUID] = []
+    private(set) var openedDocumentRevision = UUID()
+    @ObservationIgnored private var projectPreview = SavedProjectPreview()
+
+    var savedProjectPreview: Data? { projectPreview.bytes }
+
+    func retainSavedProjectPreview(_ bytes: Data?) {
+        projectPreview.bytes = bytes
+    }
+
+    // History shares the last saved preview within one open project and switches it on project replacement.
+    fileprivate final class SavedProjectPreview {
+        var bytes: Data?
+
+        init(_ bytes: Data? = nil) { self.bytes = bytes }
+    }
     @ObservationIgnored private var unavailableSelection: UUID?
-    @ObservationIgnored var editorCamera = WorkspaceCamera()
+    @ObservationIgnored var editorCamera = WorkspaceCamera() {
+        didSet {
+            if editorCamera != oldValue { selectedCameraViewID = nil }
+        }
+    }
+    private(set) var selectedCameraViewID: String?
     private(set) var viewCameraRevision = UUID()
     private(set) var cameraViews: [SceneDocument.CameraView] = []
     private static let step: Float = 1 / 120
@@ -440,17 +498,38 @@ final class SceneState {
 
     var workspaceObjects: [SceneObject] { objects + vrm.subjects.map(avatarObject) }
 
+    var selectedWorkspaceObjectRow: WorkspaceObjectRow? {
+        guard let selection else { return nil }
+        return workspaceObjectRows.first { $0.id == selection }
+    }
+
     var workspaceRows: [WorkspaceRow] {
-        let objectRows = inDocumentOrder(objects.map(WorkspaceRow.object) +
+        let objectRows = inDocumentOrder(workspaceObjectRows.map(WorkspaceRow.object) +
                                          unavailableResources.map(WorkspaceRow.unavailable), id: \.id)
         return objectRows + vrm.characterIDs.compactMap { id in
-            if let subject = vrm.subject(withID: id) { return .object(avatarObject(subject)) }
+            if let subject = vrm.subject(withID: id) { return .object(WorkspaceObjectRow(avatarObject(subject))) }
             return vrm.unavailableAvatar(withID: id).map(WorkspaceRow.unavailableAvatar)
         }
     }
 
     func workspaceObject(_ id: UUID) -> SceneObject? {
         vrm.subject(withID: id).map(avatarObject) ?? objects.first { $0.id == id }
+    }
+
+    static func validObjectName(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        return name
+    }
+
+    @discardableResult
+    func renameObject(_ id: UUID, to input: String) -> Bool {
+        guard let name = Self.validObjectName(input), let index = objects.firstIndex(where: { $0.id == id }),
+              objects[index].name != name else { return false }
+        return edit("重命名对象") {
+            objects[index].name = name
+            return true
+        } == true
     }
 
     var hasPhotographySet: Bool { objects.contains(where: \.isPhotographySet) }
@@ -564,14 +643,17 @@ final class SceneState {
             listSelectionIDs = retainedSelection
         }
 
-        if !requiredPhysicsResources.isEmpty,
-           let document = try? assembleDocument(photography: nil, includingCheckpoint: true,
-                                                photoConfiguration: nil, panelLayout: nil),
-           let checkpoint = document.checkpoint {
-            requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
-                                                                   records: document.objects)
-        }
+        refreshMissingPhysicsResources()
         if paused && invalidatesPlacement { refreshPlacementPenetrations() }
+    }
+
+    private func refreshMissingPhysicsResources() {
+        guard !unavailableResources.isEmpty,
+              let document = try? assembleDocument(photography: nil, includingCheckpoint: true,
+                                                   photoConfiguration: nil, panelLayout: nil),
+              let checkpoint = document.checkpoint else { return }
+        requiredPhysicsResources = Self.missingPhysicsResources(unavailableResources, in: checkpoint,
+                                                               records: document.objects)
     }
 
     private func removeSceneObjectStorage(_ id: UUID) -> Bool {
@@ -871,6 +953,11 @@ final class SceneState {
         viewCameraRevision = UUID()
     }
 
+    func restoreViewCamera(_ camera: WorkspaceCamera, selectedViewID: String?) {
+        setViewCamera(camera)
+        selectedCameraViewID = selectedViewID
+    }
+
     func canSaveCameraView(named input: String) -> Bool {
         guard let name = SceneDocument.CameraView.validName(input) else { return false }
         return !cameraViews.contains { $0.name == name }
@@ -889,8 +976,12 @@ final class SceneState {
 
     @discardableResult
     func applyCameraView(id: String) -> Bool {
-        guard let view = cameraViews.first(where: { $0.id == id }), view.value != editorCamera else { return false }
-        return edit("切换取景") { setViewCamera(view.value) } != nil
+        guard selectedCameraViewID != id, let view = cameraViews.first(where: { $0.id == id }) else { return false }
+        return edit(WorkspaceCameraAction.recallView.rawValue) {
+            setViewCamera(view.value)
+            selectedCameraViewID = id
+            return true
+        } == true
     }
 
     @discardableResult
@@ -920,7 +1011,11 @@ final class SceneState {
     @discardableResult
     func removeCameraView(id: String) -> Bool {
         guard let index = cameraViews.firstIndex(where: { $0.id == id }) else { return false }
-        return edit("删除取景") { cameraViews.remove(at: index) } != nil
+        return edit("删除取景") {
+            cameraViews.remove(at: index)
+            if selectedCameraViewID == id { selectedCameraViewID = nil }
+            return true
+        } == true
     }
 
     func applyViewFocalLength(_ focal: Double?) {
@@ -1390,16 +1485,27 @@ final class SceneState {
         return SIMD3<Float>(SIMD3<Double>(x, y, z) * (180 / Double.pi))
     }
 
-    func setFixed(_ fixed: Bool, for id: UUID) {
-        guard let index = objects.firstIndex(where: { $0.id == id }),
-              objects[index].supportsFixing, objects[index].fixed != fixed else { return }
+    func canSetFixed(_ fixed: Bool, for object: SceneObject) -> Bool {
+        guard object.supportsFixing, object.fixed != fixed else { return false }
+        let id = object.id
         // The two designated tools belong to a fixed-pad experiment. Ordinary props
         // can still be unfixed, including in a project that contains the experiment.
-        guard fixed || (!importedDoublePresses.values.contains(where: { $0.toolIDs.contains(id) }) &&
+        return fixed || (!importedDoublePresses.values.contains(where: { $0.toolIDs.contains(id) }) &&
             unavailableImportedDoublePresses[id]?.requiresAllSourceMeshes != true &&
             !unavailableImportedDoublePresses.values.contains(where: { state in
                 state.presses.contains { $0.toolID == id }
-            })) else { return }
+            }))
+    }
+
+    func editFixed(_ fixed: Bool, for id: UUID) {
+        guard let object = workspaceObject(id), canSetFixed(fixed, for: object) else { return }
+        let action = fixed ? "固定\(object.name)" : "解除\(object.name)固定"
+        edit(action) { setFixed(fixed, for: id) }
+    }
+
+    func setFixed(_ fixed: Bool, for id: UUID) {
+        guard let index = objects.firstIndex(where: { $0.id == id }),
+              canSetFixed(fixed, for: objects[index]) else { return }
         objects[index].fixed = fixed
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
@@ -1420,6 +1526,8 @@ final class SceneState {
             restoreParkedImportedSurfaceForce(for: id)
         }
         if importedSurfaceSculpts[id] != nil { publishImportedSculptEdit(on: id) }
+        refreshMissingPhysicsResources()
+        if !paused && !physicsResumeBlockers.isEmpty { isPaused = true }
     }
 
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
@@ -1501,17 +1609,17 @@ final class SceneState {
         guard canDisplayImportedSculpt(on: id) else {
             return fixedPoint.map { SurfaceAuthoringAnchors(objectID: id, force: nil, sculpt: nil, fixedPoint: $0) }
         }
+        let pendingForce = pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil
         let force: ImportedSurfaceForce.Anchor?
         let sculpt: ImportedSurfaceForce.Anchor?
         if importedMembranes[id]?.surface != nil {
             // A held pad only suppresses a marker if the corresponding layer
             // was actually parked. The compositor already made that decision.
             let layers = importedMembraneSurfaces[id]?.authoringLayers ?? []
-            force = layers.contains(.force) ? importedSurfaceForceControl(for: id)?.anchor : nil
+            force = pendingForce ?? (layers.contains(.force) ? importedSurfaceForceControl(for: id)?.anchor : nil)
             sculpt = layers.contains(.sculpt) ? importedSurfaceSculptPlacement(for: id)?.anchor : nil
         } else {
-            force = (pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil)
-                ?? importedSurfaceForceControl(for: id)?.anchor
+            force = pendingForce ?? importedSurfaceForceControl(for: id)?.anchor
             sculpt = (pendingSurfaceSculptPick?.objectID == id ? pendingSurfaceSculptPick?.anchor : nil)
                 ?? importedSurfaceSculptPlacement(for: id)?.anchor
         }
@@ -1592,19 +1700,22 @@ final class SceneState {
         roundPadSupports.removeValue(forKey: id)
         discardRoundPadPreparations(involving: id)
         importedSurfaceAnchorRevision = UUID()
-        refreshSurfaceAnchorAfterPoseEdit(on: id, evenWhenDisabled: true)
+        if refreshSurfaceAnchorAfterPoseEdit(on: id, evenWhenDisabled: true) {
+            membraneMembershipRevision = UUID()
+        }
         for tool in objects where !tool.isBalloon { prepareRoundPadRefinement(for: tool, only: id) }
     }
 
-    private func refreshSurfaceAnchorAfterPoseEdit(on id: UUID, evenWhenDisabled: Bool = false) {
-        guard evenWhenDisabled || importedSurfaceAnchors[id]?.checkpoint.isEnabled == true else { return }
+    @discardableResult
+    private func refreshSurfaceAnchorAfterPoseEdit(on id: UUID, evenWhenDisabled: Bool = false) -> Bool {
+        guard evenWhenDisabled || importedSurfaceAnchors[id]?.checkpoint.isEnabled == true else { return false }
         let snapshot = displayImportedSurface(on: id)
-        if importedMembraneSurfaces[id] != snapshot {
-            importedMembraneSurfaces[id] = snapshot
-            membraneGeometryRevision = UUID()
-            let round = usesRelativeImportedSurfaceForce(on: id)
-            schedulePlacementValidation(roundAnchors: round ? [id] : [])
-        }
+        guard importedMembraneSurfaces[id] != snapshot else { return false }
+        importedMembraneSurfaces[id] = snapshot
+        membraneGeometryRevision = UUID()
+        let round = usesRelativeImportedSurfaceForce(on: id)
+        schedulePlacementValidation(roundAnchors: round ? [id] : [])
+        return true
     }
 
     private func surfaceAnchorRecords() -> [ImportedSurfaceAnchor.Record] {
@@ -1741,18 +1852,21 @@ final class SceneState {
         return surfaceForceModel(for: object) != nil
     }
 
-    func canStageImportedSurfaceForcePick(on id: UUID) -> Bool {
-        selection == id && canEditImportedSurfaceForce(on: id) && importedMembranes[id]?.surface == nil
-    }
-
     func usesRelativeImportedSurfaceForce(on id: UUID) -> Bool {
         guard case .imported(let model)? = workspaceObject(id)?.kind else { return false }
         return model.isExactRoundNormalCarrier
     }
 
     func canStageImportedSurfaceForcePick(_ hit: WorkspaceSurfacePicker.Hit) -> Bool {
-        canStageImportedSurfaceForcePick(on: hit.objectID) &&
-            (!usesRelativeImportedSurfaceForce(on: hit.objectID) || RoundNormalBodyPairing.allowsOuterFace(hit.triangle.corners))
+        let id = hit.objectID
+        guard selection == id, canEditImportedSurfaceForce(on: id),
+              !usesRelativeImportedSurfaceForce(on: id) || RoundNormalBodyPairing.allowsOuterFace(hit.triangle.corners)
+        else { return false }
+        guard let pressure = importedMembranes[id]?.surface else { return true }
+        guard let object = workspaceObject(id) else { return false }
+        let point = SIMD3<Float>(MembranePose(object).local(SIMD3<Double>(hit.point)))
+        let bounds = ImportedRigidContact.Bounds(lower: point, upper: point)
+        return Self.openLayerIsSeparate(bounds, padding: .zero, from: pressure, on: object, obstacles: objects)
     }
 
     @discardableResult
@@ -2454,15 +2568,42 @@ final class SceneState {
             return
         }
         guard var membrane = importedMembranes[object.id] else { return }
+        let loadedPatch = membrane.loadedPressPatch
+        let bearingBalloon: (modelID: UUID, pose: MembranePose)?
+        if loadedPatch != nil, membrane.checkpoint.chamber == nil, importedSurfaceAnchors[object.id] == nil,
+           object.fixed, manipulatedID != object.id, case .imported(let model) = object.kind {
+            bearingBalloon = (model.id, MembranePose(object))
+        } else {
+            bearingBalloon = nil
+        }
         var press: ImportedRigidContact.SurfaceContact?
         var supportRadius: Double = 0
+        var staticBearing: ImportedLocalMembrane.StaticBearing?
         for obstacle in obstacles {
-            if let contact = importedMembraneContact(on: object, with: obstacle, loadedPatch: membrane.loadedPressPatch),
-               contact.contact.depth > (press?.contact.depth ?? -.infinity) {
-                press = contact
-                supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
+            let key: ImportedLocalMembrane.StaticBearing.Key?
+            if let bearingBalloon, obstacle.fixed, manipulatedID != obstacle.id, case .imported(let prop) = obstacle.kind {
+                key = .init(balloonModelID: bearingBalloon.modelID, balloonPose: bearingBalloon.pose,
+                            toolID: obstacle.id, toolModelID: prop.id, toolPose: MembranePose(obstacle))
+            } else {
+                key = nil
+            }
+            let hit: ImportedRigidContact.SurfaceContact?
+            if let key, let cached = membrane.staticBearing, cached.key == key {
+                hit = cached.contact
+            } else {
+                hit = importedMembraneContact(on: object, with: obstacle, loadedPatch: loadedPatch)
+            }
+            guard let contact = hit, contact.contact.depth > (press?.contact.depth ?? -.infinity) else { continue }
+            press = contact
+            supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
+            // Keep only the winning zero-depth support. Other props still compete in scene order.
+            if let key, contact.contact.depth == 0, contact.usesDeformedTriangle {
+                staticBearing = .init(key: key, contact: contact)
+            } else {
+                staticBearing = nil
             }
         }
+        membrane.staticBearing = staticBearing
         membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step))
         importedMembranes[object.id] = membrane
     }
@@ -2489,6 +2630,7 @@ extension SceneState {
     // Runtime inputs whose identity, availability or prepared geometry cannot be
     // reconstructed by a file bookmark alone during a live editing session.
     struct HistoryState {
+        fileprivate let projectPreview: SavedProjectPreview
         fileprivate let objects: [SceneObject]
         fileprivate let missing: [SceneDocument.Object]
         fileprivate let missingBodies: [UUID: SceneDocument.Checkpoint.Body]
@@ -2505,6 +2647,7 @@ extension SceneState {
         fileprivate let missingSelection: UUID?
         fileprivate let tool: TransformTool
         fileprivate let cameraViews: [SceneDocument.CameraView]
+        fileprivate let selectedCameraViewID: String?
         fileprivate let membranes: [UUID: ExperimentalMembrane]
         fileprivate let importedMembranes: [UUID: ImportedLocalMembrane]
         fileprivate let doublePresses: [UUID: ImportedDoublePressMembrane]
@@ -2522,7 +2665,8 @@ extension SceneState {
 
         // The document handles solver values, editable poses, camera and configuration.
         func hasSameRuntimeDisposition(as other: Self) -> Bool {
-            missing == other.missing && requiredResources == other.requiredResources &&
+            (projectPreview === other.projectPreview || projectPreview.bytes == other.projectPreview.bytes) &&
+                missing == other.missing && requiredResources == other.requiredResources &&
                 sameObliqueRuntime(as: other) && platforms == other.platforms && order == other.order &&
                 selection == other.selection && listSelectionIDs == other.listSelectionIDs &&
                 missingSelection == other.missingSelection && tool == other.tool &&
@@ -2546,14 +2690,15 @@ extension SceneState {
     }
 
     func historyState() -> HistoryState {
-        HistoryState(objects: objects, missing: unavailableResources, missingBodies: unavailableBodies,
+        HistoryState(projectPreview: projectPreview, objects: objects,
+                     missing: unavailableResources, missingBodies: unavailableBodies,
                      missingMembranes: unavailableImportedMembranes, missingDoublePresses: unavailableImportedDoublePresses,
                      missingSurfaceForces: unavailableImportedSurfaceForces,
                      missingSurfaceSculpts: unavailableImportedSurfaceSculpts,
                      missingSurfaceAnchors: unavailableImportedSurfaceAnchors, missingProps: unavailableImportedMembraneProps,
                      requiredResources: requiredPhysicsResources, order: documentOrder,
                      selection: selection, listSelectionIDs: listSelectionIDs, missingSelection: unavailableSelection,
-                     tool: transformTool, cameraViews: cameraViews,
+                     tool: transformTool, cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID,
                      membranes: membranes, importedMembranes: importedMembranes, doublePresses: importedDoublePresses,
                      surfaceForces: importedSurfaceForces, parkedSurfaceForces: parkedImportedSurfaceForces,
                      surfaceSculpts: importedSurfaceSculpts,
@@ -2564,8 +2709,11 @@ extension SceneState {
                      retainsStep: preservesRestoredStep, remainder: simulationRemainder)
     }
 
-    func restoreHistory(_ state: HistoryState, camera: WorkspaceCamera) {
+    func restoreHistory(_ state: HistoryState, camera: WorkspaceCamera, preservingVRMForceDraft: Bool = false) {
         deferredRoundPadChecks.removeAll()
+        let forceDraft = preservingVRMForceDraft ? vrmForceDraft : nil
+        let draftPose = forceDraft.flatMap { vrm.subject(withID: $0.actor)?.poseID }
+        let draftBaseForce = forceDraft.flatMap { vrm.localSpringForce(for: $0.actor) }
         vrmForceDraft = nil
         // Enter the same paused boundary used to reopen a physical checkpoint. The
         // ordinary pause setter intentionally resets timing and collision sweeps.
@@ -2586,8 +2734,14 @@ extension SceneState {
         requiredPhysicsResources = state.requiredResources
         documentOrder = state.order
         openedDocumentRevision = UUID()
+        projectPreview = state.projectPreview
         vrm.applyHistory(state.avatars)
         selection = state.selection
+        if let forceDraft, let draftPose, selection == forceDraft.actor,
+           vrm.subject(withID: forceDraft.actor)?.poseID == draftPose,
+           vrm.localSpringForce(for: forceDraft.actor) == draftBaseForce {
+            vrmForceDraft = forceDraft
+        }
         listSelectionIDs = state.listSelectionIDs
         unavailableSelection = state.missingSelection
         transformTool = state.tool
@@ -2619,6 +2773,7 @@ extension SceneState {
         membraneGeometryRevision = UUID()
         simulationClockRevision = UUID()
         setViewCamera(camera)
+        selectedCameraViewID = state.selectedCameraViewID
         // A refinement for the same Round, pad, footprint and anchor stays valid across undo and redo.
         var placed: Set<UUID> = []
         for object in objects { placed.formUnion(prepareRoundPadRefinement(for: object)) }
@@ -2713,7 +2868,7 @@ extension SceneState {
         return SceneDocument(objects: records, selectedID: selectedID, isPaused: isPaused,
                              camera: SceneDocument.Camera(editorCamera, includeObservationPivot: true),
                              photography: photography, avatars: avatars, activeAvatarID: vrm.activeID,
-                             checkpoint: checkpoint, cameraViews: cameraViews)
+                             checkpoint: checkpoint, cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID)
     }
 
     private func makeCheckpoint(records: [SceneDocument.Object], photoConfiguration: SceneDocument.PhotoConfiguration?,
@@ -2815,7 +2970,8 @@ extension SceneState {
                      refined: restored.frame, coarseBase: restored.coarseBase, runningToolPose: restored.runningToolPose)
     }
 
-    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false, projectURL: URL? = nil) async throws {
+    func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false,
+              projectURL: URL? = nil, savedPreview: Data? = nil) async throws {
         try document.validate()
         deferredRoundPadChecks.removeAll()
         let checkpoint = document.checkpoint
@@ -2983,6 +3139,7 @@ extension SceneState {
         } ?? []
         documentOrder = document.objects.map(\.id)
         openedDocumentRevision = UUID()
+        projectPreview = SavedProjectPreview(savedPreview)
         let selectedAvatarID = document.selectedID.flatMap { id in document.avatars.first { $0.id == id }?.id }
         vrmForceDraft = nil
         vrmSpringPosePick = nil
@@ -3025,6 +3182,7 @@ extension SceneState {
         viewportRevision = UUID()
         cameraViews = document.cameraViews ?? []
         setViewCamera(document.camera.value)
+        selectedCameraViewID = document.selectedCameraViewID
         isPaused = paused
         simulationRemainder = checkpoint?.remainder ?? 0
         if let checkpoint {
@@ -3157,6 +3315,37 @@ extension SceneState {
         }
     }
 
+    func recoverModelOriginals(in folder: URL) async throws -> Int? {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        return try await asyncEdit("从文件夹恢复原件") {
+            let loaded = objects.compactMap { object -> ImportedModel.FolderRecoveryRequest? in
+                guard case .imported(let model) = object.kind, let resource = model.sceneResource else { return nil }
+                return .init(id: object.id, resource: resource, isLoaded: true)
+            }
+            let missing = unavailableResources.compactMap { object -> ImportedModel.FolderRecoveryRequest? in
+                object.resource.map { .init(id: object.id, resource: $0, isLoaded: false) }
+            }
+            let matches = try await ImportedModel.folderRecoveryCandidates(for: loaded + missing, in: folder)
+            let originals = Dictionary(uniqueKeysWithValues: loaded.map { ($0.id, $0.resource) })
+            for (id, url) in matches {
+                try Task.checkCancellation()
+                if let resource = originals[id] {
+                    guard let index = objects.firstIndex(where: { $0.id == id }),
+                          case .imported(var model) = objects[index].kind, model.sceneResource == resource else {
+                        throw PhotoCheckError("场景资源已更新，请重新选择文件夹。")
+                    }
+                    let reference = try SceneDocument.Resource.capture(url, sha256: resource.sha256)
+                    try model.rebindOriginal(to: reference)
+                    objects[index].kind = .imported(model)
+                } else {
+                    try await relinkResource(id: id, to: url)
+                }
+            }
+            return matches.count
+        }
+    }
+
     func relinkResource(id: UUID, to url: URL, allowUnverified: Bool = false) async throws {
         guard let record = unavailableResources.first(where: { $0.id == id }), let original = record.resource else {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
@@ -3260,7 +3449,6 @@ extension SceneState {
 
         if let relinkedForce {
             importedSurfaceForces[id] = relinkedForce
-            if importedMembraneSurfaces[id] == nil { importedMembraneSurfaces[id] = relinkedForce.surface }
             unavailableImportedSurfaceForces.removeValue(forKey: id)
             importedSurfaceForceRevision = UUID()
         }
@@ -3302,6 +3490,10 @@ extension SceneState {
         unavailableResources.remove(at: missingIndex)
         unavailableImportedMembraneProps.remove(id)
         requiredPhysicsResources.remove(id)
+        if relinkedForce != nil {
+            importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+            membraneGeometryRevision = UUID()
+        }
         if model.rigidContact != nil || !relinkedPaired.isEmpty {
             revalidatePlacementAfterHistoryRestore()
         }

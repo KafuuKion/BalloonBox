@@ -9,6 +9,7 @@ struct VRMPhotoControls: View {
     let camera: WorkspaceCamera?
     let includesPlacement: Bool
     let showsPhotoCameraFollow: Bool
+    private let documentRevision: UUID
     @State private var bone: String
     @State private var expression: String
     @State private var leftHandGesture: VRMHandPose.Gesture = .rest
@@ -27,6 +28,7 @@ struct VRMPhotoControls: View {
     init(scene: SceneState, stage: VRMPhotoStage, subject: VRMPhotoSubject, camera: WorkspaceCamera? = nil,
          includesPlacement: Bool = true, showsPhotoCameraFollow: Bool = false) {
         self.scene = scene
+        documentRevision = scene.openedDocumentRevision
         self.stage = stage
         self.subject = subject
         self.camera = camera
@@ -49,11 +51,7 @@ struct VRMPhotoControls: View {
                 if stage.hasSpringPlayback(for: subject.id) {
                     Toggle("暂停此人物发束", isOn: Binding(
                         get: { stage.isSpringPaused(for: subject.id) },
-                        set: { paused in
-                            scene.edit(paused ? "暂停人物发束" : "继续人物发束") {
-                                stage.setSpringPaused(paused, for: subject.id)
-                            }
-                        }
+                        set: { scene.setVRMSpringPaused($0, for: subject.id) }
                     ))
                 }
             }
@@ -95,9 +93,16 @@ struct VRMPhotoControls: View {
                     Picker("表情", selection: $expression) {
                         ForEach(subject.avatar.expressions, id: \.self) { Text(Self.expressionNames[$0] ?? $0).tag($0) }
                     }
+                    let id = subject.id
                     let weight = Binding<Double>(
-                        get: { Double(stage.subject?.edit.expressions[expression] ?? 0) },
-                        set: { stage.setExpression(expression, weight: Float($0)) }
+                        get: {
+                            guard isCurrentDocument else { return Double(subject.edit.expressions[expression] ?? 0) }
+                            return Double(stage.subject(withID: id)?.edit.expressions[expression] ?? 0)
+                        },
+                        set: { value in
+                            guard isCurrentDocument, stage.subject?.id == id else { return }
+                            stage.setExpression(expression, weight: Float(value))
+                        }
                     )
                     HStack {
                         WorkspaceHistorySlider(scene: scene, value: weight, range: 0...1, title: "强度",
@@ -124,7 +129,7 @@ struct VRMPhotoControls: View {
                         Toggle("保存姿势时包含发束状态", isOn: $savesSpringPlayback)
                     }
                     HStack {
-                        Button("保存姿势…", systemImage: "square.and.arrow.down", action: savePose)
+                        Button("保存姿势…", systemImage: "square.and.arrow.down", action: { savePose() })
                         Button("应用姿势…", systemImage: "folder", action: applyPose)
                     }
                     .buttonStyle(.bordered)
@@ -231,13 +236,13 @@ struct VRMPhotoControls: View {
                 LabeledContent("方向（人物坐标）") {
                     axisFields(value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
                                set: { axis, value in
-                        guard var updated = scene.shownVRMSpringForce(for: id) else { return }
+                        guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
                         updated.directionInModel[axis] = value
                         scene.vrmForceDraft = .init(actor: id, force: updated)
                     })
                 }
                 ObjectCoordinateField(name: "力度（m/s²）", value: force.magnitude) { value in
-                    guard var updated = scene.shownVRMSpringForce(for: id) else { return }
+                    guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
                     updated.magnitude = value
                     scene.vrmForceDraft = .init(actor: id, force: updated)
                 }
@@ -251,7 +256,10 @@ struct VRMPhotoControls: View {
                             performLocalForceEdit { try scene.applyVRMForceDraft(for: id) }
                         }
                         .disabled(!force.isValid)
-                        Button("取消调整") { scene.vrmForceDraft = nil }
+                        Button("取消调整") {
+                            guard isCurrentLocalForceOwner, scene.vrmForceDraft?.actor == id else { return }
+                            scene.vrmForceDraft = nil
+                        }
                     }
                 } else {
                     Button("移除局部施力", role: .destructive) {
@@ -271,7 +279,12 @@ struct VRMPhotoControls: View {
         }
     }
 
+    private var isCurrentLocalForceOwner: Bool {
+        isCurrentDocument && scene.selection == subject.id
+    }
+
     private func performLocalForceEdit(_ edit: () throws -> Void) {
+        guard isCurrentLocalForceOwner else { return }
         do {
             try edit()
             localForceError = nil
@@ -324,12 +337,20 @@ struct VRMPhotoControls: View {
                     .help("在视口拖动锚点，或展开后调整坐标。")
                 }
             }
+            Button("仅保存人物锚点…") { savePose(anchorsOnly: true) }
+                .disabled(fileActionBusy || stage.subject?.id != subject.id)
+                .help("应用此文件时只替换同源人物的锚点。")
             if let anchorError { Text(anchorError).foregroundStyle(.secondary) }
         }
     }
 
+    private var isCurrentDocument: Bool {
+        scene.openedDocumentRevision == documentRevision
+    }
+
     private func currentAnchor(_ id: UUID) -> VRMPhotoStage.SurfaceAnchor? {
-        stage.anchors(for: subject.id).first { $0.id == id }
+        guard isCurrentDocument else { return nil }
+        return stage.anchors(for: subject.id).first { $0.id == id }
     }
 
     private func setAnchor(_ anchor: VRMPhotoStage.SurfaceAnchor, target: SIMD3<Float>? = nil,
@@ -342,6 +363,7 @@ struct VRMPhotoControls: View {
     }
 
     private func changeAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], action: String, recording: Bool = true) {
+        guard isCurrentDocument else { return }
         do {
             if recording {
                 try scene.editVRMAnchors(anchors, for: subject.id, action: action)
@@ -444,16 +466,20 @@ struct VRMPhotoControls: View {
         return openPanel(title: title, prompt: prompt, types: [type])
     }
 
-    private func savePose() {
+    private func savePose(anchorsOnly: Bool = false) {
         let id = subject.id
         performFileAction(failureTitle: "无法保存姿势") { window in
             guard let source = stage.subject(withID: id) else { throw VRMPosePreset.Failure.changedSubject }
-            let preset = try stage.makePosePreset(for: id, includingSpringPlayback: savesSpringPlayback)
-                .recordingSource(modelFingerprint: source.avatar.modelFingerprint)
+            let preset = if anchorsOnly {
+                try stage.makeAnchorOnlyPreset(for: id)
+            } else {
+                try stage.makePosePreset(for: id, includingSpringPlayback: savesSpringPlayback)
+                    .recordingSource(modelFingerprint: source.avatar.modelFingerprint)
+            }
             let panel = NSSavePanel()
-            panel.title = "保存姿势"
+            panel.title = anchorsOnly ? "仅保存人物锚点" : "保存姿势"
             panel.allowedContentTypes = [Self.poseType]
-            panel.nameFieldStringValue = "姿势.\(Self.poseExtension)"
+            panel.nameFieldStringValue = (anchorsOnly ? "人物锚点." : "姿势.") + Self.poseExtension
             panel.allowsOtherFileTypes = false
             panel.isExtensionHidden = false
             panel.canCreateDirectories = true

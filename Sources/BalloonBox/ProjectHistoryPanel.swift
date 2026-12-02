@@ -24,6 +24,7 @@ private struct ProjectHistoryPanel: View {
     @State private var limitText: String
     @State private var navigating = false
     @State private var failure: String?
+    @FocusState private var historyFocused: Bool
 
     init(history: ProjectActionHistory, workspaceBusy: Bool) {
         self.history = history
@@ -31,7 +32,8 @@ private struct ProjectHistoryPanel: View {
         _limitText = State(initialValue: String(history.limit))
     }
 
-    private var busy: Bool { workspaceBusy || history.isHistoryNavigationBlocked || navigating }
+    private var blocked: Bool { workspaceBusy || history.isHistoryNavigationBlocked }
+    private var busy: Bool { blocked || navigating }
     private var proposedLimit: Int? {
         let text = limitText.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: .widthInsensitive, locale: nil)
         guard let number = Int(text), number >= 0 else { return nil }
@@ -51,6 +53,9 @@ private struct ProjectHistoryPanel: View {
                     navigate { try await history.redo() }
                 }
                 .disabled(!history.canRedo)
+                Button("回到最新", action: returnToLatest)
+                    .disabled(!history.canRedo)
+                    .help("跳到最新的操作（历史列表中按 End）")
             }
             if history.rows.isEmpty {
                 Text(history.limit == 0 ? "操作记录已关闭" : "还没有可撤回的操作")
@@ -71,6 +76,15 @@ private struct ProjectHistoryPanel: View {
                     .onChange(of: currentID) { _, id in scroll.scrollTo(id?.uuidString ?? "start") }
                 }
                 .frame(height: min(CGFloat(history.rows.count + 1) * 29, 230))
+                .focusable()
+                .focused($historyFocused)
+                .onKeyPress(.end, phases: .down) { press in
+                    guard !busy, history.canRedo,
+                          press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+                    returnToLatest()
+                    return .handled
+                }
+                .accessibilityLabel("历史记录")
             }
             Divider()
             HStack {
@@ -91,9 +105,10 @@ private struct ProjectHistoryPanel: View {
             }
             if let failure { Text(failure).foregroundStyle(.secondary) }
         }
-        .disabled(busy)
+        .disabled(blocked)
         .padding()
         .frame(width: 320)
+        .onAppear { historyFocused = !history.rows.isEmpty }
         .onChange(of: history.limit) { _, newValue in limitText = String(newValue) }
     }
 
@@ -126,13 +141,19 @@ private struct ProjectHistoryPanel: View {
         .id(id?.uuidString ?? "start")
     }
 
+    private func returnToLatest() {
+        guard !busy, history.canRedo else { return }
+        historyFocused = true
+        navigate { try await history.jump(to: history.rows.count) }
+    }
+
     private func navigate(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         navigating = true
         failure = nil
         Task { @MainActor in
             defer { navigating = false }
-            guard !workspaceBusy, !history.isHistoryNavigationBlocked else { return }
+            guard !blocked else { return }
             do { try await operation() }
             catch { failure = error.localizedDescription }
         }

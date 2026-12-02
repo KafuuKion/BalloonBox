@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 
@@ -15,8 +16,9 @@ struct PhotoDepthEditorView: View {
     let photoID: UUID
     let photography: PhotoBackground
     let projectPreview: WorkspaceProjectPreview
-    let renderOcclusion: @MainActor () async throws -> CGImage
+    let renderOcclusion: @MainActor (Bool) async throws -> CGImage
     let saveBackground: () -> Void
+    let cancelBackgroundSave: (() -> Void)?
     let isSavingBackground: Bool
     let backgroundSaveError: String?
     let showOcclusion: () -> Void
@@ -37,8 +39,10 @@ struct PhotoDepthEditorView: View {
     @State private var pointer: CGPoint?
     @State private var overlay: CGImage?
     @State private var previewOwner = UUID()
-    @State private var overlayRevision: UUID?
-    @State private var occlusionImage: CGImage?
+    @State private var overlayRevision: OverlayRevision?
+    @State private var highlightsEdits = false
+    @State private var comparesOriginalDepth = false
+    @State private var occlusionFrame: (image: CGImage, useOriginalDepth: Bool)?
     @State private var occlusionError: String?
     @State private var strokeActive = false
     @State private var strokeHistoryToken: UUID?
@@ -51,10 +55,35 @@ struct PhotoDepthEditorView: View {
     @State private var lassoHistoryToken: UUID?
     @GestureState private var lassoGestureActive = false
     @GestureState private var gestureActive = false
+    @State private var canvasKeyboard = PhotoDepthCanvasKeyView()
+    @State private var canvasViewport = PhotoDepthCanvasViewport()
     @Environment(\.appearsActive) private var appearsActive
+
+    private struct DisplayRequest: Equatable {
+        let mode: DisplayMode
+        let highlightsEdits: Bool
+        let comparesOriginalDepth: Bool
+    }
+
+    private struct OverlayRevision: Equatable {
+        let depth: UUID
+        let highlightsEdits: Bool
+    }
 
     private var draftVertices: [SIMD2<Float>]? { subtractionVertices ?? tools.draftVertices }
     private var isDrawingSelection: Bool { draftVertices != nil || isDrawingLasso }
+    private var isComparingOriginalOcclusion: Bool { tools.displayMode == .occlusion && comparesOriginalDepth }
+    private var canApplySelectionDepthEdit: Bool {
+        !isComparingOriginalOcclusion && !strokeActive && !isDrawingSelection && scene.sceneHistory?.isBusy != true &&
+            photography.photoSourceRevision == photoID
+    }
+
+    private var imageSize: CGSize { CGSize(width: photo.color.width, height: photo.color.height) }
+
+    private var occlusionImage: CGImage? {
+        guard let occlusionFrame, occlusionFrame.useOriginalDepth == comparesOriginalDepth else { return nil }
+        return occlusionFrame.image
+    }
 
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
@@ -69,49 +98,53 @@ struct PhotoDepthEditorView: View {
     }
 
     var body: some View {
+        let display = DisplayRequest(mode: tools.displayMode, highlightsEdits: tools.displayMode == .overlay && highlightsEdits,
+                                     comparesOriginalDepth: isComparingOriginalOcclusion)
         VStack(spacing: 0) {
             canvas
             Divider()
             controls
         }
-        .task(id: tools.displayMode) {
-            switch tools.displayMode {
+        .task(id: display) {
+            switch display.mode {
             case .original: break
-            case .overlay: await updateOverlay()
-            case .occlusion: await updateOcclusion()
+            case .overlay: await updateOverlay(highlightingEdits: display.highlightsEdits)
+            case .occlusion: await updateOcclusion(useOriginalDepth: display.comparesOriginalDepth)
             }
         }
-        .onChange(of: gestureActive) {
-            if !gestureActive {
-                finishStroke()
+        .onChange(of: gestureActive) { _, active in
+            guard !active else { return }
+            let token = strokeHistoryToken
+            // A normal release also resets GestureState. Let its onEnded finish first.
+            Task { @MainActor in
+                guard !gestureActive, strokeHistoryToken == token else { return }
+                cancelStroke()
                 ignoresRestOfStroke = false
             }
         }
-        .onChange(of: lassoGestureActive) {
-            if !lassoGestureActive {
-                if isSubtractingSelection && isDrawingLasso {
-                    cancelTransientSelection()
-                } else {
-                    finishLassoDraft()
-                }
+        .onChange(of: lassoGestureActive) { _, active in
+            guard !active else { return }
+            let token = lassoHistoryToken
+            Task { @MainActor in
+                guard !lassoGestureActive, lassoHistoryToken == token, lassoDraft?.isPaused == false else { return }
+                cancelTransientSelection()
             }
         }
-        .onChange(of: photoID) { cancelTransientSelection() }
+        .onChange(of: photoID) {
+            canvasViewport = PhotoDepthCanvasViewport()
+            highlightsEdits = false
+            comparesOriginalDepth = false
+            cancelTransientEdit()
+        }
         .onChange(of: scene.sceneHistory?.cursor) {
             if (isDrawingLasso || isSubtractingSelection), !lassoGestureActive { cancelTransientSelection() }
         }
-        .onDisappear {
-            finishStroke()
-            cancelTransientSelection()
+        .onChange(of: isComparingOriginalOcclusion) {
+            if isComparingOriginalOcclusion { interruptForNavigation() }
         }
+        .onDisappear { loseCanvasFocus() }
         .onChange(of: appearsActive) {
-            if !appearsActive {
-                cancelTransientSelection()
-                if strokeActive {
-                    finishStroke()
-                    ignoresRestOfStroke = true
-                }
-            }
+            if !appearsActive { loseCanvasFocus() }
         }
     }
 
@@ -125,30 +158,42 @@ struct PhotoDepthEditorView: View {
             overlay: tools.displayMode == .overlay ? overlay : nil, overlayOpacity: Self.overlayOpacity
         )
         return GeometryReader { geometry in
-            if let layout = PhotoDepthCanvasLayout(
-                imageSize: CGSize(width: CGFloat(photo.color.width), height: CGFloat(photo.color.height)),
-                viewport: geometry.size
-            ) {
-                fittedImage(using: layout)
+            if let layout = canvasViewport.layout(imageSize: imageSize, viewport: geometry.size) {
+                ZStack {
+                    fittedImage(using: layout).allowsHitTesting(false)
+                    canvasGestures(using: layout)
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .clipped()
             }
         }
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
+        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
+                                            onFocusLost: { loseCanvasFocus(keepingPausedLasso: true) },
+                                            onNavigationStart: interruptForNavigation,
+                                            navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
+                                            sampleDepth: sampleBrushDepth, invertSelection: invertSelection))
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded {
+            if !canvasKeyboard.suppressesEditing { canvasKeyboard.takeFocus() }
+        })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tools.displayMode.accessibilityLabel)
         .accessibilityHint(toolInstruction)
         .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
         .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
+        .help("滚轮或捏合缩放。放大后可按住空格拖动或双指滑动平移。按⌘0回到整张照片。")
     }
 
     private func fittedImage(using layout: PhotoDepthCanvasLayout) -> some View {
         let size = layout.imageFrame.size
-        let image = ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             Image(decorative: canvasImage, scale: 1)
                 .resizable()
                 .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
                 .frame(width: size.width, height: size.height)
-            if tools.displayMode == .overlay, let overlay {
+            if tools.displayMode == .overlay, overlayRevision?.highlightsEdits == highlightsEdits, let overlay {
                 Image(decorative: overlay, scale: 1)
                     .resizable()
                     .interpolation(.none)
@@ -167,47 +212,52 @@ struct PhotoDepthEditorView: View {
                     .shadow(color: .black, radius: 2)
                     .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
             }
-            if let pointer, brush != nil, !isDrawingSelection {
+            if !isComparingOriginalOcclusion, let pointer, layout.visibleFrame.contains(pointer), brush != nil, !isDrawingSelection,
+               !canvasKeyboard.isNavigating {
                 let diameter = min(size.width, size.height) * tools.brushDiameter / 100
                 Circle()
                     .strokeBorder(.white, lineWidth: 1.5)
                     .frame(width: diameter, height: diameter)
                     .shadow(color: .black, radius: 2)
-                    .position(pointer)
+                    .position(x: pointer.x - layout.imageFrame.minX, y: pointer.y - layout.imageFrame.minY)
             }
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .contentShape(Rectangle())
+        .position(x: layout.imageFrame.midX, y: layout.imageFrame.midY)
+    }
 
+    private func canvasGestures(using layout: PhotoDepthCanvasLayout) -> some View {
+        let surface = Rectangle().fill(.clear).contentShape(Rectangle())
         return Group {
-            if isDrawingLasso {
-                image.gesture(drawLasso(using: layout))
+            if isComparingOriginalOcclusion {
+                surface
+            } else if isDrawingLasso {
+                surface.gesture(drawLasso(using: layout))
             } else if draftVertices != nil {
-                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                surface.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
                     addSelectionVertex(at: event.location, using: layout)
                 })
             } else if tools.tool == .sample {
-                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                surface.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
                     takeSample(at: event.location, using: layout)
                 })
             } else if tools.tool == .gradient {
-                image.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
+                surface.gesture(SpatialTapGesture(coordinateSpace: .named(Self.canvasSpace)).onEnded { event in
                     takeGradientSample(at: event.location, using: layout)
                 })
             } else if tools.tool == .soften {
-                image
+                surface
             } else {
-                image.gesture(paintStroke(using: layout))
+                surface.gesture(paintStroke(using: layout))
             }
         }
-        .onContinuousHover { phase in
+        .onContinuousHover(coordinateSpace: .named(Self.canvasSpace)) { phase in
             switch phase {
             case .active(let location): pointer = location
             case .ended: pointer = nil
             }
         }
-        .position(x: layout.imageFrame.midX, y: layout.imageFrame.midY)
     }
 
     private func gradientGuide(in size: CGSize) -> some View {
@@ -248,10 +298,15 @@ struct PhotoDepthEditorView: View {
     @ViewBuilder
     private func selectionOutline(in size: CGSize) -> some View {
         if tools.draftVertices == nil, let selection = tools.selection {
-            outlineView(selection.points, in: size, closed: true, showsVertices: false)
-            ForEach(selection.excludedContours.indices, id: \.self) { index in
-                outlineView(selection.excludedContours[index], in: size, closed: true,
-                            showsVertices: false, isSubtraction: true)
+            if selection.hasInversion {
+                compositeSelectionOutline(selection, in: size)
+            } else {
+                outlineView(selection.points, in: size, closed: true, showsVertices: false)
+                ForEach(selection.operations.indices, id: \.self) { index in
+                    if case .subtract(let points) = selection.operations[index] {
+                        outlineView(points, in: size, closed: true, showsVertices: false, isSubtraction: true)
+                    }
+                }
             }
         }
         if let vertices = draftVertices, !vertices.isEmpty {
@@ -261,6 +316,30 @@ struct PhotoDepthEditorView: View {
             outlineView(draft.points, in: size, closed: false, showsVertices: false,
                         isSubtraction: isSubtractingSelection)
         }
+    }
+
+    private func compositeSelectionOutline(_ selection: PhotoDepthSelection, in size: CGSize) -> some View {
+        Canvas { context, _ in
+            func polygon(_ points: [SIMD2<Float>]) -> Path {
+                Path { path in
+                    path.addLines(points.map { CGPoint(x: CGFloat($0.x) * size.width, y: CGFloat($0.y) * size.height) })
+                    path.closeSubpath()
+                }
+            }
+            let photo = Path(CGRect(origin: .zero, size: size))
+            let region = selection.operations.reduce(polygon(selection.points)) { current, operation in
+                switch operation {
+                case .subtract(let points): current.subtracting(polygon(points), eoFill: true)
+                case .invert: photo.subtracting(current, eoFill: true)
+                }
+            }
+            context.fill(photo.subtracting(region, eoFill: true), with: .color(.black.opacity(0.22)),
+                         style: FillStyle(eoFill: true))
+            context.stroke(region, with: .color(.black.opacity(0.8)), lineWidth: 3)
+            context.stroke(region, with: .color(.white), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func outlineView(_ vertices: [SIMD2<Float>], in size: CGSize, closed: Bool, showsVertices: Bool,
@@ -290,7 +369,8 @@ struct PhotoDepthEditorView: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Picker("显示", selection: setting(\.displayMode, action: "切换深度显示")) {
+                Picker("显示", selection: Binding(get: { tools.displayMode },
+                                                  set: { photography.setDepthDisplayMode($0, photoID: photoID) })) {
                     Text("原照片").tag(DisplayMode.original)
                     Text("深度叠加").tag(DisplayMode.overlay)
                     if photography.depthScale != nil { Text("遮挡").tag(DisplayMode.occlusion) }
@@ -302,6 +382,9 @@ struct PhotoDepthEditorView: View {
                 if isSavingBackground {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel("正在保存背景…")
+                    if let cancelBackgroundSave {
+                        Button("取消保存", action: cancelBackgroundSave)
+                    }
                 }
                 Button("保存背景…") {
                     finishStroke()
@@ -309,62 +392,89 @@ struct PhotoDepthEditorView: View {
                 }
                 .disabled(isSavingBackground || strokeActive || isDrawingSelection)
                 .help("将照片和当前修正的深度保存为原尺寸HDR HEIC。")
+                if canvasViewport.zoom > 1 {
+                    Button("适合窗口", action: fitCanvas)
+                        .help("回到整张照片。画布有焦点时也可按⌘0。")
+                }
                 Button(photography.depthScale == nil ? "返回并对齐深度" : "完成编辑") {
-                    finishStroke()
-                    cancelTransientSelection()
+                    cancelTransientEdit()
                     showOcclusion()
                 }
                 .help(photography.depthScale == nil
                     ? "先在摄影预览中对齐相对深度，再查看实际遮挡。"
                     : "回到摄影预览，查看编辑后的实际遮挡。")
             }
-            HStack {
-                Picker("深度编辑工具", selection: setting(\.tool, action: "选择深度工具")) {
-                    Text("取样").tag(Tool.sample)
-                    Text("涂写深度").tag(Tool.paint)
-                        .disabled(tools.sample == nil)
-                    Text("恢复原深度").tag(Tool.restore)
-                    Text("两点渐变").tag(Tool.gradient)
-                    Text("柔化深度").tag(Tool.soften)
+            Group {
+                HStack {
+                    ViewThatFits(in: .horizontal) {
+                        depthToolPicker
+                        depthToolPicker.controlSize(.small)
+                    }
+                    Spacer()
+                    Button("撤销一笔", systemImage: "arrow.uturn.backward") {
+                        cancelStroke()
+                        guard photography.canUndoDepthStroke, scene.sceneHistory?.isBusy != true else { return }
+                        let token = scene.sceneHistory?.begin("撤销一笔深度修正")
+                        guard canEdit(with: token) else { return }
+                        photography.undoDepthStroke()
+                        scene.sceneHistory?.end(token, changed: true)
+                        editMessage = nil
+                    }
+                    .disabled(strokeActive || !photography.canUndoDepthStroke)
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .disabled(isDrawingSelection)
-                Spacer()
-                Button("撤销一笔", systemImage: "arrow.uturn.backward") {
-                    finishStroke()
-                    guard photography.canUndoDepthStroke, scene.sceneHistory?.isBusy != true else { return }
-                    let token = scene.sceneHistory?.begin("撤销一笔深度修正")
-                    guard canEdit(with: token) else { return }
-                    photography.undoDepthStroke()
-                    scene.sceneHistory?.end(token, changed: true)
-                    editMessage = nil
+                selectionControls
+                if tools.tool == .gradient { gradientControls }
+                if tools.tool == .soften {
+                    softenControls
+                } else {
+                    brushControls
                 }
-                .disabled(strokeActive || !photography.canUndoDepthStroke)
             }
+            .disabled(isComparingOriginalOcclusion)
             if let backgroundSaveError {
                 Text("保存背景失败。\(backgroundSaveError)").foregroundStyle(.secondary)
-            }
-            selectionControls
-            if tools.tool == .gradient { gradientControls }
-            if tools.tool == .soften {
-                softenControls
-            } else {
-                brushControls
             }
             HStack {
                 Text((tools.displayMode == .occlusion ? occlusionError : nil) ?? toolInstruction)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if tools.displayMode == .overlay { depthLegend }
-                if tools.displayMode == .occlusion, occlusionImage == nil, occlusionError == nil {
-                    ProgressView("正在生成遮挡预览…").controlSize(.small)
+                if tools.displayMode == .overlay {
+                    depthLegend
+                    Toggle("紫色标出修正", isOn: $highlightsEdits)
+                        .toggleStyle(.checkbox)
+                        .fixedSize()
+                        .help("将当前深度与照片原始深度不同的区域标成紫色。")
+                }
+                if tools.displayMode == .occlusion {
+                    Toggle("对照原始深度", isOn: $comparesOriginalDepth)
+                        .toggleStyle(.checkbox)
+                        .fixedSize()
+                        .help("使用原始深度计算遮挡，沿用当前机位和对齐比例。取消勾选以查看修正后的遮挡。")
+                    if occlusionImage == nil, occlusionError == nil {
+                        ProgressView().controlSize(.small).accessibilityLabel("正在生成遮挡预览")
+                    }
                 }
             }
         }
         .font(.callout)
         .padding(12)
+    }
+
+    private var depthToolPicker: some View {
+        Picker("深度编辑工具", selection: setting(\.tool, action: "选择深度工具")) {
+            Text("取样").tag(Tool.sample)
+            Text("涂写深度").tag(Tool.paint)
+                .disabled(tools.sample == nil)
+            Text("恢复原深度").tag(Tool.restore)
+            Text("两点渐变").tag(Tool.gradient)
+            Text("柔化深度").tag(Tool.soften)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .disabled(isDrawingSelection)
+        .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
     }
 
     @ViewBuilder
@@ -383,6 +493,11 @@ struct PhotoDepthEditorView: View {
             if tools.tool != .gradient, let sample = tools.sample {
                 Text("取样深度 \(depthDescription(sample))")
                     .monospacedDigit()
+                if tools.tool == .paint, tools.selection != nil {
+                    Button("填入选区", action: fillSelectedDepth)
+                        .disabled(!canApplySelectionDepthEdit)
+                        .help("将选区内的样点统一设为取样深度。照片画布获得焦点时可按Return填入。")
+                }
             }
         }
         .disabled(isDrawingSelection)
@@ -396,9 +511,15 @@ struct PhotoDepthEditorView: View {
                 .monospacedDigit()
                 .accessibilityHidden(true)
             Spacer()
-            Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
-                .disabled(tools.tool != .paint)
-                .help("涂写时保留局部深度差异，同时移向取样深度。")
+            if tools.tool == .restore, tools.selection != nil {
+                Button("恢复选区原深度", action: restoreSelectedDepth)
+                    .disabled(!canApplySelectionDepthEdit)
+                    .help("将选区内的深度恢复为照片原值，可撤销。")
+            } else {
+                Toggle("保留深度起伏", isOn: setting(\.preservesGradient, action: "切换保留深度起伏"))
+                    .disabled(tools.tool != .paint)
+                    .help("涂写时保留局部深度差异，同时移向取样深度。")
+            }
         }
         .disabled(isDrawingSelection)
     }
@@ -438,6 +559,10 @@ struct PhotoDepthEditorView: View {
             } else if isDrawingLasso {
                 Button("取消绘制", action: cancelTransientSelection)
                     .keyboardShortcut(.cancelAction)
+                if lassoDraft?.isPaused == true, tools.displayMode == .occlusion, occlusionError != nil {
+                    Text(toolInstruction)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
             } else {
                 Picker("选区工具", selection: setting(\.selectionTool, action: "选择深度选区工具")) {
@@ -452,6 +577,9 @@ struct PhotoDepthEditorView: View {
                 if tools.selection != nil {
                     Button("扣除选区") { beginSelectionDraft(subtracting: true) }
                         .help("用当前选区工具圈出要排除的区域。")
+                    Button("反选") { _ = invertSelection() }
+                        .disabled(!canApplySelectionDepthEdit)
+                        .help("交换选中区域和未选中区域。画布有焦点时也可按⌘⇧I。")
                     Button("清除选区") {
                         editTools("清除深度选区") { $0.selection = nil }
                         editMessage = nil
@@ -468,7 +596,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func beginSelectionDraft(subtracting: Bool = false) {
-        finishStroke()
+        cancelStroke()
         editMessage = nil
         guard tools.isEditing, photography.photoSourceRevision == photoID,
               scene.sceneHistory?.isBusy != true,
@@ -486,6 +614,13 @@ struct PhotoDepthEditorView: View {
         }
     }
 
+    private func invertSelection() -> Bool {
+        guard !canvasKeyboard.isNavigating, canApplySelectionDepthEdit,
+              photography.invertDepthSelection(in: scene, photoID: photoID) else { return false }
+        editMessage = nil
+        return true
+    }
+
     private func selectionAfterDrawing(_ contour: PhotoDepthSelection) -> PhotoDepthSelection? {
         if !isSubtractingSelection { return contour }
         guard let selection = tools.selection, let depth = photo.depth else { return nil }
@@ -500,10 +635,48 @@ struct PhotoDepthEditorView: View {
         subtractionVertices = nil
     }
 
+    private func cancelTransientEdit() {
+        cancelStroke()
+        cancelTransientSelection()
+    }
+
+    private func loseCanvasFocus(keepingPausedLasso: Bool = false) {
+        canvasKeyboard.releaseSpace()
+        cancelStroke()
+        if !keepingPausedLasso || lassoDraft?.isPaused != true { cancelTransientSelection() }
+    }
+
+    private func interruptForNavigation() {
+        cancelStroke()
+        lassoDraft?.pause()
+        pointer = nil
+    }
+
+    private func moveCanvas(_ motion: PhotoDepthCanvasViewport.Motion, viewport: CGSize) {
+        canvasViewport.move(motion, imageSize: imageSize, viewport: viewport)
+    }
+
+    private func fitCanvas() {
+        guard canvasViewport.zoom > 1 else { return }
+        canvasKeyboard.releaseSpace()
+        interruptForNavigation()
+        canvasViewport = PhotoDepthCanvasViewport()
+    }
+
     private func finishLassoDraft(changed: Bool = false) {
         lassoDraft = nil
         scene.sceneHistory?.end(lassoHistoryToken, changed: changed)
         lassoHistoryToken = nil
+    }
+
+    private func commitLassoSelection(_ candidate: PhotoDepthSelection) {
+        if let result = selectionAfterDrawing(candidate) {
+            let changed = tools.selection != result
+            photography.depthTools.selection = result
+            finishLassoDraft(changed: changed)
+        }
+        cancelTransientSelection()
+        editMessage = nil
     }
 
     private var gradientControls: some View {
@@ -523,13 +696,14 @@ struct PhotoDepthEditorView: View {
     }
 
     private var softenControls: some View {
-        let widthLabel = (tools.softenWidth / 100).formatted(.percent.precision(.fractionLength(0...1)))
+        let minimumWidth = photo.depth.map { min(1, 100 / Double(min($0.width, $0.height))) } ?? 1
+        let widthLabel = (tools.softenWidth / 100).formatted(.percent.precision(.fractionLength(0...2)))
         return HStack(spacing: 8) {
-            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.softenWidth), range: 1...12,
-                                   title: "过渡宽度", action: "调整深度过渡宽度", step: 0.5)
+            WorkspaceHistorySlider(scene: scene, value: sliderValue(\.softenWidth), range: minimumWidth...12,
+                                   title: "过渡宽度", action: "调整深度过渡宽度", step: min(0.5, minimumWidth))
             .frame(maxWidth: 200)
             .accessibilityValue(widthLabel)
-            .help("宽度占深度图短边的百分比。")
+            .help("宽度占深度图短边的百分比。处理细边时，可将有效宽度缩至一个深度样点。")
             Text(widthLabel)
                 .monospacedDigit()
                 .accessibilityHidden(true)
@@ -556,6 +730,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private var toolInstruction: String {
+        if isComparingOriginalOcclusion { return "原始深度对照。取消勾选后继续编辑。" }
         if let vertices = draftVertices {
             if vertices.count >= 3, PhotoDepthSelection(points: vertices) == nil {
                 return "请点选能围成一个区域的顶点。"
@@ -565,6 +740,7 @@ struct PhotoDepthEditorView: View {
                 : "在照片上依次点选至少3个顶点，再点「完成选区」。"
         }
         if isDrawingLasso {
+            if lassoDraft?.isPaused == true { return "再次拖动可续画。轮廓已有面积时，按Return完成。" }
             if isSubtractingSelection { return "按住拖动，圈出要扣除的区域后松开鼠标。" }
             if lassoNeedsArea { return "请围出一个有面积的区域，再松开鼠标。" }
             return "在照片上按住并拖动，沿边缘围出选区后松开鼠标。"
@@ -573,9 +749,9 @@ struct PhotoDepthEditorView: View {
         case .sample:
             return rejectedSample ? "此处没有有效深度，请换一处取样。" : "点选深度可靠的表面，采样后可涂写到其他区域。"
         case .paint:
-            return "在需要修正的区域拖动，写入采样的深度。"
+            return editMessage ?? "拖动以涂写深度。按住Option点选照片可更换取样。"
         case .restore:
-            return "拖过需要恢复的区域，取回照片原有的深度。"
+            return editMessage ?? "拖过需要恢复的区域，取回照片原有的深度。"
         case .gradient:
             if let editMessage { return editMessage }
             if tools.selection == nil { return "应用渐变前须先绘制选区。可在照片任意位置取样。" }
@@ -599,7 +775,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func takeGradientSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard tools.gradientEnd == nil, photography.photoSourceRevision == photoID,
+        guard !canvasKeyboard.suppressesEditing, tools.gradientEnd == nil, photography.photoSourceRevision == photoID,
               let point = depthSamplePoint(at: location, using: layout) else { return }
         guard let value = photography.sampleEditedDepth(at: point) else {
             editMessage = "此处没有有效深度，请换一处取样。"
@@ -626,7 +802,8 @@ struct PhotoDepthEditorView: View {
     }
 
     private func applyGradient() {
-        finishStroke()
+        guard !isComparingOriginalOcclusion else { return }
+        cancelStroke()
         guard !isDrawingSelection else { return }
         guard photography.applySelectedDepthGradient(in: scene, photoID: photoID) else {
             editMessage = "选区内没有可应用的深度变化。"
@@ -635,10 +812,57 @@ struct PhotoDepthEditorView: View {
         editMessage = "渐变已应用，可撤销一笔。"
     }
 
+    private func handleCanvasKey(_ key: String) -> Bool {
+        if key == "\u{1b}", strokeActive || isDrawingLasso || isSubtractingSelection {
+            cancelTransientEdit()
+            return true
+        }
+        guard !isComparingOriginalOcclusion, !canvasKeyboard.isNavigating else { return false }
+        if key == "\r" || key == "\u{3}", isDrawingLasso, let draft = lassoDraft, draft.isPaused {
+            if tools.isEditing, photography.photoSourceRevision == photoID, canEdit(with: lassoHistoryToken),
+               let candidate = draft.closedSelection() {
+                commitLassoSelection(candidate)
+            }
+            return true
+        }
+        guard canApplySelectionDepthEdit else { return false }
+        switch key {
+        case "i":
+            rejectedSample = false
+            editTools("选择深度工具") { $0.tool = .sample }
+        case "b" where tools.sample != nil:
+            editTools("选择深度工具") { $0.tool = .paint }
+        case "\r", "\u{3}":
+            guard tools.tool == .paint, tools.sample != nil, tools.selection != nil else { return false }
+            fillSelectedDepth()
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func fillSelectedDepth() {
+        guard canApplySelectionDepthEdit else { return }
+        if photography.fillSelectedWithSampledDepth(in: scene, photoID: photoID) {
+            editMessage = "已填入取样深度，可撤销一笔。"
+        } else {
+            editMessage = scene.sceneHistory?.lastErrorMessage ?? "选区内的深度没有变化。"
+        }
+    }
+
+    private func restoreSelectedDepth() {
+        guard canApplySelectionDepthEdit else { return }
+        if photography.restoreSelectedOriginalDepth(in: scene, photoID: photoID) {
+            editMessage = "选区深度已恢复，可撤销一笔。"
+        } else {
+            editMessage = scene.sceneHistory?.lastErrorMessage ?? "选区内已是原始深度。"
+        }
+    }
+
     private func applySoftening() {
-        guard tools.tool == .soften, !isDrawingSelection, tools.selection != nil,
+        guard !isComparingOriginalOcclusion, tools.tool == .soften, !isDrawingSelection, tools.selection != nil,
               photography.photoSourceRevision == photoID, scene.sceneHistory?.isBusy != true else { return }
-        finishStroke()
+        cancelStroke()
         if photography.applySelectedDepthSoftening(in: scene, photoID: photoID) {
             editMessage = "柔化已应用，可撤销一笔。"
         } else {
@@ -647,9 +871,21 @@ struct PhotoDepthEditorView: View {
     }
 
     private func takeSample(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard photography.photoSourceRevision == photoID, let point = depthSamplePoint(at: location, using: layout) else { return }
+        guard !canvasKeyboard.suppressesEditing, photography.photoSourceRevision == photoID, let point = depthSamplePoint(at: location, using: layout) else { return }
+        sampleBrushDepth(at: point)
+    }
+
+    private func temporarySamplePoint(at location: CGPoint, viewport: CGSize) -> SIMD2<Float>? {
+        guard tools.isEditing, tools.tool == .paint, canApplySelectionDepthEdit,
+              let layout = canvasViewport.layout(imageSize: imageSize, viewport: viewport),
+              layout.visibleFrame.contains(location) else { return nil }
+        return depthSamplePoint(at: location, using: layout)
+    }
+
+    private func sampleBrushDepth(at point: SIMD2<Float>) {
         guard let value = photography.sampleEditedDepth(at: point) else {
             rejectedSample = true
+            if tools.tool == .paint { editMessage = "此处没有有效深度，请换一处取样。" }
             return
         }
         editTools("采样笔刷深度") { tools in
@@ -657,6 +893,7 @@ struct PhotoDepthEditorView: View {
             tools.tool = .paint
         }
         rejectedSample = false
+        editMessage = nil
     }
 
     private func depthSamplePoint(at location: CGPoint, using layout: PhotoDepthCanvasLayout) -> SIMD2<Float>? {
@@ -668,7 +905,8 @@ struct PhotoDepthEditorView: View {
     }
 
     private func addSelectionVertex(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
-        guard photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location),
+        guard !canvasKeyboard.suppressesEditing, layout.visibleFrame.contains(location),
+              photography.photoSourceRevision == photoID, let point = layout.normalized(viewportPoint: location),
               let vertices = draftVertices, vertices.last != point else { return }
         if isSubtractingSelection {
             subtractionVertices?.append(point)
@@ -678,6 +916,7 @@ struct PhotoDepthEditorView: View {
     }
 
     private func editTools(_ action: String, _ update: (inout PhotoDepthToolSession) -> Void) {
+        guard !isComparingOriginalOcclusion else { return }
         photography.editDepthTools(in: scene, photoID: photoID, action: action, update)
     }
 
@@ -697,9 +936,18 @@ struct PhotoDepthEditorView: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.canvasSpace))
             .updating($lassoGestureActive) { _, active, _ in active = true }
             .onChanged { event in
-                guard isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
+                guard !canvasKeyboard.suppressesEditing, isDrawingLasso, tools.isEditing, photography.photoSourceRevision == photoID,
                       let map = photo.depth, let point = layout.normalized(viewportPoint: event.location) else { return }
-                if lassoDraft == nil, let start = layout.normalized(viewportPoint: event.startLocation) {
+                if lassoDraft?.isPaused == true {
+                    guard canEdit(with: lassoHistoryToken), layout.visibleFrame.contains(event.startLocation),
+                          let start = layout.normalized(viewportPoint: event.startLocation) else { return }
+                    canvasKeyboard.takeFocus()
+                    lassoDraft?.resume(from: start, to: point)
+                    return
+                }
+                if lassoDraft == nil, layout.visibleFrame.contains(event.startLocation),
+                   let start = layout.normalized(viewportPoint: event.startLocation) {
+                    canvasKeyboard.takeFocus()
                     let action = isSubtractingSelection ? "扣除深度选区" : "完成套索选区"
                     lassoHistoryToken = scene.sceneHistory?.begin(action) { cancelTransientSelection() }
                     guard canEdit(with: lassoHistoryToken), tools.isEditing,
@@ -714,7 +962,9 @@ struct PhotoDepthEditorView: View {
                 lassoDraft?.append(point)
             }
             .onEnded { event in
-                guard isDrawingLasso, tools.isEditing, canEdit(with: lassoHistoryToken),
+                // The release of a press interrupted by the Hand tool closes that press only.
+                guard lassoDraft?.isPaused != true else { return }
+                guard !canvasKeyboard.suppressesEditing, isDrawingLasso, tools.isEditing, canEdit(with: lassoHistoryToken),
                       photography.photoSourceRevision == photoID,
                       let point = layout.normalized(viewportPoint: event.location),
                       var draft = lassoDraft else {
@@ -731,13 +981,7 @@ struct PhotoDepthEditorView: View {
                     }
                     return
                 }
-                if let result = selectionAfterDrawing(candidate) {
-                    let changed = tools.selection != result
-                    photography.depthTools.selection = result
-                    finishLassoDraft(changed: changed)
-                }
-                cancelTransientSelection()
-                editMessage = nil
+                commitLassoSelection(candidate)
             }
     }
 
@@ -756,15 +1000,14 @@ struct PhotoDepthEditorView: View {
     }
 
     private func continueStroke(_ event: DragGesture.Value, using layout: PhotoDepthCanvasLayout) {
-        guard !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection, photography.photoSourceRevision == photoID,
+        guard !isComparingOriginalOcclusion, !canvasKeyboard.suppressesEditing, !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection, photography.photoSourceRevision == photoID,
               let brush else { return }
         if !strokeActive {
             guard let start = layout.normalized(viewportPoint: event.startLocation, clampOutside: false) else { return }
+            canvasKeyboard.takeFocus()
             let edge = PhotoDepthBrushEdge(softness: Float(tools.edgeSoftness / 100), preservesGradient: tools.preservesGradient)
-            strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度") {
-                finishStroke()
-                ignoresRestOfStroke = true
-            }
+            strokeHistoryToken = scene.sceneHistory?.begin(tools.tool == .restore ? "恢复局部深度" : "涂写深度",
+                                                           onInterrupt: cancelStroke)
             guard canEdit(with: strokeHistoryToken) else {
                 ignoresRestOfStroke = true
                 return
@@ -792,45 +1035,63 @@ struct PhotoDepthEditorView: View {
 
     private func finishStroke() {
         guard strokeActive else { return }
+        guard !isComparingOriginalOcclusion, photography.photoSourceRevision == photoID else {
+            cancelStroke()
+            return
+        }
         strokeActive = false
         defer { strokeHistoryToken = nil }
-        guard canEdit(with: strokeHistoryToken), photography.photoSourceRevision == photoID else { return }
+        guard canEdit(with: strokeHistoryToken) else { return }
         let changed = photography.activeStrokeChangesDepth
         photography.finishDepthStroke()
         scene.sceneHistory?.end(strokeHistoryToken, changed: changed)
     }
 
-    private func updateOverlay() async {
+    private func cancelStroke() {
+        guard strokeActive else { return }
+        strokeActive = false
+        ignoresRestOfStroke = true
+        photography.cancelDepthStroke(in: scene, photoID: photoID, historyToken: strokeHistoryToken)
+        strokeHistoryToken = nil
+    }
+
+    private func updateOverlay(highlightingEdits: Bool) async {
         guard tools.displayMode == .overlay, let source = photo.depth else { return }
+        var colorRange: (near: Float, far: Float)?
         for await revision in Observations({ photography.depthEditRevision }) {
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
-            guard revision != overlayRevision, let depth = photography.compositingDepth?.map else { continue }
+            let renderedRevision = OverlayRevision(depth: revision, highlightsEdits: highlightingEdits)
+            guard renderedRevision != overlayRevision, let depth = photography.compositingDepth?.map else { continue }
+            let previousRange = colorRange
             let rendering = Task.detached(priority: .userInitiated) {
-                depth.depthOverlay(reference: source)
+                let range = previousRange ?? source.depthOverlayColorRange
+                let image = depth.depthOverlay(reference: source, highlightingEdits: highlightingEdits, colorRange: range)
+                return (image, range)
             }
-            let image = await withTaskCancellationHandler {
+            let (image, range) = await withTaskCancellationHandler {
                 await rendering.value
             } onCancel: {
                 rendering.cancel()
             }
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
+            colorRange = range
             overlay = image
-            overlayRevision = revision
+            overlayRevision = renderedRevision
         }
     }
 
-    private func updateOcclusion() async {
+    private func updateOcclusion(useOriginalDepth: Bool) async {
         guard photography.depthScale != nil else { return }
-        occlusionImage = nil
+        occlusionFrame = nil
         occlusionError = nil
         // Each render reads the latest depth map. Observation coalesces edits
         // made while a frame is in flight so only one preview renders at a time.
         for await _ in Observations({ (photography.depthEditRevision, photography.revision) }) {
             guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
             do {
-                let image = try await renderOcclusion()
+                let image = try await renderOcclusion(useOriginalDepth)
                 guard !Task.isCancelled, photography.photoSourceRevision == photoID else { return }
-                occlusionImage = image
+                occlusionFrame = (image, useOriginalDepth)
                 occlusionError = nil
             } catch is CancellationError {
                 return
@@ -839,5 +1100,232 @@ struct PhotoDepthEditorView: View {
                 occlusionError = error.localizedDescription
             }
         }
+    }
+}
+
+private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
+    let view: PhotoDepthCanvasKeyView
+    let handleKey: (String) -> Bool
+    let onFocusLost: () -> Void
+    let onNavigationStart: () -> Void
+    let navigate: (PhotoDepthCanvasViewport.Motion, CGSize) -> Void
+    let fit: () -> Void
+    let samplePoint: (CGPoint, CGSize) -> SIMD2<Float>?
+    let sampleDepth: (SIMD2<Float>) -> Void
+    let invertSelection: () -> Bool
+
+    func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
+
+    func updateNSView(_ view: PhotoDepthCanvasKeyView, context: Context) {
+        view.handleKey = handleKey
+        view.onFocusLost = onFocusLost
+        view.onNavigationStart = onNavigationStart
+        view.navigate = navigate
+        view.fit = fit
+        view.samplePoint = samplePoint
+        view.sampleDepth = sampleDepth
+        view.invertSelection = invertSelection
+    }
+
+    static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
+        view.handleKey = nil
+        view.onFocusLost = nil
+        view.onNavigationStart = nil
+        view.navigate = nil
+        view.fit = nil
+        view.samplePoint = nil
+        view.sampleDepth = nil
+        view.invertSelection = nil
+    }
+}
+
+final class PhotoDepthCanvasKeyView: NSView {
+    private static let shortcutModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+    private static let clickTolerance: CGFloat = 3
+
+    private struct PointerPress {
+        var location: CGPoint
+        let forwardedDown: Bool
+        var sampleOrigin: CGPoint?
+    }
+
+    fileprivate var handleKey: ((String) -> Bool)?
+    fileprivate var onFocusLost: (() -> Void)?
+    fileprivate var onNavigationStart: (() -> Void)?
+    fileprivate var navigate: ((PhotoDepthCanvasViewport.Motion, CGSize) -> Void)?
+    fileprivate var fit: (() -> Void)?
+    fileprivate var samplePoint: ((CGPoint, CGSize) -> SIMD2<Float>?)?
+    fileprivate var sampleDepth: ((SIMD2<Float>) -> Void)?
+    fileprivate var invertSelection: (() -> Bool)?
+    private var monitor: Any?
+    private var holdsSpace = false
+    private var press: PointerPress?
+    private(set) var suppressesEditing = false
+
+    var isNavigating: Bool { holdsSpace || (press != nil && suppressesEditing) }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var isFlipped: Bool { true }
+
+    // The SwiftUI canvas owns all pointer input, including the click that gives this view focus.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        holdsSpace = false
+        press = nil
+        suppressesEditing = false
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel, .magnify]) {
+            [weak self] event in
+            guard let self else { return event }
+            return self.routePointerEvent(event)
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if holdsSpace { addCursorRect(bounds, cursor: press == nil ? .openHand : .closedHand) }
+    }
+
+    func takeFocus() {
+        guard let window, window.firstResponder !== self else { return }
+        window.makeFirstResponder(self)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        onFocusLost?()
+        return true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        performCanvasShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+
+    private func performCanvasShortcut(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        let modifiers = event.modifierFlags.intersection(Self.shortcutModifiers)
+        if key == "0", modifiers == .command, let fit {
+            if !event.isARepeat { fit() }
+            return true
+        }
+        if key == "i", modifiers == [.command, .shift], let invertSelection {
+            return event.isARepeat || invertSelection()
+        }
+        return false
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if performCanvasShortcut(event) { return }
+        if window?.firstResponder === self, event.charactersIgnoringModifiers == "\u{1b}", press?.sampleOrigin != nil {
+            press?.sampleOrigin = nil
+            return
+        }
+        guard window?.firstResponder === self,
+              event.modifierFlags.intersection(Self.shortcutModifiers).isEmpty,
+              let characters = event.charactersIgnoringModifiers else {
+            super.keyDown(with: event)
+            return
+        }
+        if characters == " " {
+            if !holdsSpace, !event.isARepeat {
+                holdsSpace = true
+                interruptPress()
+                window?.invalidateCursorRects(for: self)
+            }
+            return
+        }
+        if !event.isARepeat, handleKey?(characters.lowercased()) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        if event.modifierFlags.intersection(Self.shortcutModifiers) != .option { press?.sampleOrigin = nil }
+        super.flagsChanged(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if holdsSpace, event.charactersIgnoringModifiers == " " {
+            holdsSpace = false
+            window?.invalidateCursorRects(for: self)
+        } else {
+            super.keyUp(with: event)
+        }
+    }
+
+    func releaseSpace() {
+        holdsSpace = false
+        press?.sampleOrigin = nil
+        if press != nil { suppressesEditing = true }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func interruptPress() {
+        press?.sampleOrigin = nil
+        if press != nil { suppressesEditing = true }
+        onNavigationStart?()
+    }
+
+    func routePointerEvent(_ event: NSEvent) -> NSEvent? {
+        guard let window, event.window === window, let navigate else { return event }
+        let point = convert(event.locationInWindow, from: nil)
+        switch event.type {
+        case .leftMouseDown:
+            press = nil
+            guard bounds.contains(point) else { return event }
+            let sampling = !holdsSpace && event.modifierFlags.intersection(Self.shortcutModifiers) == .option &&
+                samplePoint?(point, bounds.size) != nil
+            suppressesEditing = holdsSpace || sampling
+            press = PointerPress(location: point, forwardedDown: !suppressesEditing, sampleOrigin: sampling ? point : nil)
+            if !suppressesEditing { return event }
+            if sampling { takeFocus() }
+            if holdsSpace { window.invalidateCursorRects(for: self) }
+        case .leftMouseDragged:
+            guard let previous = press?.location else { return event }
+            press?.location = point
+            if let origin = press?.sampleOrigin, hypot(point.x - origin.x, point.y - origin.y) > Self.clickTolerance {
+                press?.sampleOrigin = nil
+            }
+            if holdsSpace { navigate(.pan(CGSize(width: point.x - previous.x, height: point.y - previous.y)), bounds.size) }
+            if !suppressesEditing { return event }
+        case .leftMouseUp:
+            guard let completed = press else { return event }
+            press = nil
+            if holdsSpace { window.invalidateCursorRects(for: self) }
+            // A press that reached SwiftUI needs its release to close the old recognizer.
+            if completed.forwardedDown { return event }
+            if let origin = completed.sampleOrigin, window.firstResponder === self,
+               event.modifierFlags.intersection(Self.shortcutModifiers) == .option,
+               hypot(point.x - origin.x, point.y - origin.y) <= Self.clickTolerance,
+               let sample = samplePoint?(point, bounds.size) {
+                sampleDepth?(sample)
+            }
+        case .scrollWheel:
+            return scrollCanvas(with: event, at: point) ? nil : event
+        case .magnify:
+            guard bounds.contains(point), event.magnification != 0 else { return event }
+            interruptPress()
+            navigate(.zoom(1 + event.magnification, at: point), bounds.size)
+        default:
+            return event
+        }
+        return nil
+    }
+
+    func scrollCanvas(with event: NSEvent, at point: CGPoint) -> Bool {
+        let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+        guard let navigate, bounds.contains(point), dx != 0 || dy != 0 else { return false }
+        if !event.momentumPhase.isEmpty, press?.forwardedDown == true, !suppressesEditing { return true }
+        interruptPress()
+        if event.hasPreciseScrollingDeltas {
+            navigate(.pan(CGSize(width: dx, height: -dy)), bounds.size)
+        } else {
+            let delta = max(-10, min(10, dy == 0 ? dx : dy))
+            navigate(.zoom(exp(delta * 0.12), at: point), bounds.size)
+        }
+        return true
     }
 }

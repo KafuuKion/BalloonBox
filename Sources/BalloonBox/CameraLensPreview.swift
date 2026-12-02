@@ -7,18 +7,38 @@ extension CameraLensRender {
         init(radius: Int, feather: Float, rimStrength: Float) {
             let inner = Int((Float(radius) * (1 - feather)).rounded())
             var layers = [(offsets: -radius..<(radius + 1), weight: Float(1))]
-            if inner < radius { layers.append((-inner..<(inner + 1), 1)) }
-            if rimStrength > 0 {
+            if inner < radius {
+                layers.append((-inner..<(inner + 1), 1))
+            } else if radius > 0, feather > 0 {
+                // Retain the fraction of the first feathered step before the
+                // rounded inner pupil reaches the next pixel.
+                let weight = min(1, 2 * Float(radius) * feather)
+                layers.append(((1 - radius)..<radius, weight))
+            }
+            if radius > 0, rimStrength > 0 {
                 let centre = CameraBokehPupil.rimCentre
                 let halfWidth = CameraBokehPupil.rimHalfWidth / 2
                 let extent = Float(radius) + 0.5
-                let first = max(1, Int(((centre - halfWidth) * extent).rounded(.up)))
-                let last = min(radius, Int(((centre + halfWidth) * extent).rounded(.down)))
+                let lower = (centre - halfWidth) * extent
+                let upper = (centre + halfWidth) * extent
+                let first = max(1, Int(lower.rounded(.up)))
+                let last = min(radius, Int(upper.rounded(.down)))
+                let height = rimStrength * (inner < radius ? 2 : 1)
                 if first <= last {
-                    let height = rimStrength * (inner < radius ? 2 : 1)
                     // The projected annulus gives a narrow highlight two bright shoulders.
                     layers.append((-last..<(1 - first), height))
                     layers.append((first..<(last + 1), height))
+                } else {
+                    // A subpixel shoulder can fall between sample centers. Deposit its
+                    // overlap into the neighboring bins so it still affects small pupils.
+                    for offset in max(1, last)...min(radius, first) {
+                        let center = Float(offset)
+                        let overlap = min(upper, center + 0.5) - max(lower, center - 0.5)
+                        if overlap > 0 {
+                            layers.append((-offset..<(1 - offset), height * overlap))
+                            layers.append((offset..<(offset + 1), height * overlap))
+                        }
+                    }
                 }
             }
             let energy = layers.reduce(0 as Float) { $0 + Float($1.offsets.count) * $1.weight }

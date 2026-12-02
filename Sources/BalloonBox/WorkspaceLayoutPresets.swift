@@ -85,8 +85,8 @@ final class WorkspaceLayoutPresets {
         _ = store(updated)
     }
 
-    func remember(_ layout: WorkspacePanelActions.Layout) {
-        guard layout.isValid, record.startupLayout != layout else { return }
+    func remember(_ layout: WorkspacePanelActions.Layout?) {
+        guard layout?.isValid != false, record.startupLayout != layout else { return }
         var updated = record
         updated.startupLayout = layout
         _ = store(updated)

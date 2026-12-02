@@ -311,10 +311,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var manualPhotoFraming: Bool? = nil
         var editingPreviewQuality: PhotoPreviewQuality? = nil
         var editingPreviewSize: PhotoPreviewSize? = nil
+        var studioFramingIsIndependent: Bool? = nil
+        var savedStudioFocalLengthMM: Double? = nil
+        var showsObjectEditor: Bool? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
             let ids = materials.map(\.objectID)
             return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false &&
+                savedStudioFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false &&
                 importedCameraAdjustment?.isValid != false && Set(ids).count == ids.count &&
                 materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
         }
@@ -585,6 +589,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
             return Self(filename: filename, bookmark: bookmark, requiresSecurityScope: requiresSecurityScope, sha256: digest)
         }
 
+        var bookmarkedFileURL: URL? {
+            guard let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path,
+                  path.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: path)
+        }
+
         /// An import must hold the scope for its read when the bookmark requires it.
         func resolve() throws -> URL {
             var options: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting, .withoutImplicitStartAccessing]
@@ -649,11 +659,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
     let activeAvatarID: UUID?
     let checkpoint: Checkpoint?
     let cameraViews: [CameraView]?
+    let selectedCameraViewID: String?
     var avatar: Avatar? { avatars.count == 1 ? avatars.first : nil }
 
     private enum CodingKeys: String, CodingKey {
         case format, version, objects, selectedID, isPaused, camera, photography, avatar, avatars, activeAvatarID
-        case checkpoint, cameraViews
+        case checkpoint, cameraViews, selectedCameraViewID, workspaceObservationPivot
     }
 
     private static func version(for checkpoint: Checkpoint?) -> Int {
@@ -691,14 +702,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatar: Avatar? = nil, checkpoint: Checkpoint? = nil,
-         cameraViews: [CameraView]? = nil) {
+         cameraViews: [CameraView]? = nil, selectedCameraViewID: String? = nil) {
         self.init(objects: objects, selectedID: selectedID, isPaused: isPaused, camera: camera, photography: photography,
-                  avatars: avatar.map { [$0] } ?? [], activeAvatarID: nil, checkpoint: checkpoint, cameraViews: cameraViews)
+                  avatars: avatar.map { [$0] } ?? [], activeAvatarID: nil, checkpoint: checkpoint,
+                  cameraViews: cameraViews, selectedCameraViewID: selectedCameraViewID)
     }
 
     init(objects: [Object], selectedID: UUID?, isPaused: Bool, camera: Camera,
          photography: Photography? = nil, avatars: [Avatar], activeAvatarID: UUID?, checkpoint: Checkpoint? = nil,
-         cameraViews: [CameraView]? = nil) {
+         cameraViews: [CameraView]? = nil, selectedCameraViewID: String? = nil) {
         format = Self.identifier
         version = Self.requiredVersion(objects: objects, photography: photography, avatars: avatars, checkpoint: checkpoint)
         self.objects = objects
@@ -710,6 +722,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         self.activeAvatarID = avatars.count > 1 ? activeAvatarID : nil
         self.checkpoint = checkpoint
         self.cameraViews = cameraViews.flatMap { $0.isEmpty ? nil : $0 }
+        self.selectedCameraViewID = selectedCameraViewID
     }
 
     init(from decoder: Decoder) throws {
@@ -729,7 +742,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
         objects = try values.decode([Object].self, forKey: .objects)
         selectedID = try values.decodeIfPresent(UUID.self, forKey: .selectedID)
         isPaused = try values.decode(Bool.self, forKey: .isPaused)
-        camera = try values.decode(Camera.self, forKey: .camera)
+        let savedCamera = try values.decode(Camera.self, forKey: .camera)
+        // An older camera-view build put the workspace pivot at the document root.
+        if savedCamera.observationPivot == nil,
+           let oldPivot = try values.decodeIfPresent(SIMD3<Float>.self, forKey: .workspaceObservationPivot) {
+            var value = savedCamera.value
+            value.observationPivot = oldPivot
+            camera = Camera(value, includeObservationPivot: true)
+        } else {
+            camera = savedCamera
+        }
         photography = try values.decodeIfPresent(Photography.self, forKey: .photography)
         #if !BALLOONBOX_PAIRED_WALL_QA
         if try values.decodeIfPresent(ObliquePayloadPresence.self, forKey: .checkpoint)?
@@ -749,6 +771,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             activeAvatarID = nil
         }
         cameraViews = try values.decodeIfPresent([CameraView].self, forKey: .cameraViews).flatMap { $0.isEmpty ? nil : $0 }
+        selectedCameraViewID = try values.decodeIfPresent(String.self, forKey: .selectedCameraViewID)
         try validate()
     }
 
@@ -769,6 +792,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         }
         try values.encodeIfPresent(checkpoint, forKey: .checkpoint)
         try values.encodeIfPresent(cameraViews, forKey: .cameraViews)
+        try values.encodeIfPresent(selectedCameraViewID, forKey: .selectedCameraViewID)
     }
 
     static func read(from url: URL) throws -> Self {
@@ -856,6 +880,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
                   view.isValid && viewIDs.insert(view.id).inserted && viewNames.insert(view.name).inserted
               }) ?? true,
               objects.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }) else {
+            throw DocumentError.invalidContents
+        }
+        if let selectedCameraViewID, cameraViews?.first(where: { $0.id == selectedCameraViewID })?.value != camera.value {
             throw DocumentError.invalidContents
         }
         guard avatars.allSatisfy({ $0.isValid && ids.insert($0.id).inserted }),

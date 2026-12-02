@@ -75,6 +75,25 @@ struct WorkspaceObjectExport: Sendable {
     let framing: ObjectExportFraming
     let format: ObjectExportFormat
 
+    @MainActor
+    static func capture(selection ids: Set<UUID>, in scene: SceneState, photography: PhotoBackground,
+                        layout: ObjectExportLayout, framing: ObjectExportFraming, format: ObjectExportFormat) throws -> Self? {
+        guard !ids.isEmpty else { return nil }
+        let missing = scene.unavailableResourceNames(photography: photography, avatarStage: scene.vrm)
+        guard missing.isEmpty else {
+            throw PhotoCheckError("请先重新关联：" + missing.joined(separator: "、"))
+        }
+        let objects = scene.workspaceRows.compactMap { row -> Object? in
+            guard case .object(let object) = row, ids.contains(object.id) else { return nil }
+            return Object(id: object.id, name: object.name)
+        }
+        guard objects.count == ids.count else { return nil }
+        let request = try photography.prepareRender(objects: scene.objects, avatars: scene.vrm.subjects,
+            allowHiddenStudio: true, workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+        return Self(request: request, objects: objects, layout: layout, framing: framing, format: format)
+    }
+
     var suggestedName: String {
         objects.count == 1 ? Self.filenameBase(objects[0].name) : "BalloonBox-所选物体"
     }
@@ -163,46 +182,37 @@ struct WorkspaceObjectExport: Sendable {
             return ItemResult(object: object, file: file)
         }
 
+        // Once publishing starts, keep the result of each move. A destination can
+        // be replaced by another app after the move, so it is unsafe to delete by path.
+        try Task.checkCancellation()
         var published: [URL] = []
         var results: [ItemResult] = []
-        do {
-            for item in staged {
-                try Task.checkCancellation()
-                guard let file = item.file else {
-                    results.append(item)
-                    continue
-                }
-                do {
-                    let target = try publish(file, named: item.object.name, in: directory)
-                    published.append(target)
-                    results.append(ItemResult(object: item.object, file: target))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    results.append(ItemResult(object: item.object, file: nil, failure: error.localizedDescription))
-                }
+        for item in staged {
+            guard let file = item.file else {
+                results.append(item)
+                continue
             }
-            try Task.checkCancellation()
-            return Result(files: published, items: results)
-        } catch {
-            for file in published { try? files.removeItem(at: file) }
-            throw error
+            do {
+                let target = try publish(file, named: item.object.name, in: directory)
+                published.append(target)
+                results.append(ItemResult(object: item.object, file: target))
+            } catch {
+                results.append(ItemResult(object: item.object, file: nil, failure: error.localizedDescription))
+            }
         }
+        return Result(files: published, items: results)
     }
 
     private func publish(_ file: URL, named name: String, in directory: URL) throws -> URL {
         let stem = Self.filenameBase(name)
         var suffix = 1
         while true {
-            try Task.checkCancellation()
             let base = suffix == 1 ? stem : "\(stem)-\(suffix)"
             let target = directory.appendingPathComponent(base + "." + format.rawValue)
-            do {
-                try FileManager.default.moveItem(at: file, to: target)
-                return target
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                suffix += 1
-            }
+            if renamex_np(file.path, target.path, UInt32(RENAME_EXCL)) == 0 { return target }
+            let code = errno
+            guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+            suffix += 1
         }
     }
 

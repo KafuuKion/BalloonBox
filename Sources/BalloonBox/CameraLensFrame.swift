@@ -24,7 +24,8 @@ enum CameraLensFrame {
                       photoDepth: ScreenDepth?, depthScale: Float?,
                       lens: CameraLensSettings, extendedOutput: Bool = false,
                       resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false,
-                      preparedRelativeRange: ClosedRange<Double>? = nil) throws -> CGImage {
+                      preparedRelativeRange: ClosedRange<Double>? = nil,
+                      opticalCenter: SIMD2<Double> = [0.5, 0.5]) throws -> CGImage {
         guard lens.isEnabled else { return image }
         let width = image.width, height = image.height
         let count = width * height
@@ -75,10 +76,10 @@ enum CameraLensFrame {
                 if relative, let inverseRange {
                     let position = relativeProximity(distance, in: inverseRange)
                     radius = lens.relativeRadiusPixels(proximity: mixed ? position : Double(Float(position)), x: u, y: v,
-                                                       width: width, height: height, resolvedFocalPixels: fx)
+                                                       width: width, height: height, resolvedFocalPixels: fx, opticalCenter: opticalCenter)
                 } else {
                     radius = lens.metricRadiusPixels(depthMeters: Double(distance), x: u, y: v,
-                                                     width: width, height: height, resolvedFocalPixels: fx)
+                                                     width: width, height: height, resolvedFocalPixels: fx, opticalCenter: opticalCenter)
                 }
                 let quantized = CameraLensRender.quantizedRadius(mixed ? Double(Float(radius)) : radius)
                 radii[index] = quantized
@@ -134,6 +135,26 @@ enum CameraLensFrame {
         guard !values.isEmpty else { return 0...0 }
         let tail = (values.count - 1) / 100
         return values[tail]...values[values.count - 1 - tail]
+    }
+
+    static func focus(at point: SIMD2<Double>, visibleDepth: PhotoFrameDepth, photograph: PhotoDepthSnapshot?,
+                      lens: CameraLensSettings, previewInputs: PhotoPreviewCache.Inputs,
+                      opticalCenter: SIMD2<Double>) -> CameraLensSettings? {
+        let (width, height) = (visibleDepth.width, visibleDepth.height)
+        guard width > 0, height > 0, (0..<1).contains(point.x), (0..<1).contains(point.y) else { return nil }
+        let x = Int(point.x * Double(width)), y = Int(point.y * Double(height))
+        let sample = visibleDepth.metres[y * width + x]
+        guard sample.isFinite, sample > 0 else { return nil }
+        let u = (Double(x) + 0.5) / Double(width), v = (Double(y) + 0.5) / Double(height)
+        if let photograph, photograph.map.accuracy == .relative,
+           lens.usesRelativePhotoFocus(hasAlignment: photograph.scale != nil) {
+            let range = previewInputs.cache.relativeLensRange(for: photograph.map, revision: previewInputs.depthRevision)
+            let distance = sample / (photograph.scale ?? 1)
+            let proximity = relativeProximity(distance, in: range)
+            let renderedProximity = photograph.scale == nil ? proximity : Double(Float(proximity))
+            return lens.focused(on: renderedProximity, relative: true, x: u, y: v, width: width, height: height, opticalCenter: opticalCenter)
+        }
+        return lens.focused(on: Double(sample), relative: false, x: u, y: v, width: width, height: height, opticalCenter: opticalCenter)
     }
 
     private static func relativeProximity(_ raw: Float, in range: ClosedRange<Double>) -> Double {

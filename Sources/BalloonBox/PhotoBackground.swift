@@ -38,7 +38,8 @@ final class PhotoBackground {
         var projectionIntrinsics: PhotoIntrinsics? {
             cameraGeometry.map { geometry in
                 PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                center: SIMD2<Float>(geometry.center / geometry.dimensions))
+                                center: SIMD2<Float>(geometry.center / geometry.dimensions),
+                                screenOrientation: geometry.screenOrientation)
             }
         }
 
@@ -63,7 +64,7 @@ final class PhotoBackground {
         fileprivate let layerSubjects: [PhotoLayerSubject]
         fileprivate let camera: WorkspaceCamera
         fileprivate let avatars: [VRMPhotoSubject]
-        fileprivate let mode: RenderMode
+        let mode: RenderMode
         fileprivate let captureEvidence: Bool
         fileprivate let lighting: PhotoLighting?
         fileprivate let keyLightArea: PhotoKeyLightArea
@@ -78,6 +79,7 @@ final class PhotoBackground {
         fileprivate let useProjectionScale: Bool
 
         var nativeSize: PhotoPreviewSize { PhotoPreviewSize(photo.color) }
+        var hasCaptureMetadata: Bool { photo.captureMetadata != nil }
 
         func checkObjectExportDestination(_ destination: URL) throws {
             guard let original = (try? sourceResource?.resolve()) ?? sourceURL else { return }
@@ -120,7 +122,8 @@ final class PhotoBackground {
             let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics(for: size),
                                                    width: size.width, height: size.height)
             let projection = PhotoIntrinsics(focal: SIMD2<Float>(geometry.focal / geometry.dimensions),
-                                             center: SIMD2<Float>(geometry.center / geometry.dimensions))
+                                             center: SIMD2<Float>(geometry.center / geometry.dimensions),
+                                             screenOrientation: geometry.screenOrientation)
             let worker = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
                 // Keep the camera's auxiliary grid for a reusable background. Expanding
@@ -142,7 +145,26 @@ final class PhotoBackground {
                     editingQuality: PhotoPreviewQuality = .standard,
                     previewInputs: PhotoPreviewCache.Inputs? = nil,
                     recordsPreviewDepth: Bool = true,
-                    onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false) async throws -> Frame {
+                    onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false,
+                    dragProjection: PhotoDragProjection? = nil) async throws -> Frame {
+            try await renderFrame(longestEdge: longestEdge, previewSize: previewSize, editingQuality: editingQuality,
+                                  previewInputs: previewInputs, recordsPreviewDepth: recordsPreviewDepth,
+                                  onPreviewLensInput: onPreviewLensInput, captureLayers: captureLayers,
+                                  dragProjection: dragProjection, requiresSDRPresentation: true)
+        }
+
+        func exportSnapshot(captureLayers: Bool) async throws -> PhotoExportSnapshot {
+            let frame = try await renderFrame(captureLayers: captureLayers, requiresSDRPresentation: false)
+            return PhotoExportSnapshot(frame: frame)
+        }
+
+        private func renderFrame(longestEdge: Int? = nil, previewSize: PhotoPreviewSize? = nil,
+                                 editingQuality: PhotoPreviewQuality = .standard,
+                                 previewInputs: PhotoPreviewCache.Inputs? = nil,
+                                 recordsPreviewDepth: Bool = true,
+                                 onPreviewLensInput: LensInputHandler? = nil, captureLayers: Bool = false,
+                                 dragProjection: PhotoDragProjection? = nil,
+                                 requiresSDRPresentation: Bool) async throws -> Frame {
             try Task.checkCancellation()
             let size = previewSize ?? nativeSize.limited(to: longestEdge)
             guard let bytes = size.renderStorageBytes else { throw PhotoCheckError("摄影分辨率无效。") }
@@ -173,10 +195,9 @@ final class PhotoBackground {
                 } else {
                     nil
                 }
-                // Share the small editing plate between raster and ray previews.
-                // Native and explicit large frames avoid retaining a second full image.
-                let background: LinearPhotoImage? = if editingQuality != .standard,
-                    size == nativeSize.limited(to: editingQuality.editingLongestEdge) {
+                // Small previews share the same plate during editing and after release.
+                // Large previews and final exports stay outside this cache.
+                let background: LinearPhotoImage? = if size == size.limited(to: PhotoPreviewQuality.fast.editingLongestEdge) {
                     try previewInputs?.cache.raster(for: photo.color, width: width, height: height)
                 } else {
                     nil
@@ -187,9 +208,15 @@ final class PhotoBackground {
                 var lensSurface: ProjectedSurface?
                 switch mode {
                 case .preview:
-                    let surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
+                    let surface: ProjectedSurface
+                    if let dragProjection, layerCapture == nil {
+                        surface = try dragProjection.project(renderObjects, camera: camera, intrinsics: intrinsics,
+                                                             width: width, height: height, lighting: lighting)
+                    } else {
+                        surface = try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
                                                           width: width, height: height, lighting: lighting,
                                                           ownersByID: layerCapture?.indices)
+                    }
                     try Task.checkCancellation()
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: background, depthEdges: depthEdges, layerCapture: layerCapture,
@@ -243,10 +270,12 @@ final class PhotoBackground {
                                                        photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
                                                        resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced,
-                                                       preparedRelativeRange: relativeRange)
+                                                       preparedRelativeRange: relativeRange,
+                                                       opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
                 }
                 let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
-                let sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
+                // Only display frames leave this renderer with an SDR presentation.
+                let sdr = try requiresSDRPresentation ? PhotoOutput.presentationImage(master, hdrEnabled: false) : master
                 let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
@@ -273,7 +302,7 @@ final class PhotoBackground {
     enum DocumentRestore {
         case none
         case available(SceneDocument.Photography, LoadedPhoto, Reference?, PhotoShadowReceiver?, ScreenDepth?)
-        case unavailable(SceneDocument.Photography)
+        case unavailable(SceneDocument.Photography, reason: String?)
     }
 
     private(set) var photo: FixedCameraPhoto?
@@ -284,11 +313,15 @@ final class PhotoBackground {
     private(set) var photoSourceRevision = UUID()
     private(set) var depthEditRevision = UUID()
     @ObservationIgnored private var depthEditing = PhotoDepthEditing()
+    @ObservationIgnored private var depthTransitionGuide: (source: CGImage, raster: LinearPhotoImage)?
     @ObservationIgnored private var savedDepthEdits: (revision: UUID, edits: PhotoDepthEdits?)?
     var depthTools = PhotoDepthToolSession()
     var activeStrokeChangesDepth: Bool { depthEditing.strokeChangesDepth }
 
+    var showsObjectEditor = false
+
     private(set) var unavailableDocumentPhotography: SceneDocument.Photography?
+    private(set) var unavailablePhotoReason: String?
     private(set) var embeddedOriginal: ProjectAttachmentArchive.Photo?
     private var photoResource: SceneDocument.Resource?
     private var sourceURL: URL?
@@ -309,6 +342,8 @@ final class PhotoBackground {
     private(set) var lensSettings = CameraLensSettings()
     private var importedCameraAdjustment: PhotoCameraAdjustment?
     private var manualPhotoFraming = false
+    private var studioFramingIsIndependent = false
+    private var savedStudioFocalLengthMM: Double?
     private var usesRecordedLensScale = false
     private var matchingRenderedProjection = false
     @ObservationIgnored private var pendingImport: UUID?
@@ -368,6 +403,25 @@ final class PhotoBackground {
 
     func finishDepthStroke() { depthEditing.finish() }
 
+    func cancelDepthStroke(in scene: SceneState, photoID: UUID, historyToken: UUID?) {
+        guard scene.sceneHistory?.owns(historyToken) ?? true else { return }
+        if photoSourceRevision == photoID, depthEditing.cancel() { updateDepthEdits() }
+        scene.sceneHistory?.end(historyToken, changed: false)
+    }
+
+    func fillDepth(_ value: Float, in selection: PhotoDepthSelection) -> Bool {
+        guard let source = photo?.depth, depthEditing.fill(value, in: selection, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
+    func restoreOriginalDepth(in selection: PhotoDepthSelection) -> Bool {
+        guard let source = photo?.depth,
+              depthEditing.restoreOriginal(in: selection, source: source) else { return false }
+        updateDepthEdits()
+        return true
+    }
+
     @discardableResult
     func fillDepthGradient(_ gradient: PhotoDepthGradient, selection: PhotoDepthSelection, feather: Float = 0) -> Bool {
         guard let source = photo?.depth,
@@ -378,9 +432,21 @@ final class PhotoBackground {
 
     @discardableResult
     func softenDepthTransition(in selection: PhotoDepthSelection, width: Float) -> Bool {
-        guard let photo, let source = photo.depth,
-              let color = try? LinearPhotoImage(photo.color, width: source.width, height: source.height),
-              depthEditing.softenTransition(in: selection, width: width, source: source, color: color) else { return false }
+        guard let photo, let source = photo.depth else { return false }
+        let size = PhotoPreviewSize(width: source.width, height: source.height)
+        let color: LinearPhotoImage
+        if let guide = depthTransitionGuide, guide.source === photo.color,
+           guide.raster.width == size.width, guide.raster.height == size.height {
+            color = guide.raster
+        } else {
+            guard let raster = try? LinearPhotoImage(photo.color, width: size.width, height: size.height) else { return false }
+            color = raster
+            // Retain one small registered guide, like the editing preview plate.
+            if size == size.limited(to: PhotoPreviewQuality.fast.editingLongestEdge) {
+                depthTransitionGuide = (photo.color, raster)
+            }
+        }
+        guard depthEditing.softenTransition(in: selection, width: width, source: source, color: color) else { return false }
         updateDepthEdits()
         return true
     }
@@ -409,6 +475,7 @@ final class PhotoBackground {
             }
             return "使用照片深度"
         }
+        if photo?.auxiliaryCropUnregistered == true { return "裁切深度未配准" }
         return photo?.auxiliaryUnavailable == true ? "辅助图无法使用，按平面显示" : "平面背景"
     }
 
@@ -417,7 +484,11 @@ final class PhotoBackground {
     }
 
     func presentScene(camera: WorkspaceCamera) {
-        if isStudio { self.camera = Self.projectionCamera(camera) }
+        if isStudio {
+            let focal = self.camera.equivalentFocalLengthMM
+            self.camera = Self.projectionCamera(camera)
+            if studioFramingIsIndependent { self.camera.equivalentFocalLengthMM = focal }
+        }
         showsPreview = true
         refresh()
     }
@@ -430,8 +501,7 @@ final class PhotoBackground {
         let loaded = try await Self.readPhoto(from: url)
         try Task.checkCancellation()
         guard pendingImport == request else { throw CancellationError() }
-        installImportedPhoto(loaded, camera: camera)
-        if applyCameraExif {
+        if installImportedPhoto(loaded, camera: camera), applyCameraExif {
             applyImportedCameraAdjustment(beforeApplying: beforeCameraAdjustment)
         }
     }
@@ -440,22 +510,33 @@ final class PhotoBackground {
         try await readPhoto(from: url)
     }
 
-    func installImportedPhoto(_ loaded: LoadedPhoto, camera: WorkspaceCamera) {
+    func installImportedPhoto(_ loaded: LoadedPhoto, camera: WorkspaceCamera) -> Bool {
         pendingImport = nil
+        if let current = sourceURL, let incoming = loaded.sourceURL,
+           current.standardizedFileURL.resolvingSymlinksInPath() == incoming.standardizedFileURL.resolvingSymlinksInPath(),
+           let fingerprint = photoResource?.sha256?.lowercased(), fingerprint == loaded.resource?.sha256?.lowercased() {
+            if !showsPreview { presentScene(camera: camera) }
+            return false
+        }
         if isStudio {
             savedStudioLight = documentLighting()
+            savedStudioFocalLengthMM = studioFramingIsIndependent ? self.camera.equivalentFocalLengthMM : nil
             usesPhotoLighting = false
         }
         install(loaded, camera: camera)
         usesRecordedLensScale = registeredCameraIntrinsics != nil
         showsPreview = true
         refresh()
+        return true
     }
 
     func remove() {
         pendingImport = nil
+        let returnsToStudio = !isStudio
         if isStudio { savedStudioLight = documentLighting() }
         install(nil, camera: camera)
+        if returnsToStudio && studioFramingIsIndependent { camera.equivalentFocalLengthMM = savedStudioFocalLengthMM }
+        savedStudioFocalLengthMM = nil
         restoreStudioLighting()
         showsPreview = false
         refresh()
@@ -533,8 +614,12 @@ final class PhotoBackground {
         fileprivate let cameraAdjustment: PhotoCameraAdjustment?
         fileprivate let matchesRenderedProjection: Bool
 
+        var depthDisplayMode: PhotoDepthToolSession.DisplayMode { tools.displayMode }
+
         func hasSameEditingState(as other: Self) -> Bool {
-            sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
+            var tools = self.tools
+            tools.displayMode = other.depthDisplayMode
+            return sourceID == other.sourceID && tools == other.tools && cameraAdjustment == other.cameraAdjustment &&
                 matchesRenderedProjection == other.matchesRenderedProjection && editing.hasSameStrokeHistory(as: other.editing)
         }
     }
@@ -546,7 +631,7 @@ final class PhotoBackground {
                                      resource: photoResource, embeddedOriginal: embeddedOriginal)
             restore = .available(record, loaded, reference, shadowReceiver, nil)
         } else if let record {
-            restore = .unavailable(record)
+            restore = .unavailable(record, reason: unavailablePhotoReason)
         } else {
             restore = .none
         }
@@ -556,13 +641,16 @@ final class PhotoBackground {
     }
 
     func restoreHistory(_ state: HistoryState, document: SceneDocument) {
+        let displayMode = photoSourceRevision == state.sourceID ? depthTools.displayMode : state.depthDisplayMode
         applyDocumentPhotography(state.restore, workspaceCamera: document.camera.value,
                                  configuration: document.checkpoint?.photoConfiguration)
         // The decoded source and edited samples retain their copy-on-write arrays.
         // Restoring the source identity keeps an open depth editor on the same photo.
         importedCameraAdjustment = state.cameraAdjustment
         matchingRenderedProjection = state.matchesRenderedProjection
-        depthTools = state.tools
+        var tools = state.tools
+        tools.displayMode = displayMode == .occlusion && depthScale == nil ? .overlay : displayMode
+        depthTools = tools
         depthEditing = state.editing
         photoSourceRevision = state.sourceID
         depthEditRevision = state.editingID
@@ -585,14 +673,14 @@ final class PhotoBackground {
         do {
             if saved.resource.sha256 == nil && (saved.lighting != nil || saved.receiver != nil ||
                                                 saved.depthEdits != nil || saved.referenceDepth != nil) {
-                return .unavailable(saved)
+                return .unavailable(saved, reason: "旧项目未记录照片内容指纹，无法安全恢复已有的深度或光照校准。")
             }
             let loaded = try await readPhoto(from: saved.resource.resolve(), savedResource: saved.resource)
             return try restoreDocumentPhotography(saved, loaded: loaded)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            return .unavailable(saved)
+            return .unavailable(saved, reason: error.localizedDescription)
         }
     }
 
@@ -624,9 +712,8 @@ final class PhotoBackground {
         }
         var receiver: PhotoShadowReceiver?
         if let region = saved.receiver {
-            guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height),
-                  receiverIsVisible(registered, in: loaded.photo, camera: saved.camera.value,
-                                    matchingRenderedProjection: saved.resource.sha256 != nil && saved.matchingRenderedProjection == true) else {
+            // Reframing can move a saved selection across the horizon. The renderer tests each ray.
+            guard let registered = PhotoShadowReceiver(first: region.lower, second: region.upper, height: region.height) else {
                 throw SceneDocument.DocumentError.invalidContents
             }
             receiver = registered
@@ -653,11 +740,14 @@ final class PhotoBackground {
                                                 usesRecordedLensScale: usesRecordedLensScale ? true : nil,
                                                 manualPhotoFraming: manualPhotoFraming ? true : nil,
                                                 editingPreviewQuality: editingPreviewQuality == .standard ? nil : editingPreviewQuality,
-                                                editingPreviewSize: editingPreviewSize)
+                                                editingPreviewSize: editingPreviewSize,
+                                                studioFramingIsIndependent: studioFramingIsIndependent ? true : nil,
+                                                savedStudioFocalLengthMM: savedStudioFocalLengthMM,
+                                                showsObjectEditor: showsObjectEditor ? true : nil)
     }
 
     func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
-        guard size == nil || size?.renderStorageBytes != nil else { return }
+        guard editingPreviewSize != size, size == nil || size?.renderStorageBytes != nil else { return }
         editingPreviewSize = size
         refresh()
     }
@@ -687,22 +777,39 @@ final class PhotoBackground {
         if photo?.depth?.intrinsics != nil { return "照片深度标定" }
         if registeredCameraIntrinsics != nil { return "成品画面与深度的投影" }
         if matchingRenderedProjection { return "成品渲染视角" }
-        if manualPhotoFraming { return "手动设置" }
+        if manualPhotoFraming { return camera.equivalentFocalLengthMM == nil ? "自动取景" : "手动设置" }
+        if isStudio && studioFramingIsIndependent && camera.equivalentFocalLengthMM != nil { return "手动设置" }
         if importedCameraAdjustment?.framing != nil && importedCameraAdjustment?.undone == false { return "照片EXIF" }
         if isStudio && camera.equivalentFocalLengthMM == nil && lensSettings.isEnabled { return "景深镜头与传感器" }
         return isStudio ? "工作区相机" : "导入时的相机"
     }
 
-    /// A camera-only history row puts the studio projection camera back with the view.
-    func restoreStudioCamera(_ studio: WorkspaceCamera) {
-        guard isStudio, camera != studio else { return }
-        camera = studio
+    struct StudioCameraState: Equatable {
+        let camera: WorkspaceCamera
+        let independentFraming: Bool
+    }
+
+    var studioCameraForHistory: StudioCameraState? {
+        isStudio ? .init(camera: camera, independentFraming: studioFramingIsIndependent) : nil
+    }
+
+    func restoreStudioCamera(_ studio: StudioCameraState) {
+        guard let current = studioCameraForHistory, current != studio else { return }
+        camera = studio.camera
+        studioFramingIsIndependent = studio.independentFraming
         refresh()
     }
 
     @discardableResult
     func setEquivalentFocalLengthMM(_ value: Double?) -> Bool {
         guard registeredCameraIntrinsics == nil, value.map(WorkspaceCamera.isValidEquivalentFocalLength) != false else { return false }
+        if isStudio {
+            guard !studioFramingIsIndependent || camera.equivalentFocalLengthMM != value else { return true }
+            camera.equivalentFocalLengthMM = value
+            studioFramingIsIndependent = true
+            refresh()
+            return true
+        }
         guard camera.equivalentFocalLengthMM != value || matchingRenderedProjection else { return true }
         camera.equivalentFocalLengthMM = value
         manualPhotoFraming = photo != nil
@@ -772,22 +879,26 @@ final class PhotoBackground {
             shadowReceiver = receiver
             showsPreview = saved.showsPreview
             isPhotorealistic = saved.isPhotorealistic
-        case .unavailable(let saved):
+        case .unavailable(let saved, let reason):
             install(nil, camera: saved.camera.value)
             unavailableDocumentPhotography = saved
+            unavailablePhotoReason = reason
             showsPreview = saved.showsPreview
             isPhotorealistic = saved.isPhotorealistic
         }
         if photo != nil || unavailableDocumentPhotography != nil {
             if case .available(let saved, _, _, _, _) = restored, saved.resource.sha256 != nil {
                 importedCameraAdjustment = configuration?.importedCameraAdjustment
-            } else if case .unavailable(let saved) = restored, saved.resource.sha256 != nil {
+            } else if case .unavailable(let saved, _) = restored, saved.resource.sha256 != nil {
                 importedCameraAdjustment = configuration?.importedCameraAdjustment
             }
             usesRecordedLensScale = configuration?.usesRecordedLensScale ?? false
             manualPhotoFraming = configuration?.manualPhotoFraming ?? false
         }
         membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
+        studioFramingIsIndependent = configuration?.studioFramingIsIndependent == true
+        savedStudioFocalLengthMM = !isStudio && studioFramingIsIndependent ? configuration?.savedStudioFocalLengthMM : nil
+        showsObjectEditor = !isStudio && configuration?.showsObjectEditor == true
         if let configuration {
             if isStudio { camera = Self.projectionCamera(configuration.camera.value) }
             showsPreview = configuration.showsPreview
@@ -801,11 +912,15 @@ final class PhotoBackground {
 
     private func install(_ loaded: LoadedPhoto?, camera: WorkspaceCamera) {
         editingPreviewSize = nil
+        showsObjectEditor = false
         depthTools = PhotoDepthToolSession()
         importedCameraAdjustment = nil
         manualPhotoFraming = false
         usesRecordedLensScale = false
         matchingRenderedProjection = false
+        if depthTransitionGuide?.source !== loaded?.photo.color {
+            depthTransitionGuide = nil
+        }
         photo = loaded?.photo
         sourceURL = loaded?.sourceURL
         filename = loaded?.resource?.filename ?? loaded?.sourceURL?.lastPathComponent ?? ""
@@ -813,6 +928,7 @@ final class PhotoBackground {
         photoResource = loaded?.resource
         embeddedOriginal = loaded?.embeddedOriginal
         unavailableDocumentPhotography = nil
+        unavailablePhotoReason = nil
         reference = nil
         registeredScale = nil
         depthEditing = PhotoDepthEditing()
@@ -874,6 +990,9 @@ final class PhotoBackground {
     @discardableResult
     func selectReference(at point: SIMD2<Float>) -> Bool {
         guard let reference = currentDepthReference(at: point) else { return false }
+        if let previous = self.reference, previous.point == reference.point, previous.depth == reference.depth {
+            return false
+        }
         self.reference = reference
         if registeredScale != nil {
             registeredScale = nil
@@ -1022,7 +1141,11 @@ final class PhotoBackground {
     }
 
     func renderingCamera(workspaceCamera: WorkspaceCamera?) -> WorkspaceCamera {
-        Self.projectionCamera(isStudio ? workspaceCamera ?? camera : camera)
+        var projection = Self.projectionCamera(isStudio ? workspaceCamera ?? camera : camera)
+        if isStudio && studioFramingIsIndependent {
+            projection.equivalentFocalLengthMM = camera.equivalentFocalLengthMM
+        }
+        return projection
     }
 
     func prepareRender(objects: [SceneObject], mode: RenderMode = .preview,
@@ -1044,12 +1167,13 @@ final class PhotoBackground {
                        captureEvidence: Bool = false, avatars: [VRMPhotoSubject],
                        allowHiddenStudio: Bool = false, workspaceCamera: WorkspaceCamera? = nil,
                        membraneSurfaces: [UUID: MembraneSnapshot] = [:],
-                       importedMembranes: [UUID: ImportedMembraneSurface] = [:]) throws -> RenderRequest {
+                       importedMembranes: [UUID: ImportedMembraneSurface] = [:],
+                       useOriginalDepth: Bool = false) throws -> RenderRequest {
         try Task.checkCancellation()
         guard let source = previewPhoto ?? (allowHiddenStudio && isStudio ? Self.studioPhoto : nil) else {
             throw PhotoCheckError("请先导入照片背景。")
         }
-        let photoDepth = compositingDepth
+        let photoDepth = useOriginalDepth ? source.depth.map { PhotoDepthSnapshot(map: $0, scale: depthScale) } : compositingDepth
         let (photoObjects, incompleteModels) = try Self.photoObjects(for: objects, membraneSurfaces: membraneSurfaces,
                                                                     importedMembranes: importedMembranes)
         let fixedPhoto = photo != nil

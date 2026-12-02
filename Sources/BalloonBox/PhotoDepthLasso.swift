@@ -4,22 +4,29 @@ import simd
 /// The viewport and the editor share the frame of the decoded, oriented photograph.
 struct PhotoDepthCanvasLayout {
     let imageFrame: CGRect
+    let visibleFrame: CGRect
 
-    init?(imageSize: CGSize, viewport: CGSize) {
-        let sizes = [imageSize.width, imageSize.height, viewport.width, viewport.height]
-        guard sizes.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
-        let scale = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+    init?(imageSize: CGSize, viewport: CGSize, zoom: CGFloat = 1, center: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        let sizes = [imageSize.width, imageSize.height, viewport.width, viewport.height, zoom]
+        guard sizes.allSatisfy({ $0.isFinite && $0 > 0 }), center.x.isFinite, center.y.isFinite else { return nil }
+        let scale = zoom * min(viewport.width / imageSize.width, viewport.height / imageSize.height)
         let width = imageSize.width * scale
         let height = imageSize.height * scale
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
-        imageFrame = CGRect(x: (viewport.width - width) / 2, y: (viewport.height - height) / 2,
+        func origin(_ size: CGFloat, in length: CGFloat, centeredAt point: CGFloat) -> CGFloat {
+            if size <= length { return (length - size) / 2 }
+            return max(length - size, min(0, length / 2 - point * size))
+        }
+        imageFrame = CGRect(x: origin(width, in: viewport.width, centeredAt: center.x),
+                            y: origin(height, in: viewport.height, centeredAt: center.y),
                             width: width, height: height)
+        visibleFrame = imageFrame.intersection(CGRect(origin: .zero, size: viewport))
     }
 
     func normalized(viewportPoint point: CGPoint, clampOutside: Bool = true) -> SIMD2<Float>? {
-        guard point.x.isFinite, point.y.isFinite, clampOutside || imageFrame.contains(point) else { return nil }
-        let x = (point.x - imageFrame.minX) / imageFrame.width
-        let y = (point.y - imageFrame.minY) / imageFrame.height
+        guard point.x.isFinite, point.y.isFinite, clampOutside || visibleFrame.contains(point) else { return nil }
+        let x = (max(visibleFrame.minX, min(visibleFrame.maxX, point.x)) - imageFrame.minX) / imageFrame.width
+        let y = (max(visibleFrame.minY, min(visibleFrame.maxY, point.y)) - imageFrame.minY) / imageFrame.height
         return SIMD2(clamp(x), clamp(y))
     }
 
@@ -39,23 +46,77 @@ struct PhotoDepthCanvasLayout {
     }
 }
 
+struct PhotoDepthCanvasViewport {
+    enum Motion {
+        case pan(CGSize)
+        case zoom(CGFloat, at: CGPoint)
+    }
+
+    private(set) var zoom: CGFloat = 1
+    private var center = CGPoint(x: 0.5, y: 0.5)
+
+    func layout(imageSize: CGSize, viewport: CGSize) -> PhotoDepthCanvasLayout? {
+        PhotoDepthCanvasLayout(imageSize: imageSize, viewport: viewport, zoom: zoom, center: center)
+    }
+
+    mutating func move(_ motion: Motion, imageSize: CGSize, viewport: CGSize) {
+        guard let frame = layout(imageSize: imageSize, viewport: viewport)?.imageFrame else { return }
+        let midpoint = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let nextZoom: CGFloat
+        let proposed: CGPoint
+        switch motion {
+        case .pan(let delta):
+            guard delta.width.isFinite, delta.height.isFinite else { return }
+            nextZoom = zoom
+            proposed = CGPoint(x: (midpoint.x - frame.minX - delta.width) / frame.width,
+                               y: (midpoint.y - frame.minY - delta.height) / frame.height)
+        case .zoom(let factor, let anchor):
+            guard factor.isFinite, factor > 0, anchor.x.isFinite, anchor.y.isFinite else { return }
+            nextZoom = max(1, min(8, zoom * factor))
+            let ratio = nextZoom / zoom
+            proposed = CGPoint(x: (anchor.x - frame.minX + (midpoint.x - anchor.x) / ratio) / frame.width,
+                               y: (anchor.y - frame.minY + (midpoint.y - anchor.y) / ratio) / frame.height)
+        }
+        guard let adjusted = PhotoDepthCanvasLayout(imageSize: imageSize, viewport: viewport,
+                                                     zoom: nextZoom, center: proposed)?.imageFrame else { return }
+        zoom = nextZoom
+        center = CGPoint(x: (midpoint.x - adjusted.minX) / adjusted.width,
+                         y: (midpoint.y - adjusted.minY) / adjusted.height)
+    }
+}
+
 struct PhotoDepthLasso {
     private static let toleranceSquared: Float = 0.25
     private let rasterSize: SIMD2<Float>
     private(set) var points: [SIMD2<Float>] = []
+    private(set) var isPaused = false
 
     init(rasterWidth: Int, rasterHeight: Int) {
         rasterSize = SIMD2(Float(rasterWidth), Float(rasterHeight))
     }
 
     mutating func append(_ point: SIMD2<Float>) {
-        guard PhotoDepthEditing.contains(point), rasterSize.x > 0, rasterSize.y > 0 else { return }
+        guard !isPaused, PhotoDepthEditing.contains(point), rasterSize.x > 0, rasterSize.y > 0 else { return }
         if let previous = points.last,
            simd_length_squared((point - previous) * rasterSize) < Self.toleranceSquared { return }
         points.append(point)
     }
 
+    mutating func pause() { isPaused = true }
+
+    mutating func resume(from start: SIMD2<Float>, to point: SIMD2<Float>) {
+        guard isPaused, start != point, PhotoDepthEditing.contains(start), PhotoDepthEditing.contains(point) else { return }
+        isPaused = false
+        append(start)
+        append(point)
+    }
+
     func selection() -> PhotoDepthSelection? {
+        guard !isPaused else { return nil }
+        return closedSelection()
+    }
+
+    func closedSelection() -> PhotoDepthSelection? {
         guard points.count >= 3 else { return nil }
         let simplified = simplifiedPoints()
         if let selection = PhotoDepthSelection(points: simplified) { return selection }

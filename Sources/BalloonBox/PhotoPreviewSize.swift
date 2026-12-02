@@ -48,10 +48,12 @@ struct PhotoPreviewSize: Codable, Hashable, Sendable {
     }
 
     func windowPixels(in available: CGSize, displayScale: CGFloat) -> Self? {
-        let drawn = fitted(in: available)
-        guard let pixelWidth = Int(exactly: (drawn.width * displayScale).rounded(.down)),
-              let pixelHeight = Int(exactly: (drawn.height * displayScale).rounded(.down)),
-              pixelWidth > 0, pixelHeight > 0 else { return nil }
-        return Self(width: pixelWidth, height: pixelHeight)
+        let landscape = width >= height
+        let availableLongEdge = landscape ? available.width : available.height
+        let availableShortEdge = landscape ? available.height : available.width
+        let shortEdge = min(width, height)
+        let fittedLongEdge = min(availableLongEdge, availableShortEdge * CGFloat(longestEdge) / CGFloat(shortEdge))
+        guard let pixels = Int(exactly: (fittedLongEdge * displayScale).rounded(.down)) else { return nil }
+        return landscape ? resized(width: pixels) : resized(height: pixels)
     }
 }

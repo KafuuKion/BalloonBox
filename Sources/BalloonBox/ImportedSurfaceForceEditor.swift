@@ -29,7 +29,7 @@ struct ImportedSurfaceForceEditor: View {
                 }
             }
             Text(roundResponse ? "右键点按外膜体部，选择「在此选取局部施力点」。口卷边与内膜不选点；此开放外膜试验不求解外物接触。"
-                          : "右键点按这个气球的可见表面，选择「在此选取局部施力点」。需要先撤开正在压住该表面的压具。")
+                          : "右键点按未受压的可见表面，选择「在此选取局部施力点」。作用区与压持区重叠时暂不施力。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

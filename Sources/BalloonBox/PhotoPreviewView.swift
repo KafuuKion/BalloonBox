@@ -4,17 +4,23 @@ import UniformTypeIdentifiers
 
 struct WorkspaceViewport: View {
     let scene: SceneState
-    let photography: PhotoBackground
+    @Bindable var photography: PhotoBackground
     let vrm: VRMPhotoStage
     let projectPreview: WorkspaceProjectPreview
     let navigationEnabled: Bool
+    @Binding var exporting: Bool
 
-    @State private var showsObjectEditor = false
+    @State private var photoSelectionSource: UUID?
     @State private var delivery = PhotoPreviewDelivery()
+    @State private var exportError: String?
+    @State private var cancellableExportTask: Task<Void, Never>?
 
     var body: some View {
         let showsPhoto = photography.showsPreview
-        let showsBoth = showsPhoto && photography.photo != nil && showsObjectEditor
+        let editingDepth = photography.photo?.depth != nil && photography.depthTools.isEditing
+        let selectingOnPhoto = photoSelectionSource == photography.photoSourceRevision
+        let showsBoth = showsPhoto && photography.photo != nil && photography.showsObjectEditor &&
+            !editingDepth && !selectingOnPhoto
         VStack(spacing: 0) {
             if showsBoth {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
@@ -35,15 +41,15 @@ struct WorkspaceViewport: View {
             if showsPhoto {
                 PhotoPreviewView(scene: scene, photography: photography, vrm: vrm,
                                  delivery: delivery, projectPreview: projectPreview,
-                                 showsObjectEditor: $showsObjectEditor)
+                                 showsObjectEditor: $photography.showsObjectEditor,
+                                 photoSelectionSource: $photoSelectionSource, exportError: $exportError,
+                                 exporting: $exporting, cancellableExportTask: $cancellableExportTask)
             }
         }
         .onChange(of: showsPhoto) { _, visible in
-            if !visible { showsObjectEditor = false }
+            if !visible { photoSelectionSource = nil }
         }
-        .onChange(of: photography.photoSourceRevision) {
-            showsObjectEditor = false
-        }
+        .onChange(of: photography.photoSourceRevision) { photoSelectionSource = nil }
     }
 }
 
@@ -83,6 +89,10 @@ private struct PhotoPreviewView: View {
     let delivery: PhotoPreviewDelivery
     let projectPreview: WorkspaceProjectPreview
     @Binding var showsObjectEditor: Bool
+    @Binding var photoSelectionSource: UUID?
+    @Binding var exportError: String?
+    @Binding var exporting: Bool
+    @Binding var cancellableExportTask: Task<Void, Never>?
     @State private var previewOwner = UUID()
     @Environment(\.appearsActive) private var windowActive
     @Environment(\.displayScale) private var displayScale
@@ -94,11 +104,8 @@ private struct PhotoPreviewView: View {
     @State private var pendingPreviewSize: PhotoPreviewSize?
     @State private var outputSizeRevision: PhotoPreviewDelivery.Revision?
     @State private var renderingError: String?
-    @State private var exportError: String?
     @State private var referenceMetres: Double?
     @State private var rendering = false
-    @State private var exporting = false
-    @State private var cancellableExportTask: Task<Void, Never>?
     @State private var showsVRMControls = false
     private var poseLimb: VRMLimbPose.Limb? { vrm.selectedPoseLimb }
     @State private var showsLightingControls = false
@@ -107,6 +114,10 @@ private struct PhotoPreviewView: View {
     @State private var adjustingLensSlider = false
     @State private var receiverDraft: ReceiverDraft?
     @State private var groundShadowDraft: GroundShadowDraft?
+    @State private var isPickingFocus = false
+    @State private var rejectedFocus = false
+    @State private var focusTask: Task<Void, Never>?
+    @State private var focusKeyboard = PhotoFocusKeyboardView()
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -138,39 +149,57 @@ private struct PhotoPreviewView: View {
 
     var body: some View {
         previewContent
+            .background {
+                PhotoFocusKeyboard(view: focusKeyboard, cancel: { cancelFocusPick() }, focusLost: { clearFocusPick() })
+            }
             .onChange(of: photography.photoSourceRevision, initial: true) {
                 showsPreviewSize = false
                 receiverDraft = nil
                 groundShadowDraft = nil
+                cancelFocusPick()
                 referenceMetres = photography.alignedReferenceMetres
             }
             .onChange(of: photography.alignedReferenceMetres) {
                 referenceMetres = photography.alignedReferenceMetres
             }
+            .onChange(of: isSelectingOnPhoto) { _, selecting in
+                cancelFocusPick()
+                if !selecting { photoSelectionSource = nil }
+            }
+            .onChange(of: isEditingDepth) { cancelFocusPick() }
+            .onChange(of: photography.lensSettings.isEnabled) { _, enabled in
+                if !enabled { cancelFocusPick() }
+            }
+            .onDisappear { cancelFocusPick() }
     }
 
     @ViewBuilder
     private var previewContent: some View {
         if isEditingDepth, let photo = photography.photo {
             let sourceID = photography.photoSourceRevision
-            PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
-                                 photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion,
-                                 saveBackground: { saveEditedBackground(sourceID: sourceID) },
-                                 isSavingBackground: exporting, backgroundSaveError: exportError) {
-                photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
-                    $0.isEditing = false
-                }
-            }
-            .id(sourceID)
+            depthEditor(for: photo, sourceID: sourceID).id(sourceID)
         } else {
             compositionPreview
         }
     }
 
-    private func renderDepthOcclusion() async throws -> CGImage {
+    private func depthEditor(for photo: FixedCameraPhoto, sourceID: UUID) -> PhotoDepthEditorView {
+        let cancel: (() -> Void)? = cancellableExportTask == nil ? nil : { cancelPhotoExport() }
+        return PhotoDepthEditorView(scene: scene, photo: photo, photoID: sourceID,
+                                    photography: photography, projectPreview: projectPreview, renderOcclusion: renderDepthOcclusion,
+                                    saveBackground: { saveEditedBackground(sourceID: sourceID) }, cancelBackgroundSave: cancel,
+                                    isSavingBackground: exporting, backgroundSaveError: exportError, showOcclusion: {
+            photography.editDepthTools(in: scene, photoID: sourceID, action: "关闭深度编辑") {
+                $0.draftVertices = nil
+                $0.isEditing = false
+            }
+        })
+    }
+
+    private func renderDepthOcclusion(useOriginalDepth: Bool) async throws -> CGImage {
         let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
             workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+            importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
         return try await request.render(longestEdge: 576).displayImage
     }
 
@@ -195,10 +224,13 @@ private struct PhotoPreviewView: View {
             } else {
                 frame == nil ? .photographyPreviousFrame : .photography
             }
-            let snapshot = WorkspaceProjectPreview.Photograph(sourceID: revision.source, image: image, source: source)
+            let awaitingComposition = !isSelectingOnPhoto && (frame == nil || editing || drag != nil)
+            let snapshot = WorkspaceProjectPreview.Photograph(sourceID: revision.source, image: image, source: source,
+                                                               awaitingComposition: awaitingComposition)
             VStack(spacing: 0) {
                 photoFrame(image, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
-                           photographDepth: visible?.photographDepth)
+                           photographDepth: visible?.photographDepth, revision: revision,
+                           focusFrame: awaitingComposition ? nil : frame)
                     .id(revision.source)
                     .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
                     .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
@@ -273,6 +305,15 @@ private struct PhotoPreviewView: View {
                                     .onDisappear { adjustingLensSlider = false }
                                     .id(photography.photoSourceRevision)
                             }
+                        if photography.lensSettings.isEnabled {
+                            Toggle(isOn: Binding(get: { isPickingFocus }, set: { setFocusPicking($0) })) {
+                                Label("点按对焦", systemImage: "scope")
+                            }
+                            .toggleStyle(.button)
+                            .labelStyle(.iconOnly)
+                            .help("点按摄影画面中的可见表面对焦")
+                            .disabled(!isPickingFocus && (isSelectingOnPhoto || editing || frame?.depth == nil))
+                        }
                         refreshControl
                     }
                     HStack {
@@ -308,24 +349,26 @@ private struct PhotoPreviewView: View {
                         if exporting {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel("正在保存照片")
-                            if let cancellableExportTask {
-                                Button("取消保存") {
-                                    cancellableExportTask.cancel()
-                                    self.cancellableExportTask = nil
-                                }
+                            if cancellableExportTask != nil {
+                                Button("取消保存", action: cancelPhotoExport)
                             }
                         }
                         Menu("保存\((frame?.mode ?? photography.renderMode).label)…", systemImage: "square.and.arrow.down") {
                             ForEach(PhotoExportFormat.allCases, id: \.self) { format in
                                 Button("\(format.label(hasDepth: delivery.output(for: revision)?.knownDepth))…") {
-                                    guard scene.sceneHistory?.holdsPhotographyPreview != true,
-                                          revision == renderRevision, let frame = delivery.finished(for: revision),
-                                          let output = delivery.output(for: revision) else { return }
-                                    save(output, displayed: frame, format: format)
+                                    guard revision == renderRevision, !exporting, !isSelectingOnPhoto else { return }
+                                    do {
+                                        guard let output = try delivery.captureForSave(
+                                            scene: scene, photography: photography, vrm: vrm, revision: revision
+                                        ) else { return }
+                                        save(output, format: format)
+                                    } catch {
+                                        exportError = error.localizedDescription
+                                    }
                                 }
                             }
                         }
-                        .disabled(editing || delivery.output(for: revision) == nil || exporting || isSelectingOnPhoto)
+                        .disabled(editing || !revision.unavailableResourceNames.isEmpty || exporting || isSelectingOnPhoto)
                     }
                     if outputSizeRevision != revision, let note = revision.quality.displayNote(
                         lens: photography.lensSettings.isEnabled, photorealistic: photography.isPhotorealistic) {
@@ -342,6 +385,12 @@ private struct PhotoPreviewView: View {
                         receiverControls
                     } else if isEditingGroundShadow {
                         groundShadowControls
+                    } else if isPickingFocus {
+                        HStack {
+                            Text(rejectedFocus ? "此处无法对焦。请选择另一处可见表面。" : "点按画面中的可见表面对焦。")
+                                .foregroundStyle(.secondary)
+                            Button("取消", action: cancelFocusPick)
+                        }
                     } else if photography.needsDepthScale {
                         HStack {
                             Text("点选前景或背景的表面内部")
@@ -356,6 +405,10 @@ private struct PhotoPreviewView: View {
                                 .disabled(photography.reference == nil || !(referenceMetres.map { $0.isFinite && $0 > 0 } ?? false))
                                 .help("对齐后，照片中较近的表面会挡住其后的虚拟物体。")
                         }
+                    }
+                    if photo.auxiliaryCropUnregistered {
+                        Text("当前按平面合成。重新导入未裁切原图可恢复照片深度。")
+                            .foregroundStyle(.secondary)
                     }
                     if let frame, frame.depth == nil, photography.needsDepthScale && photography.depthScale == nil {
                         Text("对齐照片深度后，可将照片和虚拟前景的深度写入同一张HDR HEIC。")
@@ -518,19 +571,26 @@ private struct PhotoPreviewView: View {
     }
 
     private func applyPreviewSize(_ size: PhotoPreviewSize?) {
+        let returnsFromOutputSize = outputSizeRevision == renderRevision
         outputSizeRevision = nil
         showsPreviewSize = false
-        photography.setEditingPreviewSize(size)
+        if returnsFromOutputSize && photography.editingPreviewSize == size {
+            photography.refresh()
+        } else if let history = scene.sceneHistory {
+            history.changePhotoPreviewSize(to: size)
+        } else {
+            photography.setEditingPreviewSize(size)
+        }
     }
 
     private func requestOutputSize() {
         let revision = renderRevision
         let sample = PhotoPreviewDelivery.SimulationSample(scene: scene, vrm: vrm)
-        if delivery.canReuseCompleted(for: revision, sample: sample, useOutputSize: true) {
-            outputSizeRevision = revision
-            return
+        if delivery.needsOutputSizeRender(for: revision, sample: sample, requested: outputSizeRevision,
+                                          previousFailed: renderingError != nil) {
+            renderingError = nil
+            photography.refresh()
         }
-        photography.refresh()
         outputSizeRevision = renderRevision
     }
 
@@ -540,7 +600,6 @@ private struct PhotoPreviewView: View {
         showsLensControls = false
         showsLightingControls = false
         showsVRMControls = false
-        showsObjectEditor = false
         scene.edit("打开深度编辑") { photography.depthTools.isEditing = true }
     }
 
@@ -557,12 +616,17 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    private func save(_ output: PhotoPreviewOutput, displayed frame: PhotoBackground.Frame, format: PhotoExportFormat) {
-        savePhoto(format: format, title: "保存\(frame.mode.label) · \(format.label(hasDepth: output.knownDepth))",
-                  filename: "BalloonBox-\(frame.mode.label).\(format.filenameExtension)",
-                  hasMetadata: frame.captureMetadata != nil) {
+    private func save(_ output: PhotoPreviewOutput, format: PhotoExportFormat) {
+        savePhoto(format: format, title: "保存\(output.mode.label) · \(format.label(hasDepth: output.knownDepth))",
+                  filename: "BalloonBox-\(output.mode.label).\(format.filenameExtension)",
+                  hasMetadata: output.hasCaptureMetadata) {
             try await output.snapshot(captureLayers: format == .psd)
         }
+    }
+
+    private func cancelPhotoExport() {
+        cancellableExportTask?.cancel()
+        cancellableExportTask = nil
     }
 
     private func savePhoto(format: PhotoExportFormat, title: String, filename: String, hasMetadata: Bool,
@@ -598,6 +662,8 @@ private struct PhotoPreviewView: View {
                         switch encoding {
                         case .heic(let quality):
                             try snapshot.writeHDRHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
+                        case .adaptiveHEIC(let quality):
+                            try snapshot.writeAdaptiveHEIC(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .jpeg(let quality):
                             try snapshot.writeJPEG(to: url, includeCaptureMetadata: includeMetadata, quality: quality)
                         case .png(let compression):
@@ -646,8 +712,45 @@ private struct PhotoPreviewView: View {
         }
     }
 
+    private func setFocusPicking(_ active: Bool) {
+        if active {
+            isPickingFocus = true
+            focusKeyboard.takeFocus()
+        } else {
+            cancelFocusPick()
+        }
+    }
+
+    private func cancelFocusPick() {
+        clearFocusPick()
+        focusKeyboard.releaseFocus()
+    }
+
+    private func clearFocusPick() {
+        focusTask?.cancel()
+        focusTask = nil
+        isPickingFocus = false
+        rejectedFocus = false
+    }
+
+    private func pickFocus(at point: SIMD2<Double>, frame: PhotoBackground.Frame?, revision: PhotoPreviewDelivery.Revision) {
+        guard focusTask == nil else { return }
+        guard let frame else {
+            rejectedFocus = true
+            return
+        }
+        rejectedFocus = false
+        focusTask = Task {
+            let focused = await delivery.focus(at: point, in: frame, for: revision, scene: scene, photography: photography, vrm: vrm)
+            guard !Task.isCancelled else { return }
+            focusTask = nil
+            if focused { cancelFocusPick() } else { rejectedFocus = true }
+        }
+    }
+
     private func photoFrame(_ image: CGImage, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
-                            photographDepth: PhotoDepthSnapshot?) -> some View {
+                            photographDepth: PhotoDepthSnapshot?, revision: PhotoPreviewDelivery.Revision,
+                            focusFrame: PhotoBackground.Frame?) -> some View {
         let screenScale = displayScale
         return GeometryReader { geometry in
             let fitted = sourceSize.fitted(in: geometry.size)
@@ -671,7 +774,7 @@ private struct PhotoPreviewView: View {
                         .position(x: CGFloat(reference.point.x) * width, y: CGFloat(reference.point.y) * height)
                         .allowsHitTesting(false)
                 }
-                if let poseLimb, !isSelectingOnPhoto, let poseCamera, let pose = vrm.limbPoseSnapshot(poseLimb) {
+                if let poseLimb, !isSelectingOnPhoto, !isPickingFocus, let poseCamera, let pose = vrm.limbPoseSnapshot(poseLimb) {
                     VRMLimbDragOverlay(scene: scene, snapshot: pose, camera: poseCamera, width: width, height: height,
                                        photographDepth: photographDepth)
                         .id(poseLimb)
@@ -686,6 +789,11 @@ private struct PhotoPreviewView: View {
                     photo.gesture(SpatialTapGesture().onEnded { event in
                         guard width > 0, height > 0 else { return }
                         selectGroundShadowPoint([event.location.x / width, event.location.y / height])
+                    })
+                } else if isPickingFocus {
+                    photo.gesture(SpatialTapGesture().onEnded { event in
+                        guard width > 0, height > 0 else { return }
+                        pickFocus(at: [event.location.x / width, event.location.y / height], frame: focusFrame, revision: revision)
                     })
                 } else if let poseLimb, vrm.supportsLimbPose(poseLimb) {
                     photo
@@ -755,7 +863,7 @@ private struct PhotoPreviewView: View {
 
     private func beginReceiverEdit() {
         guard canEditReceiver, !isSelectingOnPhoto else { return }
-        showsObjectEditor = false
+        photoSelectionSource = photography.photoSourceRevision
         var draft = ReceiverDraft(photoID: photography.photoSourceRevision)
         if let receiver = photography.shadowReceiver {
             draft.first = receiver.lower
@@ -818,7 +926,7 @@ private struct PhotoPreviewView: View {
 
     private func beginGroundShadowEdit() {
         guard canCalibrateGroundShadow, !isSelectingOnPhoto else { return }
-        showsObjectEditor = false
+        photoSelectionSource = photography.photoSourceRevision
         showsLightingControls = false
         groundShadowDraft = GroundShadowDraft(photoID: photography.photoSourceRevision)
     }
@@ -896,6 +1004,67 @@ private struct PhotoPreviewView: View {
     }
 }
 
+private struct PhotoFocusKeyboard: NSViewRepresentable {
+    let view: PhotoFocusKeyboardView
+    let cancel: () -> Void
+    let focusLost: () -> Void
+
+    func makeNSView(context: Context) -> PhotoFocusKeyboardView { view }
+
+    func updateNSView(_ view: PhotoFocusKeyboardView, context: Context) {
+        view.cancel = cancel
+        view.focusLost = focusLost
+    }
+
+    static func dismantleNSView(_ view: PhotoFocusKeyboardView, coordinator: ()) {
+        view.cancel = nil
+        view.focusLost = nil
+    }
+}
+
+private final class PhotoFocusKeyboardView: NSView {
+    var cancel: (() -> Void)?
+    var focusLost: (() -> Void)?
+    private weak var previousResponder: NSResponder?
+    private var isPicking = false
+
+    override var acceptsFirstResponder: Bool { isPicking }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func takeFocus() {
+        guard let window, window.firstResponder !== self else { return }
+        let previous = window.firstResponder
+        isPicking = true
+        if window.makeFirstResponder(self) { previousResponder = previous }
+    }
+
+    func releaseFocus() {
+        isPicking = false
+        let previous = previousResponder
+        previousResponder = nil
+        guard let window, window.firstResponder === self else { return }
+        if !window.makeFirstResponder(previous) { window.makeFirstResponder(nil) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        if isPicking {
+            isPicking = false
+            previousResponder = nil
+            focusLost?()
+        }
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == "\u{1b}", let cancel {
+            cancel()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+}
+
 private struct PhotoLightingControls: View {
     private struct AreaDraft {
         var diameter: String
@@ -967,7 +1136,8 @@ private struct PhotoLightingControls: View {
                     get: { draft.source.x },
                     set: {
                         draft.source.x = $0
-                        draft.groundDirection = nil
+                        let applied = photography.photoLighting
+                        draft.groundDirection = applied?.source.x == $0 ? applied?.groundDirection : nil
                     }
                 ), onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
                 Slider(value: $draft.source.y, onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }

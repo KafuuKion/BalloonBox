@@ -1,0 +1,12 @@
+Stage source: ecdad8bcc83764d5f7a7c38dccac2fd11e180e33 (tree 61739e433a67aeed8f2df1044062c29df9b9bba5).
+Portable codec source (47,362 bytes) SHA256 cb7580afd24a19eb6216aa6f8e450f813ae0d63d50610ea0a839a09d01e3ffb6.
+Clockwise rotation patch SHA256 f9030e7dc6810fe9aaf1cdb13e291bd86819321145ae729d83d38e7c915b4f11.
+Stage companion HDR registration patch SHA256 4efd9d70d5d67c580195143d1303e2c97020163b583848d3beced7656b62d38f.
+Stage companion existing HEIC encoder input patch SHA256 52366071e3e34aa85472f05a25a13482c3cf806fdff5951f2f27e442b4a6053b.
+The registered HDR implementation is applied to the original standalone HDR worker; its CLI tail is appended after the portable CLI's unchanged HEIC settings commands. The original source editor code is isolated in Editor. Unrelated executable dependencies are not distributed.
+cdb828a03f147ddc5928eebe4aff6533d2e4aa376506356b3afc38bf7e115633  original depth editor: main.swift
+6d30c464ed5b99d71a4682e759cf6fb5bee16195c1b4aea8f5b72d42a5f38cea  original depth editor: photo_depth_window.py
+d2536974f326322770e1c64138404a32dfb183cd6a1d940d47c8766e2028c0ff  original depth editor: LinuxPhotoRelativeComposite.swift
+5893ece5b3c44930d3a4fd26a3234a7bfae1e6de7d42732807f320012efcdbbe  original EXIF source: LinuxPhotoImportLens.swift
+
+Registered geometric contour patch c5a252115d70c4db8408f970679e19e2deee9786d2798e798d77de525ff1197a; paired independent 8326ef8 Stage with registered profile isolation.

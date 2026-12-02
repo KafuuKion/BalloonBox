@@ -9,12 +9,35 @@ final class ProjectActionHistory {
         let title: String
     }
 
+    private struct LayoutBoundary {
+        let window: WorkspacePanelActions.Layout
+        let startup: WorkspacePanelActions.Layout?
+    }
+
+    private struct CameraBoundary {
+        let framing: WorkspaceCamera
+        let selectedViewID: String?
+        let studio: PhotoBackground.StudioCameraState?
+
+        @MainActor init(_ snapshot: ProjectHistorySnapshot) {
+            framing = snapshot.camera
+            selectedViewID = snapshot.document.selectedCameraViewID
+            studio = snapshot.studioCamera
+        }
+    }
+
+    private struct PreviewSizeBoundary {
+        let size: PhotoPreviewSize?
+    }
+
     private enum Boundary {
         case project(ProjectHistorySnapshot)
-        case layout(WorkspacePanelActions.Layout)
+        case layout(LayoutBoundary)
+        case tool(TransformTool)
+        case previewSize(PreviewSizeBoundary)
         /// A view change only. Restoring it leaves objects, membranes, springs and physics running on.
         /// Without a background photo the studio projection camera follows the view, so it is kept alongside.
-        case camera(WorkspaceCamera, studio: WorkspaceCamera?)
+        case camera(CameraBoundary)
 
         var projectSnapshot: ProjectHistorySnapshot? {
             guard case let .project(snapshot) = self else { return nil }
@@ -26,27 +49,42 @@ final class ProjectActionHistory {
             return true
         }
 
-        @MainActor var camera: WorkspaceCamera? {
+        @MainActor var view: CameraBoundary? {
             switch self {
-            case let .project(snapshot): snapshot.camera
-            case .layout: nil
-            case let .camera(camera, _): camera
+            case let .project(snapshot): CameraBoundary(snapshot)
+            case .layout, .tool, .previewSize: nil
+            case let .camera(view): view
             }
         }
 
-        @MainActor var studioCamera: WorkspaceCamera? {
+        var isPreviewSize: Bool {
+            if case .previewSize = self { return true }
+            return false
+        }
+
+        @MainActor var photoPreviewSize: PreviewSizeBoundary? {
             switch self {
-            case let .project(snapshot): snapshot.studioCamera
-            case .layout: nil
-            case let .camera(_, studio): studio
+            case let .previewSize(value): value
+            case let .project(snapshot): .init(size: snapshot.document.checkpoint?.photoConfiguration?.editingPreviewSize)
+            case .layout, .tool, .camera: nil
             }
+        }
+
+        var transformTool: TransformTool? {
+            guard case let .tool(tool) = self else { return nil }
+            return tool
+        }
+
+        var layoutBoundary: LayoutBoundary? {
+            guard case let .layout(layout) = self else { return nil }
+            return layout
         }
 
         @MainActor var panelLayout: WorkspacePanelActions.Layout? {
             switch self {
             case let .project(snapshot): snapshot.document.checkpoint?.panelLayout
-            case let .layout(layout): layout
-            case .camera: nil
+            case let .layout(layout): layout.window
+            case .camera, .tool, .previewSize: nil
             }
         }
     }
@@ -55,6 +93,7 @@ final class ProjectActionHistory {
         let before: Boundary
         let after: Boundary
         var mergesNavigation = false
+        var dropBatch: UUID? = nil
     }
 
     /// Camera-only rows by title. Viewport navigation merges consecutive rows, so a long
@@ -64,7 +103,7 @@ final class ProjectActionHistory {
         "调整视口", "环绕相机"]
     private static let cameraEditTitles: Set<String> = [
         WorkspaceCameraAction.frame.rawValue, WorkspaceCameraAction.fieldOfView.rawValue,
-        WorkspaceCameraAction.observationCenter.rawValue, "聚焦选中物体"]
+        WorkspaceCameraAction.observationCenter.rawValue, WorkspaceCameraAction.recallView.rawValue, "聚焦选中物体"]
 
     struct PhotoObjectDrag {
         let token: UUID
@@ -75,6 +114,7 @@ final class ProjectActionHistory {
         let row: Row
         let before: ProjectHistorySnapshot?
         let holdsPhotographyPreview: Bool
+        let dropBatch: UUID?
         let photoObjectDrag: PhotoObjectDrag?
         let onInterrupt: (() -> Void)?
         let photoPlacement: (revision: UUID, objects: [SceneObject])?
@@ -126,34 +166,44 @@ final class ProjectActionHistory {
         try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
     }
 
-    private func restore(project: ProjectHistorySnapshot?, namedLayout: WorkspacePanelActions.Layout? = nil) throws {
+    private func restore(project: ProjectHistorySnapshot?, windowLayout: WorkspacePanelActions.Layout? = nil,
+                         rememberedLayout: LayoutBoundary? = nil) throws {
         isRestoring = true
         defer { isRestoring = false }
         try project?.restore(scene: scene, photography: photography, panels: panels)
-        if let namedLayout { panels.restorePanelLayoutInHistory(namedLayout) }
+        if let windowLayout { panels.restoreHistoryLayout(windowLayout) }
+        if let rememberedLayout { panels.restoreStartupLayoutInHistory(rememberedLayout.startup) }
     }
 
     private func restore(_ boundary: Boundary) throws {
         switch boundary {
         case let .project(snapshot): try restore(project: snapshot)
-        case let .layout(layout): try restore(project: nil, namedLayout: layout)
-        case let .camera(camera, studio): restore(camera: camera, studio: studio)
+        case let .layout(layout): try restore(project: nil, windowLayout: layout.window, rememberedLayout: layout)
+        case let .camera(view): restore(view: view)
+        case let .tool(tool): scene.restoreTransformTool(tool)
+        case let .previewSize(preview): restore(previewSize: preview)
         }
     }
 
-    private func restore(camera: WorkspaceCamera, studio: WorkspaceCamera?) {
+    private func restore(previewSize: PreviewSizeBoundary) {
+        if photography.editingPreviewSize != previewSize.size {
+            photography.setEditingPreviewSize(previewSize.size)
+        }
+    }
+
+    private func restore(view: CameraBoundary) {
         isRestoring = true
         defer { isRestoring = false }
-        scene.setViewCamera(camera)
-        if let studio { photography.restoreStudioCamera(studio) }
+        scene.restoreViewCamera(view.framing, selectedViewID: view.selectedViewID)
+        if let studio = view.studio { photography.restoreStudioCamera(studio) }
     }
 
     /// The view at a history position: the latest recorded camera at or before it.
-    private func viewBoundary(at position: Int) -> Boundary? {
-        for index in stride(from: position - 1, through: 0, by: -1) where boundaries[index].after.camera != nil {
-            return boundaries[index].after
+    private func viewBoundary(at position: Int) -> CameraBoundary? {
+        for index in stride(from: position - 1, through: 0, by: -1) {
+            if let view = boundaries[index].after.view { return view }
         }
-        return boundaries.lazy.map(\.before).first { $0.camera != nil }
+        return boundaries.lazy.compactMap { $0.before.view }.first
     }
 
     func owns(_ token: UUID?) -> Bool { token != nil && edit?.row.id == token && !isBusy }
@@ -183,20 +233,20 @@ final class ProjectActionHistory {
 
     private func beginEdit(_ title: String, holdsPhotographyPreview: Bool = false,
                            previewObject: SceneObject? = nil,
-                           onInterrupt: (() -> Void)? = nil, needsRollback: Bool) -> UUID? {
+                           onInterrupt: (() -> Void)? = nil, needsRollback: Bool, dropBatch: UUID? = nil) -> UUID? {
         guard !isBusy else { return nil }
         finishGesture()
         do {
             var before = limit > 0 || needsRollback ? try snapshot() : nil
             // Coalesce identical boundary storage, while retaining intervening physics when it differs.
             if cursor > 0, let captured = before, let previous = boundaries[cursor - 1].after.projectSnapshot,
-               captured.hasSameState(as: previous) {
+               captured.canShareBoundary(as: previous) {
                 before = previous
             }
             let row = Row(id: UUID(), title: title)
             // Held viewport gestures already refresh once in their release handler.
             let photoPlacement = !holdsPhotographyPreview && photography.showsPreview ? (photography.revision, scene.objects) : nil
-            edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview,
+            edit = Edit(row: row, before: before, holdsPhotographyPreview: holdsPhotographyPreview, dropBatch: dropBatch,
                         photoObjectDrag: previewObject.map { PhotoObjectDrag(token: row.id, initialObject: $0) },
                         onInterrupt: onInterrupt, photoPlacement: photoPlacement)
             editing = true
@@ -219,13 +269,15 @@ final class ProjectActionHistory {
                 let after = try snapshot()
                 let title = current.row.title
                 let navigation = Self.navigationTitles.contains(title)
-                // A camera row restores the view and the studio projection camera only, so any
-                // other photography change (such as a background photo's framing) needs a project row.
-                if navigation || Self.cameraEditTitles.contains(title), before.camera != after.camera,
+                // Camera rows restore the editor's view, its recalled name and the studio framing.
+                // Changes to fixed-photo framing still need a project row.
+                if navigation || Self.cameraEditTitles.contains(title),
+                   before.camera != after.camera || before.studioCamera != after.studioCamera ||
+                       before.document.selectedCameraViewID != after.document.selectedCameraViewID,
                    before.selection == after.selection, before.hasSamePhotoEditing(as: after) {
                     appendCamera(current.row, before: before, after: after, navigation: navigation)
                 } else if !before.hasSameState(as: after) {
-                    append(current.row, before: .project(before), after: .project(after))
+                    append(current.row, before: .project(before), after: .project(after), dropBatch: current.dropBatch)
                 }
             }
             refreshPhoto(after: current)
@@ -256,7 +308,12 @@ final class ProjectActionHistory {
 
     @discardableResult
     func perform<T>(_ title: String, _ action: () throws -> T) rethrows -> T? {
-        guard let token = beginEdit(title, needsRollback: true), let current = edit else { return nil }
+        try perform(title, dropBatch: nil, action)
+    }
+
+    @discardableResult
+    private func perform<T>(_ title: String, dropBatch: UUID?, _ action: () throws -> T) rethrows -> T? {
+        guard let token = beginEdit(title, needsRollback: true, dropBatch: dropBatch), let current = edit else { return nil }
         inSynchronousAction = true
         do {
             let result = try action()
@@ -273,12 +330,39 @@ final class ProjectActionHistory {
         guard !isBusy else { return }
         finishGesture()
         let before = panels.layout
+        let startupBefore = panels.startupLayout
         lastErrorMessage = nil
         inSynchronousAction = true
         action()
         inSynchronousAction = false
         guard limit > 0, let before, let after = panels.layout, before != after else { return }
-        append(Row(id: UUID(), title: title), before: .layout(before), after: .layout(after))
+        append(Row(id: UUID(), title: title),
+               before: .layout(LayoutBoundary(window: before, startup: startupBefore)),
+               after: .layout(LayoutBoundary(window: after, startup: panels.startupLayout)))
+    }
+
+    func changeTransformTool(to tool: TransformTool) {
+        guard !isBusy else { return }
+        finishGesture()
+        let before = scene.transformTool
+        guard before != tool else { return }
+        lastErrorMessage = nil
+        scene.restoreTransformTool(tool)
+        guard limit > 0 else { return }
+        append(Row(id: UUID(), title: "切换至" + tool.title + "工具"), before: .tool(before), after: .tool(tool))
+    }
+
+    func changePhotoPreviewSize(to size: PhotoPreviewSize?) {
+        guard !isBusy, size == nil || size?.renderStorageBytes != nil,
+              photography.editingPreviewSize != size else { return }
+        finishGesture()
+        let before = PreviewSizeBoundary(size: photography.editingPreviewSize)
+        guard before.size != size else { return }
+        lastErrorMessage = nil
+        photography.setEditingPreviewSize(size)
+        guard limit > 0 else { return }
+        append(Row(id: UUID(), title: "调整预览分辨率"),
+               before: .previewSize(before), after: .previewSize(.init(size: size)))
     }
 
     /// A single undoable authoring action, whether picking, changing parameters, or clearing.
@@ -356,7 +440,7 @@ final class ProjectActionHistory {
     }
 
     @discardableResult
-    func startDroppedModelImport(from url: URL, onAmbiguous: @escaping (ImportedModel) -> Void,
+    func startDroppedModelImport(from url: URL, dropBatch: UUID? = nil, onAmbiguous: @escaping (ImportedModel) -> Void,
                                  onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: {
             let model = try await ImportedModel.load(from: url)
@@ -365,37 +449,46 @@ final class ProjectActionHistory {
         }, commit: { history, imported in
             let (model, ready) = imported
             if ["glb", "gltf"].contains(url.pathExtension.lowercased()) {
-                history.commitDroppedModel(model, asBalloon: false)
+                history.commitDroppedModel(model, asBalloon: false, dropBatch: dropBatch)
                 return
             }
             if model.isKnownBalloonAsset {
-                history.commitDroppedModel(model, asBalloon: true, ready: ready)
+                history.commitDroppedModel(model, asBalloon: true, ready: ready, dropBatch: dropBatch)
                 return
             }
-            let roles = Set(history.scene.objects.compactMap { object -> Bool? in
-                guard case .imported(let placed) = object.kind, model.hasSameSource(as: placed) else { return nil }
-                return object.importedAsBalloon
-            })
-            if roles.count == 1, let role = roles.first {
-                history.commitDroppedModel(model, asBalloon: role)
+            if let role = history.rememberedUSDZDropRole(sourceSHA256: model.sourceSHA256) {
+                history.commitDroppedModel(model, asBalloon: role, dropBatch: dropBatch)
             } else {
                 onAmbiguous(model)
             }
         }, onError: onError)
     }
 
+    func rememberedUSDZDropRole(sourceSHA256 digest: String?) -> Bool? {
+        guard let digest else { return nil }
+        var roles: Set<Bool> = []
+        for object in scene.objects {
+            guard case .imported(let model) = object.kind, model.sourceSHA256 == digest else { continue }
+            roles.insert(object.importedAsBalloon)
+        }
+        for record in scene.unavailableResources where record.resource?.sha256?.lowercased() == digest {
+            roles.insert(record.kind == .usdBalloon)
+        }
+        return roles.count == 1 ? roles.first : nil
+    }
+
     func commitDroppedModel(_ model: ImportedModel, asBalloon: Bool,
-                            ready: ImportedModel.PreparedMembraneViewport? = nil) {
-        perform(asBalloon ? "导入USDZ气球" : "导入3D物体") {
+                            ready: ImportedModel.PreparedMembraneViewport? = nil, dropBatch: UUID? = nil) {
+        perform(asBalloon ? "导入USDZ气球" : "导入3D物体", dropBatch: dropBatch) {
             scene.placeImportedModel(model, asBalloon: asBalloon, ready: ready)
         }
     }
 
     @discardableResult
     func startVRMImport(from url: URL, showPhotography: Bool, preservePhotography: Bool = false,
-                        onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+                        dropBatch: UUID? = nil, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await VRMPhotoStage.prepareImport(from: url) }, commit: { history, avatar in
-            try history.perform("导入VRM人物") {
+            try history.perform("导入VRM人物", dropBatch: dropBatch) {
                 try history.scene.placeImportedVRM(avatar)
                 if showPhotography { history.photography.presentVRM(camera: history.scene.editorCamera) }
                 else if !preservePhotography { history.photography.showsPreview = false }
@@ -408,9 +501,8 @@ final class ProjectActionHistory {
         startImport(load: { try await PhotoBackground.prepareImport(from: url) }, commit: { history, photo in
             let installed = history.perform("导入照片背景") {
                 history.photography.installImportedPhoto(photo, camera: history.scene.editorCamera)
-                return history.photography.photoSourceRevision
             }
-            if applyCameraExif, installed == history.photography.photoSourceRevision {
+            if applyCameraExif, installed == true {
                 history.perform("按照片EXIF调整相机") { history.photography.applyImportedCameraAdjustment() }
             }
         }, onError: onError)
@@ -483,12 +575,20 @@ final class ProjectActionHistory {
         trim()
     }
 
-    private func append(_ row: Row, before: Boundary, after: Boundary, mergesNavigation: Bool = false) {
+    private func append(_ row: Row, before: Boundary, after: Boundary, mergesNavigation: Bool = false,
+                        dropBatch: UUID? = nil) {
+        // A delayed role choice may join its drop only while no other action separates the rows.
+        if let dropBatch, cursor == rows.count, cursor > 0, boundaries[cursor - 1].dropBatch == dropBatch {
+            let index = cursor - 1
+            boundaries[index] = Boundaries(before: boundaries[index].before, after: after, dropBatch: dropBatch)
+            rows[index] = Row(id: rows[index].id, title: "拖入场景资源")
+            return
+        }
         if cursor < rows.count {
             rows.removeSubrange(cursor...)
             boundaries.removeSubrange(cursor...)
         }
-        boundaries.append(Boundaries(before: before, after: after, mergesNavigation: mergesNavigation))
+        boundaries.append(Boundaries(before: before, after: after, mergesNavigation: mergesNavigation, dropBatch: dropBatch))
         rows.append(row)
         cursor = rows.count
         trim()
@@ -496,14 +596,14 @@ final class ProjectActionHistory {
 
     /// Consecutive navigation extends the newest navigation row; any other row breaks the run.
     private func appendCamera(_ row: Row, before: ProjectHistorySnapshot, after: ProjectHistorySnapshot, navigation: Bool) {
-        let end = Boundary.camera(after.camera, studio: after.studioCamera)
+        let end = Boundary.camera(CameraBoundary(after))
         if navigation, cursor == rows.count, cursor > 0, boundaries[cursor - 1].mergesNavigation,
            case .camera = boundaries[cursor - 1].after {
             boundaries[cursor - 1] = Boundaries(before: boundaries[cursor - 1].before, after: end,
                                                 mergesNavigation: true)
             return
         }
-        append(row, before: .camera(before.camera, studio: before.studioCamera), after: end, mergesNavigation: navigation)
+        append(row, before: .camera(CameraBoundary(before)), after: end, mergesNavigation: navigation)
     }
 
     private func trim() {
@@ -558,28 +658,40 @@ final class ProjectActionHistory {
 
         let crossed = boundaries[min(position, cursor)..<max(position, cursor)]
         let project: ProjectHistorySnapshot?
+        let rememberedLayout: LayoutBoundary?
+        let tool: TransformTool?
         if position > cursor {
             project = crossed.reversed().lazy.compactMap { $0.after.projectSnapshot }.first
+            rememberedLayout = crossed.reversed().lazy.compactMap { $0.after.layoutBoundary }.first
+            tool = crossed.reversed().lazy.compactMap { $0.after.transformTool }.first
         } else {
             let firstUndone = crossed.lazy.compactMap { $0.before.projectSnapshot }.first
             project = firstUndone.map { target.projectSnapshot ?? $0 }
+            rememberedLayout = crossed.lazy.compactMap { $0.before.layoutBoundary }.first
+            tool = crossed.lazy.compactMap { $0.before.transformTool }.first
         }
-        // Layout and camera rows keep no physical checkpoint. Restore at most one project
-        // boundary, then apply the destination layout and view.
-        let crossedLayout = crossed.contains { $0.before.isLayout }
-        let namedLayout: WorkspacePanelActions.Layout?
-        if crossedLayout || target.isLayout {
-            namedLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
+        // A project snapshot can restore this window without changing the
+        // startup preference. Only crossed layout actions restore that preference.
+        let windowLayout: WorkspacePanelActions.Layout?
+        if rememberedLayout != nil || target.isLayout {
+            windowLayout = target.panelLayout ?? (project == nil ? crossed.first?.before.panelLayout : nil)
         } else {
-            namedLayout = nil
+            windowLayout = nil
         }
-        try restore(project: project, namedLayout: namedLayout)
+        try restore(project: project, windowLayout: windowLayout, rememberedLayout: rememberedLayout)
         let crossesCamera = crossed.contains { boundary in
             if case .camera = boundary.before { return true }
             return false
         }
-        if crossesCamera, let view = viewBoundary(at: position), let camera = view.camera {
-            restore(camera: camera, studio: view.studioCamera)
+        if crossesCamera, let view = viewBoundary(at: position) {
+            restore(view: view)
+        }
+        if let tool { scene.restoreTransformTool(tool) }
+        if crossed.contains(where: { $0.before.isPreviewSize }) {
+            let previewSize = position > cursor
+                ? crossed.reversed().lazy.compactMap { $0.after.photoPreviewSize }.first
+                : crossed.lazy.compactMap { $0.before.photoPreviewSize }.first
+            if let previewSize { restore(previewSize: previewSize) }
         }
         cursor = position
     }

@@ -120,6 +120,104 @@ enum PhotoHDRCheck {
         print("Full-resolution still \(frame.image.width)x\(frame.image.height), sampled HDR master Y \(masterY), SDR display Y \(displayY), writer PID \(ProcessInfo.processInfo.processIdentifier)")
     }
 
+    private struct AdaptiveWitness: Codable {
+        let x: Int
+        let y: Int
+        let metres: Float
+    }
+
+    static func writeAdaptiveFullFrame(original: URL, directory: URL) async throws {
+        let originalSHA = try await SceneDocument.Resource.fingerprint(of: original)
+        try OffscreenCheck.require(originalSHA == fingerprint, "match the original D84 photo")
+        let existing = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        try OffscreenCheck.require(existing.isEmpty, "choose an empty output directory")
+        let photo = PhotoBackground()
+        try await photo.load(from: original, camera: WorkspaceCamera(yaw: 0, tilt: 0, distance: 3))
+        photo.setHDREnabled(false)
+        photo.setPhotorealistic(true)
+        try OffscreenCheck.require(photo.selectReference(at: [0.4, 0.72]) && photo.alignDepth(referenceMetres: 1),
+                                   "register the background at the measured cube")
+        let box = SceneObject(kind: .box, name: "Foreground", position: [0, 1.04, 2.02],
+                              rotationDegrees: [0, 16, 0], size: [0.21, 0.22, 0.12])
+        let request = try photo.prepareRender(objects: [box], mode: photo.renderMode)
+        let frame = try await request.render()
+        let depth = try OffscreenCheck.value(frame.depth, "full composite depth")
+        try OffscreenCheck.require(frame.image.width == 3024 && frame.image.height == 4032 &&
+                                   depth.width == frame.image.width && depth.height == frame.image.height &&
+                                   depth.isRelative && depth.relativeDepthIsInSceneMetres, "full portrait with registered depth")
+        let masterPeak = maximumLuminance(pixels(frame.image, longestEdge: 576))
+        let displayPeak = maximumLuminance(pixels(frame.displayImage, longestEdge: 576))
+        try OffscreenCheck.require(masterPeak > 1.03 && (0.1...1.005).contains(displayPeak), "HDR master while display is SDR")
+        let coordinates: [(Int, Int)] = [(331, 799), (1571, 1643), (1425, 1922), (1695, 1729), (2603, 2493), (1209, 2903)]
+        let witnesses = coordinates.map { x, y in AdaptiveWitness(x: x, y: y, metres: depth.metres[y*depth.width+x]) }
+        try OffscreenCheck.require(witnesses.allSatisfy { $0.metres.isFinite && $0.metres > 0 } &&
+                                   witnesses[1].metres < witnesses[0].metres &&
+                                   witnesses[1].metres < witnesses[4].metres, "distinct foreground and background samples")
+        print("Full still \(depth.width)x\(depth.height), HDR master Y \(masterPeak), SDR display Y \(displayPeak)")
+        let snapshot = PhotoExportSnapshot(frame: frame)
+        for include in [false, true] {
+            let url = directory.appendingPathComponent(include ? "full-exif-on.heic" : "full-exif-off.heic")
+            try snapshot.writeAdaptiveHEIC(to: url, includeCaptureMetadata: include)
+            print("Wrote \(url.lastPathComponent)")
+        }
+        try JSONEncoder().encode(witnesses).write(to: directory.appendingPathComponent("depth-witnesses.json"), options: .withoutOverwriting)
+        let after = try await SceneDocument.Resource.fingerprint(of: original)
+        try OffscreenCheck.require(after == originalSHA, "preserve original HEIC")
+        print("Writer PID \(ProcessInfo.processInfo.processIdentifier), D84 SHA-256 \(after)")
+    }
+
+    static func readAdaptiveFullFrame(original: URL, directory: URL) throws {
+        let witnesses = try JSONDecoder().decode([AdaptiveWitness].self, from: Data(contentsOf: directory.appendingPathComponent("depth-witnesses.json")))
+        func captureDate(_ properties: [String: Any]?) -> String? {
+            (properties?[kCGImagePropertyExifDictionary as String] as? [String: Any])?[kCGImagePropertyExifDateTimeOriginal as String] as? String
+        }
+        let input = try OffscreenCheck.value(CGImageSourceCreateWithURL(original as CFURL, nil), "read original")
+        let originalProperties = CGImageSourceCopyPropertiesAtIndex(input, CGImageSourceGetPrimaryImageIndex(input), nil) as? [String: Any]
+        let originalDate = try OffscreenCheck.value(captureDate(originalProperties), "source EXIF capture date")
+        for include in [false, true] {
+            let url = directory.appendingPathComponent(include ? "full-exif-on.heic" : "full-exif-off.heic")
+            let source = try OffscreenCheck.value(CGImageSourceCreateWithURL(url as CFURL, nil), "read full HEIC")
+            let index = CGImageSourceGetPrimaryImageIndex(source)
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+            let bits = (properties?[kCGImagePropertyDepth as String] as? NSNumber)?.intValue
+            try OffscreenCheck.require(bits == 8 &&
+                                       CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, kCGImageAuxiliaryDataTypeISOGainMap) != nil &&
+                                       captureDate(properties) == (include ? originalDate : nil) &&
+                                       (PhotoCaptureMetadata(properties: properties) != nil) == include, "ISO gain and source EXIF choice")
+            let expanded = CIImage(cgImageSource: source, index: index, options: [.expandToHDR: true])
+            let sdr = CIImage(cgImageSource: source, index: index, options: [.expandToHDR: false])
+            let colorContext = CIContext(options: [.workingColorSpace: linearSRGB])
+            func peak(_ image: CIImage) -> Float {
+                let scale = 1.0 / 7
+                let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                var result = [SIMD4<Float>](repeating: .zero, count: 432*576)
+                result.withUnsafeMutableBytes {
+                    colorContext.render(small, toBitmap: $0.baseAddress!, rowBytes: 432*16,
+                                        bounds: CGRect(x: 0, y: 0, width: 432, height: 576), format: .RGBAf, colorSpace: linearSRGB)
+                }
+                return maximumLuminance(result)
+            }
+            let hdrPeak = peak(expanded), sdrPeak = peak(sdr)
+            try OffscreenCheck.require(expanded.extent.size == CGSize(width: 3024, height: 4032) &&
+                                       expanded.contentHeadroom > 1 && hdrPeak > 1.03 && hdrPeak - sdrPeak > 0.03 &&
+                                       (0.1...1.02).contains(sdrPeak), "full picture with expanded highlights and SDR base")
+            let map = try OffscreenCheck.value(try PhotoDepthExportCheck.DecodedMap(source, index: index), "Apple auxiliary depth")
+            try OffscreenCheck.require(map.width == 3024 && map.height == 4032 && map.accuracy == .relative, "same depth raster and sensor accuracy")
+            let reopened = try FixedCameraPhoto.load(from: url)
+            try OffscreenCheck.require(reopened.isRenderedComposite && reopened.renderedProjection != nil &&
+                                       reopened.relativeDepthIsInSceneMetres, "reopen recorded registration")
+            let valid = map.disparities.count { $0.isFinite && $0 > 0 }
+            try OffscreenCheck.require(valid == 3024*4032, "every depth sample decodes")
+            print("\(url.lastPathComponent) capture EXIF \(include), ISO HDR headroom \(expanded.contentHeadroom), linear Y \(hdrPeak) vs SDR \(sdrPeak), \(valid) disparity samples")
+            for witness in witnesses {
+                let depth = 1 / map.disparities[witness.y*map.width+witness.x]
+                try OffscreenCheck.require(depth.isFinite && abs(depth - witness.metres) < 0.035, "aligned foreground and background witness")
+                print("  (\(witness.x),\(witness.y)) camera-Z \(witness.metres) m → \(depth) m")
+            }
+        }
+        print("Cold reader PID \(ProcessInfo.processInfo.processIdentifier)")
+    }
+
     private static func protectSource(of png: URL) async throws {
         // Exercise writes only against a small disposable export and an alias to it.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

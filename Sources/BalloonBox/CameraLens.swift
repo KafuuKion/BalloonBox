@@ -1,6 +1,8 @@
 import Foundation
 
 struct CameraLensSettings: Codable, Equatable, Sendable {
+    static let highlightBoostRange = 0.0...4.0
+
     var isEnabled = false
     // An absent setting keeps the established relative focus of aligned photographs.
     var alignedFocusUsesSceneDistance: Bool? = nil
@@ -37,7 +39,7 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         (0.001...100_000).contains(focusDistanceMeters) &&
         [nearClearMeters, farClearMeters].allSatisfy { (0...100_000).contains($0) } &&
         [relativeFocus, relativeNearClear, relativeFarClear, softness, rim, catsEye].allSatisfy { (0...1).contains($0) } &&
-        (-1...1).contains(fieldCurvature) && (0...4).contains(highlightBoost) && rotationRadians.isFinite &&
+        (-1...1).contains(fieldCurvature) && Self.highlightBoostRange.contains(highlightBoost) && rotationRadians.isFinite &&
         (bladeCount == 0 || (3...32).contains(bladeCount))
     }
 
@@ -50,22 +52,41 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         return max(0.1, focalLengthMM) * scale
     }
 
-    // Quadratic image height, measured in square pixels and normalized at the corner.
-    private func curvature(x: Double, y: Double, width: Int, height: Int) -> Double {
+    // Measure field height from the projected optical axis in square pixels.
+    // The farthest corner normalizes the field even when a crop cuts off the axis.
+    private func curvature(x: Double, y: Double, width: Int, height: Int, opticalCenter: SIMD2<Double>) -> Double {
         guard fieldCurvature != 0 else { return 0 }
         let w = Double(width), h = Double(height)
-        let dx = (2 * x - 1) * w, dy = (2 * y - 1) * h
-        return max(-1, min(1, fieldCurvature)) * (dx * dx + dy * dy) / max(1, w * w + h * h)
+        let dx = (x - opticalCenter.x) * w, dy = (y - opticalCenter.y) * h
+        let farX = max(abs(opticalCenter.x), abs(1 - opticalCenter.x)) * w
+        let farY = max(abs(opticalCenter.y), abs(1 - opticalCenter.y)) * h
+        return max(-1, min(1, fieldCurvature)) * (dx * dx + dy * dy) / max(1, farX * farX + farY * farY)
+    }
+
+    func focused(on depth: Double, relative: Bool, x: Double, y: Double, width: Int, height: Int,
+                 opticalCenter: SIMD2<Double>) -> Self? {
+        var lens = self
+        let shift = 0.5 * curvature(x: x, y: y, width: width, height: height, opticalCenter: opticalCenter)
+        if relative {
+            let center = depth - shift
+            lens.relativeFocus = min(1, max(0, center))
+            guard (0...1).contains(center) ||
+                lens.relativeRadiusPixels(proximity: depth, x: x, y: y, width: width, height: height, opticalCenter: opticalCenter) == 0 else { return nil }
+        } else {
+            guard depth >= focalLengthMM / 1000 * 1.01 else { return nil }
+            lens.focusDistanceMeters = depth * (1 + shift)
+        }
+        return lens.isValid ? lens : nil
     }
 
     // A positive CoC radius belongs to the foreground. Apply the sharp interval
     // before scaling by aperture so its two boundaries remain independently editable.
     func metricRadiusPixels(depthMeters: Double, x: Double, y: Double, width: Int, height: Int,
-                            resolvedFocalPixels: Double? = nil) -> Double {
+                            resolvedFocalPixels: Double? = nil, opticalCenter: SIMD2<Double> = [0.5, 0.5]) -> Double {
         guard isEnabled, depthMeters > 0, width > 0, height > 0 else { return 0 }
         let focalMeters = max(0.1, focalLengthMM) / 1000
         let minimumFocus = focalMeters * 1.01
-        let focus = max(minimumFocus, focusDistanceMeters / (1 + 0.5 * curvature(x: x, y: y, width: width, height: height)))
+        let focus = max(minimumFocus, focusDistanceMeters / (1 + 0.5 * curvature(x: x, y: y, width: width, height: height, opticalCenter: opticalCenter)))
         let near = max(minimumFocus, focus - max(0, nearClearMeters))
         let far = focus + max(0, farClearMeters)
         let boundary = min(far, max(near, depthMeters))
@@ -78,9 +99,9 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
     }
 
     func relativeRadiusPixels(proximity: Double, x: Double, y: Double, width: Int, height: Int,
-                              resolvedFocalPixels: Double? = nil) -> Double {
+                              resolvedFocalPixels: Double? = nil, opticalCenter: SIMD2<Double> = [0.5, 0.5]) -> Double {
         guard isEnabled, proximity.isFinite, width > 0, height > 0 else { return 0 }
-        let focus = min(1, max(0, relativeFocus + 0.5 * curvature(x: x, y: y, width: width, height: height)))
+        let focus = min(1, max(0, relativeFocus + 0.5 * curvature(x: x, y: y, width: width, height: height, opticalCenter: opticalCenter)))
         let near = min(1, focus + max(0, relativeNearClear))
         let far = max(0, focus - max(0, relativeFarClear))
         let p = min(1, max(0, proximity))
@@ -89,5 +110,43 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         // No conversion of relative photograph depths into scene meters.
         let fx = focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         return error * 0.04 * fx / max(0.1, fNumber)
+    }
+}
+
+/// The portable lens file contains optics only and can be applied as one edit.
+struct PhotoLensPreset: Codable {
+    private let version: Int
+    let settings: CameraLensSettings
+
+    init(settings: CameraLensSettings) {
+        version = 1
+        self.settings = settings
+    }
+
+    static func read(from url: URL) throws -> Self {
+        guard url.isFileURL else { throw PhotoCheckError("请选择本机镜头设置文件。") }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard let preset = try? JSONDecoder().decode(Self.self, from: data),
+              preset.version == 1, preset.settings.isValid else {
+            throw PhotoCheckError("无法读取此 BalloonBox 镜头设置文件。")
+        }
+        return preset
+    }
+
+    func write(to url: URL) throws {
+        guard url.isFileURL, settings.isValid else { throw PhotoCheckError("无法保存此 BalloonBox 镜头设置。") }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+
+    @MainActor
+    func apply(to photography: PhotoBackground, in scene: SceneState, sourceID: UUID) throws {
+        guard photography.photoSourceRevision == sourceID else { throw CancellationError() }
+        scene.edit("载入镜头设置") { photography.setLensSettings(settings) }
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import Metal
 import RealityKit
 import simd
 
@@ -42,12 +43,14 @@ struct ImportedModel: Equatable {
     }
 
     enum LoadError: LocalizedError {
-        case unsupportedFile, noGeometry
+        case unsupportedFile, noGeometry, metalUnavailable, sourceMissing
 
         var errorDescription: String? {
             switch self {
             case .unsupportedFile: "请选择一个USDZ、静态GLB或glTF文件。"
+            case .sourceMissing: "文件已移动或删除。请选择文件的新位置。"
             case .noGeometry: "此模型没有可用的可见网格。"
+            case .metalUnavailable: "当前无法使用 Metal，无法加载此 USDZ。"
             }
         }
     }
@@ -56,8 +59,8 @@ struct ImportedModel: Equatable {
     let name: String
     let size: SIMD3<Float>
     let proxies: [BoxProxy]
-    let sceneResource: SceneDocument.Resource?
-    private let sourceSHA256: String?
+    private(set) var sceneResource: SceneDocument.Resource?
+    let sourceSHA256: String?
     private(set) var rigidContact: ImportedRigidContact?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
@@ -101,8 +104,11 @@ struct ImportedModel: Equatable {
         }
     }
 
-    func hasSameSource(as other: Self) -> Bool {
-        sourceSHA256 != nil && sourceSHA256 == other.sourceSHA256
+    mutating func rebindOriginal(to reference: SceneDocument.Resource) throws {
+        guard let sourceSHA256, sourceSHA256 == reference.sha256?.lowercased() else {
+            throw SceneDocument.DocumentError.identityMismatch
+        }
+        sceneResource = reference
     }
 
     var isExactRoundNormalCarrier: Bool {
@@ -160,16 +166,27 @@ struct ImportedModel: Equatable {
 
     @MainActor
     static func restoreProjectResource(_ reference: SceneDocument.Resource, projectURL: URL?) async throws -> Self {
-        let bookmarkedURL = try reference.resolve()
+        let bookmark = Result { try reference.resolve() }
         do {
-            return try await load(from: bookmarkedURL, sceneResource: reference)
-        } catch SceneDocument.DocumentError.identityMismatch {
-            // The old path can resolve to a different USDZ after a folder move.
+            return try await load(from: bookmark.get(), sceneResource: reference)
+        } catch {
+            switch error {
+            case SceneDocument.DocumentError.identityMismatch, SceneDocument.DocumentError.identityUnavailable:
+                break
+            case let missing as CocoaError where missing.code == .fileNoSuchFile || missing.code == .fileReadNoSuchFile:
+                break
+            default:
+                throw error
+            }
+            // An old bookmark may fail to resolve after its containing folder is copied and removed.
             guard (reference.filename as NSString).pathExtension.lowercased() == "usdz",
                   let projectURL, let expected = reference.sha256?.lowercased(),
-                  let candidate = try await uniqueAdjacentProjectResource(of: bookmarkedURL, filename: reference.filename,
-                                                                         projectURL: projectURL, expected: expected) else {
-                throw SceneDocument.DocumentError.identityMismatch
+                  let previous = (try? bookmark.get()) ?? reference.bookmarkedFileURL,
+                  let candidate = try await uniqueMatchingOriginal(in: projectURL.deletingLastPathComponent(),
+                                                                   previous: previous, filename: reference.filename,
+                                                                   expected: expected, excludingPrevious: true,
+                                                                   fingerprint: resourceFingerprint) else {
+                throw error
             }
             let scoped = candidate.startAccessingSecurityScopedResource()
             defer { if scoped { candidate.stopAccessingSecurityScopedResource() } }
@@ -178,32 +195,80 @@ struct ImportedModel: Equatable {
         }
     }
 
-    private static func uniqueAdjacentProjectResource(of bookmarkedURL: URL, filename: String,
-                                                      projectURL: URL, expected: String) async throws -> URL? {
-        let directory = projectURL.deletingLastPathComponent().resolvingSymlinksInPath()
-        let previous = bookmarkedURL.resolvingSymlinksInPath()
-        let previousFolderName = previous.deletingLastPathComponent().lastPathComponent
+    struct FolderRecoveryRequest: Sendable {
+        let id: UUID
+        let resource: SceneDocument.Resource
+        let isLoaded: Bool
+    }
+
+    /// Match just the chosen directory and the original containing folder beside it.
+    /// Share hashes across instances of the same source for this one attempt.
+    static func folderRecoveryCandidates(for requests: [FolderRecoveryRequest], in folder: URL) async throws
+        -> [(id: UUID, url: URL)] {
+        guard folder.isFileURL else { throw SceneDocument.DocumentError.fileURLRequired }
+        var fingerprints: [URL: String?] = [:]
+        func fingerprint(_ url: URL) async -> String? {
+            let key = url.standardizedFileURL.resolvingSymlinksInPath()
+            if let cached = fingerprints[key] { return cached }
+            let result = await resourceFingerprint(url)
+            fingerprints[key] = .some(result)
+            return result
+        }
+
+        var matches: [(id: UUID, url: URL)] = []
+        for request in requests {
+            try Task.checkCancellation()
+            let resource = request.resource
+            guard (resource.filename as NSString).pathExtension.lowercased() == "usdz",
+                  let expected = resource.sha256?.lowercased() else { continue }
+            let previous = try? resource.resolve()
+            if request.isLoaded, let previous {
+                let scoped = previous.startAccessingSecurityScopedResource()
+                defer { if scoped { previous.stopAccessingSecurityScopedResource() } }
+                if (!resource.requiresSecurityScope || scoped), await fingerprint(previous) == expected { continue }
+            }
+            if let match = try await uniqueMatchingOriginal(in: folder, previous: previous, filename: resource.filename,
+                                                            expected: expected, excludingPrevious: false,
+                                                            fingerprint: fingerprint) {
+                matches.append((request.id, match))
+            }
+        }
+        try Task.checkCancellation()
+        return matches
+    }
+
+    private static func resourceFingerprint(_ url: URL) async -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try? await SceneDocument.Resource.fingerprint(of: url)
+    }
+
+    private static func uniqueMatchingOriginal(in folder: URL, previous bookmarkedURL: URL?, filename: String,
+                                               expected: String, excludingPrevious: Bool,
+                                               fingerprint: (URL) async -> String?) async throws -> URL? {
+        let directory = folder.resolvingSymlinksInPath()
+        let previous = bookmarkedURL?.resolvingSymlinksInPath()
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .volumeIdentifierKey]
         guard let volume = (try? directory.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier) as? NSObject else {
             return nil
         }
 
-        // The adjacent file or the original containing folder beside the project can travel with it.
-        // Derive these two paths from the saved reference and do not search other folders.
         let direct = directory.appendingPathComponent(filename)
-        let sibling = directory.appendingPathComponent(previousFolderName, isDirectory: true).appendingPathComponent(filename)
+        var candidates = [direct]
+        if let previousFolder = previous?.deletingLastPathComponent().lastPathComponent, !previousFolder.isEmpty {
+            let sibling = directory.appendingPathComponent(previousFolder, isDirectory: true).appendingPathComponent(filename)
+            if sibling != direct { candidates.append(sibling) }
+        }
         var match: URL?
-        for candidate in direct == sibling ? [direct] : [direct, sibling] {
+        for candidate in candidates {
             try Task.checkCancellation()
             let location = candidate.standardizedFileURL
-            guard location != previous, location.resolvingSymlinksInPath() == location,
+            guard (!excludingPrevious || location != previous), location.resolvingSymlinksInPath() == location,
                   let values = try? location.resourceValues(forKeys: keys), values.isRegularFile == true,
                   (values.volumeIdentifier as? NSObject) == volume else { continue }
-            let scoped = location.startAccessingSecurityScopedResource()
-            defer { if scoped { location.stopAccessingSecurityScopedResource() } }
-            let fingerprint = try? await SceneDocument.Resource.fingerprint(of: location)
+            let digest = await fingerprint(location)
             try Task.checkCancellation()
-            guard fingerprint == expected else { continue }
+            guard digest == expected else { continue }
             guard match == nil else { return nil }
             match = location
         }
@@ -236,7 +301,16 @@ struct ImportedModel: Equatable {
             digest = loaded.sha256
         } else {
             separate = nil
-            digest = try? await SceneDocument.Resource.fingerprint(of: url)
+            do {
+                digest = try await SceneDocument.Resource.fingerprint(of: url)
+            } catch let error as CocoaError where format == "usdz" && expectedSHA256 == nil &&
+                (error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile) {
+                throw LoadError.sourceMissing
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                digest = nil
+            }
         }
         try Task.checkCancellation()
         if let expectedSHA256 {
@@ -268,6 +342,7 @@ struct ImportedModel: Equatable {
             model = try loaded.makeEntity()
             staticMesh = loaded
         } else {
+            guard MTLCreateSystemDefaultDevice() != nil else { throw LoadError.metalUnavailable }
             model = try await Entity(contentsOf: url)
             try Task.checkCancellation()
             cache.coverage = try await ImportedOpacityTextures.read(from: url, model: model)
@@ -321,6 +396,22 @@ struct ImportedModel: Equatable {
 
     @MainActor
     func makeEntity() -> Entity { content.clone(recursive: true) }
+
+    @MainActor
+    var authoredMouthPosition: SIMD3<Float>? {
+        var pending = Array(content.children)
+        var marker: Entity?
+        while let node = pending.popLast() {
+            if node.name == "MouthAnchor" {
+                guard marker == nil, node.components[ModelComponent.self] == nil else { return nil }
+                marker = node
+            }
+            pending.append(contentsOf: node.children)
+        }
+        guard let point = marker?.position(relativeTo: content),
+              point.indices.allSatisfy({ point[$0].isFinite }) else { return nil }
+        return point
+    }
 
     struct PreparedMembraneViewport {
         let identity: ImportedSurfaceForce.GeometryIdentity

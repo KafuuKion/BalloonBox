@@ -24,6 +24,10 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
         }
     }
 
+    private enum Scope: String, Codable, Sendable { case anchorsOnly }
+
+    private let scope: Scope?
+    var isAnchorOnly: Bool { scope == .anchorsOnly }
     private let version: Int
     let angles: [String: SIMD3<Float>]
     let expressions: [String: Float]
@@ -32,11 +36,21 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
     var sourceModelFingerprint: String? { playback?.modelSHA256 ?? modelSHA256 }
 
     init(edit: VRMAvatar.Edit, playback: VRMPosePlaybackSnapshot? = nil, modelSHA256: String? = nil) {
+        scope = nil
         version = playback == nil ? 1 : 2
         self.playback = playback
         self.modelSHA256 = playback == nil ? modelSHA256 : nil
         angles = edit.angles.filter { $0.value != .zero }
         expressions = edit.expressions.filter { $0.value != 0 }
+    }
+
+    init(anchors: [VRMPosePlaybackSnapshot.Anchor], modelSHA256: String) throws {
+        version = 3
+        scope = .anchorsOnly
+        playback = try VRMPosePlaybackSnapshot(modelSHA256: modelSHA256, anchors: anchors)
+        self.modelSHA256 = nil
+        angles = [:]
+        expressions = [:]
     }
 
     func recordingSource(modelFingerprint: String) -> Self {
@@ -76,17 +90,29 @@ struct VRMPosePreset: Codable, Equatable, Sendable {
 
     /// Use for a validated playback transaction or an explicit choice to apply only bones and expressions.
     func manualEdit(for avatar: VRMAvatar) throws -> VRMAvatar.Edit {
+        guard !isAnchorOnly else { throw Failure.playbackRequiresValidation }
+        try checkChannels(for: avatar)
+        return VRMAvatar.Edit(angles: angles, expressions: expressions)
+    }
+
+    func checkChannels(for avatar: VRMAvatar) throws {
         try validate()
         let missingBones = Set(angles.keys).subtracting(avatar.bones)
         let missingExpressions = Set(expressions.keys).subtracting(avatar.expressions)
         let missing = missingBones.union(missingExpressions)
         guard missing.isEmpty else { throw Failure.unsupportedChannels(missing.sorted()) }
-        return VRMAvatar.Edit(angles: angles, expressions: expressions)
     }
 
     private func validate() throws {
-        guard version == 1 || version == 2 else { throw Failure.unsupportedVersion(version) }
-        guard (version == 2) == (playback != nil) else { throw Failure.invalidFile }
+        switch version {
+        case 1, 2:
+            guard scope == nil, (version == 2) == (playback != nil) else { throw Failure.invalidFile }
+        case 3:
+            guard isAnchorOnly, let playback, playback.spring == nil, !playback.anchors.isEmpty,
+                  modelSHA256 == nil, angles.isEmpty, expressions.isEmpty else { throw Failure.invalidFile }
+        default:
+            throw Failure.unsupportedVersion(version)
+        }
         try playback?.validate()
         guard modelSHA256.map({ hash in
             hash.utf8.count == 64 && hash.lowercased().utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&

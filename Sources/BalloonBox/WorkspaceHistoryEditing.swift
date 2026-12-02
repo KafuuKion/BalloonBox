@@ -3,15 +3,50 @@ import Foundation
 extension SceneState {
     func applyVRMPosePreset(_ preset: VRMPosePreset, to id: UUID, includePlayback: Bool = true) throws {
         let prepared = try vrm.preparePosePreset(preset, to: id, includePlayback: includePlayback)
-        try edit("应用人物姿势") {
+        try edit(preset.isAnchorOnly ? "应用人物锚点" : "应用人物姿势") {
             try vrm.applyPreparedPosePreset(prepared)
-            vrm.setSpringPaused(true, for: id)
+            if includePlayback, !preset.isAnchorOnly, preset.playback != nil {
+                vrm.setSpringPaused(true, for: id)
+            }
+        }
+    }
+
+    func setVRMSpringPaused(_ paused: Bool, for id: UUID) {
+        guard vrm.hasSpringPlayback(for: id), vrm.isSpringPaused(for: id) != paused else { return }
+        edit(paused ? "暂停人物发束" : "继续人物发束") {
+            vrm.setSpringPaused(paused, for: id)
         }
     }
 
     func editVRMAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], for id: UUID, action: String) throws {
         let prepared = try vrm.prepareSurfaceAnchors(anchors, for: id)
         try edit(action) { try vrm.applySurfaceAnchors(prepared) }
+    }
+
+    func enabledVRMSurfaceAnchor(onSameJointAs surface: VRMPhotoStage.SurfaceAnchor.SurfacePoint,
+                                 for id: UUID) -> VRMPhotoStage.SurfaceAnchor? {
+        guard let avatar = vrm.subject(withID: id)?.avatar,
+              let joint = avatar.springAnchorBinding(surface)?.node else { return nil }
+        return vrm.anchors(for: id).first {
+            $0.isEnabled && avatar.springAnchorBinding($0.attachment)?.node == joint
+        }
+    }
+
+    func placeVRMSurfaceAnchor(at surface: VRMPhotoStage.SurfaceAnchor.SurfacePoint, for id: UUID) throws {
+        guard selection == id, let subject = vrm.subject(withID: id) else {
+            throw VRMPosePreset.Failure.changedSubject
+        }
+        let existing = enabledVRMSurfaceAnchor(onSameJointAs: surface, for: id)
+        guard existing?.attachment != surface, let point = try subject.surfacePosition(surface) else { return }
+        let new = try vrm.makeSurfaceAnchor(surface, at: point, for: id)
+        let anchors = vrm.anchors(for: id)
+        if let existing {
+            let moved = VRMPhotoStage.SurfaceAnchor(id: existing.id, attachment: new.attachment,
+                targetInModel: new.targetInModel, isEnabled: existing.isEnabled)
+            try editVRMAnchors(anchors.map { $0.id == existing.id ? moved : $0 }, for: id, action: "移动人物锚点")
+        } else {
+            try editVRMAnchors(anchors + [new], for: id, action: "添加人物锚点")
+        }
     }
 
     func editVRMLocalSpringForce(_ force: VRMLocalSpringForce?, for id: UUID, action: String) throws {

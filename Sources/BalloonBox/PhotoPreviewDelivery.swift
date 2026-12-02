@@ -78,6 +78,15 @@ enum PhotoPreviewOutput: Sendable {
     case ready(PhotoExportSnapshot, PhotoBackground.RenderRequest)
     case render(PhotoBackground.RenderRequest)
 
+    private var request: PhotoBackground.RenderRequest {
+        switch self {
+        case .ready(_, let request), .render(let request): request
+        }
+    }
+
+    var mode: PhotoBackground.RenderMode { request.mode }
+    var hasCaptureMetadata: Bool { request.hasCaptureMetadata }
+
     var knownDepth: Bool? {
         if case .ready(let frame, _) = self { return frame.depth != nil }
         return nil
@@ -92,8 +101,7 @@ enum PhotoPreviewOutput: Sendable {
         case .render(let original):
             request = original
         }
-        let frame = try await request.render(captureLayers: captureLayers)
-        return PhotoExportSnapshot(frame: frame)
+        return try await request.exportSnapshot(captureLayers: captureLayers)
     }
 }
 
@@ -215,6 +223,9 @@ final class PhotoPreviewDelivery {
             return .objectPreview(dragFrame.frame)
         }
         let current = displayed?.revision == revision ? displayed?.presentation : nil
+        // A released drag can already show the current pose before its settled
+        // render finishes. Keep that pose when the next gesture starts.
+        if case .objectPreview? = current { return current }
         if !preferCompleted, let current { return current }
         if let lastCompleted, lastCompleted.revision.source == revision.source {
             return lastCompleted.presentation
@@ -231,10 +242,44 @@ final class PhotoPreviewDelivery {
         return frame
     }
 
+    func focus(at point: SIMD2<Double>, in frame: PhotoBackground.Frame, for revision: Revision, scene: SceneState,
+               photography: PhotoBackground, vrm: VRMPhotoStage) async -> Bool {
+        let session = scene.projectSession
+        func isCurrent() -> Bool {
+            scene.projectSession === session && scene.sceneHistory?.holdsPhotographyPreview != true &&
+                revision == Revision(scene: scene, photography: photography, vrm: vrm, previewSize: revision.previewSize)
+        }
+        let lens = photography.lensSettings
+        guard lens.isEnabled, isCurrent(), let depth = frame.depth else { return false }
+        let photograph = frame.photoDepth
+        let opticalCenter = frame.cameraGeometry.map { $0.center / $0.dimensions } ?? [0.5, 0.5]
+        let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
+        let result = await Task.detached {
+            CameraLensFrame.focus(at: point, visibleDepth: depth, photograph: photograph, lens: lens,
+                                  previewInputs: inputs, opticalCenter: opticalCenter)
+        }.value
+        guard !Task.isCancelled, isCurrent(), let result else { return false }
+        guard result != lens else { return true }
+        return scene.edit("点按对焦") {
+            photography.setLensSettings(result)
+            return true
+        } == true
+    }
+
     func output(for revision: Revision) -> PhotoPreviewOutput? {
         guard revision.unavailableResourceNames.isEmpty, displayed?.revision == revision,
               case .complete(_, let output) = displayed?.presentation else { return nil }
         return output
+    }
+
+    func captureForSave(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                        revision: Revision) throws -> PhotoPreviewOutput? {
+        guard photography.showsPreview, scene.sceneHistory?.holdsPhotographyPreview != true,
+              revision.unavailableResourceNames.isEmpty else { return nil }
+        let sample = SimulationSample(scene: scene, vrm: vrm)
+        if lastRenderedContent?.sample.matchesRenderedContent(sample) == true,
+           let output = output(for: revision) { return output }
+        return .render(try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera))
     }
 
     func isDevelopingLens(for revision: Revision) -> Bool {
@@ -255,6 +300,7 @@ final class PhotoPreviewDelivery {
         var sampledObject = drag.initialObject
         let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let objectID = drag.initialObject.id
+        let projection = PhotoDragProjection(movingID: objectID)
         let token = drag.token
         let changes = Observations<Void, Never>.untilFinished {
             guard scene.sceneHistory?.photoObjectDrag?.token == token,
@@ -272,8 +318,14 @@ final class PhotoPreviewDelivery {
             // Keep the lightweight photo canvas and depth projection. Skip costly optics while moving.
             let size = (revision.previewSize ?? request.nativeSize).limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
             let frame = try await request.render(previewSize: size, editingQuality: .fast,
-                                                 previewInputs: inputs, recordsPreviewDepth: false)
+                                                 previewInputs: inputs, recordsPreviewDepth: false, dragProjection: projection)
             guard isCurrent() else { throw CancellationError() }
+            // If the pointer returned to the displayed pose, do not replace it
+            // with the intervening pose or render the displayed pose again.
+            if let currentObject = scene.workspaceObject(objectID), let dragFrame,
+               dragFrame.token == token, dragFrame.revision == revision, Self.samePose(dragFrame.object, currentObject) {
+                continue
+            }
             dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
             sampledObject = object
         }
@@ -298,6 +350,19 @@ final class PhotoPreviewDelivery {
         guard finished(for: revision) != nil, let lastRenderedContent,
               lastRenderedContent.useOutputSize == useOutputSize else { return false }
         return lastRenderedContent.sample.matchesRenderedContent(sample)
+    }
+
+    func needsOutputSizeRender(for revision: Revision, sample: SimulationSample,
+                               requested: Revision?, previousFailed: Bool) -> Bool {
+        if requested == revision, !previousFailed, finished(for: revision) == nil { return false }
+        return !canReuseCompleted(for: revision, sample: sample, useOutputSize: true)
+    }
+
+    private func makeRequest(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                             camera: WorkspaceCamera) throws -> PhotoBackground.RenderRequest {
+        try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
+            avatars: vrm.subjects, workspaceCamera: camera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
     }
 
     func render(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage, revision: Revision,
@@ -325,9 +390,7 @@ final class PhotoPreviewDelivery {
             }
         }
         let renderedSample = SimulationSample(scene: scene, vrm: vrm)
-        let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode,
-            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
-            importedMembranes: scene.importedMembraneSurfaces)
+        let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)

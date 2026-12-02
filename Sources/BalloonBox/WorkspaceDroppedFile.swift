@@ -107,7 +107,6 @@ struct WorkspaceFileBatch {
     }
 
     var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
-    var hasPendingProject: Bool { remaining.contains { $0.kind == .project } }
     var hasPendingPose: Bool { remaining.contains { $0.kind == .pose } }
 
     mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
@@ -126,6 +125,7 @@ struct WorkspacePoseTarget: Identifiable {
 struct WorkspacePoseDropPlan {
     let compatible: [WorkspacePoseTarget]
     let preferred: WorkspacePoseTarget?
+    let selectedSourceIndex: Int?
     let includesPlayback: Bool
     let manualOnlyExplanation: String?
     let unavailableMatchExplanation: String?
@@ -146,6 +146,12 @@ struct WorkspacePoseDropPlan {
         }
 
         let matches = source.map { stage.poseSubjects(matching: $0) } ?? []
+        if preset.isAnchorOnly, matches.isEmpty {
+            if let missingSource {
+                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用这些锚点。")
+            }
+            throw VRMPosePlaybackSnapshot.Failure.differentModel
+        }
         includesPlayback = preset.playback != nil && !matches.isEmpty
         if preset.playback != nil && matches.isEmpty {
             manualOnlyExplanation = missingSource.map {
@@ -164,7 +170,7 @@ struct WorkspacePoseDropPlan {
         }
         let requiredIDs = needsSourceChoice || includesPlayback ? Set(matches.map(\.id)) : nil
         let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
-        let checked: [(target: WorkspacePoseTarget, edit: Result<VRMAvatar.Edit, Error>)] = subjects.enumerated().compactMap {
+        let checked: [(target: WorkspacePoseTarget, channels: Result<Void, Error>)] = subjects.enumerated().compactMap {
             index, subject in
             guard requiredIDs?.contains(subject.id) != false else { return nil }
             let name = subject.avatar.name
@@ -177,11 +183,11 @@ struct WorkspacePoseDropPlan {
             }
             if selectedID == subject.id { detail += " · 当前选中" }
             let target = WorkspacePoseTarget(id: subject.id, name: name, choiceTitle: "\(name)（\(detail)）")
-            return (target: target, edit: Result { try preset.manualEdit(for: subject.avatar) })
+            return (target: target, channels: Result { try preset.checkChannels(for: subject.avatar) })
         }
 
         compatible = checked.compactMap { candidate in
-            if case .success = candidate.edit { return candidate.target }
+            if case .success = candidate.channels { return candidate.target }
             return nil
         }
         guard !compatible.isEmpty else {
@@ -189,11 +195,16 @@ struct WorkspacePoseDropPlan {
                 throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
             }
             if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
-            if checked.count == 1, let only = checked.first { _ = try only.edit.get() }
+            if checked.count == 1, let only = checked.first { try only.channels.get() }
             throw PhotoCheckError("场景中的可用人物缺少此姿势需要的骨骼或表情。请选择兼容的 VRM 人物并导入后再试。")
         }
 
         preferred = !needsSourceChoice && matches.count == 1 ? compatible.first { $0.id == matches[0].id } : nil
+        selectedSourceIndex = if matches.count > 1, let selectedID {
+            compatible.firstIndex { $0.id == selectedID }
+        } else {
+            nil
+        }
     }
 }
 
@@ -203,11 +214,30 @@ final class WorkspaceFileDrop {
     @ObservationIgnored private(set) weak var window: NSWindow?
     private(set) var hasWindow = false
     var task: Task<Void, Never>?
-    var modelsNeedingRole: [ImportedModel] = []
+    @ObservationIgnored var prepareDeparture: (@MainActor () async -> Bool)?
+    @ObservationIgnored private var reviewingDeparture = false
+    @ObservationIgnored private var closeDelegate: WorkspaceCloseDelegate?
+
+    func reviewDeparture() async -> Bool {
+        guard !reviewingDeparture, let prepareDeparture else { return false }
+        reviewingDeparture = true
+        defer { reviewingDeparture = false }
+        return await prepareDeparture()
+    }
 
     func updateWindow(_ window: NSWindow?) {
+        guard self.window !== window else { return }
+        // Keep SwiftUI's own window delegate handling in place.
+        if let previousWindow = self.window, let closeDelegate, previousWindow.delegate === closeDelegate {
+            previousWindow.delegate = closeDelegate.downstream
+        }
         self.window = window
         hasWindow = window != nil
+        closeDelegate = window.map { window in
+            let delegate = WorkspaceCloseDelegate(workspace: self, downstream: window.delegate)
+            window.delegate = delegate
+            return delegate
+        }
     }
 
     static func saveProjectCopy(_ document: SceneDocument, using selection: SceneDocumentPanels.SaveSelection,
@@ -253,12 +283,47 @@ final class WorkspacePosePicker: NSPopUpButton {
         self.confirm = confirm
         target = self
         action = #selector(selectionChanged)
-        selectItem(at: 0)
         selectionChanged()
     }
 
     @objc private func selectionChanged() {
         confirm?.isEnabled = indexOfSelectedItem > 0
+    }
+}
+
+@MainActor
+private final class WorkspaceCloseDelegate: NSObject, NSWindowDelegate {
+    private weak var workspace: WorkspaceFileDrop?
+    // Objective-C calls NSObject's forwarding hooks without actor annotations.
+    // AppKit owns the downstream delegate and dispatches its window callbacks on the main thread.
+    nonisolated(unsafe) private(set) weak var downstream: (any NSWindowDelegate)?
+    private var approved = false
+
+    init(workspace: WorkspaceFileDrop, downstream: (any NSWindowDelegate)?) {
+        self.workspace = workspace
+        self.downstream = downstream
+    }
+
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || downstream?.responds(to: selector) == true
+    }
+
+    nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+        if let downstream, downstream.responds(to: selector) { return downstream }
+        return super.forwardingTarget(for: selector)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if approved { return downstream?.windowShouldClose?(sender) ?? true }
+        guard let workspace else { return downstream?.windowShouldClose?(sender) ?? true }
+        Task { @MainActor [weak self, weak sender] in
+            guard await workspace.reviewDeparture(), let self, let sender,
+                  sender.delegate === self else { return }
+            approved = true
+            defer { approved = false }
+            sender.performClose(nil)
+        }
+        return false
     }
 }
 

@@ -26,7 +26,7 @@ struct CameraBokehPupil {
         axis = SIMD2(radial.x * cs - radial.y * sn, radial.x * sn + radial.y * cs)
         // A mild off-axis astigmatic stretch gives round pupils a rotating
         // defocus footprint as well. Centre-field circular pupils stay symmetric.
-        squeeze = 1 + 0.55 * fieldStrength * abs(sin(angle))
+        squeeze = bladeCount < 3 ? 1 + 0.55 * fieldStrength * abs(sin(angle)) : 1
         clipOffset = radial * Self.catEyeOffset(amount: catsEye, fieldStrength: fieldStrength)
         if bladeCount >= 3 {
             let count = min(32, bladeCount)
@@ -89,7 +89,8 @@ struct CameraBokehPupil {
     static func boosted(_ linearRGB: SIMD3<Float>, amount: Float) -> SIMD3<Float> {
         let luminance = 0.2126 * linearRGB.x + 0.7152 * linearRGB.y + 0.0722 * linearRGB.z
         let excess = max(0, luminance - 0.72)
-        let gain = 1 + min(1, max(0, amount)) * (excess / (0.75 + excess))
+        let strength = min(Float(CameraLensSettings.highlightBoostRange.upperBound), max(0, amount))
+        let gain = 1 + strength * (excess / (0.75 + excess))
         return linearRGB * gain
     }
 }

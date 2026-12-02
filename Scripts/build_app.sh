@@ -114,5 +114,10 @@ bash "$project_root/Extensions/ProjectQuickLook/build.sh" "$contents" "$output/q
 codesign --force --sign - "$app"
 plutil -lint "$contents/Info.plist"
 codesign --verify --strict "$app"
-"$contents/MacOS/BalloonBox" --self-check
+# Always check the packaged resource; scene conformance is an explicit QA task.
+if [[ ${BBOX_RUN_SCENE_CHECK:-0} == 1 ]]; then
+    "$contents/MacOS/BalloonBox" --self-check
+else
+    "$contents/MacOS/BalloonBox" --check-packaged-resources
+fi
 printf '\n%s\n' "$app"

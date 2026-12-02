@@ -1,29 +1,21 @@
+import AppKit
 import SwiftUI
 
 private typealias MouseNavigation = WorkspaceMouseNavigation
 
-private extension MouseNavigation.Modifiers {
-    var keyNames: [String] {
-        var names: [String] = []
-        if contains(.control) { names.append("Control") }
-        if contains(.option) { names.append("Option") }
-        if contains(.shift) { names.append("Shift") }
-        return names
-    }
-}
-
-private extension MouseNavigation.Chord {
-    var displayName: String { (modifiers.keyNames + [button.label]).joined(separator: "+") }
-}
-
 struct WorkspaceNavigationSettings: View {
     private let navigation: MouseNavigation
+    private let keyboardNavigation: WorkspaceKeyboardNavigation
+    @State private var command = WorkspaceNavigationCommand.panLeft
+    @State private var recording: WorkspaceNavigationCommand?
+    @State private var shortcutError: String?
     @AppStorage(TransformTool.combinedControlsPreference) private var combinesMoveAndRotate = false
     @State private var draft: MouseNavigation.Mapping
     @State private var saveError: String?
 
-    init(navigation: WorkspaceMouseNavigation = .shared) {
+    init(navigation: WorkspaceMouseNavigation = .shared, keyboardNavigation: WorkspaceKeyboardNavigation = .shared) {
         self.navigation = navigation
+        self.keyboardNavigation = keyboardNavigation
         _draft = State(initialValue: navigation.custom)
     }
 
@@ -41,7 +33,12 @@ struct WorkspaceNavigationSettings: View {
             try draft.validate()
             return nil
         } catch {
-            return error.localizedDescription
+            let message = error.localizedDescription
+            guard case let .duplicate(chord, _, _)? = error as? MouseNavigation.BindingError else { return message }
+            if let applied = navigation.action(for: chord) {
+                return "\(message)当前生效的操作是「\(applied.label)」。"
+            }
+            return "\(message)该组合当前空闲。"
         }
     }
 
@@ -92,10 +89,11 @@ struct WorkspaceNavigationSettings: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            keyboardShortcuts
             Section("触控板与滚轮") {
                 Text("双指滑动环绕，Shift+双指滑动平移。捏合、滚轮或按住Control或Command双指上下滑动可缩放。")
             }
-            Button("恢复默认导航设置") {
+            Button("恢复默认鼠标设置") {
                 navigation.restoreDefaults()
                 draft = navigation.custom
                 saveError = nil
@@ -106,6 +104,59 @@ struct WorkspaceNavigationSettings: View {
         .formStyle(.grouped)
         .frame(width: 500, height: navigation.preset == .custom ? 510 : 440)
         .onAppear { draft = navigation.custom }
+    }
+
+    private var keyboardShortcuts: some View {
+        Section("视口键盘快捷键") {
+            Picker("相机动作", selection: $command) {
+                ForEach(WorkspaceNavigationCommand.allCases) { action in
+                    Text(action.rawValue).tag(action)
+                }
+            }
+            .onChange(of: command) {
+                recording = nil
+                shortcutError = nil
+            }
+            LabeledContent("快捷键", value: keyboardNavigation.label(for: command))
+            HStack {
+                Button("录入快捷键…") {
+                    recording = command
+                    shortcutError = nil
+                }
+                .disabled(recording != nil)
+                Button("清除") { assign(nil, to: command) }
+                    .disabled(keyboardNavigation.chords(for: command).isEmpty || recording != nil)
+                Spacer()
+                Button("恢复默认键盘") {
+                    recording = nil
+                    shortcutError = nil
+                    keyboardNavigation.restoreDefaults()
+                }
+                .disabled(!keyboardNavigation.hasOverrides)
+            }
+            if let recording {
+                Text("按下键或组合，按 Esc 取消。")
+                    .background(CameraShortcutRecorder { event in
+                        self.recording = nil
+                        if let chord = WorkspaceKeyboardNavigation.Chord(event: event), chord != WorkspaceKeyboardNavigation.Chord("\u{1B}") {
+                            assign(chord, to: recording)
+                        }
+                    })
+            }
+            if let shortcutError {
+                Label(shortcutError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func assign(_ chord: WorkspaceKeyboardNavigation.Chord?, to command: WorkspaceNavigationCommand) {
+        do {
+            try keyboardNavigation.setShortcut(chord, for: command)
+            shortcutError = nil
+        } catch {
+            shortcutError = error.localizedDescription
+        }
     }
 
     private func chordEditor(for action: MouseNavigation.Action) -> some View {
@@ -132,5 +183,47 @@ struct WorkspaceNavigationSettings: View {
             .accessibilityLabel(action.label + "鼠标按钮")
         }
         .labelsHidden()
+    }
+}
+
+private struct CameraShortcutRecorder: NSViewRepresentable {
+    let onKey: (NSEvent) -> Void
+
+    func makeNSView(context: Context) -> RecorderView {
+        let view = RecorderView()
+        view.onKey = onKey
+        return view
+    }
+
+    func updateNSView(_ view: RecorderView, context: Context) {
+        view.onKey = onKey
+    }
+
+    final class RecorderView: NSView {
+        var onKey: ((NSEvent) -> Void)?
+        override var acceptsFirstResponder: Bool { true }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                window?.makeFirstResponder(self)
+            }
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self, event.type == .keyDown else { return false }
+            return record(event)
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if !record(event) { super.keyDown(with: event) }
+        }
+
+        private func record(_ event: NSEvent) -> Bool {
+            guard let onKey else { return false }
+            if !event.isARepeat { onKey(event) }
+            return true
+        }
     }
 }

@@ -40,12 +40,17 @@ enum PhotoOutput {
     }
 
     static func hdrPNGImage(_ master: CGImage) throws -> CGImage {
-        let image = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
-        guard let raster = context.createCGImage(image, from: image.extent, format: .RGBA16, colorSpace: pq),
-              raster.bitsPerComponent == 16, raster.colorSpace?.name == pq.name else {
-            throw PhotoCheckError("无法生成 16 位 BT.2100 PQ PNG 画面。")
-        }
-        return raster
+        let image = try presentationImage(master, hdrEnabled: true)
+        let bitmapInfo = CGBitmapInfo.byteOrder16Little.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let error = PhotoCheckError("无法生成 16 位 BT.2100 PQ PNG 画面。")
+        guard let raster = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 16,
+                                     bytesPerRow: 0, space: pq, bitmapInfo: bitmapInfo) else { throw error }
+        // Convert into PQ without display-dependent tone mapping.
+        raster.setEDRTargetHeadroom(0)
+        raster.setBlendMode(.copy)
+        raster.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let result = raster.makeImage() else { throw error }
+        return result
     }
 
     private static func sdrImage(_ master: CGImage, format: CIFormat, colorSpace: CGColorSpace,
@@ -72,6 +77,14 @@ enum PhotoOutput {
 
     static func jpegData(_ master: CGImage, depth: PhotoFrameDepth?, exif: PhotoCaptureMetadata?,
                          projection: PhotoIntrinsics?, quality: Double) throws -> Data {
+        try gainMapData(master, format: .jpeg, depth: depth, exif: exif, projection: projection, quality: quality)
+    }
+
+    enum GainMapFormat: String { case jpeg = "JPEG", heic = "HEIC" }
+
+    static func gainMapData(_ master: CGImage, format: GainMapFormat, depth: PhotoFrameDepth?,
+                            exif: PhotoCaptureMetadata?, projection: PhotoIntrinsics?,
+                            usesBackgroundDepthRaster: Bool = false, quality: Double) throws -> Data {
         let hdr = CIImage(cgImage: try presentationImage(master, hdrEnabled: true))
         let embedsHDR = hdr.contentHeadroom > 1
         let sdr = CIImage(cgImage: try sdrImage(master, format: .RGBA8, colorSpace: displayP3, deferred: true))
@@ -81,22 +94,31 @@ enum PhotoOutput {
             options[.hdrImage] = hdr
             options[.hdrGainMapAsRGB] = true
         }
-        if let depth { options[.avDepthData] = try exportDisparity(depth, matching: master) }
-        guard let encoded = context.jpegRepresentation(of: image, colorSpace: displayP3, options: options) else {
-            throw PhotoCheckError("无法完成JPEG编码。")
+        if let depth {
+            options[.avDepthData] = try exportDisparity(depth, matching: master, usesBackgroundDepthRaster: usesBackgroundDepthRaster)
         }
+        let representation = switch format {
+        case .jpeg: context.jpegRepresentation(of: image, colorSpace: displayP3, options: options)
+        case .heic: context.heifRepresentation(of: image, format: .RGBA8, colorSpace: displayP3, options: options)
+        }
+        guard let encoded = representation else { throw PhotoCheckError("无法完成\(format.rawValue)编码。") }
+        let backgroundDepthRaster = usesBackgroundDepthRaster ? depth.map { SIMD2($0.width, $0.height) } : nil
         let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height,
-            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true)
-        let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: "JPEG")
+            relativeDepthIsInSceneMetres: depth?.relativeDepthIsInSceneMetres == true, backgroundDepthRaster: backgroundDepthRaster)
+        let result = try PhotoCompositionMetadata.add(metadata, to: encoded, format: format.rawValue)
         if embedsHDR || depth != nil {
             guard let source = CGImageSourceCreateWithData(result as CFData, nil) else {
-                throw PhotoCheckError("无法核对已编码的JPEG。")
+                throw PhotoCheckError("无法核对已编码的\(format.rawValue)。")
             }
+            let index = CGImageSourceGetPrimaryImageIndex(source)
             if embedsHDR {
-                let expanded = CIImage(cgImageSource: source, index: 0, options: [.expandToHDR: true])
-                guard expanded.contentHeadroom > 1 else { throw PhotoCheckError("编码后的JPEG缺少HDR增益图。") }
+                if format == .heic, CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, kCGImageAuxiliaryDataTypeISOGainMap) == nil {
+                    throw PhotoCheckError("编码后的HEIC缺少自适应HDR增益图。")
+                }
+                let expanded = CIImage(cgImageSource: source, index: index, options: [.expandToHDR: true])
+                guard expanded.contentHeadroom > 1 else { throw PhotoCheckError("编码后的\(format.rawValue)缺少HDR高光。") }
             }
-            try depth?.verifyDisparity(in: source, index: 0, format: "JPEG")
+            try depth?.verifyDisparity(in: source, index: index, format: format.rawValue)
         }
         return result
     }

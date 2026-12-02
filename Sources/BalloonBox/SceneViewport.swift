@@ -16,8 +16,12 @@ struct SceneViewport: View {
     @State private var framingRequest = 0
     @State private var showsFocalLength = false
     @State private var focalLengthText = ""
+    @State private var focalLengthEdited = false
+    @State private var convertedFocalLength: Double?
+    @State private var focalLengthSession: ObjectIdentifier?
     @State private var editsVerticalAngle = false
     @State private var viewportSize = CGSize.zero
+    @State private var boxSelectionEnabled = false
 
     static var balloonGeometryName: String {
         guard Self.hasMetalDevice else { return "3D 几何预览" }
@@ -45,6 +49,7 @@ struct SceneViewport: View {
     }
 
     private var enteredFocalLength: Double? {
+        if let convertedFocalLength { return convertedFocalLength }
         guard let value = try? Double(focalLengthText, format: .number) else { return nil }
         if editsVerticalAngle {
             return WorkspaceCamera.equivalentFocalLengthMM(verticalFieldOfViewDegrees: value, aspectRatio: viewportAspect)
@@ -60,9 +65,46 @@ struct SceneViewport: View {
         return value?.formatted(.number.grouping(.never).precision(.significantDigits(1...12))) ?? ""
     }
 
-    private func applyFocalLength(_ focal: Double?) {
+    private func openFocalLength() {
+        focalLengthSession = ObjectIdentifier(state.projectSession)
+        focalLengthEdited = false
+        convertedFocalLength = nil
+        focalLengthText = inputValue(for: state.editorCamera, asAngle: editsVerticalAngle)
+        showsFocalLength = true
+    }
+
+    private func replaceFocalLengthText(_ text: String) {
+        guard text != focalLengthText else { return }
+        focalLengthText = text
+        focalLengthEdited = true
+        convertedFocalLength = nil
+    }
+
+    private func changeFocalLengthUnit(to asAngle: Bool) {
+        guard editsVerticalAngle != asAngle else { return }
+        let proposal = focalLengthEdited ? enteredFocalLength : nil
+        var draft = state.editorCamera
+        if let proposal { draft.equivalentFocalLengthMM = proposal }
+        convertedFocalLength = proposal
+        focalLengthEdited = proposal != nil
+        editsVerticalAngle = asAngle
+        focalLengthText = inputValue(for: draft, asAngle: asAngle)
+    }
+
+    private func commitFocalLength() {
+        guard focalLengthEdited, let focal = enteredFocalLength else { return }
+        applyFocalLength(focal)
+    }
+
+    private func closeFocalLength() {
         showsFocalLength = false
-        guard navigationEnabled else { return }
+        focalLengthSession = nil
+    }
+
+    private func applyFocalLength(_ focal: Double?) {
+        let belongsToCurrentProject = focalLengthSession == ObjectIdentifier(state.projectSession)
+        closeFocalLength()
+        guard navigationEnabled, belongsToCurrentProject else { return }
         state.applyViewFocalLength(focal)
     }
 
@@ -71,7 +113,8 @@ struct SceneViewport: View {
             Button(command.rawValue) {
                 command.perform(in: state, viewportSize: viewportSize, navigationEnabled: navigationEnabled)
             }
-            .disabled(command == .frameSelected && state.selectedObject == nil)
+            .disabled((command == .frameSelected && state.selectedObject == nil) ||
+                      (command == .clearObservationCenter && state.editorCamera.observationPivot == nil))
         }
     }
 
@@ -81,7 +124,7 @@ struct SceneViewport: View {
             Divider()
             navigationButtons([.panLeft, .panRight, .panUp, .panDown])
             Divider()
-            navigationButtons([.zoomIn, .zoomOut, .frameSelected])
+            navigationButtons([.zoomIn, .zoomOut, .frameSelected, .clearObservationCenter])
             Divider()
             SettingsLink { Text("工作区设置…") }
         } label: {
@@ -111,12 +154,15 @@ struct SceneViewport: View {
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
+            boxSelectionEnabled: $boxSelectionEnabled,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
             onObjectTransformEnded: onObjectTransformEnded, projectPreview: projectPreview
         )
         .id(state.viewportRevision)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
+        .onChange(of: ObjectIdentifier(state.projectSession)) { boxSelectionEnabled = false }
+        .onChange(of: state.transformTool) { boxSelectionEnabled = false }
         .overlay(alignment: .bottomLeading) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
@@ -134,12 +180,18 @@ struct SceneViewport: View {
                         .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
                     }
 
+                    Toggle(isOn: $boxSelectionEnabled) {
+                        Label("框选", systemImage: "square.dashed")
+                            .labelStyle(.iconOnly)
+                    }
+                    .toggleStyle(.button)
+                    .buttonStyle(.glass)
+                    .disabled(!navigationEnabled)
+                    .help("拖框选择投影范围与框相交的物体。按 Shift 加选，按 Command 移出选区。按 Esc 退出。普通模式下按 Command 点按可加选或移出单个物体。")
+
                     navigationMenu
 
-                    Button {
-                        focalLengthText = inputValue(for: state.editorCamera, asAngle: editsVerticalAngle)
-                        showsFocalLength = true
-                    } label: {
+                    Button { openFocalLength() } label: {
                         Label("相机视角", systemImage: "camera.aperture")
                             .labelStyle(.iconOnly)
                     }
@@ -148,18 +200,14 @@ struct SceneViewport: View {
                     .help("调整垂直视角或35mm等效焦段")
                     .popover(isPresented: $showsFocalLength) {
                         VStack(alignment: .leading, spacing: 10) {
-                            Picker("视角单位", selection: Binding(get: { editsVerticalAngle }, set: { asAngle in
-                                var draft = state.editorCamera
-                                draft.equivalentFocalLengthMM = enteredFocalLength ?? draft.equivalentFocalLengthMM
-                                editsVerticalAngle = asAngle
-                                focalLengthText = inputValue(for: draft, asAngle: asAngle)
-                            })) {
+                            Picker("视角单位", selection: Binding(get: { editsVerticalAngle }, set: { changeFocalLengthUnit(to: $0) })) {
                                 Text("等效焦段").tag(false)
                                 Text("垂直视角").tag(true)
                             }
                             .pickerStyle(.segmented)
-                            TextField(editsVerticalAngle ? "垂直视角（度）" : "35mm等效焦距（毫米）", text: $focalLengthText)
-                                .onSubmit { if let focal = enteredFocalLength { applyFocalLength(focal) } }
+                            TextField(editsVerticalAngle ? "垂直视角（度）" : "35mm等效焦距（毫米）",
+                                      text: Binding(get: { focalLengthText }, set: { replaceFocalLengthText($0) }))
+                                .onSubmit { commitFocalLength() }
                             if let focal = enteredFocalLength {
                                 let angle = WorkspaceCamera(equivalentFocalLengthMM: focal).verticalFieldOfViewDegrees(aspectRatio: viewportAspect)
                                 Text(editsVerticalAngle ? "35mm等效焦段：\(focal.formatted(.number.precision(.fractionLength(0...2))))毫米"
@@ -169,13 +217,14 @@ struct SceneViewport: View {
                             HStack {
                                 Button("默认垂直38°") { applyFocalLength(nil) }
                                 Spacer()
-                                Button("应用") { if let focal = enteredFocalLength { applyFocalLength(focal) } }
-                                    .disabled(enteredFocalLength == nil)
+                                Button("应用") { commitFocalLength() }
+                                    .disabled(!focalLengthEdited || enteredFocalLength == nil)
                             }
                         }
                         .padding(12)
                         .frame(width: 230)
                     }
+                    .onChange(of: ObjectIdentifier(state.projectSession)) { closeFocalLength() }
 
                     Button {
                         guard navigationEnabled, state.selectedObject != nil else { return }
@@ -222,6 +271,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
     let combinesMoveAndRotate: Bool
+    @Binding var boxSelectionEnabled: Bool
     let framingRequest: Int
     let cameraRevision: UUID
     let navigationEnabled: Bool
@@ -243,6 +293,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
                     placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
+        view.updateBoxSelection($boxSelectionEnabled)
     }
 }
 
@@ -297,19 +348,33 @@ final class WorkspaceARView: ARView {
     private var navigationEnabled = true
     private var onObjectTransformEnded: ((UUID?) -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
+    private let keyboardNavigation = WorkspaceKeyboardNavigation.shared
     private enum NavigationSource: Equatable {
-        case key(UInt16)
+        case key(UInt16, WorkspaceNavigationCommand)
         case mouse(button: Int, action: WorkspaceMouseNavigation.Action)
     }
     private var navigationStart: (source: NavigationSource, token: UUID?, camera: WorkspaceCamera)?
-    private var navigationDragPoint: CGPoint?
+    private var navigationDrag: (point: CGPoint, hasMoved: Bool)?
     // A release or drag can arrive after Undo, focus loss, or another physical button's down.
     private var capturedNavigationButtons = Set<Int>()
     private var mouseStart: CGPoint?
     private var lastPoint: CGPoint?
     private var didDrag = false
     private var pointerAction: PointerAction?
-    private var pointerStart: (token: UUID?, selection: UUID?, object: SceneObject?, camera: WorkspaceCamera, cancelsWithEscape: Bool)?
+    private var pointerStart: (token: UUID?, selection: UUID?, listSelectionIDs: Set<UUID>, object: SceneObject?,
+                               camera: WorkspaceCamera, cancelsWithEscape: Bool)?
+    private var boxSelectionBinding: Binding<Bool>?
+    private var boxSelectionEnabled = false
+    private enum BoxSelectionOperation { case replace, add, subtract, toggle }
+    private struct BoxSelectionDrag {
+        let start: CGPoint
+        let operation: BoxSelectionOperation
+        let documentRevision: UUID
+        let tool: TransformTool
+        var moved = false
+    }
+    private var boxSelectionDrag: BoxSelectionDrag?
+    private let boxSelectionOutline = BoxSelectionOutline(frame: .zero)
     private var rightClickPoint: CGPoint?
     private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
     private enum ScrollSource { case wheel, phasedScroll, pinch }
@@ -320,12 +385,14 @@ final class WorkspaceARView: ARView {
         let start: WorkspaceCamera
         let unphased: Bool
         var fingerLifted = false
+        var wheelDirection: FloatingPointSign?
     }
     private var scrolling: ScrollGesture?
-    private var interruptedBurst: (source: ScrollSource, lastEvent: ContinuousClock.Instant)?
+    private var interruptedBurst: (source: ScrollSource, lastEvent: ContinuousClock.Instant, wheelDirection: FloatingPointSign?)?
     private var scrollEndTask: Task<Void, Never>?
     private static let scrollTail = Duration.milliseconds(200)
     private var surfaceMenuTask: Task<Void, Never>?
+    private static let pointerDragThreshold: Float = 3
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
 
@@ -360,6 +427,10 @@ final class WorkspaceARView: ARView {
         placementPenetrationIDs: Set<UUID> = [],
         onObjectTransformEnded: ((UUID?) -> Void)? = nil
     ) {
+        if let drag = boxSelectionDrag,
+           !navigationEnabled || drag.documentRevision != state.openedDocumentRevision || drag.tool != state.transformTool {
+            clearBoxSelection()
+        }
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
             if self.state !== state {
@@ -376,6 +447,9 @@ final class WorkspaceARView: ARView {
         if self.navigationEnabled && !navigationEnabled {
             finishInteractions()
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+        if case .handle(let active) = pointerAction, !combinesMoveAndRotate, active.tool != tool {
+            finishDrag()
         }
         self.navigationEnabled = navigationEnabled
         self.onObjectTransformEnded = onObjectTransformEnded
@@ -1282,6 +1356,110 @@ final class WorkspaceARView: ARView {
         state.vrmForceDraft = .init(actor: drag.actor, force: force)
     }
 
+    fileprivate func updateBoxSelection(_ binding: Binding<Bool>) {
+        boxSelectionBinding = binding
+        let enabled = binding.wrappedValue
+        guard enabled != boxSelectionEnabled else { return }
+        boxSelectionEnabled = enabled
+        if enabled && navigationEnabled {
+            finishInteractions()
+            window?.makeFirstResponder(self)
+        } else {
+            clearBoxSelection()
+        }
+    }
+
+    private func clearBoxSelection() {
+        boxSelectionDrag = nil
+        boxSelectionOutline.rectangle = nil
+    }
+
+    private func boxRectangle(from start: CGPoint, to end: CGPoint) -> CGRect {
+        CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+               width: abs(start.x - end.x), height: abs(start.y - end.y))
+    }
+
+    private func updateBoxSelection(at point: CGPoint) {
+        guard var drag = boxSelectionDrag else { return }
+        drag.moved = drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= CGFloat(Self.pointerDragThreshold)
+        guard drag.moved else { return }
+        boxSelectionDrag = drag
+        guard drag.operation != .toggle else { return }
+        if boxSelectionOutline.superview == nil {
+            boxSelectionOutline.frame = bounds
+            boxSelectionOutline.autoresizingMask = [.width, .height]
+            addSubview(boxSelectionOutline, positioned: .above, relativeTo: nil)
+        }
+        boxSelectionOutline.rectangle = boxRectangle(from: drag.start, to: point).intersection(bounds)
+    }
+
+    private func finishBoxSelection(at point: CGPoint) {
+        guard let drag = boxSelectionDrag else { return }
+        clearBoxSelection()
+        guard navigationEnabled, let state, state.openedDocumentRevision == drag.documentRevision,
+              state.transformTool == drag.tool else { return }
+        let moved = drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= CGFloat(Self.pointerDragThreshold)
+        let targets: Set<UUID>
+        if moved {
+            guard drag.operation != .toggle else { return }
+            let rectangle = boxRectangle(from: drag.start, to: point).intersection(bounds)
+            guard !rectangle.isEmpty else { return }
+            targets = Set(state.workspaceObjects.compactMap { object -> UUID? in
+                guard !object.isPhotographySet, let entity = entities[object.id], entity.isEnabledInHierarchy,
+                      let projected = projectedBounds(of: entity), rectangle.intersects(projected) else { return nil }
+                return object.id
+            })
+        } else {
+            guard bounds.contains(point) else { return }
+            if let hit = objectHit(at: point), !hit.object.isPhotographySet {
+                targets = [hit.object.id]
+            } else {
+                targets = []
+            }
+        }
+        let current = state.listSelectionIDs
+        let selected: Set<UUID>
+        switch drag.operation {
+        case .replace: selected = targets
+        case .add: selected = current.union(targets)
+        case .subtract: selected = current.subtracting(targets)
+        case .toggle: selected = current.symmetricDifference(targets)
+        }
+        let action = if moved { "框选对象" } else if drag.operation == .toggle { "调整对象选择" } else { "选择物体" }
+        applySelection(selected, in: state, action: action)
+    }
+
+    private func projectedBounds(of entity: Entity) -> CGRect? {
+        let box = entity.visualBounds(relativeTo: nil, excludeInactive: true)
+        guard box.min.x <= box.max.x, box.min.y <= box.max.y, box.min.z <= box.max.z else { return nil }
+        let corners = (0..<8).map { corner in
+            SIMD3<Float>((corner & 1) == 0 ? box.min.x : box.max.x,
+                         (corner & 2) == 0 ? box.min.y : box.max.y,
+                         (corner & 4) == 0 ? box.min.z : box.max.z)
+        }
+        let near = Float(PhotoCameraGeometry.nearDepth)
+        let depth = corners.map { -simd_dot($0 - pose.eye, pose.orbitDirection) }
+        var visible = corners.indices.filter { depth[$0] >= near }.map { corners[$0] }
+        // Project the clipped box so a partly visible object can be picked near the camera.
+        for a in corners.indices {
+            for axis in [1, 2, 4] where (a & axis) == 0 {
+                let b = a | axis
+                guard (depth[a] < near) != (depth[b] < near) else { continue }
+                let t = (near - depth[a]) / (depth[b] - depth[a])
+                visible.append(corners[a] + (corners[b] - corners[a]) * t)
+            }
+        }
+        let points = visible.compactMap { project($0) }.filter { $0.x.isFinite && $0.y.isFinite }
+        guard let left = points.map(\.x).min(), let right = points.map(\.x).max(),
+              let top = points.map(\.y).min(), let bottom = points.map(\.y).max() else { return nil }
+        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    private func applySelection(_ ids: Set<UUID>, in state: SceneState, action: String) {
+        guard ids != state.listSelectionIDs else { return }
+        state.edit(action) { state.selectWorkspaceRows(ids) }
+    }
+
     override func mouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
         finishInteractions()
@@ -1290,6 +1468,16 @@ final class WorkspaceARView: ARView {
         window?.makeFirstResponder(self)
         guard let state, state.sceneHistory?.isBusy != true else { return }
         let point = convert(event.locationInWindow, from: nil)
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control])
+        if boxSelectionEnabled || modifiers == .command {
+            let operation: BoxSelectionOperation = if !boxSelectionEnabled { .toggle }
+                else if modifiers.contains(.command) { .subtract }
+                else if modifiers.contains(.shift) { .add }
+                else { .replace }
+            boxSelectionDrag = .init(start: point, operation: operation, documentRevision: state.openedDocumentRevision,
+                                     tool: state.transformTool)
+            return
+        }
         mouseStart = point
         lastPoint = point
         let hit = objectHit(at: point)
@@ -1334,7 +1522,8 @@ final class WorkspaceARView: ARView {
                                         holdsPhotographyPreview: editsPhotographedObject, onInterrupt: finish)
             : history?.begin(pointerAction.historyLabel, onInterrupt: finish)
         guard canEdit(with: token) else { finishDrag(); return }
-        pointerStart = (token, state.selection, object, pose, (cancellable || pointerAction.isVRMForceDirection) && token != nil)
+        pointerStart = (token, state.selection, state.listSelectionIDs, object, pose,
+                        (cancellable || pointerAction.isVRMForceDirection) && token != nil)
         switch pointerAction {
         case .body, .select: state.selection = hit?.object.id
         default: break
@@ -1344,11 +1533,19 @@ final class WorkspaceARView: ARView {
 
     override func mouseDragged(with event: NSEvent) {
         if updateMappedMouseDrag(event) { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if boxSelectionDrag != nil {
+            updateBoxSelection(at: point)
+        } else {
+            updatePointerDrag(at: point)
+        }
+    }
+
+    private func updatePointerDrag(at point: CGPoint) {
         guard let start = mouseStart, let previous = lastPoint, let pointerAction,
               let pointerStart, canEdit(with: pointerStart.token) else { return }
-        let point = convert(event.locationInWindow, from: nil)
         let offset = SIMD2<Float>(Float(point.x - start.x), Float(point.y - start.y))
-        guard didDrag || simd_length(offset) >= 3 else { return }
+        guard didDrag || simd_length(offset) >= Self.pointerDragThreshold else { return }
         didDrag = true
         switch pointerAction {
         case .springTail(let spring):
@@ -1387,7 +1584,16 @@ final class WorkspaceARView: ARView {
 
     override func mouseUp(with event: NSEvent) {
         if endMappedMouseDrag(event) { return }
+        if boxSelectionDrag != nil {
+            finishBoxSelection(at: convert(event.locationInWindow, from: nil))
+            return
+        }
         defer { finishDrag() }
+        if case .handle = pointerAction {
+            // Mouse-up may be the first point beyond the handle's drag threshold.
+            let point = convert(event.locationInWindow, from: nil)
+            if point != lastPoint { updatePointerDrag(at: point) }
+        }
         if !didDrag, let pointerStart, canEdit(with: pointerStart.token), case .orbit(clearSelectionOnClick: true) = pointerAction {
             state?.selection = nil
         }
@@ -1464,6 +1670,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func cancelOperation(_ sender: Any?) {
+        if boxSelectionEnabled {
+            boxSelectionEnabled = false
+            boxSelectionBinding?.wrappedValue = false
+        }
         if let start = pointerStart, start.cancelsWithEscape {
             if case .springTail(let spring) = pointerAction {
                 try? state?.vrm.updateSpringTail(spring.edit, toward: nil)
@@ -1490,6 +1700,7 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishInteractions() {
+        clearBoxSelection()
         finishNavigation()
         finishDrag()
         finishRightOrbit()
@@ -1526,7 +1737,8 @@ final class WorkspaceARView: ARView {
         guard let start else { return }
         let object = start.object.flatMap { state?.workspaceObject($0.id) }
         let changed = editsProject && (springChanged || anchorMoved || start.object != object ||
-                                       start.selection != state?.selection || start.camera != pose)
+                                       start.selection != state?.selection || start.listSelectionIDs != state?.listSelectionIDs ||
+                                       start.camera != pose)
         let committed = state?.sceneHistory?.end(start.token, changed: changed) ?? true
         if committed && anchorMoved { onObjectTransformEnded?(start.token) }
         if committed, let original = start.object, let object,
@@ -1537,25 +1749,32 @@ final class WorkspaceARView: ARView {
 
     override func rightMouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
+        // The standard context-click and orbit path leaves an active left drag in charge.
+        guard boxSelectionDrag == nil, pointerStart == nil || pointerAction?.objectID == nil else { return }
         finishInteractions()
         guard navigationEnabled else { return }
-        window?.makeFirstResponder(self)
+        focusForMouseNavigation()
         guard state?.sceneHistory?.isBusy != true else { return }
         rightClickPoint = convert(event.locationInWindow, from: nil)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
         if updateMappedMouseDrag(event) { return }
-        guard rightClickPoint != nil || rightOrbitStart != nil else { return }
-        var target = pose
-        target.orbit(yawDelta: -Float(event.deltaX) * 0.008, tiltDelta: Float(event.deltaY) * 0.008)
-        guard target != pose else { return }
-        if rightOrbitStart == nil {
+        var movement = SIMD2(Float(event.deltaX), Float(event.deltaY))
+        if let click = rightClickPoint {
+            let point = convert(event.locationInWindow, from: nil)
+            let down = isFlipped ? point.y - click.y : click.y - point.y
+            movement = SIMD2(Float(point.x - click.x), Float(down))
+            guard simd_length(movement) >= Self.pointerDragThreshold else { return }
+            cancelSurfaceMenu()
             let token = state?.sceneHistory?.begin("环绕相机") { [weak self] in self?.finishRightOrbit() }
-            guard canEdit(with: token) else { cancelSurfaceMenu(); return }
+            guard canEdit(with: token) else { return }
             rightOrbitStart = (token, pose)
         }
-        cancelSurfaceMenu()
+        guard rightOrbitStart != nil else { return }
+        var target = pose
+        target.orbit(yawDelta: -movement.x * 0.008, tiltDelta: movement.y * 0.008)
+        guard target != pose else { return }
         pose = target
         updateCamera()
     }
@@ -1596,7 +1815,9 @@ final class WorkspaceARView: ARView {
                 if let subject = state.vrm.subject(withID: hit.objectID),
                    let surface = subject.avatar.anchorSurface(part: hit.triangle.partIndex, triangle: hit.triangle.sourceFace,
                                                                barycentric: hit.triangle.barycentric) {
-                    self.addSurfaceEditMenuItem("在此添加人物锚点", action: #selector(addVRMSurfaceAnchor(_:)),
+                    let anchorTitle = state.enabledVRMSurfaceAnchor(onSameJointAs: surface, for: subject.id) == nil
+                        ? "在此添加人物锚点" : "在此移动人物锚点"
+                    self.addSurfaceEditMenuItem(anchorTitle, action: #selector(placeVRMSurfaceAnchor(_:)),
                                                 target: target, to: menu)
                     if let joint = subject.avatar.springAnchorBinding(surface),
                        state.vrm.springSwingAngles(for: joint.node, actor: subject.id) != nil {
@@ -1640,7 +1861,7 @@ final class WorkspaceARView: ARView {
         guard let point = item.representedObject as? SIMD3<Float> else { return }
         var target = pose
         target.observationPivot = point
-        setCamera(target, action: "设置观察中心")
+        setCamera(target, action: WorkspaceCameraAction.observationCenter.rawValue)
     }
 
     private func addSurfaceEditMenuItem(_ title: String, action: Selector, target: SurfaceEditMenuTarget, to menu: NSMenu) {
@@ -1650,16 +1871,14 @@ final class WorkspaceARView: ARView {
         menu.addItem(item)
     }
 
-    @objc private func addVRMSurfaceAnchor(_ item: NSMenuItem) {
+    @objc private func placeVRMSurfaceAnchor(_ item: NSMenuItem) {
         guard navigationEnabled, let state, state.sceneHistory?.isBusy != true,
               let target = item.representedObject as? SurfaceEditMenuTarget,
-              state.selection == target.selected.id, let subject = state.vrm.subject(withID: target.selected.id),
+              state.selectedObject == target.selected, let subject = state.vrm.subject(withID: target.selected.id),
               let surface = subject.avatar.anchorSurface(part: target.hit.triangle.partIndex,
                   triangle: target.hit.triangle.sourceFace, barycentric: target.hit.triangle.barycentric) else { return }
         do {
-            guard let point = try subject.surfacePosition(surface) else { return }
-            let anchor = try state.vrm.makeSurfaceAnchor(surface, at: point, for: subject.id)
-            try state.editVRMAnchors(state.vrm.anchors(for: subject.id) + [anchor], for: subject.id, action: "添加人物锚点")
+            try state.placeVRMSurfaceAnchor(at: surface, for: subject.id)
         } catch {
             if let window { NSAlert(error: error).beginSheetModal(for: window) }
         }
@@ -1761,7 +1980,8 @@ final class WorkspaceARView: ARView {
         let zoom = -Float(wheelAmount) * (precise ? 0.009 : 0.065)
         let dx = Float(deltaX), dy = Float(deltaY)
         trackScrolling(source, action: action, phase: phase, momentum: momentum,
-                       hasDelta: source == .wheel ? zoom != 0 : dx != 0 || dy != 0) { target, lockedAction in
+                       hasDelta: source == .wheel ? zoom != 0 : dx != 0 || dy != 0,
+                       wheelDirection: source == .wheel ? zoom.sign : nil) { target, lockedAction in
             guard dx.isFinite, dy.isFinite else { return }
             switch lockedAction {
             case .orbit:
@@ -1784,16 +2004,20 @@ final class WorkspaceARView: ARView {
     }
 
     private func trackScrolling(_ source: ScrollSource, action: WorkspaceMouseNavigation.Action, phase: NSEvent.Phase,
-                                momentum: NSEvent.Phase, hasDelta: Bool,
+                                momentum: NSEvent.Phase, hasDelta: Bool, wheelDirection: FloatingPointSign? = nil,
                                 apply: (inout WorkspaceCamera, WorkspaceMouseNavigation.Action) -> Void) {
-        guard navigationEnabled, let state, !phase.contains(.mayBegin) else { return }
+        guard navigationEnabled, boxSelectionDrag == nil, let state, !phase.contains(.mayBegin) else { return }
         let unphased = phase.isEmpty && momentum.isEmpty
         if unphased {
             guard hasDelta else { return }
             if let interruptedBurst, interruptedBurst.source == source,
                interruptedBurst.lastEvent.duration(to: .now) < Self.scrollTail {
-                self.interruptedBurst = (source, .now)
-                return
+                if interruptedBurst.wheelDirection == wheelDirection {
+                    self.interruptedBurst = (source, .now, wheelDirection)
+                    return
+                }
+                // Reversing a physical wheel starts fresh input.
+                self.interruptedBurst = nil
             }
         }
 
@@ -1820,6 +2044,7 @@ final class WorkspaceARView: ARView {
             return
         }
         if hasDelta {
+            scrolling?.wheelDirection = wheelDirection
             var target = pose
             apply(&target, current.action)
             if target != pose {
@@ -1848,7 +2073,9 @@ final class WorkspaceARView: ARView {
     }
 
     private func interruptScrolling() {
-        if let current = scrolling, current.unphased { interruptedBurst = (current.source, .now) }
+        if let current = scrolling, current.unphased {
+            interruptedBurst = (current.source, .now, current.wheelDirection)
+        }
         finishScrolling()
     }
 
@@ -1878,7 +2105,7 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishNavigation() {
-        navigationDragPoint = nil
+        navigationDrag = nil
         guard let start = navigationStart else { return }
         navigationStart = nil
         state?.sceneHistory?.end(start.token, changed: start.camera != pose)
@@ -1890,8 +2117,17 @@ final class WorkspaceARView: ARView {
         return true
     }
 
+    override func selectAll(_ sender: Any?) {
+        guard navigationEnabled, window?.firstResponder === self, let state else {
+            super.selectAll(sender)
+            return
+        }
+        applySelection(Set(state.workspaceObjects.map(\.id)), in: state, action: "全选对象")
+    }
+
     override func keyDown(with event: NSEvent) {
-        if pointerStart?.cancelsWithEscape == true, event.charactersIgnoringModifiers == "\u{1b}" {
+        if event.charactersIgnoringModifiers == "\u{1b}",
+           boxSelectionEnabled || boxSelectionDrag != nil || pointerStart?.cancelsWithEscape == true {
             cancelOperation(nil)
             return
         }
@@ -1906,32 +2142,43 @@ final class WorkspaceARView: ARView {
             default: break
             }
         }
-        guard navigationEnabled, window?.firstResponder === self, let key = WorkspaceNavigationKey(event: event) else {
+        guard navigationEnabled, window?.firstResponder === self else {
             super.keyDown(with: event)
             return
         }
-        let source = NavigationSource.key(event.keyCode)
+        if WorkspaceKeyboardNavigation.Chord(event: event) == WorkspaceKeyboardNavigation.Chord("a", modifiers: .command) {
+            if !event.isARepeat { selectAll(nil) }
+            return
+        }
+        let command: WorkspaceNavigationCommand
         if event.isARepeat {
-            guard navigationStart?.source == source else { return }
+            // Modifiers can change while the physical key is still held.
+            guard case let .key(code, active)? = navigationStart?.source, code == event.keyCode else {
+                super.keyDown(with: event)
+                return
+            }
+            command = active
         } else {
+            guard let assigned = keyboardNavigation.command(for: event) else {
+                super.keyDown(with: event)
+                return
+            }
+            command = assigned
             finishInteractions()
         }
-        let isZoom = key == .zoomIn || key == .zoomOut
-        guard beginNavigation(source, title: isZoom ? "缩放视角" : "平移视角") else { return }
-        switch key {
-        case .left: pan(horizontal: -24, vertical: 0)
-        case .right: pan(horizontal: 24, vertical: 0)
-        case .up: pan(horizontal: 0, vertical: 24)
-        case .down: pan(horizontal: 0, vertical: -24)
-        case .zoomIn, .zoomOut:
-            pose.zoom(logarithmicDelta: key == .zoomIn ? -0.12 : 0.12, target: selectedObject)
-            updateCamera()
-        }
+        let source = NavigationSource.key(event.keyCode, command)
+        guard beginNavigation(source, title: command.cameraAction.rawValue) else { return }
+        let previous = pose
+        command.apply(to: &pose, target: selectedObject, viewportSize: bounds.size)
+        if pose != previous { updateCamera() }
     }
 
     override func keyUp(with event: NSEvent) {
-        if navigationStart?.source == .key(event.keyCode) { finishNavigation() }
-        else { super.keyUp(with: event) }
+        if case let .key(code, _)? = navigationStart?.source, code == event.keyCode {
+            finishNavigation()
+        } else {
+            super.keyUp(with: event)
+        }
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -1951,29 +2198,42 @@ final class WorkspaceARView: ARView {
         if !endMappedMouseDrag(event) { super.otherMouseUp(with: event) }
     }
 
+    private func focusForMouseNavigation() {
+        // Camera navigation leaves an active text editor in charge of keyboard shortcuts.
+        if let window, !(window.firstResponder is NSText) {
+            window.makeFirstResponder(self)
+        }
+    }
+
     private func beginMappedMouseDrag(_ event: NSEvent) -> Bool {
         let button = event.buttonNumber
         capturedNavigationButtons.remove(button)
         guard navigationEnabled, let motion = mouseNavigation.action(buttonNumber: button, modifiers: event.modifierFlags) else {
             return false
         }
-        finishInteractions()
         capturedNavigationButtons.insert(button)
-        window?.makeFirstResponder(self)
+        // An auxiliary navigation button must not take over an active left-button edit.
+        if button != WorkspaceMouseNavigation.Button.left.rawValue,
+           boxSelectionDrag != nil || (pointerStart != nil && pointerAction?.objectID != nil) {
+            return true
+        }
+        finishInteractions()
+        focusForMouseNavigation()
         if beginNavigation(.mouse(button: button, action: motion), title: motion.cameraAction.rawValue) {
-            navigationDragPoint = convert(event.locationInWindow, from: nil)
+            navigationDrag = (convert(event.locationInWindow, from: nil), false)
         }
         return true
     }
 
     private func updateMappedMouseDrag(_ event: NSEvent) -> Bool {
         guard capturedNavigationButtons.contains(event.buttonNumber) else { return false }
-        guard navigationEnabled, let previous = navigationDragPoint, let start = navigationStart,
+        guard navigationEnabled, let drag = navigationDrag, let start = navigationStart,
               case let .mouse(button, motion) = start.source, button == event.buttonNumber,
               canEdit(with: start.token) else { return true }
         let point = convert(event.locationInWindow, from: nil)
-        let dx = Float(point.x - previous.x)
-        let down = Float(isFlipped ? point.y - previous.y : previous.y - point.y)
+        let dx = Float(point.x - drag.point.x)
+        let down = Float(isFlipped ? point.y - drag.point.y : drag.point.y - point.y)
+        guard dx != 0 || down != 0 else { return true }
         switch motion {
         case .orbit:
             pose.orbit(yawDelta: -dx * 0.008, tiltDelta: down * 0.008)
@@ -1984,15 +2244,18 @@ final class WorkspaceARView: ARView {
             pose.zoom(logarithmicDelta: down * 0.009, target: selectedObject)
             updateCamera()
         }
-        navigationDragPoint = point
+        navigationDrag = (point, true)
         return true
     }
 
     private func endMappedMouseDrag(_ event: NSEvent) -> Bool {
-        guard capturedNavigationButtons.remove(event.buttonNumber) != nil else { return false }
+        guard capturedNavigationButtons.contains(event.buttonNumber) else { return false }
         if case let .mouse(button, _)? = navigationStart?.source, button == event.buttonNumber {
+            // The release can carry the final motion after the last drag event.
+            if navigationDrag?.hasMoved == true { _ = updateMappedMouseDrag(event) }
             finishNavigation()
         }
+        capturedNavigationButtons.remove(event.buttonNumber)
         return true
     }
 
@@ -2038,7 +2301,15 @@ final class WorkspaceARView: ARView {
                     let separation = simd_length(relative - along * delta / length)
                     guard separation < closestDistance else { continue }
                     if let objectHit, objectHit.object.id != object.id, let ray {
-                        let worldHit = worldStart + (worldEnd - worldStart) * (along / length)
+                        let screenFraction = along / length
+                        let forward = -pose.orbitDirection
+                        let startDepth = simd_dot(worldStart - pose.eye, forward)
+                        let endDepth = simd_dot(worldEnd - pose.eye, forward)
+                        guard startDepth > 0, endDepth > 0 else { continue }
+                        // Interpolate the screen position in perspective before comparing scene depth.
+                        let worldFraction = screenFraction * startDepth /
+                            ((1 - screenFraction) * endDepth + screenFraction * startDepth)
+                        let worldHit = worldStart + (worldEnd - worldStart) * worldFraction
                         // A projected handle takes input only if it is in front of the other object.
                         guard simd_dot(worldHit - objectHit.position, ray.direction) <= 0 else { continue }
                     }
@@ -2241,6 +2512,29 @@ final class WorkspaceARView: ARView {
             case .orbit: "调整视口"
             }
         }
+    }
+}
+
+private final class BoxSelectionOutline: NSView {
+    var rectangle: CGRect? {
+        didSet {
+            guard rectangle != oldValue else { return }
+            isHidden = rectangle?.isEmpty ?? true
+            needsDisplay = true
+        }
+    }
+
+    override var isFlipped: Bool { superview?.isFlipped ?? false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let rectangle, !rectangle.isEmpty else { return }
+        let path = NSBezierPath(rect: rectangle)
+        NSColor.controlAccentColor.withAlphaComponent(0.15).setFill()
+        path.fill()
+        NSColor.controlAccentColor.setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 }
 

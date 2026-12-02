@@ -116,6 +116,19 @@ struct ImportedLocalMembrane {
         let gradient: SIMD3<Double>
     }
 
+    struct StaticBearing {
+        struct Key: Equatable {
+            let balloonModelID: UUID
+            let balloonPose: MembranePose
+            let toolID: UUID
+            let toolModelID: UUID
+            let toolPose: MembranePose
+        }
+
+        let key: Key
+        let contact: ImportedRigidContact.SurfaceContact
+    }
+
     static let responseRate = 30.0
     private static let chamberResponseRate = 20.0
     private static let ambientPressure = 101_325.0
@@ -128,6 +141,7 @@ struct ImportedLocalMembrane {
     private(set) var checkpoint: Checkpoint
     private(set) var surface: ImportedMembraneSurface?
     private(set) var collisionPositions: [Int: SIMD3<Float>] = [:]
+    var staticBearing: StaticBearing?
     var isBoundToMesh: Bool {
         guard checkpoint.anchor == nil || !patch.isEmpty else { return false }
         guard let parameters = checkpoint.chamber else { return true }
@@ -391,6 +405,8 @@ struct ImportedLocalMembrane {
     }
 
     private mutating func rebuildSurface() {
+        // A bearing is only valid for the collision surface it was found on.
+        staticBearing = nil
         if let chamber, let amplitude = checkpoint.chamber?.amplitude, amplitude != 0 {
             rebuildSealedSurface(chamber, amplitude: amplitude)
             return

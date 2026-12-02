@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -22,6 +23,35 @@ enum SceneDocumentPanels {
         let compressed: Bool
     }
 
+    /// One open document across edits. Save As updates its target without changing its history identity.
+    @MainActor @Observable
+    final class ProjectSession {
+        struct PendingModelRole {
+            let id = UUID()
+            let model: ImportedModel
+            let dropBatch: UUID
+        }
+
+        var modelsNeedingRole: [PendingModelRole] = []
+        private(set) var file: ProjectFile?
+        private(set) var savedDocument: SceneDocument?
+        private(set) var embedPhoto = false
+        private(set) var compressed = false
+
+        func rememberOpen(_ file: ProjectFile, document: SceneDocument?, embedPhoto: Bool, compressed: Bool) {
+            self.file = file
+            savedDocument = document
+            self.embedPhoto = embedPhoto
+            self.compressed = compressed
+        }
+
+        func rememberSave(_ selection: SaveSelection, document: SceneDocument) {
+            rememberOpen(ProjectFile(selection.url), document: document,
+                         embedPhoto: document.photography == nil ? embedPhoto : selection.embedPhoto,
+                         compressed: selection.compressed)
+        }
+    }
+
     /// The project file a workspace window opened or last saved, with the file identity it had then.
     struct ProjectFile {
         let url: URL
@@ -32,10 +62,23 @@ enum SceneDocumentPanels {
             identity = Self.identity(of: url)
         }
 
+        func identifies(_ candidate: URL) -> Bool {
+            url.standardizedFileURL == candidate.standardizedFileURL || refersToOpenFile(candidate)
+        }
+
+        func refersToOpenFile(_ candidate: URL) -> Bool {
+            guard let identity, let candidate = Self.identity(of: candidate) else { return false }
+            return identity.isEqual(candidate)
+        }
+
+        var finderRevealURL: URL? { hasCurrentIdentity ? url : nil }
+
+        private var hasCurrentIdentity: Bool { refersToOpenFile(url) }
+
         /// A Finder move or rename, deletion, another file at the same path, or a read-only file
         /// or folder all send the save back to the panel.
         var acceptsInPlaceSave: Bool {
-            guard let identity, let current = Self.identity(of: url), identity.isEqual(current) else { return false }
+            guard hasCurrentIdentity else { return false }
             return FileManager.default.isWritableFile(atPath: url.path) &&
                 FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
         }
@@ -60,15 +103,40 @@ enum SceneDocumentPanels {
     static func unavailableAvatarDetail(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String? {
         let name = record.resource.filename
         let namesakes = stage.unavailableDocumentAvatars.filter { $0.resource.filename == name }
-        guard namesakes.count > 1 else { return nil }
-        let position = roundedPosition(record)
-        let samePlace = namesakes.filter { roundedPosition($0) == position }
-        let sequence = samePlace.count > 1 ? samePlace.firstIndex(where: { $0.id == record.id }).map { " · #\($0 + 1)" } : nil
-        return "X \(position[0]) Y \(position[1]) Z \(position[2]) 米" + (sequence ?? "")
+        return unavailableNamesakeDetail(id: record.id, position: record.position,
+                                         namesakes: namesakes.map { (id: $0.id, position: $0.position) })
     }
 
-    private static func roundedPosition(_ record: SceneDocument.Avatar) -> [String] {
-        [record.position.x, record.position.y, record.position.z].map {
+    private static func unavailableNamesakeDetail(id: UUID, position: SIMD3<Float>,
+                                                  namesakes: [(id: UUID, position: SIMD3<Float>)]) -> String? {
+        guard namesakes.count > 1 else { return nil }
+        let rounded = roundedPosition(position)
+        let samePlace = namesakes.filter { roundedPosition($0.position) == rounded }
+        let sequence = samePlace.count > 1 ? samePlace.firstIndex(where: { $0.id == id }).map { " · #\($0 + 1)" } : nil
+        return "X \(rounded[0]) Y \(rounded[1]) Z \(rounded[2]) 米" + (sequence ?? "")
+    }
+
+    static func namesakeModelDetails(in rows: [SceneState.WorkspaceRow], scene: SceneState) -> [UUID: String] {
+        let models = rows.compactMap { row -> SceneState.WorkspaceObjectRow? in
+            guard case .object(let object) = row, case .imported = object.kind else { return nil }
+            return object
+        }
+        var details: [UUID: String] = [:]
+        for namesakes in Dictionary(grouping: models, by: \.name).values where namesakes.count > 1 {
+            let objects = namesakes.compactMap { scene.workspaceObject($0.id) }
+            let byPosition = Dictionary(grouping: objects) { roundedPosition($0.position) }
+            for (position, objects) in byPosition {
+                for (index, object) in objects.enumerated() {
+                    let suffix = objects.count > 1 ? " · #\(index + 1)" : ""
+                    details[object.id] = "X \(position[0]) Y \(position[1]) Z \(position[2]) 米" + suffix
+                }
+            }
+        }
+        return details
+    }
+
+    private static func roundedPosition(_ position: SIMD3<Float>) -> [String] {
+        [position.x, position.y, position.z].map {
             $0.formatted(.number.precision(.fractionLength(2)))
         }
     }
@@ -88,15 +156,71 @@ enum SceneDocumentPanels {
         return suffixes.first { name.lowercased().hasSuffix($0) }.map { String(name.dropLast($0.count)) } ?? name
     }
 
+    static func suggestedSaveName(current: URL?, asCopy: Bool) -> String {
+        let name = current.map(basename) ?? "未命名"
+        guard asCopy else { return name }
+        let copy = name + " 副本"
+        guard let folder = current?.deletingLastPathComponent() else { return copy }
+        var candidate = copy
+        var suffix = 2
+        while Format.allCases.contains(where: {
+            FileManager.default.fileExists(atPath: folder.appendingPathComponent(candidate + $0.suffix).path)
+        }) {
+            candidate = copy + " " + String(suffix)
+            suffix += 1
+        }
+        return candidate
+    }
+
     static func chooseOpen() async -> URL? {
         let types = Format.allCases.map(\.contentType) + [.json]
         return await selectedURL(from: openPanel(title: "打开项目", types: types))
     }
 
-    static func chooseResource(for record: SceneDocument.Object) async -> URL? {
+    static func chooseModelOriginalsFolder() async -> URL? {
+        let panel = openPanel(title: "从文件夹恢复原件", types: [])
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "查找原件"
+        panel.message = "请选择存放 USDZ 原件的文件夹。只采用文件名与内容指纹一致的唯一原件。"
+        return await selectedURL(from: panel)
+    }
+
+    struct ModelOriginalLocation {
+        let filename: String
+        let savedURL: URL?
+        let namesakeDetail: String?
+
+        var displayFilename: String { qualified(filename) }
+
+        var summary: String {
+            guard let folder = savedURL?.deletingLastPathComponent().lastPathComponent,
+                  !folder.isEmpty else { return displayFilename }
+            return folder + "/" + displayFilename
+        }
+
+        var detail: String { qualified(savedURL?.path ?? filename) }
+
+        private func qualified(_ name: String) -> String {
+            name + (namesakeDetail.map { "（\($0)）" } ?? "")
+        }
+    }
+
+    static func modelOriginalLocation(for record: SceneDocument.Object,
+                                      among missing: [SceneDocument.Object]) -> ModelOriginalLocation? {
+        guard let resource = record.resource else { return nil }
+        let namesakes = missing.filter { $0.resource?.filename == resource.filename }
+        let detail = unavailableNamesakeDetail(id: record.id, position: record.position,
+                                              namesakes: namesakes.map { (id: $0.id, position: $0.position) })
+        return ModelOriginalLocation(filename: resource.filename, savedURL: resource.bookmarkedFileURL,
+                                     namesakeDetail: detail)
+    }
+
+    static func chooseResource(for record: SceneDocument.Object, among missing: [SceneDocument.Object]) async -> URL? {
         let extensionName = record.resource.map { ($0.filename as NSString).pathExtension.lowercased() } ?? "usdz"
         let type = UTType(filenameExtension: extensionName, conformingTo: .data) ?? .usdz
-        let panel = openPanel(title: "重新关联「\(record.name)」", types: [type])
+        let location = modelOriginalLocation(for: record, among: missing)
+        let panel = openPanel(title: "重新关联「\(location?.displayFilename ?? record.name)」", types: [type])
         if record.resource?.sha256 == nil {
             panel.prompt = "确认关联"
             panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选文件用于原对象。"
@@ -106,6 +230,13 @@ enum SceneDocumentPanels {
         } else {
             panel.prompt = "重新关联"
             panel.message = "请选择与原资源内容相同的文件。"
+        }
+        if let savedURL = location?.savedURL {
+            panel.message += "\n\n文稿记录的原文件位置\n" + savedURL.path
+            let folder = savedURL.deletingLastPathComponent()
+            if (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                panel.directoryURL = folder
+            }
         }
         return await selectedURL(from: panel)
     }
@@ -127,13 +258,13 @@ enum SceneDocumentPanels {
 
     /// `current` is the window's project file; the panel starts in its folder with its name.
     static func chooseSave(hasPhoto: Bool, canEmbedPhoto: Bool, embedPhoto: Bool, compressed: Bool,
-                           current: URL? = nil, window: NSWindow? = nil) async -> SaveSelection? {
+                           current: URL? = nil, window: NSWindow? = nil, asCopy: Bool = false) async -> SaveSelection? {
         let panel = NSSavePanel()
-        panel.title = "保存项目"
+        panel.title = asCopy ? "保存项目副本" : "保存项目"
         panel.allowsOtherFileTypes = false
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = current.map(basename) ?? "未命名"
+        panel.nameFieldStringValue = suggestedSaveName(current: current, asCopy: asCopy)
         if let current { panel.directoryURL = current.deletingLastPathComponent() }
         let options = SaveAccessory(panel: panel, hasPhoto: hasPhoto, canEmbedPhoto: canEmbedPhoto,
                                     embedPhoto: embedPhoto, compressed: compressed)
@@ -159,7 +290,14 @@ enum SceneDocumentPanels {
             compress.toolTip = "以 .bbprojgz 保存，可在 BalloonBox 和 Finder 快照中打开。"
             compress.target = self
             compress.action = #selector(updateFormat)
-            let controls = NSStackView(views: hasPhoto ? [self.embedPhoto, compress] : [compress])
+            var options: [NSView] = [compress]
+            if hasPhoto {
+                let originalInfo = NSTextField(labelWithString: "内嵌时保留原图的 EXIF 和已有地点信息。照片导出设置只对成片生效。")
+                originalInfo.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                originalInfo.textColor = .secondaryLabelColor
+                options = [self.embedPhoto, originalInfo, compress]
+            }
+            let controls = NSStackView(views: options)
             controls.orientation = .vertical
             controls.alignment = .leading
             controls.spacing = 6

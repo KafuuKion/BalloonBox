@@ -93,6 +93,14 @@ real_photo_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-iPhone-depth.XXXXXXXX")"
 
 2026-11-26无窗口实测生成四张可回读PNG。默认摄影棚的轻量预览与写实静帧均为960×640。深度夹具的输入方向为EXIF 6，写实PNG保留定向后的128×192，轻量检查指定96像素长边并得到64×96。四张重读图的RGBA像素和ICC色彩描述数据与点击保存时所用的帧逐项一致。对齐后的轻量帧保留1,157个近区遮挡与408个可见像素。验收在保存前移动气球并切回轻量模式，导出仍匹配先前捕获的帧。尺寸、证据和SHA-256记录在`photo-export.json`。
 
+### D84 多物体 PSD 独立回读
+
+原始导出是 `/tmp/bb-d84-object-exports.bOOhuRgy/export/merged-tight.psd`，1332×1405、每通道 32 位 RGB+A，SHA-256 为 `47e73b02f52f6dbbaec64a87f3215d75e0f6c815dcf768dcbbac7816a4c559f8`。本机已有的 pytoshop 1.2.1 用自身图层解码器读取原文件的 `Lr32`，确认 Sphere 和 Box 各有独立的固有透明度和启用的用户蒙版。分别关闭蒙版后，252,614 和 655,729 个原先蒙版为零的像素在重组中改变。仅由两物体从透明画布重组，去除合并预览的白底后，最大预乘线性 RGB 差为 0.00012204，最大 alpha 差为 0.00024414。满幅灰度深度层默认隐藏，777,689 个被遮且合成为空的像素深度为零。
+
+重建用隔离源 `a9db56127aee2f44a0bc58ee4b0caa1f237c0ece` 的生产 `WorkspaceObjectExport.write(to:)`。原离屏夹具入口为 `/tmp/bb-d84-object-exports.bOOhuRgy/Probe <空输出目录> <D84原HEIC>`，同目录的 `Probe.swift` 和 `replay.sh` 记录场景及编译输入。D84 原 HEIC SHA-256 为 `fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。实窗操作对应深度对齐后的 Box 与 Sphere 多选、合并一图、紧裁、PSD。
+
+Photoshop 实开仍待验收。用同一文件检查 32 位文档的正常透明合成，Shift 点按一个对象的蒙版缩略图观察被挡部分，再单独显示深度层。
+
 ## iPhone HDR摄影
 
 轻量预览和写实静帧从同一份摄影主画面计算。导入时，Core Image按主图索引请求展开HDR增益并应用EXIF方向，再转为扩展线性Display P3。像素缓存使用每通道16位浮点，光照和透明合成在线性空间计算。照片的辅助深度或视差由ImageIO定位，再经AVDepthData解码和定向。[Apple的HDR读写示例](https://developer.apple.com/documentation/uikit/supporting-hdr-images-in-your-app) · [原片来源与指纹](#iphone-15实拍照片)
@@ -239,12 +247,7 @@ reflection_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-Fresnel.XXXXXXXX")"
 
 带着色表层的方案保留原图的粉色倾向和真实场景光路。单独模糊透明膜只会改变透射清晰度。完整随机散射涉及额外的材质参数和采样预算，留作后续实现。当前参数用于参照摄影外观，实物光学标定、粗糙透射和多次散射另行验证。
 
-用优化签名应用在同一机位对比透明膜和粉色材质。道具、背景和结果写入系统临时目录。
-
-```sh
-pink_run="$(mktemp -d "${TMPDIR:-/tmp}/BalloonBox-RoundPink.XXXXXXXX")"
-"$app/Contents/MacOS/BalloonBox" --offscreen-round-p-pink-check "$model" "$pink_run"
-```
+下文是一次性实测记录。旧签包的专用 Round P 棚拍探针留在 此仓的原基线 Git 历史（`f4bc90d`）；不再为单一旧素材在应用里编译额外入口。
 
 2026-11-26签名应用无窗口输出213×213的同景静帧。查看`round-p-pink-beauty.png`可见亮粉球身和柔和高光，后方条纹主要在轮廓外可见。`round-p-clear-beauty.png`是同机位、同道具的透明膜参照。两个材质下有1,537条中心光线经同样四个膜界面命中同一后方道具。代表光线在两段膜内共走0.721毫米，三个通道的衰减均与按该距离独立计算一致。
 

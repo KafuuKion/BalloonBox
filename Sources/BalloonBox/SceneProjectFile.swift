@@ -4,6 +4,7 @@ struct SceneProjectFile: Sendable {
     let document: SceneDocument
     let originalPhoto: ProjectAttachmentArchive.Photo?
     let isCompressed: Bool
+    let preview: Data?
 
     static func read(from url: URL) throws -> Self {
         guard url.isFileURL else { throw SceneDocument.DocumentError.fileURLRequired }
@@ -12,28 +13,34 @@ struct SceneProjectFile: Sendable {
         let decoder = JSONDecoder()
         guard let archive = try ProjectAttachmentArchive.open(at: url) else {
             return Self(document: try decoder.decode(SceneDocument.self, from: Data(contentsOf: url)),
-                        originalPhoto: nil, isCompressed: false)
+                        originalPhoto: nil, isCompressed: false, preview: nil)
         }
         let document = try decoder.decode(SceneDocument.self, from: archive.readScene())
         if archive.originalPhoto != nil && document.photography?.resource.sha256 == nil {
             throw SceneDocument.DocumentError.invalidContents
         }
-        return Self(document: document, originalPhoto: archive.originalPhoto, isCompressed: archive.isCompressed)
+        let preview = (try? archive.readPreview()).flatMap { data in
+            ProjectPreviewSnapshot(encoded: data) == nil ? nil : data
+        }
+        return Self(document: document, originalPhoto: archive.originalPhoto, isCompressed: archive.isCompressed,
+                    preview: preview)
     }
 
     static func load(from url: URL) async throws -> Self {
+        try Task.checkCancellation()
         let reader = Task.detached(priority: .userInitiated) { try read(from: url) }
         return try await withTaskCancellationHandler {
-            let project = try await reader.value
+            let result = await reader.result
             try Task.checkCancellation()
-            return project
+            return try result.get()
         } onCancel: { reader.cancel() }
     }
 
     static func write(_ document: SceneDocument, to url: URL, embedPhoto: Bool, compressed: Bool,
-                      originalPhoto: ProjectAttachmentArchive.Photo? = nil, preview: Data? = nil) async throws -> ProjectAttachmentArchive.Photo? {
+                      originalPhoto: ProjectAttachmentArchive.Photo? = nil, preview: Data? = nil,
+                      destinationIdentity: ProjectAttachmentArchive.DestinationIdentity? = nil) async throws -> ProjectAttachmentArchive.Photo? {
         guard url.isFileURL else { throw SceneDocument.DocumentError.fileURLRequired }
-        let worker = Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) { () async throws -> ProjectAttachmentArchive.Photo? in
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let scene = try document.encodedJSON()
@@ -41,21 +48,25 @@ struct SceneProjectFile: Sendable {
                 guard let fingerprint = record.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
                 if let originalPhoto {
                     try ProjectAttachmentArchive.write(scene: scene, photo: .embedded(originalPhoto, fingerprint: fingerprint),
-                                                       preview: preview, compressed: compressed, to: url)
+                                                       preview: preview, compressed: compressed, to: url, destinationIdentity: destinationIdentity)
                 } else {
                     let source = try record.resource.resolve()
                     let sourceScoped = source.startAccessingSecurityScopedResource()
                     defer { if sourceScoped { source.stopAccessingSecurityScopedResource() } }
                     if record.resource.requiresSecurityScope && !sourceScoped { throw SceneDocument.DocumentError.scopeUnavailable }
                     try ProjectAttachmentArchive.write(scene: scene, photo: .file(source, fingerprint: fingerprint),
-                                                       preview: preview, compressed: compressed, to: url)
+                                                       preview: preview, compressed: compressed, to: url, destinationIdentity: destinationIdentity)
                 }
-                return (try? ProjectAttachmentArchive.open(at: url))?.originalPhoto
+                guard let savedOriginal = (try? ProjectAttachmentArchive.open(at: url))?.originalPhoto else {
+                    throw PhotoCheckError("项目文件已写出，但无法重新读取内嵌背景原图。未保存的更改仍在工作区，请确认目标后重新保存。")
+                }
+                return savedOriginal
             }
             if originalPhoto != nil, let resource = document.photography?.resource {
                 try await verifyExternalPhotoBeforeRemovingAttachment(resource)
             }
-            try ProjectAttachmentArchive.write(scene: scene, photo: nil, preview: preview, compressed: compressed, to: url)
+            try ProjectAttachmentArchive.write(scene: scene, photo: nil, preview: preview, compressed: compressed,
+                                               to: url, destinationIdentity: destinationIdentity)
             return nil
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }

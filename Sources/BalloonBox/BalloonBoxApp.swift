@@ -94,6 +94,8 @@ struct BalloonBoxEntry {
                 try await D84MembraneDepthCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
                                                     output: URL(fileURLWithPath: arguments[3]),
                                                     modelURL: arguments.dropFirst(4).first.map { URL(fileURLWithPath: $0) })
+            case "--offscreen-named-camera-view-selection":
+                try await ProjectActionHistoryCheck.checkNamedCameraViewSelection()
             case "--offscreen-action-history-check":
                 let model = arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
                 let photo = arguments.dropFirst(3).first.map { URL(fileURLWithPath: $0) }
@@ -110,13 +112,6 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要V5项目和输出目录。") }
                 try await PhotoPreviewDeliveryCheck.runQuality(sceneFile: URL(fileURLWithPath: arguments[2]),
                                                                output: URL(fileURLWithPath: arguments[3]))
-            case "--offscreen-history-benchmark":
-                guard arguments.count == 6 else {
-                    throw PhotoCheckError("需要V5项目、碰撞压具USDZ、保留模式和输出目录。")
-                }
-                try await HistoryBenchmark.run(sceneFile: URL(fileURLWithPath: arguments[2]),
-                                               modelURL: URL(fileURLWithPath: arguments[3]), mode: arguments[4],
-                                               output: URL(fileURLWithPath: arguments[5]))
             case "--offscreen-joint-project-save":
                 guard arguments.count == 7, let order = DonutHeldProjectCheck.Order(rawValue: arguments[5]) else {
                     throw OffscreenCheck(step: "expected Donut, pad, route, front-first or oblique-first, and output directory")
@@ -134,6 +129,8 @@ struct BalloonBoxEntry {
             case "--self-check":
                 try SceneState.check()
                 print("BalloonBox scene check passed")
+                fallthrough
+            case "--check-packaged-resources":
                 try HeartPreviewMesh.validateResource()
                 print("BalloonBox preview mesh check passed")
             case "--offscreen-donut-combined-contact-start-check":
@@ -442,6 +439,15 @@ struct BalloonBoxEntry {
                 guard arguments.count == 4 else { throw PhotoCheckError("需要场景存档路径和HDR HEIC输出路径。") }
                 try await PhotoHDRCheck.fullResolution(projectURL: URL(fileURLWithPath: arguments[2]),
                                                        outputURL: URL(fileURLWithPath: arguments[3]))
+            case "--offscreen-adaptive-heic-write", "--offscreen-adaptive-heic-read":
+                guard arguments.count == 4 else { throw PhotoCheckError("需要D84原片和验收目录。") }
+                let original = URL(fileURLWithPath: arguments[2])
+                let directory = URL(fileURLWithPath: arguments[3], isDirectory: true)
+                if arguments[1] == "--offscreen-adaptive-heic-write" {
+                    try await PhotoHDRCheck.writeAdaptiveFullFrame(original: original, directory: directory)
+                } else {
+                    try PhotoHDRCheck.readAdaptiveFullFrame(original: original, directory: directory)
+                }
             case "--offscreen-photo-camera-import-check":
                 guard arguments.count == 4 else { throw PhotoCheckError("需要iPhone实拍照片和验收输出目录。") }
                 try await PhotoCameraImportCheck.run(photoURL: URL(fileURLWithPath: arguments[2]),
@@ -531,13 +537,6 @@ struct BalloonBoxEntry {
                 }
                 try await PhotoReflectionCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
                                                    outputDirectory: URL(fileURLWithPath: arguments[3]))
-            case "--offscreen-round-p-pink-check":
-                guard arguments.count == 4 else {
-                    FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-round-p-pink-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))
-                    exit(EXIT_FAILURE)
-                }
-                try await PhotoRoundPinkCheck.run(modelURL: URL(fileURLWithPath: arguments[2]),
-                                                  outputDirectory: URL(fileURLWithPath: arguments[3]))
             case "--offscreen-photo-membrane-shadow-check":
                 guard arguments.count == 4 else {
                     FileHandle.standardError.write(Data("Usage: BalloonBox --offscreen-photo-membrane-shadow-check <Round_P_Open_Static.usdz> <output-directory>\n".utf8))

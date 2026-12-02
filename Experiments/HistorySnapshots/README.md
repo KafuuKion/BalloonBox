@@ -42,12 +42,9 @@ RSS取Darwin当前驻留内存，峰值取进程启动至采集结束的最高RS
 - V5场景经运行检查点可继续计算。采用新修正深度对齐参考的项目走V6保存。独立重开验收还原了2.0场景米，系统HDR HEIC回读为2.0009766场景米。会话历史另保留工具草稿和局部笔画撤销栈。旧D84整帧检查仍在灰墙与蓝方块断言退出，此次生成的8张PNG与未改动的`f049ea2`逐字节一致。
 - 历史和原生快捷键共用当前窗口的动作模型。EXIF摄影分支合入时，照片导入和实际相机调整各占一项。对应组合的补丁和D84摄影实测见[EXIF合流说明](PhotoExifHistory.md)。
 
-用签名包的可执行文件运行。先将原始V5制成相同轻量预览条件的临时输入。原片、模型和动画沿用原件书签。临时目录及输出位置放在项目外。
+上面的 50 步测量是历史实验。原探针和回放脚本可从 此仓的原基线 Git 历史 `f4bc90d` 找回；不再编入现在的签名应用。操作历史有改动时，仍可对受影响的功能执行：
 
 ```sh
-python3 Experiments/HistorySnapshots/preview_fixture.py "$original_v5" "$tmp/preview-v5.json"
-BBOX_BUILD_CONFIGURATION=debug bash Experiments/HistorySnapshots/benchmark.sh \
-  "$app/Contents/MacOS/BalloonBox" "$tmp/preview-v5.json" "$contact_pads_usdz" "$tmp/history-50"
 "$app/Contents/MacOS/BalloonBox" --offscreen-action-history-check "$contact_pads_usdz" "$depth_heic"
 "$app/Contents/MacOS/BalloonBox" --offscreen-history-placement-integration "$donut_usdz" "$rod_usdz" "$tmp/placement"
 ```
