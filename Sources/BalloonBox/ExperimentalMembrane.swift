@@ -234,11 +234,13 @@ struct ExperimentalMembrane {
         let worldTrial = trial.map { end.world(radius * $0) }
         let bodyMotion = MembraneRigidMotion(start: start, end: end)
         var earliest: (platform: MembranePlatform, hit: MembraneSweepHit)?
+        let sweepBounds = membraneSweepBounds(points: worldStart, targets: worldTrial)
         for platform in platforms where platform.motion.start != platform.motion.end {
             for solid in platform.solids {
                 for edge in solid.edges {
                     guard let hit = sweepMembraneEdge(solid.vertices[edge.a], solid.vertices[edge.b], motion: platform.motion,
-                                                     points: worldStart, targets: worldTrial, faces: Self.topology.faces),
+                                                     points: worldStart, targets: worldTrial, faces: Self.topology.faces,
+                                                     bounds: sweepBounds),
                           earliest.map({ hit.first.fraction < $0.hit.first.fraction }) ?? true else { continue }
                     earliest = (platform, hit)
                 }
