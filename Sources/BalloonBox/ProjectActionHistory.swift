@@ -162,6 +162,12 @@ final class ProjectActionHistory {
         if !failures.isEmpty { lastErrorMessage = failures.joined(separator: "\n\n") }
     }
 
+    /// Hands a recorded failure to a caller that reports it in its own dialog, instead of the passing banner.
+    func takeErrorMessage() -> String? {
+        defer { lastErrorMessage = nil }
+        return lastErrorMessage
+    }
+
     private func snapshot() throws -> ProjectHistorySnapshot {
         try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
     }

@@ -240,23 +240,15 @@ final class WorkspaceFileDrop {
         }
     }
 
+    /// Writes a copy without changing the window's project. `destinationIdentity` is what the save panel confirmed:
+    /// absent for a new name, or the existing file the user agreed to replace. Any other file found there is kept.
     static func saveProjectCopy(_ document: SceneDocument, using selection: SceneDocumentPanels.SaveSelection,
-                                originalPhoto: ProjectAttachmentArchive.Photo?, preview: Data?) async throws {
-        let destination = selection.url
-        let scoped = destination.startAccessingSecurityScopedResource()
-        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
-        let files = FileManager.default
-        let parentFolder = destination.deletingLastPathComponent()
-        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: parentFolder, create: true)
-        defer { try? files.removeItem(at: staging) }
-        let draft = staging.appendingPathComponent(destination.lastPathComponent)
-        _ = try await SceneProjectFile.write(document, to: draft, embedPhoto: selection.embedPhoto,
-                                             compressed: selection.compressed, originalPhoto: originalPhoto, preview: preview)
-        try Task.checkCancellation()
-        // Publish the complete archive in one operation and reject any existing destination.
-        guard renamex_np(draft.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
+                                originalPhoto: ProjectAttachmentArchive.Photo?, preview: Data?,
+                                destinationIdentity: ProjectAttachmentArchive.DestinationIdentity = .absent) async throws {
+        // The archive is completed beside the destination and published in one operation.
+        _ = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
+                                             compressed: selection.compressed, originalPhoto: originalPhoto, preview: preview,
+                                             destinationIdentity: destinationIdentity)
     }
 
     func ask(_ title: String, message: String, buttons: [String],

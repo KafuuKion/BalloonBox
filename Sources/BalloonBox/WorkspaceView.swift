@@ -537,12 +537,8 @@ struct BalloonWorkspaceView: View {
             state.endDocumentOperation()
             sceneFileBusy = false
         }
-        state.sceneHistory?.finishGesture()
-        let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-        let saved = state.projectSession.savedDocument ?? (projectFile == nil ? initialDocument : nil)
+        guard hasUnsavedProjectChanges() else { return true }
         let hasPendingModels = !state.projectSession.modelsNeedingRole.isEmpty
-        if let current, current == saved, !hasPendingModels { return true }
-
         let message = hasPendingModels
             ? "保存前需选择等待导入的模型类型。不保存会放弃未保存的更改和待定模型。"
             : "离开工作区前，要保存当前项目的更改吗？"
@@ -570,30 +566,79 @@ struct BalloonWorkspaceView: View {
 
     private func writeCurrentProject(choosingFile: Bool) async -> Bool {
         do {
-            let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            var chosen = choosingFile ? nil : inPlaceProjectSave(for: document)
-            if chosen == nil { chosen = await chooseProjectSave(for: document) }
-            guard let selection = chosen else { return false }
-            try Task.checkCancellation()
-            let destinationIdentity = try {
-                let scoped = selection.url.startAccessingSecurityScopedResource()
-                defer { if scoped { selection.url.stopAccessingSecurityScopedResource() } }
-                return try ProjectAttachmentArchive.DestinationIdentity(at: selection.url)
-            }()
-            let preview = await projectPreview.captureForSave(scene: state, photography: photography)
-            try Task.checkCancellation()
-            let session = state.projectSession
-            let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
-                                                                  compressed: selection.compressed,
-                                                                  originalPhoto: session.embeddedOriginal(of: document.photography),
-                                                                  preview: preview, destinationIdentity: destinationIdentity)
-            session.rememberEmbeddedOriginal(embeddedOriginal, of: document.photography)
-            rememberProjectSave(selection, document: document, preview: preview)
-            return true
+            return try await saveCurrentProject(choosingFile: choosingFile)
         } catch is CancellationError {
             return false
         } catch {
             sceneFileMessage = "无法保存项目。\n\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// False when the user cancels the panel. `incoming` is a project about to replace this one, which the save must not overwrite.
+    private func saveCurrentProject(choosingFile: Bool,
+                                    protecting incoming: SceneDocumentPanels.ProjectFile? = nil) async throws -> Bool {
+        let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+        var chosen = choosingFile ? nil : inPlaceProjectSave(for: document)
+        if chosen == nil { chosen = await chooseProjectSave(for: document) }
+        guard let selection = chosen else { return false }
+        if incoming?.identifies(selection.url) == true {
+            throw PhotoCheckError("请选择其他文件名，保留即将打开的项目。")
+        }
+        try Task.checkCancellation()
+        let destinationIdentity = try Self.confirmedDestination(selection.url)
+        let preview = await projectPreview.captureForSave(scene: state, photography: photography)
+        try Task.checkCancellation()
+        let session = state.projectSession
+        let embeddedOriginal = try await SceneProjectFile.write(document, to: selection.url, embedPhoto: selection.embedPhoto,
+                                                              compressed: selection.compressed,
+                                                              originalPhoto: session.embeddedOriginal(of: document.photography),
+                                                              preview: preview, destinationIdentity: destinationIdentity)
+        session.rememberEmbeddedOriginal(embeddedOriginal, of: document.photography)
+        rememberProjectSave(selection, document: document, preview: preview)
+        return true
+    }
+
+    /// The file a save panel just confirmed: absent for a new name, or the file the user agreed to replace.
+    /// Writing checks it again, so a file that changes in between is not overwritten.
+    private static func confirmedDestination(_ url: URL) throws -> ProjectAttachmentArchive.DestinationIdentity {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try ProjectAttachmentArchive.DestinationIdentity(at: url)
+    }
+
+    /// Compared with the last open or save, or with the starting scene of a window that has never had a file.
+    private func hasUnsavedProjectChanges() -> Bool {
+        state.sceneHistory?.finishGesture()
+        let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+        let saved = state.projectSession.savedDocument ?? (projectFile == nil ? initialDocument : nil)
+        return current == nil || current != saved || !state.projectSession.modelsNeedingRole.isEmpty
+    }
+
+    /// Opening another project in this window follows a document window's close: an unchanged project is
+    /// replaced at once; otherwise Save, Don't Save or Cancel. With action history on, ⌘Z still returns.
+    private func confirmProjectReplacement(by incoming: SceneDocumentPanels.ProjectFile,
+                                           hasDependentFiles: Bool = false) async throws -> Bool {
+        guard hasUnsavedProjectChanges() else { return true }
+        var message = (state.sceneHistory?.limit ?? 0) > 0
+            ? "不保存时，打开后仍可用 ⌘Z 回到当前项目。"
+            : "操作历史已关闭。如果不保存，当前的更改将会丢失。"
+        if hasDependentFiles { message += "\n没有打开此项目时，将跳过本批次中的姿势和场景资源。" }
+        let response = await fileDrop.ask("打开「\(incoming.url.lastPathComponent)」前，要保存当前项目的更改吗？",
+                                          message: message, buttons: ["保存", "不保存", "取消"])
+        try Task.checkCancellation()
+        switch response {
+        case .alertFirstButtonReturn?:
+            do {
+                return try await saveCurrentProject(choosingFile: false, protecting: incoming)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw PhotoCheckError("当前项目未能保存。\n\(error.localizedDescription)")
+            }
+        case .alertSecondButtonReturn?:
+            return true
+        default:
             return false
         }
     }
@@ -641,11 +686,14 @@ struct BalloonWorkspaceView: View {
             let openedFile = SceneDocumentPanels.ProjectFile(url)
             let project = try await SceneProjectFile.load(from: url)
             try await resolvePendingModelRolesBeforeOpeningProject()
-            if reloadingCurrent || (state.sceneHistory?.limit ?? 0) == 0 {
-                guard try await prepareProjectChange(replacingWith: reloadingCurrent ? nil : url) else { return }
+            if reloadingCurrent {
+                guard try await prepareProjectReload() else { return }
+            } else if (state.sceneHistory?.limit ?? 0) == 0 {
+                // With action history on, ⌘Z returns from an opened project, so only a closed history asks first.
+                guard try await confirmProjectReplacement(by: openedFile) else { return }
             }
             if try await !applySceneProject(project, from: openedFile, action: action, reloadingCurrent: reloadingCurrent),
-               let message = state.sceneHistory?.lastErrorMessage {
+               let message = state.sceneHistory?.takeErrorMessage() {
                 sceneFileMessage = message
             }
         } catch is CancellationError {
@@ -655,10 +703,10 @@ struct BalloonWorkspaceView: View {
         }
     }
 
-    private func prepareProjectChange(replacingWith replacement: URL?) async throws -> Bool {
+    private func prepareProjectReload() async throws -> Bool {
         let current = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         let edited = state.projectSession.savedDocument != current
-        let hasRedo = replacement == nil && state.sceneHistory?.canRedo == true
+        let hasRedo = state.sceneHistory?.canRedo == true
         guard edited || hasRedo else { return true }
 
         var message = edited ? "当前项目有未保存的更改。保存副本可以保留当前构图、分栏和深度编辑。" : ""
@@ -666,15 +714,8 @@ struct BalloonWorkspaceView: View {
             if edited { message += "\n" }
             message += "重新载入后，当前可重做的操作将被丢弃。"
         }
-        let response: NSApplication.ModalResponse?
-        if let replacement {
-            response = await fileDrop.ask("用「\(replacement.lastPathComponent)」替换当前项目？",
-                                          message: "当前项目有未保存的更改，且操作历史已关闭。请先保存副本。",
-                                          buttons: ["保存副本并打开…", "取消"])
-        } else {
-            response = await fileDrop.ask("重新载入当前项目？", message: message,
+        let response = await fileDrop.ask("重新载入当前项目？", message: message,
                                           buttons: ["保存副本并重新载入…", "重新载入", "取消"])
-        }
         switch response {
         case .alertFirstButtonReturn:
             guard let copy = await chooseProjectSave(for: current, asCopy: true) else { return false }
@@ -682,19 +723,17 @@ struct BalloonWorkspaceView: View {
                 sceneFileMessage = "请选择其他文件名，保留当前项目的磁盘版本。"
                 return false
             }
-            if copy.url.standardizedFileURL == replacement?.standardizedFileURL {
-                sceneFileMessage = "请选择其他文件名，保留即将打开的项目。"
-                return false
-            }
+            // The panel has already confirmed replacing an existing file of that name.
+            let destination = try Self.confirmedDestination(copy.url)
             try Task.checkCancellation()
             let preview = await projectPreview.captureForSave(scene: state, photography: photography)
             try Task.checkCancellation()
             try await WorkspaceFileDrop.saveProjectCopy(current, using: copy,
                                                          originalPhoto: state.projectSession.embeddedOriginal(of: current.photography),
-                                                         preview: preview)
+                                                         preview: preview, destinationIdentity: destination)
             return true
         case .alertSecondButtonReturn:
-            return replacement == nil
+            return true
         default:
             return false
         }
@@ -865,30 +904,13 @@ struct BalloonWorkspaceView: View {
         }
 
         try await resolvePendingModelRolesBeforeOpeningProject()
-        let canKeepInHistory = history.limit > 0
-        let buttons = canKeepInHistory ? ["保存副本并替换…", "替换", "取消"] : ["保存副本并替换…", "取消"]
-        var message = canKeepInHistory
-            ? "保存副本可保留当前项目的未保存编辑。直接替换后，可用 ⌘Z 回到当前项目。"
-            : "当前操作历史已关闭。请先将当前项目保存为新副本。"
-        if hasDependentFiles { message += "\n取消替换将跳过本批次中的姿势和场景资源。" }
-        let response = await fileDrop.ask("用「\(url.lastPathComponent)」替换当前项目？",
-                                          message: message, buttons: buttons)
-        if response == .alertFirstButtonReturn {
-            let copy = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-            let embeddedOriginal = state.projectSession.embeddedOriginal(of: copy.photography)
-            guard let selection = await chooseProjectSave(for: copy, asCopy: true)
-            else { return false }
-            try Task.checkCancellation()
-            let preview = await projectPreview.captureForSave(scene: state, photography: photography)
-            try Task.checkCancellation()
-            try await WorkspaceFileDrop.saveProjectCopy(copy, using: selection, originalPhoto: embeddedOriginal,
-                                                     preview: preview)
-            rememberProjectSave(selection, document: copy, preview: preview)
-        } else if response != .alertSecondButtonReturn || !canKeepInHistory {
-            return false
-        }
+        guard try await confirmProjectReplacement(by: openedFile, hasDependentFiles: hasDependentFiles) else { return false }
         try Task.checkCancellation()
-        return try await applySceneProject(project, from: openedFile, action: "替换当前项目")
+        guard try await applySceneProject(project, from: openedFile, action: "替换当前项目") else {
+            try Task.checkCancellation()
+            throw PhotoCheckError(history.takeErrorMessage() ?? "当前工作区无法替换项目。")
+        }
+        return true
     }
 
     private func replaceDroppedPose(_ url: URL) async throws {
