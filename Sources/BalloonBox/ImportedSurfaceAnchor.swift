@@ -50,7 +50,8 @@ struct ImportedSurfaceAnchor {
     private let mesh: PhotoMesh
     private let restPoint: Point
     private let patch: [Vertex]
-    private let patchMask: [Bool]
+    /// Each mesh vertex's position in `patch`, or -1.
+    private let patchSlots: [Int32]
     private let roundPatch: (geometry: ImportedSurfaceForce, patch: ImportedSurfaceForce.RoundAnchorPatch)?
     private(set) var checkpoint: Checkpoint
 
@@ -65,7 +66,7 @@ struct ImportedSurfaceAnchor {
             self.mesh = mesh
             restPoint = origin
             patch = []
-            patchMask = []
+            patchSlots = []
             roundPatch = (geometry, paired)
             self.checkpoint = checkpoint
             return
@@ -91,10 +92,10 @@ struct ImportedSurfaceAnchor {
             guard mode.weight > 0 else { return nil }
             return Vertex(index: id, weight: mode.weight / gain, gradient: mode.gradient / gain)
         }
-        guard !patch.isEmpty else { return nil }
-        var mask = [Bool](repeating: false, count: mesh.positions.count)
-        for vertex in patch { mask[vertex.index] = true }
-        patchMask = mask
+        guard !patch.isEmpty, patch.count < Int(Int32.max) else { return nil }
+        var slots = [Int32](repeating: -1, count: mesh.positions.count)
+        for (slot, vertex) in patch.enumerated() { slots[vertex.index] = Int32(slot) }
+        patchSlots = slots
         self.mesh = mesh
         restPoint = origin
         roundPatch = nil
@@ -133,16 +134,26 @@ struct ImportedSurfaceAnchor {
             return roundPatch.geometry.roundAnchorSurface(roundPatch.patch, origin: restPoint, push: push, over: base)
         }
         // Read and replace only this patch's vertices; every other base edit passes through
-        // in order, so a large pressed or sculpted base costs one scan, not a rebuild.
+        // in order, so a large pressed or sculpted base costs one scan, not a rebuild. The last
+        // base edit of a vertex is the one shown; each patch vertex and picked corner keeps its
+        // position in `baseEdits` rather than a dictionary entry.
         let baseEdits = base?.edits ?? []
         let corners = checkpoint.source.corners
-        var latest: [Int: ImportedMembraneSurface.VertexEdit] = [:]
-        for edit in baseEdits where inPatch(edit.index) || corners.x == edit.index || corners.y == edit.index ||
-            corners.z == edit.index {
-            latest[edit.index] = edit
+        var latest = [Int](repeating: -1, count: patch.count)
+        var cornerLatest = SIMD3<Int>(repeating: -1)
+        for (position, edit) in baseEdits.enumerated() {
+            let slot = slot(of: edit.index)
+            if slot >= 0 { latest[slot] = position }
+            for lane in 0..<3 where corners[lane] == edit.index { cornerLatest[lane] = position }
         }
-        let positions = latest.mapValues(\.position)
-        let push = correction(at: localTarget, positions: positions)
+        func shown(_ position: Int, else rest: Int) -> SIMD3<Float> {
+            position >= 0 ? baseEdits[position].position : mesh.positions[rest]
+        }
+        let weights = checkpoint.source.barycentric
+        let current = (0..<3).reduce(Point.zero) { result, lane in
+            result + weights[lane] * Point(shown(cornerLatest[lane], else: corners[lane]))
+        }
+        let push = localTarget - current
         guard push != .zero else { return base }
         var amplitude = base?.amplitude ?? 0
         var changed = false
@@ -150,15 +161,16 @@ struct ImportedSurfaceAnchor {
         patchEdits.reserveCapacity(patch.count)
         for vertex in patch {
             let id = vertex.index
-            let start = positions[id] ?? mesh.positions[id]
+            let kept = latest[slot(of: id)]
+            let start = shown(kept, else: id)
             let moved = SIMD3<Float>(Point(start) + vertex.weight * push)
             guard Checkpoint.isFinite(Point(moved)) else { return base }
             guard moved != start else {
-                if let kept = latest[id] { patchEdits.append(kept) }
+                if kept >= 0 { patchEdits.append(baseEdits[kept]) }
                 continue
             }
             changed = true
-            let previous = latest[id]?.normal ?? mesh.normals?[id]
+            let previous = (kept >= 0 ? baseEdits[kept].normal : nil) ?? mesh.normals?[id]
             let normal = previous.map { Self.displacedNormal($0, gradient: vertex.gradient, push: push) }
             patchEdits.append(.init(index: id, position: moved, normal: normal))
             amplitude = max(amplitude, simd_distance(Point(moved), Point(mesh.positions[id])))
@@ -166,12 +178,17 @@ struct ImportedSurfaceAnchor {
         // When the selected point is already at the target to Float precision,
         // retain the original surface and its publication order.
         guard changed else { return base }
+        var edits: [ImportedMembraneSurface.VertexEdit] = []
+        edits.reserveCapacity(baseEdits.count + patchEdits.count)
+        for edit in baseEdits where !inPatch(edit.index) { edits.append(edit) }
+        edits += patchEdits
         return ImportedMembraneSurface(anchor: base?.anchor ?? restPoint,
             amplitude: amplitude, supportRadius: base?.supportRadius ?? Self.radius,
-            edits: baseEdits.filter { !inPatch($0.index) } + patchEdits, authoringLayers: base?.authoringLayers ?? [])
+            edits: edits, authoringLayers: base?.authoringLayers ?? [])
     }
 
-    private func inPatch(_ id: Int) -> Bool { patchMask.indices.contains(id) && patchMask[id] }
+    private func slot(of id: Int) -> Int { patchSlots.indices.contains(id) ? Int(patchSlots[id]) : -1 }
+    private func inPatch(_ id: Int) -> Bool { slot(of: id) >= 0 }
 
     func collisionPositions(over base: [Int: SIMD3<Float>], localTarget: Point) -> [Int: SIMD3<Float>] {
         guard checkpoint.isEnabled else { return base }

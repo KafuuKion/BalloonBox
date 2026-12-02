@@ -90,6 +90,8 @@ struct ImportedSurfaceForce {
     struct Weld: Sendable {
         private let shared: [Int32]
         private let copies: [Int32: [Int32]]
+        // Whether a vertex owns copies, so the many that own none skip the dictionary.
+        private let ownsCopies: [Bool]
 
         init?(_ positions: [SIMD3<Float>]) {
             guard positions.count < Int(Int32.max) else { return nil }
@@ -97,11 +99,13 @@ struct ImportedSurfaceForce {
             first.reserveCapacity(positions.count)
             var shared = [Int32](repeating: 0, count: positions.count)
             var copies: [Int32: [Int32]] = [:]
+            var ownsCopies = [Bool](repeating: false, count: positions.count)
             for (index, point) in positions.enumerated() {
                 let id = Int32(index)
                 if let owner = first[point] {
                     shared[index] = owner
                     copies[owner, default: [owner]].append(id)
+                    ownsCopies[Int(owner)] = true
                 } else {
                     first[point] = id
                     shared[index] = id
@@ -110,12 +114,15 @@ struct ImportedSurfaceForce {
             guard !copies.isEmpty else { return nil }
             self.shared = shared
             self.copies = copies
+            self.ownsCopies = ownsCopies
         }
 
         func shared(_ id: Int) -> Int { Int(shared[id]) }
-        func copies(of id: Int) -> [Int] { copies[Int32(id)]?.map(Int.init) ?? [id] }
+        func copies(of id: Int) -> [Int] { storedCopies(of: id)?.map(Int.init) ?? [id] }
         /// The stored copies of a welded vertex, itself included, without a new array; nil when it has none.
-        func storedCopies(of id: Int) -> [Int32]? { copies[Int32(id)] }
+        func storedCopies(of id: Int) -> [Int32]? {
+            ownsCopies.indices.contains(id) && ownsCopies[id] ? copies[Int32(id)] : nil
+        }
     }
 
     /// Edge neighbours of welded vertices. A local patch grows from the touched point along
@@ -431,12 +438,18 @@ struct ImportedSurfaceForce {
     private var attemptedSourceFootprint: SourceFootprint?
     private var definition: Definition?
     private var patch: Patch?
+    // The load patch of the current control, built when the control is set or restored (paused)
+    // instead of on the first physics step, where a dense shell's patch stalled the resume.
+    private var preparedPatch: (key: PatchKey, patch: Patch?)?
     private var motions: [Int: Motion] = [:]
     private(set) var control: Control?
     private(set) var surface: ImportedMembraneSurface?
     private(set) var appliedLoad: AppliedLoad?
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
     private var visibleInnerNormals: [Int: Vertex] = [:]
+    // What the published display was built from, so an unchanged publish keeps it as it is.
+    private var publishedFrame: (origin: Point, reach: Double)?
+    private var publishedBounds: ImportedRigidContact.Bounds?
 
     init(modelID: UUID, mesh: PhotoMesh, index: ImportedRigidContact, geometry: GeometryIdentity, weld: Weld? = nil) {
         self.modelID = modelID
@@ -463,6 +476,7 @@ struct ImportedSurfaceForce {
             attemptedSourceFootprint = last
             patch = makePatch(key, paired: geometry.isRoundNormalAsset)
         }
+        prepareLoadPatch()
         // The current chart can have moved. Rebind the previous vertex stars
         // too, rather than discarding the still-settling earlier indentation.
         let indices = saved.motions.map(\.vertex)
@@ -503,7 +517,16 @@ struct ImportedSurfaceForce {
             definition = nil
         }
         control = candidate
+        prepareLoadPatch()
         return true
+    }
+
+    /// Build the patch a loaded control will need on its next step, unless that step reuses the current one.
+    private mutating func prepareLoadPatch() {
+        guard let control, control.load.value > 0 else { return }
+        let key = PatchKey(anchor: control.anchor, footprint: control.footprint)
+        guard key != attemptedKey, preparedPatch?.key != key else { return }
+        preparedPatch = (key, makePatch(key, paired: geometryIdentity.isRoundNormalAsset))
     }
 
     private func sourceCorners(_ face: Int) -> SIMD3<Int> {
@@ -611,7 +634,12 @@ struct ImportedSurfaceForce {
             if key != attemptedKey {
                 attemptedKey = key
                 attemptedSourceFootprint = definition?.region
-                patch = makePatch(key, paired: geometryIdentity.isRoundNormalAsset)
+                if let prepared = preparedPatch, prepared.key == key {
+                    patch = prepared.patch
+                } else {
+                    patch = makePatch(key, paired: geometryIdentity.isRoundNormalAsset)
+                }
+                preparedPatch = nil
             }
             if let patch {
                 let result = patch.load(control)
@@ -651,8 +679,13 @@ struct ImportedSurfaceForce {
         }
         let rate = geometryIdentity.isRoundNormalAsset ? Self.roundEngineeringResponsePerSecond : Self.prototypeResponsePerSecond
         let decay = exp(-rate * dt)
-        for id in Array(motions.keys) {
-            guard var motion = motions[id] else { continue }
+        // Update each motion where it is stored, then drop the settled ones.
+        var settled: [Int] = []
+        var slot = motions.startIndex
+        while slot != motions.endIndex {
+            defer { motions.formIndex(after: &slot) }
+            let id = motions.keys[slot]
+            var motion = motions.values[slot]
             let mode: Double
             if let vertex = patch?.vertices[id] {
                 mode = vertex.weightedArea / vertex.dualArea
@@ -673,11 +706,12 @@ struct ImportedSurfaceForce {
             if target == .zero, SIMD3<Float>(Point(rest) + motion.offset) == rest,
                SIMD3<Float>(Point(rest) + motion.velocity / rate) == rest, !innerStillMoves {
                 // The whole remaining motion is below mesh precision; return the exact source.
-                motions.removeValue(forKey: id)
+                settled.append(id)
             } else {
-                motions[id] = motion
+                motions.values[slot] = motion
             }
         }
+        for id in settled { motions.removeValue(forKey: id) }
     }
 
     /// Direct authoring reuses the clipped connected face chart and vertex
@@ -791,10 +825,17 @@ struct ImportedSurfaceForce {
             surface = nil
             visiblePositions.removeAll(keepingCapacity: true)
             visibleInnerNormals.removeAll(keepingCapacity: true)
+            publishedFrame = nil
+            publishedBounds = nil
             return
         }
         var positions: [Int: SIMD3<Float>] = [:]
         var innerNormals: [Int: Vertex] = [:]
+        // Each shown vertex's star: its welded motion's, else its inner mate's. A motion keyed by
+        // its own welded vertex is the welded motion of all its copies; the rest look theirs up.
+        var vertices = OrdinalTable<Vertex>(capacity: motions.count)
+        var lookups: [Int] = []
+        positions.reserveCapacity(motions.count)
         for (id, motion) in motions {
             let original = mesh.positions[id]
             let moved = SIMD3<Float>(Point(original) + motion.offset)
@@ -805,23 +846,43 @@ struct ImportedSurfaceForce {
                 if movedInner != originalInner {
                     positions[mate.index] = movedInner
                     innerNormals[mate.index] = mate.normals
+                    lookups.append(mate.index)
                 }
             }
             if moved != original && (0..<3).allSatisfy({ moved[$0].isFinite }) {
-                for copy in copies(id) { positions[copy] = moved }
+                let owned = welded(id) == id
+                func show(_ copy: Int) {
+                    positions[copy] = moved
+                    if owned { vertices.insert(motion.vertex, at: copy) } else { lookups.append(copy) }
+                }
+                if let stored = weld?.storedCopies(of: id) {
+                    for copy in stored { show(Int(copy)) }
+                } else {
+                    show(id)
+                }
             }
         }
+        for id in lookups {
+            if let vertex = motions[welded(id)]?.vertex ?? innerNormals[id] { vertices.insert(vertex, at: id) }
+        }
+        // A display is fixed by its moved vertices and the patch frame: a vertex's faces and dual
+        // area are its own. When motion settling below Float precision moved nothing, keep the
+        // published display, and with it the storage that tells the scene nothing changed.
+        if let frame = publishedFrame, frame.origin == patch.origin, frame.reach == patch.reach,
+           positions == visiblePositions, innerNormals.count == visibleInnerNormals.count,
+           innerNormals.keys.allSatisfy({ visibleInnerNormals[$0] != nil }) { return }
         visiblePositions = positions
         visibleInnerNormals = innerNormals
-        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach,
-                              vertexFor: { motions[welded($0)]?.vertex ?? innerNormals[$0] })
+        publishedFrame = (patch.origin, patch.reach)
+        let stars = vertices
+        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { stars[$0] })
+        publishedBounds = surface.map { displayedBounds(of: $0) { stars[$0] } }
     }
 
     // Include both the original incident triangles and the displaced vertices.
     // Checking only the selected point or painted vertices misses edge crossings.
-    var displayedBounds: ImportedRigidContact.Bounds? {
-        surface.map { displayedBounds(of: $0) { motions[welded($0)]?.vertex ?? visibleInnerNormals[$0] } }
-    }
+    // Fixed at publishing: only the scene's fixed steps move motions, and each frame publishes after them.
+    var displayedBounds: ImportedRigidContact.Bounds? { publishedBounds }
 
     private func displayedBounds(of surface: ImportedMembraneSurface, vertexFor: (Int) -> Vertex?)
         -> ImportedRigidContact.Bounds {
@@ -838,31 +899,44 @@ struct ImportedSurfaceForce {
     private func makeDisplay(_ positions: [Int: SIMD3<Float>], origin: Point, reach: Double,
                              vertexFor: (Int) -> Vertex?) -> ImportedMembraneSurface? {
         var extent = 0.0
+        // Each moved vertex and its faces are looked up several times; a dense display has thousands.
+        var table = OrdinalTable<SIMD3<Float>>(capacity: positions.count)
         for (id, position) in positions {
             extent = max(extent, simd_length(Point(position) - Point(mesh.positions[id])))
+            table.insert(position, at: id)
         }
-        var changedFaces: [Int: Point] = [:]
-        let normals = mesh.normals
-        let edits = positions.keys.sorted().compactMap { id -> ImportedMembraneSurface.VertexEdit? in
-            guard let position = positions[id], let vertex = vertexFor(id) else { return nil }
-            var normal: SIMD3<Float>?
-            if let normals, normals.indices.contains(id) {
-                var change = Point.zero
-                for face in vertex.incidentFaces {
-                    if let cached = changedFaces[face] { change += cached; continue }
-                    let rest = index[face]
-                    let moved = triangleAt(face, positions: positions)
-                    let delta = simd_cross(moved.b - moved.a, moved.c - moved.a)
-                        - simd_cross(rest.b - rest.a, rest.c - rest.a)
-                    changedFaces[face] = delta
-                    change += delta
+        let moved = table
+        let normals = mesh.normals, restPositions = mesh.positions, index = self.index, ids = positions.keys.sorted()
+        let stars = ids.map(vertexFor)
+        // Each normal reads only the displayed and rest corners around its own vertex, so they spread
+        // over the cores; a face shared by neighbours is worked out by each, to the same change.
+        var made = [ImportedMembraneSurface.VertexEdit?](repeating: nil, count: ids.count)
+        made.withUnsafeMutableBufferPointer { output in
+            guard let results = SlotWriter(output) else { return }
+            @Sendable func shown(_ id: Int) -> Point { Point(moved[id] ?? restPositions[id]) }
+            let chunk = 256
+            DispatchQueue.concurrentPerform(iterations: (ids.count + chunk - 1) / chunk) { block in
+                for slot in block * chunk..<min(ids.count, (block + 1) * chunk) {
+                    let id = ids[slot]
+                    guard let position = moved[id], let vertex = stars[slot] else { continue }
+                    var normal: SIMD3<Float>?
+                    if let normals, normals.indices.contains(id) {
+                        var change = Point.zero
+                        for face in vertex.incidentFaces {
+                            let rest = index[face]
+                            let corners = index.triangles[face].corners
+                            let a = shown(corners.x), b = shown(corners.y), c = shown(corners.z)
+                            change += simd_cross(b - a, c - a) - simd_cross(rest.b - rest.a, rest.c - rest.a)
+                        }
+                        let restNormal = Point(normals[id])
+                        let adjusted = restNormal + change / (6 * vertex.dualArea)
+                        normal = Control.unit(adjusted).map { SIMD3<Float>($0) }
+                    }
+                    results.write(.init(index: id, position: position, normal: normal), at: slot)
                 }
-                let restNormal = Point(normals[id])
-                let adjusted = restNormal + change / (6 * vertex.dualArea)
-                normal = Control.unit(adjusted).map { SIMD3<Float>($0) }
             }
-            return .init(index: id, position: position, normal: normal)
         }
+        let edits = made.compactMap { $0 }
         return edits.isEmpty ? nil : .init(anchor: origin, amplitude: extent, supportRadius: reach, edits: edits)
     }
 
@@ -877,6 +951,20 @@ struct ImportedSurfaceForce {
         let first: Int
         let last: Int
         init(_ a: Int, _ b: Int) { first = min(a, b); last = max(a, b) }
+    }
+
+    /// The faces on one welded edge in visiting order: the first two and how many there are.
+    private struct EdgeFaces {
+        let first: Int
+        private(set) var second = -1
+        private(set) var count = 1
+
+        init(_ face: Int) { first = face }
+
+        mutating func add(_ face: Int) {
+            if count == 1 { second = face }
+            count += 1
+        }
     }
 
     private struct FaceRegion {
@@ -925,24 +1013,33 @@ struct ImportedSurfaceForce {
         let lower = origin - reach
         let upper = origin + reach
         var candidates: [Int: FaceRegion] = [:]
-        var edges: [Edge: [Int]] = [:]
+        // Every face in the box enters the edge map, so it holds no per-edge arrays.
+        var edges: [Edge: EdgeFaces] = [:]
         index.visitSurfaceFaces(where: { $0.overlapsBox(lower: lower, upper: upper) }) { face in
             let t = index[face]
             let cross = simd_cross(t.b - t.a, t.c - t.a)
             let ids = index.triangles[face].corners
             guard !paired || RoundNormalBodyPairing.allowsOuterFace(ids) else { return }
-            for i in 0..<3 { edges[Edge(welded(ids[i]), welded(ids[(i + 1) % 3])), default: []].append(face) }
-            guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
-            let xyz = [t.a - origin, t.b - origin, t.c - origin]
-            let uv = xyz.map { SIMD2(simd_dot($0, x) / span.x, simd_dot($0, y) / span.y) }
-            let z = Point(simd_dot(xyz[0], normal), simd_dot(xyz[1], normal), simd_dot(xyz[2], normal))
-            var cuts = planes.map { plane in
-                Point(bound - simd_dot(uv[0], plane), bound - simd_dot(uv[1], plane), bound - simd_dot(uv[2], plane))
+            for i in 0..<3 {
+                let edge = Edge(welded(ids[i]), welded(ids[(i + 1) % 3]))
+                if edges[edge]?.add(face) == nil { edges[edge] = EdgeFaces(face) }
             }
-            cuts.append(Point(repeating: depth) - z)
-            cuts.append(Point(repeating: depth) + z)
-            guard !cuts.contains(where: { simd_reduce_max($0) <= 0 }) else { return }
-            candidates[face] = FaceRegion(area: simd_length(cross) / 2, uv: uv, planes: cuts)
+            guard simd_dot(cross, normal) > 0 else { return } // Do not jump onto the opposed wall.
+            func chart(_ corner: Point) -> SIMD2<Double> {
+                let offset = corner - origin
+                return SIMD2(simd_dot(offset, x) / span.x, simd_dot(offset, y) / span.y)
+            }
+            let uv = (chart(t.a), chart(t.b), chart(t.c))
+            let z = Point(simd_dot(t.a - origin, normal), simd_dot(t.b - origin, normal), simd_dot(t.c - origin, normal))
+            func cut(_ plane: SIMD2<Double>) -> Point {
+                Point(bound - simd_dot(uv.0, plane), bound - simd_dot(uv.1, plane), bound - simd_dot(uv.2, plane))
+            }
+            let near = Point(repeating: depth) - z, far = Point(repeating: depth) + z
+            func outside(_ cut: Point) -> Bool { simd_reduce_max(cut) <= 0 }
+            // Most faces in the box lie outside the footprint; reject them before building their region.
+            guard !outside(near), !outside(far), !planes.contains(where: { outside(cut($0)) }) else { return }
+            candidates[face] = FaceRegion(area: simd_length(cross) / 2, uv: [uv.0, uv.1, uv.2],
+                                          planes: planes.map(cut) + [near, far])
         }
         var queue = [key.anchor.face]
         var visited = Set<Int>()
@@ -963,7 +1060,8 @@ struct ImportedSurfaceForce {
                 let j = (i + 1) % 3
                 if let shared = edges[Edge(welded(ids[i]), welded(ids[j]))], shared.count == 2,
                    Self.edgeHasInterior(region.planes, i, j) {
-                    queue.append(contentsOf: shared)
+                    queue.append(shared.first)
+                    queue.append(shared.second)
                 }
             }
         }
@@ -1104,3 +1202,54 @@ private extension ImportedRigidContact.Bounds {
             simd_reduce_min(upper - SIMD3<Double>(self.lower)) >= 0
     }
 }
+
+/// Values keyed by non-negative vertex or face ordinals, open-addressed with linear probing. It
+/// stands in for a dictionary where a display looks thousands of ordinals up several times each
+/// and the dictionary's seeded hashing dominated.
+struct OrdinalTable<Value> {
+    private var keys: [Int]
+    private var values: [Value?]
+    private var shift: UInt64
+    private var count = 0
+
+    init(capacity: Int) {
+        var size = 16
+        var bits: UInt64 = 4
+        while size < 2 * capacity { size <<= 1; bits += 1 }
+        keys = [Int](repeating: -1, count: size)
+        values = [Value?](repeating: nil, count: size)
+        shift = 64 - bits
+    }
+
+    private func slot(of key: Int) -> Int {
+        let mask = keys.count - 1
+        var slot = Int(truncatingIfNeeded: (UInt64(truncatingIfNeeded: key) &* 0x9E37_79B9_7F4A_7C15) >> shift)
+        while keys[slot] != key, keys[slot] >= 0 { slot = (slot + 1) & mask }
+        return slot
+    }
+
+    subscript(key: Int) -> Value? {
+        let slot = slot(of: key)
+        return keys[slot] == key ? values[slot] : nil
+    }
+
+    /// Add or replace the value of an ordinal. Entries are never removed, which keeps probing simple.
+    mutating func insert(_ value: Value, at key: Int) {
+        precondition(key >= 0, "ordinals are non-negative")
+        let slot = slot(of: key)
+        if keys[slot] != key {
+            keys[slot] = key
+            count += 1
+        }
+        values[slot] = value
+        if 2 * count > keys.count { grow() }
+    }
+
+    private mutating func grow() {
+        let entries = zip(keys, values).compactMap { key, value in value.map { (key, $0) } }
+        self = Self(capacity: keys.count)
+        for (key, value) in entries { insert(value, at: key) }
+    }
+}
+
+extension OrdinalTable: Sendable where Value: Sendable {}

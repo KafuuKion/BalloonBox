@@ -48,6 +48,25 @@ struct ImportedMembraneSurface: Equatable, Sendable {
                          texcoords: original.texcoords, vertexColors: original.vertexColors,
                          reversesWinding: original.reversesWinding)
     }
+
+    /// Whether both are the same published surface: equal fields and one edit storage, which is
+    /// decided without reading the edits. Equal edits in separate storage do not count, so a false
+    /// result only means "compare or rebuild".
+    static func isSamePublication(_ a: Self?, _ b: Self?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return a.anchor == b.anchor && a.amplitude == b.amplitude && a.supportRadius == b.supportRadius &&
+            a.authoringLayers == b.authoringLayers && a.edits.sharesStorage(with: b.edits) && a.roundPad == b.roundPad
+    }
+}
+
+extension Array {
+    /// Whether both arrays use one storage buffer, and so hold the same elements. While either is
+    /// alive its buffer cannot be reused for another array.
+    func sharesStorage(with other: Self) -> Bool {
+        guard count == other.count else { return false }
+        guard !isEmpty else { return true }
+        return withUnsafeBufferPointer { mine in other.withUnsafeBufferPointer { $0.baseAddress == mine.baseAddress } }
+    }
 }
 
 struct ImportedLocalMembrane {
@@ -244,6 +263,9 @@ struct ImportedLocalMembrane {
 
     /// A generic shell's press conforms to every prop it meets, rather than to one deepest contact.
     var conforms: Bool { sheetPress != nil }
+
+    /// The bounds of a conforming press's edited positions; nil for the single-patch press.
+    var pressedBounds: ImportedRigidContact.Bounds? { sheetPress?.editBounds }
 
     /// What a project saves. A conforming press keeps its single-patch fields at rest.
     var persistentCheckpoint: Checkpoint {
