@@ -475,7 +475,8 @@ private struct PhotoRayScene: Sendable {
         let surface = surfaces[triangle.surface]
         guard surface.membrane == nil else { return false }
         guard let material = surface.material else { return true }
-        guard let mesh = surface.attributedMesh else { return false }
+        // MToon's shadow pass uses the surface itself; the outline hull casts no shadow.
+        guard !material.isOutlineHull, let mesh = surface.attributedMesh else { return false }
         let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
         // Follow the material's sidedness from the light's view of the occluder.
         guard material.doubleSided || simd_dot(light, outward) > 0 else { return false }
@@ -766,6 +767,8 @@ private struct PhotoRayTracer: Sendable {
                 surfaceNormal = (simd_dot(smooth, normal) < 0 ? -smooth : smooth) / length
             }
         }
+        // An outline hull shows its rear faces. MToon lights them with the outward normal, away from the camera.
+        if material.isOutlineHull { surfaceNormal = -surfaceNormal }
         let view = camera.viewPoint(surfaceNormal)
         let illumination = Float(simd_dot(view, lighting?.direction ?? Self.light))
         let brightness: Float = lighting == nil ? 0.58 + 0.42 * max(0, illumination) : 1
@@ -775,6 +778,9 @@ private struct PhotoRayTracer: Sendable {
             let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
                                            facing: view, keyTransmission: keyTransmission)
             sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
+        }
+        if material.isOutlineHull, let outline = material.outline {
+            return SIMD4(outline.radiance(lit: SIMD3(sampled.x, sampled.y, sampled.z)), sampled.w)
         }
         let emission = material.emittedRadiance(at: attributes)
         sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + emission, sampled.w)
@@ -1167,6 +1173,7 @@ func renderPhotoTransmission(
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
+    let objects = photoObjectsWithOutlines(objects, frame: geometry)
     let scene = try sceneCache?.prepare(objects, membranes: membranes) ?? PhotoRayScene(objects, membranes: membranes)
     let tracer = PhotoRayTracer(scene: scene, camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
