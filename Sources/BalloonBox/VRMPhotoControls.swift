@@ -636,6 +636,7 @@ private struct VRMMotionTimeline: View {
                     set: { stage.setMotionTime($0, for: id) }
                 ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点", holdsPhotographyPreview: true,
                    onEditingChanged: { stage.holdMotionPlayback($0, for: id) })
+                .accessibilityValue("\(motion.time.formatted(.number.precision(.fractionLength(0...2))))秒，共\(motion.duration.formatted(.number.precision(.fractionLength(0...2))))秒")
             }
             Text("\(motion.time, format: .number.precision(.fractionLength(3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
                 .foregroundStyle(.secondary)

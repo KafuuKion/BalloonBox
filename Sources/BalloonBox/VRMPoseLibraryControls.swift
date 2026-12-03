@@ -62,12 +62,15 @@ struct VRMPoseLibraryControls: View {
                 TextField("姿势名称", text: $renameText)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(commitRename)
+                    .onExitCommand(perform: cancelRename)
                 Button("完成", systemImage: "checkmark", action: commitRename)
                     .labelStyle(.iconOnly)
                     .help("完成改名")
+                    .accessibilityLabel("完成改名")
                 Button("取消", systemImage: "xmark", action: cancelRename)
                     .labelStyle(.iconOnly)
                     .help("取消改名")
+                    .accessibilityLabel("取消改名")
             } else {
                 Button {
                     selectedID = entry.id

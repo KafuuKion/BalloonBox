@@ -58,6 +58,7 @@ struct PhotoLightList: View {
                     if let id = copied ?? nil { selection = .light(id) }
                 }
                 .labelStyle(.iconOnly)
+                .accessibilityLabel(selection == .key ? "复制主光" : "复制灯光")
                 .disabled(selection == .fill)
                 .help(selection == .key ? "把当前主光复制为独立灯光，不再跟随照片估光。" : "复制选中的灯光。")
                 Button("删除", systemImage: "minus") {
@@ -73,6 +74,7 @@ struct PhotoLightList: View {
                     }
                 }
                 .labelStyle(.iconOnly)
+                .accessibilityLabel("删除灯光")
                 .disabled({ if case .light = selection { false } else { true } }())
                 .help("主光和补光不可删除，可关闭。")
             }
