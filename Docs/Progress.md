@@ -195,6 +195,50 @@
   - 重联动作：「摄影」菜单在缺件人物之后，按缺失的 VRMA 内容（SHA-256）每个文件列一项「重新关联动作「…」（使用者）…」，场景层级右键该人物也有同一项；都走「人物设置」原有的逐字节核对重联，同一文件缺失的人物一步恢复。
   - 键盘取点：照片与深度画布获得焦点时，方向键移动取点光标（每次 1 点，Shift 10 点，参照 macOS 编辑器的微移），Return 或空格在光标处取点，Esc 取消。首次按键只在可见画面中央显示光标。覆盖深度取样、渐变取样、多边形顶点、点按对焦、深度参考点、局部接收面和地面投影选点；深度画布上空格仍按住平移，轻按且未平移才取点。光标用系统键盘焦点色，VoiceOver 读到位置（深度画布另报此处深度），取点后播报结果；全键盘控制下显示焦点环，与视口一致。点按对焦、接收面和投影校正开始时照片接管键盘焦点。
   - 验证（debug 诊断版，临时离屏程序未入库；Alicia 0.51、VRM 1.0 Twist 各一遍）：同一文件两人改名、撤回、重做、改回文件名不写键、存开、旧文件、缺件后按 SHA 重联保留名字；两人共用的 VRMA 缺失时菜单只列一项，内容不同的文件被拒，重联后两人各回到 0.5 s 与 1.25 s，一步撤回与重做；隐藏窗口里键盘取样与画布 AppKit Option-点按在同一位置取到相同样点与深度，照片深度参考点与点按处理函数对该位置的结果相同。隐藏窗口不把合成点按交给 SwiftUI 手势，所以场景层级的双击与右键菜单、真实点按未在界面上验。`--offscreen-check`、`--offscreen-layout-check`、`--offscreen-workspace-navigation-check`（含生成的深度 HEIC）通过。VoiceOver 实机朗读未验。
+- 诊断命令全量回归（2026-12-03 13:00–13:35，基于 `8ca1772`，release 诊断版，M1 Pro，同机其他会话负载约 9；屏幕锁定，但视口截图未遇「snapshot deadline」）：`OffscreenCommands.swift` 的 36 个命令各以正确输入跑一遍，共 57 次进程（18 个过渡包气球、检查点四种重开、EXIF 三阶段分别计）。修复后第二轮全部通过，耗时为单进程墙钟秒数。
+
+  | 命令 | 输入 | 结果 | 耗时 s |
+  |---|---|---|---|
+  | `--self-check`、`--check-packaged-resources` | 无 | 通过 | 0.5、0.0 |
+  | `--offscreen-check`、`--offscreen-layout-check`、`--offscreen-named-camera-view-selection` | 输出 PNG／无 | 通过 | 0.5、0.6、0.0 |
+  | `--offscreen-import-check` | ContactPads.usdz | 通过 | 0.8 |
+  | `--offscreen-workspace-navigation-check` | depth.heic | 通过 | 0.7 |
+  | `--offscreen-action-history-check` | ContactPads.usdz、depth.heic | 通过 | 0.4 |
+  | `--offscreen-object-png-check`、`--offscreen-fixed-photo-object-edit-check` | 输出目录（后者加 depth.heic） | 通过 | 0.6、0.7 |
+  | `--offscreen-prop-rigid-interaction-check` | 无 | 通过 | 0.0 |
+  | `--offscreen-membrane-check`、`--offscreen-membrane-photo-check` | ContactPads.usdz | 通过 | 0.4、2.6 |
+  | `--offscreen-notched-ramp-check` | NotchedRamp.usdz | 通过 | 0.8 |
+  | `--offscreen-imported-balloon-check` | Core Round P＋含网格哈希的收据 | 通过 | 1.0 |
+  | `--offscreen-static-balloon-import-check` | 过渡包 Core 9＋Additional 9 个气球，各配收据 | 18/18 通过 | 0.6–2.4 |
+  | `--offscreen-balloon-surface-check` | torus 压具，Round P、Heart Normal #2 | 通过 | 9.4 |
+  | `--offscreen-free-balloon-check` | Round P、Heart Normal #2、round_knot、dense_sphere | 通过 | 8.0 |
+  | `--offscreen-project-checkpoint-save`／`-reopen`（原样、`--expect-wrong-usdz`、`--relink-physical-usdz`） | ContactPads.usdz 副本、spring-world.vrm；重开前把副本换成同名 NotchedRamp | 4/4 通过 | 0.3、0.3、0.0、0.4 |
+  | `--offscreen-photo-check` | 照片夹具目录＋ContactPads.usdz | 通过 | 0.6 |
+  | `--offscreen-photo-set-check` | PhotoSet.usdz | 通过 | 0.6 |
+  | `--offscreen-camera-lens-check` | depth.heic | 通过 | 0.8 |
+  | `--offscreen-photo-export-check` | depth.heic | 首轮失败→修检查后通过 | 0.7 |
+  | `--offscreen-photo-exif-check` first／off／on | hdr-depth.heic | 首轮失败→修产品、检查和夹具后通过 | 0.6×3 |
+  | `--offscreen-photo-hdr-read` | EXIF 检查写出的 first.heic | 首轮失败（连带）→通过 | 0.2 |
+  | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check` | depth.heic | 通过 | 0.4、0.4、0.5 |
+  | `--offscreen-photo-material-light-check` | Core Round P | 通过 | 476 |
+  | `--offscreen-vrm-photo-check` | pose-0/1.vrm、depth.heic | 通过 | 0.9 |
+  | `--offscreen-vrm-limb-history-check` | Alicia 0.51 | 通过 | 0.1 |
+  | `--offscreen-vrm-spring-check` | spring-world.vrm | 通过 | 40.9 |
+  | `--offscreen-vrm-spring-photo`（含 `--geometry-only`） | Alicia 0.51 | 通过，12 步变化 7,395 像素，其中超过 1/255 的 922 | 0.4、0.1 |
+  | `--offscreen-vrm-spring-collider-check` | spring-colliders／-control.vrm | 通过 | 0.5 |
+  | `--onscreen-frame-rate` | — | 未跑：会在前台打开可见窗口，本轮只许隐藏窗口 | — |
+
+  - 修复与归类：
+    - 产品缺陷（`0f40b6c`）：带 HDR 高光的画面导出 HDR HEIC 时，CoreImage 在 PQ 色彩描述里嵌入 HDR 元数据，解码后的色彩空间没有标准名称；深度 HEIC 的自检按名称比对而拒收自己写出的合格 10 位 PQ 文件，实拍 HDR 带深度照片因此无法保存为 HDR HEIC（报「编码后的HEIC缺少10位PQ主图」）。改为检查 PQ 传递函数。
+    - 检查过时（`a752b20`）：`6e43d95` 已让 SDR PNG 保持 16 位 Display P3，`--offscreen-photo-export-check` 仍要求 8 位 sRGB。
+    - 检查缺陷（`87dccd3`）：EXIF 检查按标准化后的输出路径命名偏好域，而 `/private/tmp` 只在目录存在后才被去掉 `/private`；first 阶段先于建目录，off/on 读到另一个域。改为先建目录。
+    - 已知漂移（`2b8e7ed`）：`--offscreen-vrm-spring-photo` 同时报告全部变化像素和超过 1/255 的变化像素，后者 922，与此前记录的 907（11-26 为 903）相近。
+    - 夹具（`0296db9`）：本机三张实拍样张没有同时具备 HDR 高光、拍摄 EXIF 和深度的；EXIF 检查的 HDR 回读又要求超过 50 个 sRGB 外像素，本轮夹具为 51 个，余量很小，换夹具时需留意。
+  - 夹具做法（均在项目外临时目录生成）：
+    - 深度 HEIC：`swiftc -O Experiments/FixedCameraDepth/make_fixtures.swift -o make-fixtures && ./make-fixtures <目录> [带增益图的实拍HDR.heic]`。原 `main.swift` 的编译行已不能编译。第二个参数用 openize iOS 18 样张（`iphone-test/openize-ios18`），另写 `hdr-depth.heic`：保留原 EXIF 与增益图，加入合成相对视差。
+    - 气球收据：`python3 Scripts/make_balloon_receipt.py <目录> <气球.usdz>…`，用 `usdcat` 读出尺寸与气嘴。与过渡包清单自带的 3 件（Bunny MAX v9、Rabbit-cookie MAX v7／Normal）一致；单网格逐顶点法线的 14 件另有网格哈希，本轮只用 Round P 的网格哈希跑过 `--offscreen-imported-balloon-check`。
+    - USDZ：`/usr/bin/usdzip --arkitAsset` 打包 `Tests/Fixtures` 的三个 usda；VRM：`python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本互相导入）。
+- Delete 按焦点作用（`db0e976`）：摄影灯光列表的行（可访问性改动后为可聚焦按钮）有键盘焦点时按 ⌫ 会删掉选中的场景物体。原因是灯光列表在弹出框里，弹出框是独立的键窗口；它未处理的 ⌫ 经弹出框锚点进入工作区窗口，那里 SwiftUI 的焦点仍在场景列表，于是触发列表的 `onDeleteCommand`，而 `WorkspaceSceneSelectionCommand` 只排除了文本框、面板和表单。现按 Finder 的做法，Delete 作用于焦点所在视图：场景列表的 Delete 与 Esc 命令只在列表本身是键窗口第一响应者时生效；灯光行自己处理 Delete，删除添加的灯（同减号按钮），主光、补光行不响应。隐藏窗口不能成为键窗口，弹出框路由未能离屏复现；已确认 SwiftUI 列表底层是 `NSTableView`（`SwiftUIOutlineListView`），构建与全量回归通过。真实窗口待验。
 
 ### 窗口拖放导入
 

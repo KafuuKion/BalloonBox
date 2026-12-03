@@ -1317,6 +1317,7 @@ private struct SceneObjectList: View {
     @State private var renaming: ObjectEditorOwner?
     @State private var renameDraft = ""
     @FocusState private var renameFocused: Bool
+    @State private var listFocus = SceneListFocus()
 
     private func isRenaming(_ id: UUID) -> Bool {
         renaming == ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
@@ -1490,13 +1491,15 @@ private struct SceneObjectList: View {
         }
         .onChange(of: state.openedDocumentRevision) { cancelRename() }
         .onDeleteCommand {
+            guard listFocus.isFocused else { return }
             WorkspaceSceneSelectionCommand.remove(in: NSApp.keyWindow, event: NSApp.currentEvent, scene: state)
         }
         .onExitCommand {
+            guard listFocus.isFocused else { return }
             WorkspaceSceneSelectionCommand.cancel(in: NSApp.keyWindow, scene: state)
         }
         .background {
-            SceneListBackspace { window, event in
+            SceneListBackspace(focus: listFocus) { window, event in
                 WorkspaceSceneSelectionCommand.remove(in: window, event: event, scene: state)
             }
         }
@@ -1576,13 +1579,26 @@ private struct SceneObjectList: View {
     }
 }
 
+/// Whether the scene list itself has keyboard focus. SwiftUI can deliver the list's Delete and Escape
+/// commands while focus is elsewhere: an unhandled key in a popover (the photography lights) travels
+/// through the popover's anchor into this window, whose focused view is still the list. As in the
+/// Finder, Delete acts only on the focused view, so those commands must not touch the scene selection.
+@MainActor
+private final class SceneListFocus {
+    weak var monitor: SceneListBackspace.KeyMonitor?
+
+    var isFocused: Bool { monitor?.listHasKeyboardFocus() == true }
+}
+
 private struct SceneListBackspace: NSViewRepresentable {
+    let focus: SceneListFocus
     let removeSelection: (NSWindow, NSEvent) -> Bool
 
     func makeNSView(context: Context) -> KeyMonitor { KeyMonitor() }
 
     func updateNSView(_ view: KeyMonitor, context: Context) {
         view.removeSelection = removeSelection
+        focus.monitor = view
     }
 
     static func dismantleNSView(_ view: KeyMonitor, coordinator: ()) {
@@ -1593,6 +1609,22 @@ private struct SceneListBackspace: NSViewRepresentable {
     final class KeyMonitor: NSView {
         var removeSelection: ((NSWindow, NSEvent) -> Bool)?
         private var monitor: Any?
+
+        /// The key window's first responder is this list's table.
+        func listHasKeyboardFocus() -> Bool {
+            guard let window, window.isKeyWindow, let table = window.firstResponder as? NSTableView else { return false }
+            return ownsTable(table)
+        }
+
+        /// The table sits in the same split-view pane as this monitor, the list's background.
+        private func ownsTable(_ table: NSTableView) -> Bool {
+            var ancestor: NSView? = self
+            while let view = ancestor {
+                if view.superview is NSSplitView { return table.isDescendant(of: view) }
+                ancestor = view.superview
+            }
+            return false
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1614,15 +1646,8 @@ private struct SceneListBackspace: NSViewRepresentable {
             guard event.specialKey == .delete || event.specialKey == .backspace,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                   let window, event.windowNumber == window.windowNumber,
-                  let table = window.firstResponder as? NSTableView else { return false }
-            var ancestor: NSView? = self
-            while let view = ancestor {
-                if view.superview is NSSplitView {
-                    return table.isDescendant(of: view) && removeSelection?(window, event) == true
-                }
-                ancestor = view.superview
-            }
-            return false
+                  let table = window.firstResponder as? NSTableView, ownsTable(table) else { return false }
+            return removeSelection?(window, event) == true
         }
     }
 }
