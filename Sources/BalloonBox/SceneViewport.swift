@@ -119,6 +119,14 @@ struct SceneViewport: View {
         }
     }
 
+    private var toolKeys: String {
+        let keyboard = WorkspaceKeyboardNavigation.shared
+        let keys = [(TransformTool.move, WorkspaceNavigationCommand.moveTool), (.rotate, .rotateTool)].compactMap { tool, command in
+            keyboard.chords(for: command).isEmpty ? nil : tool.title + " " + keyboard.label(for: command)
+        }
+        return keys.isEmpty ? "" : "视口快捷键：" + keys.joined(separator: "，") + "。"
+    }
+
     private var navigationMenu: some View {
         Menu {
             navigationButtons([.orbitLeft, .orbitRight, .orbitUp, .orbitDown])
@@ -180,7 +188,7 @@ struct SceneViewport: View {
                         .frame(width: 156)
                         .padding(5)
                         .glassEffect(.regular, in: .capsule)
-                        .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
+                        .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。" + toolKeys)
                     }
 
                     Toggle(isOn: $boxSelectionEnabled) {
@@ -238,7 +246,8 @@ struct SceneViewport: View {
                     }
                     .buttonStyle(.glass)
                     .disabled(!navigationEnabled || state.selectedObjectIgnoringPose == nil)
-                    .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。")
+                    .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。" +
+                          WorkspaceKeyboardNavigation.shared.hint(for: .frameSelected))
                 }
             }
             .padding(16)
@@ -366,7 +375,7 @@ final class WorkspaceARView: ARView {
     private var navigationEnabled = true
     private var onObjectTransformEnded: ((UUID?) -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
-    private let keyboardNavigation = WorkspaceKeyboardNavigation.shared
+    var keyboardNavigation = WorkspaceKeyboardNavigation.shared
     private enum NavigationSource: Equatable {
         case key(UInt16, WorkspaceNavigationCommand)
         case mouse(button: Int, action: WorkspaceMouseNavigation.Action)
@@ -2278,8 +2287,12 @@ final class WorkspaceARView: ARView {
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
             switch event.specialKey {
             case .backspace, .delete, .deleteForward:
-                if !event.isARepeat, let state, let id = state.selection {
-                    state.sceneHistory?.removeSceneObject(id)
+                // Like the scene list: the whole selection leaves the scene in one undoable step.
+                // Source files are untouched.
+                if !event.isARepeat, let state {
+                    var ids = state.listSelectionIDs
+                    if let id = state.selection { ids.insert(id) }
+                    state.sceneHistory?.removeSceneObjects(ids)
                 }
                 return
             default: break
@@ -2297,6 +2310,8 @@ final class WorkspaceARView: ARView {
         if event.isARepeat {
             // Modifiers can change while the physical key is still held.
             guard case let .key(code, active)? = navigationStart?.source, code == event.keyCode else {
+                // A held workspace command acts once.
+                if let held = keyboardNavigation.command(for: event), held.cameraAction == nil { return }
                 super.keyDown(with: event)
                 return
             }
@@ -2309,11 +2324,29 @@ final class WorkspaceARView: ARView {
             command = assigned
             finishInteractions()
         }
+        guard let action = command.cameraAction else {
+            performWorkspaceCommand(command)
+            return
+        }
         let source = NavigationSource.key(event.keyCode, command)
-        guard beginNavigation(source, title: command.cameraAction.rawValue) else { return }
+        guard beginNavigation(source, title: action.rawValue) else { return }
         let previous = pose
         command.apply(to: &pose, target: selectedObject, viewportSize: bounds.size)
         if pose != previous { updateCamera() }
+    }
+
+    private func performWorkspaceCommand(_ command: WorkspaceNavigationCommand) {
+        guard let state else { return }
+        switch command {
+        case .moveTool, .rotateTool:
+            // Combined controls already show both handle sets.
+            guard !combinesMoveAndRotate else { return }
+            state.chooseTransformTool(command == .moveTool ? .move : .rotate)
+        case .togglePhysics:
+            state.togglePhysicsPaused()
+        default:
+            break
+        }
     }
 
     override func keyUp(with event: NSEvent) {

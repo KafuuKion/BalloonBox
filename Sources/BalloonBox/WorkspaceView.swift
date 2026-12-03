@@ -1082,17 +1082,18 @@ struct BalloonWorkspaceView: View {
 
     private var physicsToolbar: some View {
         let hold = state.isPaused ? state.physicsHold : nil
+        let key = WorkspaceKeyboardNavigation.shared.hint(for: .togglePhysics)
         return HStack {
             Button {
-                state.edit(state.isPaused ? "继续物理" : "暂停物理") { state.isPaused.toggle() }
+                state.togglePhysicsPaused()
             } label: {
                 Label(
                     state.isPaused ? "继续物理" : "暂停物理",
                     systemImage: state.isPaused ? "play.fill" : "pause.fill"
                 )
             }
-            .disabled(editingBusy || hold?.blocksResume == true)
-            .help(hold?.message ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
+            .disabled(editingBusy || !state.canTogglePhysicsPaused)
+            .help(hold?.message ?? ((state.isPaused ? "继续场景物理。" : "暂停场景物理，仍可布置对象。") + key))
             physicsRelinkMenu
         }
     }

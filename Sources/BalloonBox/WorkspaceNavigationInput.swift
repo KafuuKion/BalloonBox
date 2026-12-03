@@ -7,6 +7,9 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
     case zoomIn = "放大", zoomOut = "缩小"
     case frameSelected = "聚焦选中物体"
     case clearObservationCenter = "清除观察中心"
+    // Workspace commands that share the viewport's keyboard bindings but leave the camera alone.
+    case moveTool = "切换至移动工具", rotateTool = "切换至旋转工具"
+    case togglePhysics = "暂停／继续物理"
 
     var id: Self { self }
 
@@ -16,17 +19,19 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
         case .orbitRight, .panRight: [1, 0]
         case .orbitUp, .panUp: [0, 1]
         case .orbitDown, .panDown: [0, -1]
-        case .zoomIn, .zoomOut, .frameSelected, .clearObservationCenter: .zero
+        default: .zero
         }
     }
 
-    var cameraAction: WorkspaceCameraAction {
+    /// Nil for commands that act on the workspace rather than the view.
+    var cameraAction: WorkspaceCameraAction? {
         switch self {
         case .orbitLeft, .orbitRight, .orbitUp, .orbitDown: .orbit
         case .panLeft, .panRight, .panUp, .panDown: .pan
         case .zoomIn, .zoomOut: .zoom
         case .frameSelected: .frame
         case .clearObservationCenter: .observationCenter
+        case .moveTool, .rotateTool, .togglePhysics: nil
         }
     }
 
@@ -47,13 +52,15 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
             camera.frame(target, aspectRatio: Float(viewportSize.width / viewportSize.height))
         case .clearObservationCenter:
             camera.observationPivot = nil
+        case .moveTool, .rotateTool, .togglePhysics:
+            break
         }
     }
 
     @MainActor
     @discardableResult
     func perform(in scene: SceneState, viewportSize: CGSize, navigationEnabled: Bool) -> Bool {
-        guard navigationEnabled else { return false }
+        guard navigationEnabled, let cameraAction else { return false }
         let before = scene.editorCamera
         var next = before
         apply(to: &next, target: scene.selectedObject, viewportSize: viewportSize)
@@ -136,11 +143,20 @@ final class WorkspaceKeyboardNavigation {
     }
 
     private static let originals: [WorkspaceNavigationCommand: [Chord]] = [
+        // Blender's keypad orbit; the keypad flag keeps the number row free.
+        .orbitLeft: [Chord("4", modifiers: .numericPad)], .orbitRight: [Chord("6", modifiers: .numericPad)],
+        .orbitUp: [Chord("8", modifiers: .numericPad)], .orbitDown: [Chord("2", modifiers: .numericPad)],
         .panUp: [Chord("\u{F700}")], .panDown: [Chord("\u{F701}")],
         .panLeft: [Chord("\u{F702}")], .panRight: [Chord("\u{F703}")],
         .zoomIn: [Chord("="), Chord("+"), Chord("=", modifiers: .shift), Chord("+", modifiers: .shift),
                   Chord("+", modifiers: .numericPad), Chord("=", modifiers: .numericPad)],
-        .zoomOut: [Chord("-"), Chord("-", modifiers: .numericPad)]
+        .zoomOut: [Chord("-"), Chord("-", modifiers: .numericPad)],
+        // Blender's View Selected is keypad period. F (as in Maya) covers keyboards without a keypad.
+        .frameSelected: [Chord(".", modifiers: .numericPad), Chord("f")],
+        // Blender's G (grab) and R (rotate) choose the matching tool.
+        .moveTool: [Chord("g")], .rotateTool: [Chord("r")],
+        // Space would also press a focused button under Full Keyboard Access, so pausing uses P.
+        .togglePhysics: [Chord("p")]
     ]
     static let shared = WorkspaceKeyboardNavigation()
     private static let preferenceKey = "workspace.cameraKeyboard"
@@ -166,6 +182,11 @@ final class WorkspaceKeyboardNavigation {
         if command == .zoomOut, overrides[command] == nil { return "-" }
         let keys = chords(for: command)
         return keys.isEmpty ? "未设置" : keys.map(\.label).joined(separator: " / ")
+    }
+
+    /// A help-text suffix naming the current viewport key, or nothing when the command has none.
+    func hint(for command: WorkspaceNavigationCommand) -> String {
+        chords(for: command).isEmpty ? "" : "视口快捷键：\(label(for: command))。"
     }
 
     func command(for event: NSEvent) -> WorkspaceNavigationCommand? {
