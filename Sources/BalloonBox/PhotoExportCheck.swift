@@ -137,8 +137,12 @@ enum PhotoExportCheck {
         let decoded = try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(source, 0, nil), "decode exported PNG")
         let sdr = try PhotoOutput.sdrPNGImage(snapshot.image)
         let sourceICC = try OffscreenCheck.value(sdr.colorSpace?.copyICCData(), "SDR export ICC profile")
-        try OffscreenCheck.require(sdr.colorSpace?.name == CGColorSpace.sRGB && decoded.bitsPerComponent == 8,
-                                   "explicit PNG uses 8-bit sRGB")
+        // 6e43d95: SDR PNGs keep Display P3 at 16 bits; only an 8-bit sRGB master passes through unchanged.
+        let passthrough = snapshot.image.bitsPerComponent == 8 && snapshot.image.colorSpace?.name == CGColorSpace.sRGB
+        try OffscreenCheck.require(passthrough
+                                   ? sdr.colorSpace?.name == CGColorSpace.sRGB && decoded.bitsPerComponent == 8
+                                   : sdr.colorSpace?.name == CGColorSpace.displayP3 && decoded.bitsPerComponent == 16,
+                                   "explicit PNG uses 16-bit Display P3, or keeps an 8-bit sRGB master")
         let decodedICC = try OffscreenCheck.value(decoded.colorSpace?.copyICCData(), "decoded PNG ICC profile")
         let iccMatches = (sourceICC as Data) == (decodedICC as Data)
         let pixelsMatch = try changedPixels(sdr, decoded) == 0
