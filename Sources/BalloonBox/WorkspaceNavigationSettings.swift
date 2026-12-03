@@ -102,14 +102,18 @@ struct WorkspaceNavigationSettings: View {
             .help("恢复Blender预设并重置自定义绑定")
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: navigation.preset == .custom ? 510 : 440)
+        .frame(width: 500, height: navigation.preset == .custom ? 550 : 480)
         .onAppear { draft = navigation.custom }
     }
 
     private var keyboardShortcuts: some View {
         Section("视口键盘快捷键") {
-            Picker("相机动作", selection: $command) {
-                ForEach(WorkspaceNavigationCommand.allCases) { action in
+            Picker("动作", selection: $command) {
+                ForEach(WorkspaceNavigationCommand.allCases.filter { $0.cameraAction != nil }) { action in
+                    Text(action.rawValue).tag(action)
+                }
+                Divider()
+                ForEach(WorkspaceNavigationCommand.allCases.filter { $0.cameraAction == nil }) { action in
                     Text(action.rawValue).tag(action)
                 }
             }
@@ -147,6 +151,9 @@ struct WorkspaceNavigationSettings: View {
                 Label(shortcutError, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red)
             }
+            Text("点按视口后生效，在文本框中输入时不触发。空格会按下键盘焦点所在的按钮，所以暂停／继续物理默认用 P。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 

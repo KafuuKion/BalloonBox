@@ -501,9 +501,11 @@ final class ProjectActionHistory {
     }
 
     @discardableResult
-    func startPhotoImport(from url: URL, applyCameraExif: Bool, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
+    func startPhotoImport(from url: URL, applyCameraExif: Bool, dropBatch: UUID? = nil,
+                          onError: @escaping (Error) -> Void) -> Task<Void, Never>? {
         startImport(load: { try await PhotoBackground.prepareImport(from: url) }, commit: { history, photo in
-            let installed = history.perform("导入照片背景") {
+            // A dropped photo joins its batch; the EXIF camera match stays its own action.
+            let installed = history.perform("导入照片背景", dropBatch: dropBatch) {
                 history.photography.installImportedPhoto(photo, camera: history.scene.editorCamera)
             }
             if applyCameraExif, installed == true {

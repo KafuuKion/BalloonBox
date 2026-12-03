@@ -826,6 +826,7 @@ struct BalloonWorkspaceView: View {
             var failures = loadFailures
             var batch = WorkspaceFileBatch(files)
             let dropBatch = UUID()
+            var importedPhoto: String?
             func skip(_ skipped: [WorkspaceDroppedFile], reason: String) {
                 failures += skipped.map { "「\($0.failureName(in: files))」\n已跳过：\(reason)" }
             }
@@ -859,7 +860,7 @@ struct BalloonWorkspaceView: View {
                         }
                         if let model = needsRole {
                             let pending = SceneDocumentPanels.ProjectSession.PendingModelRole(model: model, dropBatch: dropBatch)
-                            if batch.hasPendingPose {
+                            if batch.hasPendingCharacterEdit {
                                 try await resolveDroppedModelRole(pending, in: session, history: history)
                             } else {
                                 session.modelsNeedingRole.append(pending)
@@ -869,8 +870,18 @@ struct BalloonWorkspaceView: View {
                         let loading = history.startVRMImport(from: file.url, showPhotography: false,
                                                              preservePhotography: true, dropBatch: dropBatch, onError: reportFailure)
                         await loading?.value
+                    case .photo:
+                        // A workspace has one photo background, so later photos in the batch would only replace it.
+                        if let importedPhoto {
+                            skip([file], reason: "照片背景只能有一张，已导入「\(importedPhoto)」。")
+                        } else if try await importDroppedPhoto(file.url, history: history, dropBatch: dropBatch,
+                                                               onError: reportFailure) {
+                            importedPhoto = name
+                        }
                     case .pose:
                         try await replaceDroppedPose(file.url)
+                    case .motion:
+                        try await applyDroppedMotion(file.url)
                     }
                 } catch is CancellationError {
                     guard !Task.isCancelled else { return }
@@ -971,6 +982,66 @@ struct BalloonWorkspaceView: View {
         }
         try Task.checkCancellation()
         try state.applyVRMPosePreset(preset, to: target.id, includePlayback: plan.includesPlayback)
+    }
+
+    /// Offers the same EXIF camera match as the photo panel. Returns whether the photo was installed.
+    private func importDroppedPhoto(_ url: URL, history: ProjectActionHistory, dropBatch: UUID,
+                                    onError: @escaping (Error) -> Void) async throws -> Bool {
+        let session = state.projectSession
+        sceneFileBusy = true
+        defer { sceneFileBusy = false }
+        let adjustCamera = NSButton(checkboxWithTitle: "按照片EXIF调整相机", target: nil, action: nil)
+        adjustCamera.state = .on
+        adjustCamera.toolTip = "普通照片使用可核对的拍摄参数，BalloonBox成品使用导出时记录的取景。"
+        adjustCamera.sizeToFit()
+        let replaces = photography.photo != nil ? "将替换当前照片背景。" : ""
+        let response = await fileDrop.ask("导入「\(url.lastPathComponent)」作为照片背景？",
+                                          message: replaces + "导入和相机调整可分别用 ⌘Z 撤回。",
+                                          buttons: ["导入", "取消"], option: adjustCamera)
+        try Task.checkCancellation()
+        guard state.projectSession === session else { throw CancellationError() }
+        switch response {
+        case .alertFirstButtonReturn?: break
+        case .alertSecondButtonReturn?: return false
+        default: throw CancellationError()
+        }
+        var failed = false
+        let loading = history.startPhotoImport(from: url, applyCameraExif: adjustCamera.state == .on, dropBatch: dropBatch) {
+            failed = true
+            onError($0)
+        }
+        await loading?.value
+        return loading != nil && !failed
+    }
+
+    /// Like the motion panel: the selected person, the only person, or one chosen here.
+    private func applyDroppedMotion(_ url: URL) async throws {
+        let subjects = vrm.subjects
+        guard !subjects.isEmpty else {
+            throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入动作。")
+        }
+        sceneFileBusy = true
+        defer { sceneFileBusy = false }
+
+        let target: UUID
+        if let selected = state.selection, vrm.subject(withID: selected) != nil {
+            target = selected
+        } else if subjects.count == 1, let only = subjects.first {
+            target = only.id
+        } else {
+            let choices = WorkspacePoseTarget.choices(among: subjects)
+            let picker = WorkspacePosePicker(frame: NSRect(x: 0, y: 0, width: 460, height: 26), pullsDown: false)
+            picker.addItem(withTitle: "选择人物…")
+            for choice in choices { picker.addItem(withTitle: choice.choiceTitle) }
+            picker.selectItem(at: 0)
+            let response = await fileDrop.ask("为「\(url.lastPathComponent)」选择人物",
+                                              message: "将此动作应用到所选人物，替换其当前动作。\n可用 ⌘Z 撤回。",
+                                              buttons: ["应用动作", "取消"], picker: picker)
+            guard response == .alertFirstButtonReturn, picker.indexOfSelectedItem > 0 else { return }
+            target = choices[picker.indexOfSelectedItem - 1].id
+        }
+        try Task.checkCancellation()
+        try await state.asyncEdit("导入人物动作") { try await vrm.loadMotion(from: url, for: target) }
     }
 
     @ViewBuilder
@@ -1082,17 +1153,18 @@ struct BalloonWorkspaceView: View {
 
     private var physicsToolbar: some View {
         let hold = state.isPaused ? state.physicsHold : nil
+        let key = WorkspaceKeyboardNavigation.shared.hint(for: .togglePhysics)
         return HStack {
             Button {
-                state.edit(state.isPaused ? "继续物理" : "暂停物理") { state.isPaused.toggle() }
+                state.togglePhysicsPaused()
             } label: {
                 Label(
                     state.isPaused ? "继续物理" : "暂停物理",
                     systemImage: state.isPaused ? "play.fill" : "pause.fill"
                 )
             }
-            .disabled(editingBusy || hold?.blocksResume == true)
-            .help(hold?.message ?? (state.isPaused ? "继续场景物理" : "暂停场景物理，仍可布置对象"))
+            .disabled(editingBusy || !state.canTogglePhysicsPaused)
+            .help(hold?.message ?? ((state.isPaused ? "继续场景物理。" : "暂停场景物理，仍可布置对象。") + key))
             physicsRelinkMenu
         }
     }

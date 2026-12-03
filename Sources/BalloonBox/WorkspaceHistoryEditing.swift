@@ -11,6 +11,14 @@ extension SceneState {
         }
     }
 
+    /// Pausing is always possible; resuming waits until nothing blocks it.
+    var canTogglePhysicsPaused: Bool { !isPaused || physicsHold?.blocksResume != true }
+
+    func togglePhysicsPaused() {
+        guard canTogglePhysicsPaused else { return }
+        edit(isPaused ? "继续物理" : "暂停物理") { isPaused.toggle() }
+    }
+
     func setVRMSpringPaused(_ paused: Bool, for id: UUID) {
         guard vrm.hasSpringPlayback(for: id), vrm.isSpringPaused(for: id) != paused else { return }
         edit(paused ? "暂停人物发束" : "继续人物发束") {
