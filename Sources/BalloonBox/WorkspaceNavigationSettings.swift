@@ -140,7 +140,7 @@ struct WorkspaceNavigationSettings: View {
             }
             if let recording {
                 Text("按下键或组合，按 Esc 取消。")
-                    .background(CameraShortcutRecorder { event in
+                    .background(CameraShortcutRecorder(command: recording.rawValue) { event in
                         self.recording = nil
                         if let chord = WorkspaceKeyboardNavigation.Chord(event: event), chord != WorkspaceKeyboardNavigation.Chord("\u{1B}") {
                             assign(chord, to: recording)
@@ -194,21 +194,31 @@ struct WorkspaceNavigationSettings: View {
 }
 
 private struct CameraShortcutRecorder: NSViewRepresentable {
+    /// The action being recorded, which VoiceOver reads when the recorder takes keyboard focus.
+    let command: String
     let onKey: (NSEvent) -> Void
 
     func makeNSView(context: Context) -> RecorderView {
         let view = RecorderView()
         view.onKey = onKey
+        view.setAccessibilityLabel("「\(command)」的快捷键")
         return view
     }
 
     func updateNSView(_ view: RecorderView, context: Context) {
         view.onKey = onKey
+        view.setAccessibilityLabel("「\(command)」的快捷键")
     }
 
     final class RecorderView: NSView {
         var onKey: ((NSEvent) -> Void)?
         override var acceptsFirstResponder: Bool { true }
+
+        // The recorder holds keyboard focus while it waits, so it is the element VoiceOver lands on.
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .group }
+        override func accessibilityRoleDescription() -> String? { "快捷键录入" }
+        override func accessibilityHelp() -> String? { "按下键或组合，按 Esc 取消。" }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

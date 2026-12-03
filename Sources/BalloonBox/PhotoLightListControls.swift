@@ -58,6 +58,7 @@ struct PhotoLightList: View {
                     if let id = copied ?? nil { selection = .light(id) }
                 }
                 .labelStyle(.iconOnly)
+                .accessibilityLabel(selection == .key ? "复制主光" : "复制灯光")
                 .disabled(selection == .fill)
                 .help(selection == .key ? "把当前主光复制为独立灯光，不再跟随照片估光。" : "复制选中的灯光。")
                 Button("删除", systemImage: "minus") {
@@ -73,6 +74,7 @@ struct PhotoLightList: View {
                     }
                 }
                 .labelStyle(.iconOnly)
+                .accessibilityLabel("删除灯光")
                 .disabled({ if case .light = selection { false } else { true } }())
                 .help("主光和补光不可删除，可关闭。")
             }
@@ -89,8 +91,14 @@ struct PhotoLightList: View {
                 .labelsHidden()
                 .toggleStyle(.checkbox)
                 .help(enabled ? "关闭此灯" : "打开此灯")
-            Label(title, systemImage: image)
-                .foregroundStyle(enabled ? .primary : .secondary)
+            // A plain button, so Tab with Full Keyboard Access and VoiceOver select the row as a click does.
+            Button { selection = value } label: {
+                Label(title, systemImage: image)
+                    .foregroundStyle(enabled ? .primary : .secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selection == value ? .isSelected : [])
+            .accessibilityHint("在下方编辑此灯")
             Spacer()
         }
         .padding(.vertical, 2)
@@ -98,7 +106,6 @@ struct PhotoLightList: View {
         .background(selection == value ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onTapGesture { selection = value }
-        .accessibilityAddTraits(selection == value ? [.isSelected, .isButton] : .isButton)
     }
 }
 
@@ -174,7 +181,9 @@ struct PhotoLightEditor: View {
     private func angle(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
         LabeledContent(title) {
             HStack {
-                Slider(value: value, in: range)
+                Slider(value: value, in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue(value.wrappedValue.formatted(.number.precision(.fractionLength(0...1))) + "°")
                 TextField(title, value: value, format: .number.precision(.fractionLength(0...1)))
                     .labelsHidden()
                     .frame(width: 52)
@@ -199,6 +208,7 @@ struct PhotoLightEditor: View {
                         set: { value.wrappedValue[axis] = $0 }
                     ), format: .number.precision(.fractionLength(0...3)))
                     .frame(width: 54)
+                    .accessibilityLabel("\(title) \(["X", "Y", "Z"][axis])")
                 }
             }
         }

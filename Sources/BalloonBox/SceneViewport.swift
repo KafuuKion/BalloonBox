@@ -573,6 +573,8 @@ final class WorkspaceARView: ARView {
         }
         updateGizmo()
         updateSurfaceMarkers()
+        updateAccessibilitySummary(objects: objects, selectionCount: state.listSelectionIDs.count,
+                                   penetrating: placementPenetrationIDs.intersection(identifiers))
 
         if self.framingRequest != framingRequest {
             self.framingRequest = framingRequest
@@ -627,6 +629,46 @@ final class WorkspaceARView: ARView {
         placement.rotation = rotation
         entity.transform = placement
     }
+
+    // MARK: Accessibility
+
+    /// VoiceOver reads the viewport as one element. Its value names the selection and the
+    /// penetrations that the viewport otherwise shows only as orange outlines.
+    private(set) var accessibilitySummary = "未选择对象"
+
+    private func updateAccessibilitySummary(objects: [SceneObject], selectionCount: Int, penetrating: Set<UUID>) {
+        var parts: [String] = []
+        if let selectedObject {
+            parts.append(selectionCount > 1 ? "已选中 \(selectionCount) 项，主选中「\(selectedObject.name)」"
+                                            : "已选中「\(selectedObject.name)」")
+        } else {
+            parts.append(selectionCount > 0 ? "已选中 \(selectionCount) 项" : "未选择对象")
+        }
+        let penetratingObjects = objects.filter { penetrating.contains($0.id) }
+        let actors = penetratingObjects.filter { $0.kind == .vrm }.map(\.name)
+        let props = penetratingObjects.filter { $0.kind != .vrm }.map(\.name)
+        if !props.isEmpty { parts.append("与其他物体穿入：" + props.joined(separator: "、")) }
+        if !actors.isEmpty { parts.append("锚点穿入人物碰撞体：" + actors.joined(separator: "、")) }
+        let summary = parts.joined(separator: "。")
+        guard summary != accessibilitySummary else { return }
+        accessibilitySummary = summary
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityRoleDescription() -> String? { "3D视口" }
+    override func accessibilityLabel() -> String? { "场景视口" }
+    override func accessibilityValue() -> Any? { accessibilitySummary }
+    override func accessibilityHelp() -> String? {
+        WorkspaceNavigationSettings.viewportHelp(for: mouseNavigation.active) +
+            "视口获得键盘焦点后可用键盘导航，快捷键可在「工作区设置」中查看和更改。"
+    }
+
+    // With Full Keyboard Access, Tab focus on the viewport shows the system focus ring, as on
+    // other focusable views. A pointer click keeps the viewport unframed.
+    override var focusRingMaskBounds: NSRect { NSApp?.isFullKeyboardAccessEnabled == true ? bounds : .zero }
+    override func drawFocusRingMask() { bounds.fill() }
 
     private func updatePlacementOutlines(_ objects: [SceneObject], ids: Set<UUID>) {
         for id in placementOutlines.keys.filter({ !ids.contains($0) }) {

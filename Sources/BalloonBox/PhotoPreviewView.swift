@@ -1079,6 +1079,12 @@ private final class PhotoFocusKeyboardView: NSView {
     override var acceptsFirstResponder: Bool { isPicking }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // Holds keyboard focus only while picking, so VoiceOver then reads what the next click does.
+    override func isAccessibilityElement() -> Bool { isPicking }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "点按对焦" }
+    override func accessibilityHelp() -> String? { "点按摄影画面中的可见表面对焦，按 Esc 取消。" }
+
     func takeFocus() {
         guard let window, window.firstResponder !== self else { return }
         let previous = window.firstResponder
@@ -1222,7 +1228,9 @@ private struct PhotoLightingControls: View {
                         draft.groundDirection = applied?.source.x == $0 ? applied?.groundDirection : nil
                     }
                 ), onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光左右" : "主亮区左右") }
+                .accessibilityValue(Self.fraction(draft.source.x))
                 Slider(value: $draft.source.y, onEditingChanged: sliderEditingChanged) { Text(photography.isStudio ? "主光上下" : "主亮区上下") }
+                    .accessibilityValue(Self.fraction(draft.source.y))
                 LabeledContent("主光相对强度") {
                     TextField("主光相对强度", value: $draft.keyExposure, format: .number)
                         .labelsHidden()
@@ -1234,6 +1242,7 @@ private struct PhotoLightingControls: View {
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
               }
                 Slider(value: $draft.fillFraction, onEditingChanged: sliderEditingChanged) { Text("补光配比") }
+                    .accessibilityValue(Self.fraction(draft.fillFraction))
                 LabeledContent("补光强度倍率") {
                     TextField("补光强度倍率", value: $draft.fillGain, format: .number)
                         .labelsHidden()
@@ -1277,6 +1286,11 @@ private struct PhotoLightingControls: View {
                 }
             }
             .disabled(!photography.usesPhotoLighting)
+    }
+
+    /// These sliders show no number, so VoiceOver reads their position as a percentage of the range.
+    private static func fraction(_ value: Double) -> String {
+        value.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private func tint(_ key: WritableKeyPath<PhotoLighting, SIMD3<Double>>) -> Binding<Color> {

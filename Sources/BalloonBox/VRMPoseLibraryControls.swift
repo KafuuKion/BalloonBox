@@ -62,12 +62,15 @@ struct VRMPoseLibraryControls: View {
                 TextField("姿势名称", text: $renameText)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(commitRename)
+                    .onExitCommand(perform: cancelRename)
                 Button("完成", systemImage: "checkmark", action: commitRename)
                     .labelStyle(.iconOnly)
                     .help("完成改名")
+                    .accessibilityLabel("完成改名")
                 Button("取消", systemImage: "xmark", action: cancelRename)
                     .labelStyle(.iconOnly)
                     .help("取消改名")
+                    .accessibilityLabel("取消改名")
             } else {
                 Button {
                     selectedID = entry.id
@@ -80,11 +83,13 @@ struct VRMPoseLibraryControls: View {
                         if selectedID == entry.id {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(Color.accentColor)
+                                .accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selectedID == entry.id ? .isSelected : [])
                 .padding(.horizontal, 7)
                 .padding(.vertical, 5)
                 .background(selectedID == entry.id ? Color.accentColor.opacity(0.12) : .clear,
@@ -93,6 +98,7 @@ struct VRMPoseLibraryControls: View {
                 Button("改名", systemImage: "pencil") { beginRename(entry) }
                     .labelStyle(.iconOnly)
                     .help("改名")
+                    .accessibilityLabel("改名「\(entry.name)」")
                     .buttonStyle(.borderless)
             }
         }

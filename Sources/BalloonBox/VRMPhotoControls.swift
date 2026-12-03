@@ -68,6 +68,7 @@ struct VRMPhotoControls: View {
                     }
                     LabeledContent("局部旋转（度）") {
                         axisFields(
+                            "局部旋转（度）",
                             value: { (stage.subjectIgnoringPose?.edit.angles[bone] ?? .zero)[$0] },
                             set: { axis, value in scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) } }
                         )
@@ -101,8 +102,11 @@ struct VRMPhotoControls: View {
                     HStack {
                         WorkspaceHistorySlider(scene: scene, value: weight, range: 0...1, title: "强度",
                                                action: "调整表情强度", holdsPhotographyPreview: true)
+                            .accessibilityLabel("表情强度")
+                            .accessibilityValue(weight.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
                         Text(weight.wrappedValue, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
+                            .accessibilityHidden(true)
                     }
                     Button("清除手调表情") {
                         scene.edit("清除手调表情") { stage.clearManualExpressions(for: subject.id) }
@@ -166,6 +170,7 @@ struct VRMPhotoControls: View {
                     if stage.subjectIgnoringPose?.lookTarget != nil {
                         LabeledContent("目标位置（米）") {
                             axisFields(
+                                "目标位置（米）",
                                 value: { stage.subjectIgnoringPose?.lookTarget?[$0] ?? 0 },
                                 set: { axis, coordinate in
                                     guard var point = stage.subject?.lookTarget else { return }
@@ -217,7 +222,9 @@ struct VRMPhotoControls: View {
             HStack {
                 WorkspaceHistorySlider(scene: scene, value: value, range: range, title: title,
                                        action: "微调人物弹簧骨姿势", holdsPhotographyPreview: true)
+                    .accessibilityValue(value.wrappedValue.formatted(.number.precision(.fractionLength(1))) + "°")
                 Text(value.wrappedValue, format: .number.precision(.fractionLength(1))).monospacedDigit()
+                    .accessibilityHidden(true)
             }
         }.id(pick.node)
     }
@@ -228,7 +235,7 @@ struct VRMPhotoControls: View {
         return Section("弹簧骨局部施力") {
             if let force = scene.shownVRMSpringForce(for: id) {
                 LabeledContent("方向（人物坐标）") {
-                    axisFields(value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
+                    axisFields("方向（人物坐标）", value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
                                set: { axis, value in
                         guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
                         updated.directionInModel[axis] = value
@@ -291,6 +298,7 @@ struct VRMPhotoControls: View {
         let anchors = stage.anchors(for: subject.id)
         return Section("人物锚点") {
             ForEach(anchors, id: \.id) { anchor in
+                let number = (anchors.firstIndex { $0.id == anchor.id } ?? 0) + 1
                 DisclosureGroup {
                     ForEach(0..<3) { axis in
                         let name = ["X", "Y", "Z"][axis]
@@ -305,8 +313,9 @@ struct VRMPhotoControls: View {
                             }
                         ), range: -extent...extent, title: LocalizedStringKey(name), action: "移动人物锚点",
                            holdsPhotographyPreview: true)
+                        .accessibilityLabel("锚点\(number)目标 \(name)")
                     }
-                    axisFields(value: { currentAnchor(anchor.id)?.targetInModel[$0] ?? anchor.targetInModel[$0] },
+                    axisFields("锚点\(number)目标", value: { currentAnchor(anchor.id)?.targetInModel[$0] ?? anchor.targetInModel[$0] },
                                set: { axis, value in
                         guard let current = currentAnchor(anchor.id) else { return }
                         var target = current.targetInModel
@@ -329,6 +338,7 @@ struct VRMPhotoControls: View {
                         }
                     ))
                     .help("在视口拖动锚点，或展开后调整坐标。")
+                    .accessibilityLabel("启用锚点\(number)")
                 }
             }
             Button("仅保存人物锚点…") { savePose(anchorsOnly: true) }
@@ -456,9 +466,12 @@ struct VRMPhotoControls: View {
             }
             HStack {
                 Slider(value: strength, in: 0...1) { Text("力度") }
+                    .accessibilityLabel("\(side.label)力度")
+                    .accessibilityValue(strength.wrappedValue.formatted(.percent.precision(.fractionLength(0))))
                 Text(strength.wrappedValue, format: .percent.precision(.fractionLength(0)))
                     .monospacedDigit()
                     .frame(minWidth: 38, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
             Button("应用\(side.label)手势") {
                 scene.edit("应用\(side.label)手势") {
@@ -578,14 +591,17 @@ struct VRMPhotoControls: View {
         return response == .OK ? panel.url : nil
     }
 
-    private func axisFields(value: @escaping (Int) -> Float, set: @escaping (Int, Float) -> Void) -> some View {
+    /// `title` names the row, so each field reads as, for example, 「局部旋转（度） X」.
+    private func axisFields(_ title: String, value: @escaping (Int) -> Float,
+                            set: @escaping (Int, Float) -> Void) -> some View {
         HStack {
             ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
                 Text(name).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 TextField(name, value: Binding(get: { value(axis) }, set: { set(axis, $0) }),
                           format: .number.precision(.fractionLength(0...2)))
                     .labelsHidden()
-                    .accessibilityLabel(name)
+                    .accessibilityLabel("\(title) \(name)")
                     .monospacedDigit()
             }
         }
@@ -620,6 +636,7 @@ private struct VRMMotionTimeline: View {
                     set: { stage.setMotionTime($0, for: id) }
                 ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点", holdsPhotographyPreview: true,
                    onEditingChanged: { stage.holdMotionPlayback($0, for: id) })
+                .accessibilityValue("\(motion.time.formatted(.number.precision(.fractionLength(0...2))))秒，共\(motion.duration.formatted(.number.precision(.fractionLength(0...2))))秒")
             }
             Text("\(motion.time, format: .number.precision(.fractionLength(3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
                 .foregroundStyle(.secondary)
@@ -646,8 +663,9 @@ private struct VRMPlacementFields: View {
         HStack {
             ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
                 Text(name).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 LiveCoordinateField(identity: FieldID(documentRevision: documentRevision, id: id, axis: axis),
-                                    accessibilityLabel: name,
+                                    accessibilityLabel: "位置 \(name)（米）",
                                     value: { [stage, id] in stage.subject(withID: id)?.position[axis] }) { value in
                     guard isCurrent else { return }
                     scene.edit("移动人物") { stage.setPosition(value, axis: axis) }

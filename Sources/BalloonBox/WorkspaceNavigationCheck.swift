@@ -156,6 +156,9 @@ enum WorkspaceNavigationCheck {
         viewport.syncForOffscreenCheck(scene)
         try OffscreenCheck.require(window.makeFirstResponder(viewport) && scene.transformTool == .move,
                                    "focus the viewport with the move tool")
+        try OffscreenCheck.require(viewport.isAccessibilityElement() && viewport.accessibilityLabel() == "场景视口" &&
+                                   (viewport.accessibilityValue() as? String)?.contains("「\(balloon.name)」") == true,
+                                   "VoiceOver reads the focused viewport with the selected object's name")
         func press(_ key: (code: UInt16, characters: String), flags: NSEvent.ModifierFlags = []) throws {
             try send(.keyDown, key, flags: flags, in: window)
             try send(.keyDown, key, flags: flags, isRepeat: true, in: window)
