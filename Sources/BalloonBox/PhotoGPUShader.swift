@@ -310,6 +310,18 @@ inline bool isPassed(thread const uint2* passed, int count, uint inst, uint prim
     return false;
 }
 
+/// Coincident faces, such as two-sided VRM cloth and its reversed twin, or the faces either side of a shared edge, can
+/// meet a ray at exactly the same distance, and the traversal returns them in an order that changes with each
+/// acceleration-structure build. Resolve such a tie as the CPU tracer does: a face that blocks the view (its opaque
+/// shadow test from the ray's origin) wins over one that does not, such as a film. Then the lower instance and
+/// primitive win, so the hit never depends on traversal order.
+inline bool winsTie(thread const Scene& s, uint inst, uint prim, float2 bary, uint otherInst, uint otherPrim,
+                    float2 otherBary, float3 toward) {
+    bool blocks = castsOpaque(s, inst, prim, bary, toward);
+    if (blocks != castsOpaque(s, otherInst, otherPrim, otherBary, toward)) return blocks;
+    return inst != otherInst ? inst < otherInst : prim < otherPrim;
+}
+
 NOINLINE Hit nearest(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
             float tmin, float tmax, uint2 previous, thread const uint2* passed, int passedCount, uint query) {
     Hit h;
@@ -326,24 +338,26 @@ NOINLINE Hit nearest(instance_acceleration_structure accel, thread const Scene& 
     ray r(origin, dir, tmin, tmax);
     intersection_params params;
     params.assume_geometry_type(geometry_type::triangle);
-    // Plain objects are opaque instances and commit without calling back. A camera path ends at them, so they are
-    // never its previous or passed face; a shadow ray leaving one starts above it along the geometric normal.
-    // An unfiltered camera ray treats every instance as opaque.
-    bool filtered = query != QUERY_CAMERA || previous.x != NONE || passedCount > 0;
-    if (!filtered) params.force_opacity(forced_opacity::opaque);
+    // An opaque-shadow ray only asks whether anything blocks it, and the first blocker ends the traversal. Plain
+    // objects are opaque instances that commit without calling back; a shadow ray leaving one starts above it along
+    // the geometric normal, so skipping the excluded-face test is safe. Every other query sees each face, plain ones
+    // included, so that equal distances resolve by `winsTie` (about 1-5% of a frame on M1 Pro).
     if (query == QUERY_OPAQUE) params.accept_any_intersection(true);
+    else params.force_opacity(forced_opacity::non_opaque);
     intersection_query<triangle_data, instancing> q;
     q.reset(r, accel, params);
+    float3 toward = query == QUERY_CAMERA ? -dir : dir;
     while (q.next()) {
         if (q.get_candidate_intersection_type() != intersection_type::triangle) continue;
         uint inst = q.get_candidate_instance_id();
         uint prim = q.get_candidate_primitive_id();
         if (inst == previous.x && prim == previous.y) continue;
         if (passedCount > 0 && isPassed(passed, passedCount, inst, prim)) continue;
-        if (q.get_committed_intersection_type() == intersection_type::triangle &&
-            q.get_candidate_triangle_distance() >= q.get_committed_distance()) continue;
+        bool committed = q.get_committed_intersection_type() == intersection_type::triangle;
+        float distance = q.get_candidate_triangle_distance();
+        if (committed && distance > q.get_committed_distance()) continue;
+        float2 bary = q.get_candidate_triangle_barycentric_coord();
         if (query != QUERY_CAMERA) {
-            float2 bary = q.get_candidate_triangle_barycentric_coord();
             bool accept;
             if (query == QUERY_MEMBRANE) {
                 device const ObjectRecord& o = s.objects[inst];
@@ -353,6 +367,9 @@ NOINLINE Hit nearest(instance_acceleration_structure accel, thread const Scene& 
             }
             if (!accept) continue;
         }
+        if (committed && distance == q.get_committed_distance() &&
+            (query == QUERY_OPAQUE || !winsTie(s, inst, prim, bary, q.get_committed_instance_id(), q.get_committed_primitive_id(),
+                                               q.get_committed_triangle_barycentric_coord(), toward))) continue;
         q.commit_triangle_intersection();
     }
     if (q.get_committed_intersection_type() == intersection_type::triangle) {
@@ -571,6 +588,12 @@ void membraneCrossing(thread const Scene& s, thread MembraneState& state, float3
 
 #define MAX_FILM_HITS 16
 
+/// Film crossings at the same distance keep instance and primitive order, as `winsTie` does.
+inline bool nearerFilm(float distance, uint2 id, float otherDistance, uint2 otherID) {
+    if (distance != otherDistance) return distance < otherDistance;
+    return id.x != otherID.x ? id.x < otherID.x : id.y < otherID.y;
+}
+
 /// Coloured shadow through see-through surfaces. One traversal gathers the crossings in distance order and
 /// stops at any opaque blocker; a ray with more crossings than the list holds continues one hit at a time.
 NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
@@ -602,22 +625,23 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
         }
         if (sf.owner == 0) return float3(0);
         float distance = q.get_candidate_triangle_distance();
+        uint2 id = uint2(inst, prim);
         int at = hits;
         if (hits == MAX_FILM_HITS) {
             overflow = true;
-            if (!(distance < hitDistance[MAX_FILM_HITS - 1])) continue;
+            if (!nearerFilm(distance, id, hitDistance[MAX_FILM_HITS - 1], hitID[MAX_FILM_HITS - 1])) continue;
             at = MAX_FILM_HITS - 1;
         } else {
             hits += 1;
         }
-        while (at > 0 && hitDistance[at - 1] > distance) {
+        while (at > 0 && nearerFilm(distance, id, hitDistance[at - 1], hitID[at - 1])) {
             hitDistance[at] = hitDistance[at - 1];
             hitID[at] = hitID[at - 1];
             hitBary[at] = hitBary[at - 1];
             at -= 1;
         }
         hitDistance[at] = distance;
-        hitID[at] = uint2(inst, prim);
+        hitID[at] = id;
         hitBary[at] = bary;
     }
     // Opaque objects never call back. Any one committed in range blocks the light.
