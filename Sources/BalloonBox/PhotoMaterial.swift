@@ -104,9 +104,10 @@ final class PhotoTextureImage: Sendable, Equatable {
 
     func emissionImage(factor: SIMD3<Float>) throws -> CGImage {
         if factor == .one { return try colorImage() }
+        // An MToon 0.x HDR emission color can exceed 1. This 8-bit texture keeps its displayable part.
         let encoded = PhotoMaterial.linearBytes.map { linear in
             SIMD3<UInt8>((0..<3).map {
-                UInt8((255 * PhotoLighting.srgb(Double(linear * factor[$0]))).rounded())
+                UInt8((255 * min(1, PhotoLighting.srgb(Double(linear * factor[$0])))).rounded())
             })
         }
         let row = width * 4

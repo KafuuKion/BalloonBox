@@ -1240,6 +1240,8 @@ private struct VRMGeometryReader {
            color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
             emission = .init(factor: SIMD3(color[0], color[1], color[2]),
                              texture: try texture(definition.emissiveTexture))
+        } else if modernToon == nil, let legacy = legacyMToon(at: index) {
+            emission = legacyEmission(legacy)
         }
         var outline: PhotoMaterial.Outline?
         if let modern = definition.extensions?.VRMC_materials_mtoon {
@@ -1309,6 +1311,16 @@ private struct VRMGeometryReader {
             try? texture(.init(index: $0, texCoord: 0))
         }
         return .init(width: width, widthTexture: mask, widthChannel: 0, color: linear, lightingMix: min(1, max(0, mix)))
+    }
+
+    /// MToon 0.x emission, used as VRM 1.0 uses emissiveFactor and emissiveTexture.
+    private mutating func legacyEmission(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Emission? {
+        // UniVRM reads the HDR _EmissionColor as linear when it migrates 0.x MToon to 1.0 emissiveFactor.
+        let color = properties.vectorProperties?["_EmissionColor"] ?? [0, 0, 0, 1]
+        guard color.count >= 3, color.prefix(3).allSatisfy({ $0.isFinite && $0 >= 0 }),
+              color.prefix(3).contains(where: { $0 > 0 }) else { return nil }
+        let map = properties.textureProperties?["_EmissionMap"].flatMap { try? texture(.init(index: $0, texCoord: 0)) }
+        return .init(factor: SIMD3(color[0], color[1], color[2]), texture: map)
     }
 
     private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?,
