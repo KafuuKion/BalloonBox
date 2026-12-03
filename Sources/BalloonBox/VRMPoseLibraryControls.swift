@@ -36,10 +36,10 @@ struct VRMPoseLibraryControls: View {
 
             HStack {
                 Button("保存当前姿势", systemImage: "plus", action: capture)
-                    .disabled(stage.subject?.id != subjectID)
+                    .disabled(stage.subjectIgnoringPose?.id != subjectID)
                 Spacer(minLength: 4)
                 Button("应用", systemImage: "checkmark", action: applySelected)
-                    .disabled(selectedEntry == nil || stage.subject?.id != subjectID)
+                    .disabled(selectedEntry == nil || stage.subjectIgnoringPose?.id != subjectID)
                 Button("复制", systemImage: "plus.square.on.square", action: duplicateSelected)
                     .disabled(selectedEntry == nil)
             }

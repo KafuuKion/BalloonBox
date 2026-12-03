@@ -57,13 +57,7 @@ struct VRMPhotoControls: View {
             }
             if includesPlacement {
                 Section("位置（米）") {
-                    axisFields(
-                        value: { stage.subject?.position[$0] ?? 0 },
-                        set: { axis, value in scene.edit("移动人物") { stage.setPosition(value, axis: axis) } }
-                    )
-                    TextField("朝向（度）", value: Binding<Float>(
-                        get: { stage.subject?.heading ?? 0 }, set: { value in scene.edit("旋转人物") { stage.setHeading(value) } }
-                    ), format: .number.precision(.fractionLength(0...2)))
+                    VRMPlacementFields(scene: scene, stage: stage, id: subject.id, documentRevision: documentRevision)
                 }
             }
             motionControls
@@ -74,14 +68,14 @@ struct VRMPhotoControls: View {
                     }
                     LabeledContent("局部旋转（度）") {
                         axisFields(
-                            value: { (stage.subject?.edit.angles[bone] ?? .zero)[$0] },
+                            value: { (stage.subjectIgnoringPose?.edit.angles[bone] ?? .zero)[$0] },
                             set: { axis, value in scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) } }
                         )
                     }
                     Button("清除手调骨骼姿势") {
                         scene.edit("清除手调骨骼姿势") { stage.clearManualBonePose(for: subject.id) }
                     }
-                    .disabled(stage.subject?.id != subject.id || stage.subject?.edit.angles.isEmpty != false)
+                    .disabled(!isActiveSubject || stage.subjectIgnoringPose?.edit.angles.isEmpty != false)
                     .help("清除关节、手势和拖动肢体的手动调整，保留表情、视线、人物位置和当前动作时点。")
                 }
             }
@@ -97,7 +91,7 @@ struct VRMPhotoControls: View {
                     let weight = Binding<Double>(
                         get: {
                             guard isCurrentDocument else { return Double(subject.edit.expressions[expression] ?? 0) }
-                            return Double(stage.subject(withID: id)?.edit.expressions[expression] ?? 0)
+                            return Double(stage.subjectIgnoringPose(withID: id)?.edit.expressions[expression] ?? 0)
                         },
                         set: { value in
                             guard isCurrentDocument, stage.subject?.id == id else { return }
@@ -113,7 +107,7 @@ struct VRMPhotoControls: View {
                     Button("清除手调表情") {
                         scene.edit("清除手调表情") { stage.clearManualExpressions(for: subject.id) }
                     }
-                    .disabled(stage.subject?.id != subject.id || stage.subject?.edit.expressions.isEmpty != false)
+                    .disabled(!isActiveSubject || stage.subjectIgnoringPose?.edit.expressions.isEmpty != false)
                     .help("将手动设置的表情恢复为原值，不改变骨骼姿势、视线目标和动作时点。")
                 }
             }
@@ -121,7 +115,7 @@ struct VRMPhotoControls: View {
             let hasSpringPlayback = stage.hasSpringPlayback(for: subject.id)
             if hasManualPose {
                 VRMPoseLibraryControls(scene: scene, stage: stage, subjectID: subject.id, library: .local)
-                    .disabled(fileActionBusy || stage.subject?.id != subject.id)
+                    .disabled(fileActionBusy || !isActiveSubject)
             }
             if hasManualPose || hasSpringPlayback {
                 Section("姿势文件") {
@@ -133,7 +127,7 @@ struct VRMPhotoControls: View {
                         Button("应用姿势…", systemImage: "folder", action: applyPose)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(fileActionBusy || stage.subject?.id != subject.id)
+                    .disabled(fileActionBusy || !isActiveSubject)
                 }
             }
             if hasSpringPlayback {
@@ -146,7 +140,7 @@ struct VRMPhotoControls: View {
             if subject.avatar.supportsLookAt {
                 Section("视线") {
                     Toggle("看向场景目标", isOn: Binding(
-                        get: { stage.subject?.lookTarget != nil },
+                        get: { stage.subjectIgnoringPose?.lookTarget != nil },
                         set: { enabled in
                             scene.edit("设置人物视线") {
                                 if enabled, let subject = stage.subject {
@@ -160,7 +154,7 @@ struct VRMPhotoControls: View {
                     ))
                     if showsPhotoCameraFollow {
                         Toggle("看向摄影镜头", isOn: Binding(
-                            get: { stage.subject?.id == subject.id && (stage.subject?.followsPhotoCamera ?? false) },
+                            get: { isActiveSubject && (stage.subjectIgnoringPose?.followsPhotoCamera ?? false) },
                             set: { enabled in
                                 scene.edit("设置摄影镜头视线") { stage.setPhotoCameraFollow(enabled, for: subject.id) }
                             }
@@ -169,10 +163,10 @@ struct VRMPhotoControls: View {
                     if let camera {
                         Button("看向相机", systemImage: "camera") { scene.edit("人物看向相机") { stage.setLookTarget(camera.eye) } }
                     }
-                    if stage.subject?.lookTarget != nil {
+                    if stage.subjectIgnoringPose?.lookTarget != nil {
                         LabeledContent("目标位置（米）") {
                             axisFields(
-                                value: { stage.subject?.lookTarget?[$0] ?? 0 },
+                                value: { stage.subjectIgnoringPose?.lookTarget?[$0] ?? 0 },
                                 set: { axis, coordinate in
                                     guard var point = stage.subject?.lookTarget else { return }
                                     point[axis] = coordinate
@@ -338,7 +332,7 @@ struct VRMPhotoControls: View {
                 }
             }
             Button("仅保存人物锚点…") { savePose(anchorsOnly: true) }
-                .disabled(fileActionBusy || stage.subject?.id != subject.id)
+                .disabled(fileActionBusy || !isActiveSubject)
                 .help("应用此文件时只替换同源人物的锚点。")
             if let anchorError { Text(anchorError).foregroundStyle(.secondary) }
         }
@@ -378,23 +372,50 @@ struct VRMPhotoControls: View {
 
     private var motionControls: some View {
         let id = subject.id
-        return Section("动作时点") {
+        let isActive = isActiveSubject
+        // The clip and its settings only. The time row observes the time, so playback re-evaluates that row alone.
+        return Section("动作") {
             Button("导入VRM动作…", systemImage: "folder", action: importMotion)
-            if stage.subject?.id == id, let motion = stage.motion {
+            if isActive, let motion = stage.motionIgnoringTime(for: id) {
                 LabeledContent("动作文件", value: motion.name)
                     .lineLimit(1)
                     .help(motion.name)
-                if motion.duration.isFinite, motion.duration > 0 {
-                    WorkspaceHistorySlider(scene: scene, value: Binding(
-                        get: { stage.motion?.time ?? motion.time },
-                        set: { stage.setMotionTime($0, for: id) }
-                    ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点", holdsPhotographyPreview: true)
+                VRMMotionTimeline(scene: scene, stage: stage, id: id)
+                if motion.canPlay {
+                    let playing = stage.isPlayingMotion(for: id)
+                    LabeledContent("播放") {
+                        HStack {
+                            Button(playing ? "暂停" : "播放", systemImage: playing ? "pause.fill" : "play.fill") {
+                                guard isCurrentDocument else { return }
+                                stage.setMotionPlaying(!playing, for: id)
+                            }
+                            .help(playing ? "停在当前画面，照片使用这一帧。" : "按显示刷新播放，物理暂停时也播放。")
+                            Picker("速度", selection: Binding(
+                                get: { stage.motionIgnoringTime(for: id)?.speed ?? motion.speed },
+                                set: { speed in
+                                    guard isCurrentDocument else { return }
+                                    scene.setVRMMotionSpeed(speed, for: id)
+                                }
+                            )) {
+                                ForEach(Self.speedOptions(including: motion.speed), id: \.self) { speed in
+                                    Text("\(speed, format: .number.precision(.fractionLength(0...2)))×").tag(speed)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                            .help("播放速度")
+                        }
+                    }
+                    Toggle("循环播放", isOn: Binding(
+                        get: { stage.motionIgnoringTime(for: id)?.loops ?? motion.loops },
+                        set: { loops in
+                            guard isCurrentDocument else { return }
+                            scene.setVRMMotionLoops(loops, for: id)
+                        }
+                    ))
                 }
-                Text("\(motion.time, format: .number.precision(.fractionLength(0...3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
                 Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
-            } else if stage.subject?.id == id, let missing = stage.unavailableDocumentMotion {
+            } else if isActive, let missing = stage.unavailableDocumentMotion {
                 LabeledContent("动作文件不可用", value: missing.resource.filename)
                     .lineLimit(1)
                     .help(missing.resource.filename)
@@ -402,8 +423,16 @@ struct VRMPhotoControls: View {
                 Button("清除动作") { scene.edit("清除人物动作") { stage.clearMotion(for: id) } }
             }
         }
-        .disabled(fileActionBusy || stage.subject?.id != id)
+        .disabled(fileActionBusy || !isActive)
     }
+
+    private static func speedOptions(including current: Double) -> [Double] {
+        VRMPhotoStage.Motion.speeds.contains(current) ? VRMPhotoStage.Motion.speeds
+            : (VRMPhotoStage.Motion.speeds + [current]).sorted()
+    }
+
+    /// Observes structure only: the character's identity and edits, not its placement or pose.
+    private var isActiveSubject: Bool { stage.subjectIgnoringPose?.id == subject.id }
 
     private var handPoseControls: some View {
         let id = subject.id
@@ -437,7 +466,7 @@ struct VRMPhotoControls: View {
                 }
             }
             .buttonStyle(.bordered)
-            .disabled(stage.subject?.id != id)
+            .disabled(stage.subjectIgnoringPose?.id != id)
         }
     }
 
@@ -574,4 +603,68 @@ struct VRMPhotoControls: View {
         "neutral": "中性", "happy": "开心", "joy": "开心", "sad": "难过", "sorrow": "难过",
         "angry": "生气", "relaxed": "放松", "fun": "放松", "surprised": "惊讶", "blink": "闭眼",
     ]
+}
+
+/// The motion's time slider and readout. It observes the time, which a playing motion changes every
+/// displayed frame, so only these rows follow playback. A held slider pauses playback until release.
+private struct VRMMotionTimeline: View {
+    let scene: SceneState
+    let stage: VRMPhotoStage
+    let id: UUID
+
+    var body: some View {
+        if let motion = stage.motion(for: id) {
+            if motion.canPlay {
+                WorkspaceHistorySlider(scene: scene, value: Binding(
+                    get: { stage.motion(for: id)?.time ?? motion.time },
+                    set: { stage.setMotionTime($0, for: id) }
+                ), range: 0...motion.duration, title: "时点（秒）", action: "调整动作时点", holdsPhotographyPreview: true,
+                   onEditingChanged: { stage.holdMotionPlayback($0, for: id) })
+            }
+            Text("\(motion.time, format: .number.precision(.fractionLength(3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+}
+
+/// Placement fields that read the live position themselves, as the inspector's coordinate fields do:
+/// a drag or a playing motion updates the digits without re-evaluating the surrounding controls.
+private struct VRMPlacementFields: View {
+    let scene: SceneState
+    let stage: VRMPhotoStage
+    let id: UUID
+    let documentRevision: UUID
+
+    private struct FieldID: Hashable {
+        let documentRevision: UUID
+        let id: UUID
+        let axis: Int
+    }
+
+    var body: some View {
+        HStack {
+            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                Text(name).foregroundStyle(.secondary)
+                LiveCoordinateField(identity: FieldID(documentRevision: documentRevision, id: id, axis: axis),
+                                    accessibilityLabel: name,
+                                    value: { [stage, id] in stage.subject(withID: id)?.position[axis] }) { value in
+                    guard isCurrent else { return }
+                    scene.edit("移动人物") { stage.setPosition(value, axis: axis) }
+                }
+            }
+        }
+        LabeledContent("朝向（度）") {
+            LiveCoordinateField(identity: FieldID(documentRevision: documentRevision, id: id, axis: 3),
+                                accessibilityLabel: "朝向（度）",
+                                value: { [stage, id] in stage.subject(withID: id)?.heading }) { value in
+                guard isCurrent else { return }
+                scene.edit("旋转人物") { stage.setHeading(value) }
+            }
+        }
+    }
+
+    private var isCurrent: Bool {
+        scene.openedDocumentRevision == documentRevision && stage.subjectIgnoringPose?.id == id
+    }
 }
