@@ -54,8 +54,10 @@ extension PhotoFrameDepth {
         let options = [kCGImageSourceShouldCache: false,
                        kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR] as CFDictionary
         let primary = CGImageSourceCreateImageAtIndex(source, index, options)
-        // ImageIO may expand the encoded 10-bit PQ item into a 16-bit buffer.
-        guard encodedBits == 10, primary?.colorSpace?.name == CGColorSpace.itur_2100_PQ else {
+        // ImageIO may expand the encoded 10-bit PQ item into a 16-bit buffer. With HDR highlights the
+        // encoder can tag it with an ICC profile (BT.2020 PQ plus HDR metadata) that has no color space
+        // name, as on macOS 27.2, so check the transfer function rather than the name.
+        guard encodedBits == 10, let space = primary?.colorSpace, CGColorSpaceUsesITUR_2100TF(space) else {
             throw PhotoCheckError("编码后的HEIC缺少10位PQ主图。")
         }
         try verifyDisparity(in: source, index: index, format: "HEIC")
