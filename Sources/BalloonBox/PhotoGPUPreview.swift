@@ -169,6 +169,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
         guard compileStarted.compareExchange(expected: false, desired: true, ordering: .acquiringAndReleasing).exchanged else { return }
         Task.detached(priority: .userInitiated) { _ = instance }
         CameraLensGPU.prewarm()
+        PhotoFramePresenter.prewarm()
     }
 
     /// The GPU renders a lightweight preview, PSD layers included, unless it needs the projected surface for a lens

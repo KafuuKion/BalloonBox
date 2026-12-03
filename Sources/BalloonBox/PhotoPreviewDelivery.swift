@@ -190,11 +190,17 @@ final class PhotoPreviewDelivery {
         case pendingObjectPose(PhotoBackground.Frame)
         case complete(PhotoBackground.Frame, PhotoPreviewOutput)
 
-        func image(hdrEnabled: Bool) -> CGImage {
+        /// What the pane presents (BB-D28).
+        var display: PhotoFrameImage {
             switch self {
-            case .developingLens(let input): hdrEnabled ? input.hdr : input.sdr
-            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame.presentationImage(hdrEnabled: hdrEnabled)
+            case .developingLens(let input): input.display
+            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame.display
             }
+        }
+
+        /// The CGImage the pane drew before BB-D28, made on first use. The pane itself presents `display`.
+        func image(hdrEnabled: Bool) -> CGImage {
+            hdrEnabled ? display.masterImage : display.sdrImage
         }
 
         var cameraGeometry: PhotoCameraGeometry? {
@@ -363,7 +369,7 @@ final class PhotoPreviewDelivery {
             let frame = try await request.render(previewSize: size, editingQuality: .fast,
                                                  previewInputs: inputs, recordsPreviewDepth: false, dragProjection: projection)
             #if BALLOONBOX_OFFSCREEN
-            if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: false) }
+            if let probe { PhotoPreviewProbe.active?.finished(probe, frames: [frame.display], accepted: false) }
             #endif
             guard isCurrent() else { throw CancellationError() }
             // If the pointer returned to the displayed pose, do not replace it
@@ -375,7 +381,7 @@ final class PhotoPreviewDelivery {
             dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
             sampledObject = object
             #if BALLOONBOX_OFFSCREEN
-            if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: true) }
+            if let probe { PhotoPreviewProbe.active?.finished(probe, frames: [frame.display], accepted: true) }
             #endif
         }
     }
@@ -420,7 +426,7 @@ final class PhotoPreviewDelivery {
         let shows = isCurrent() && displayed?.revision == shown.revision && displayed?.presentation.isPendingObjectPose == true
         if shows { displayed = (shown.revision, .objectPreview(frame)) }
         #if BALLOONBOX_OFFSCREEN
-        if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: shows) }
+        if let probe { PhotoPreviewProbe.active?.finished(probe, frames: [frame.display], accepted: shows) }
         #endif
         guard isCurrent() else { throw CancellationError() }
     }
@@ -518,7 +524,7 @@ final class PhotoPreviewDelivery {
                 guard isCurrent() else { return }
                 #if BALLOONBOX_OFFSCREEN
                 if let probe {
-                    PhotoPreviewProbe.active?.finished(probe, images: [input.hdr, input.sdr], accepted: true, kind: .lensInput)
+                    PhotoPreviewProbe.active?.finished(probe, frames: [input.display], accepted: true, kind: .lensInput)
                 }
                 #endif
                 self.displayed = (revision, .developingLens(input))
@@ -544,7 +550,7 @@ final class PhotoPreviewDelivery {
         lastCompleted = completed
         displayed = completed
         #if BALLOONBOX_OFFSCREEN
-        if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: true) }
+        if let probe { PhotoPreviewProbe.active?.finished(probe, frames: [frame.display], accepted: true) }
         #endif
     }
 }

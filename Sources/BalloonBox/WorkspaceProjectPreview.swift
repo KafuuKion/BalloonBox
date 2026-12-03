@@ -5,15 +5,36 @@ import RealityKit
 final class WorkspaceProjectPreview {
     struct Photograph: Equatable {
         let sourceID: UUID
-        let image: CGImage
+        /// A presented frame's CGImage is made only if a save captures it.
+        let content: PhotoPaneContent
         let source: ProjectPreviewSnapshot.Source
         var isDepthEditing = false
         var awaitingComposition = false
         var overlay: CGImage? = nil
         var overlayOpacity: CGFloat = 1
 
+        init(sourceID: UUID, image: CGImage, source: ProjectPreviewSnapshot.Source, isDepthEditing: Bool = false,
+             awaitingComposition: Bool = false, overlay: CGImage? = nil, overlayOpacity: CGFloat = 1) {
+            self.init(sourceID: sourceID, content: .image(image), source: source, isDepthEditing: isDepthEditing,
+                      awaitingComposition: awaitingComposition, overlay: overlay, overlayOpacity: overlayOpacity)
+        }
+
+        init(sourceID: UUID, content: PhotoPaneContent, source: ProjectPreviewSnapshot.Source, isDepthEditing: Bool = false,
+             awaitingComposition: Bool = false, overlay: CGImage? = nil, overlayOpacity: CGFloat = 1) {
+            self.sourceID = sourceID
+            self.content = content
+            self.source = source
+            self.isDepthEditing = isDepthEditing
+            self.awaitingComposition = awaitingComposition
+            self.overlay = overlay
+            self.overlayOpacity = overlayOpacity
+        }
+
+        /// The image a save captures: what the pane drew before BB-D28 presented frames directly.
+        var image: CGImage { content.image }
+
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.sourceID == rhs.sourceID && lhs.image === rhs.image && lhs.source == rhs.source &&
+            lhs.sourceID == rhs.sourceID && lhs.content.isSame(as: rhs.content) && lhs.source == rhs.source &&
                 lhs.isDepthEditing == rhs.isDepthEditing && lhs.awaitingComposition == rhs.awaitingComposition &&
                 lhs.overlay === rhs.overlay && lhs.overlayOpacity == rhs.overlayOpacity
         }

@@ -20,10 +20,10 @@ final class PhotoBackground {
     }
 
     struct Frame: Sendable {
-        let image: CGImage
+        /// The frame's pixels as the pane presents them, and the master and SDR images made from them on demand.
+        let display: PhotoFrameImage
         let depth: PhotoFrameDepth?
         let captureMetadata: PhotoCaptureMetadata?
-        let sdrImage: CGImage
         let hdrEnabled: Bool
         let sourceURL: URL?
         let sourceResource: SceneDocument.Resource?
@@ -45,15 +45,22 @@ final class PhotoBackground {
             }
         }
 
+        /// The HDR master saves and exports read. A display frame makes it on first use, exactly as before.
+        var image: CGImage { display.masterImage }
+        /// The SDR image the pane used to draw; the pane now presents `display` with the same tone curve.
+        var sdrImage: CGImage { display.sdrImage }
+
         func presentationImage(hdrEnabled: Bool) -> CGImage { hdrEnabled ? image : sdrImage }
         var displayImage: CGImage { presentationImage(hdrEnabled: hdrEnabled) }
     }
 
     struct LensInput: Sendable {
-        let hdr: CGImage
-        let sdr: CGImage
+        let display: PhotoFrameImage
         let camera: PhotoCameraGeometry
         let photoDepth: PhotoDepthSnapshot?
+
+        var hdr: CGImage { display.masterImage }
+        var sdr: CGImage { display.sdrImage }
     }
 
     typealias LensInputHandler = @MainActor @Sendable (LensInput) -> Void
@@ -313,17 +320,20 @@ final class PhotoBackground {
                         PhotoLayerExport(subjects: capture.subjects, capture: $0, sharp: image, hasLens: developsLens)
                     }
                 }
-                var linear = try image.cgImage()
+                // BX-41 stage 4 (BB-D28): a frame the pane shows keeps its pixels for the pane to present directly.
+                // Its master and SDR image are made when something reads them, by the same conversions as before.
+                let presents = requiresSDRPresentation
+                let unlensed: CGImage? = developsLens || !presents ? try image.cgImage() : nil
+                var linear = unlensed
                 let converted = ContinuousClock.now
                 var objectLens: PhotoObjectLens?
-                if developsLens {
+                if developsLens, let sharp = unlensed {
                     if case .preview = mode, let onPreviewLensInput {
                         // Show the actual occlusion composite while the lens is processing
                         // this same image. Failure to present the interim cannot fail a photo.
-                        if let hdr = try? PhotoOutput.presentationImage(linear, hdrEnabled: true),
-                           let sdr = try? PhotoOutput.presentationImage(hdr, hdrEnabled: false) {
+                        if let interim = try? PhotoFrameImage.display(image) {
                             try Task.checkCancellation()
-                            await onPreviewLensInput(LensInput(hdr: hdr, sdr: sdr, camera: cameraGeometry,
+                            await onPreviewLensInput(LensInput(display: interim, camera: cameraGeometry,
                                                                photoDepth: photoDepth))
                         }
                         try Task.checkCancellation()
@@ -348,7 +358,7 @@ final class PhotoBackground {
                                                      relativeRange: relativeRange,
                                                      opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
                     }
-                    linear = try CameraLensFrame.apply(to: linear, visibleDepth: lensDepth, surface: surface,
+                    linear = try CameraLensFrame.apply(to: sharp, visibleDepth: lensDepth, surface: surface,
                                                        photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
                                                        resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced,
@@ -356,18 +366,34 @@ final class PhotoBackground {
                                                        opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
                 }
                 let lensDone = ContinuousClock.now
-                let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
-                let hdrDone = ContinuousClock.now
-                // Only display frames leave this renderer with an SDR presentation.
-                let sdr = try requiresSDRPresentation ? PhotoOutput.presentationImage(master, hdrEnabled: false) : master
+                let display: PhotoFrameImage
+                if presents {
+                    // A lens that changed nothing returns the sharp image, whose pixels the renderer still holds.
+                    if let linear, linear !== unlensed {
+                        display = try PhotoFrameImage.display(linear)
+                    } else {
+                        display = try PhotoFrameImage.display(image)
+                    }
+                    // Saving an output-quality frame reads its master on the main actor; make it here, off it.
+                    if editingQuality == .standard && size == nativeSize { _ = try display.master }
+                    // With HDR off, the pane maps this headroom with the SDR curve; sample it here, off the main actor.
+                    if !hdrEnabled, let device = PhotoFrameImage.device {
+                        _ = PhotoSDRToneCurve.table(headroom: display.headroom, device: device)
+                    }
+                } else if let linear {
+                    display = try PhotoFrameImage.master(linear)
+                } else {
+                    preconditionFailure("an export frame converts its image")
+                }
                 let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
                 if PhotoGPU.logsTimings {
                     func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
                     PhotoGPU.log("frame \(width)x\(height) \(editingQuality.rawValue) \(mode.label): render \(ms(rendered - started)) ms, " +
                                  "lens and output \(ms(ContinuousClock.now - rendered)) ms (image \(ms(converted - rendered)), " +
-                                 "lens \(ms(lensDone - converted)), HDR \(ms(hdrDone - lensDone)), SDR \(ms(ContinuousClock.now - hdrDone)))")
+                                 "lens \(ms(lensDone - converted)), \(presents ? "display" : "HDR") \(ms(ContinuousClock.now - lensDone)), " +
+                                 "headroom \(String(format: "%.3f", display.headroom)))")
                 }
-                return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
+                return Frame(display: display, depth: deliveredDepth, captureMetadata: photo.captureMetadata,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
                              cameraGeometry: cameraGeometry, layerExport: layerExport, objectLens: objectLens)
