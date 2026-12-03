@@ -114,6 +114,9 @@ final class PhotoPreviewDelivery {
         let previewSize: PhotoPreviewSize?
         let background: UUID
         private(set) var avatar: UUID?
+        /// Playing frames are sampled like spring steps. Starting playback resumes sampling, and
+        /// pausing renders the held frame.
+        let playingMotions: [UUID]
         let membraneMembership: UUID
         let camera: WorkspaceCamera
         let unavailableResourceNames: [String]
@@ -129,6 +132,7 @@ final class PhotoPreviewDelivery {
             quality = photography.editingPreviewQuality
             background = photography.revision
             avatar = vrm.revision
+            playingMotions = vrm.playingMotionIDs
             membraneMembership = scene.membraneMembershipRevision
             camera = photography.renderingCamera(workspaceCamera: scene.editorCamera)
             unavailableResourceNames = scene.unavailableResourceNames(photography: photography, avatarStage: vrm)
@@ -149,12 +153,17 @@ final class PhotoPreviewDelivery {
     struct SimulationSample {
         private let springSteps: [UUID: Int]
         var hasSpringPlayback: Bool { !springSteps.isEmpty }
+        /// A motion was playing when sampled. Its frames are sampled like spring steps.
+        let playsMotion: Bool
+        private let motionFrames: Int
         private let avatarPoses: [UUID]
         private let membraneGeometry: UUID
         private let objects: [SceneObject]
 
         init(scene: SceneState, vrm: VRMPhotoStage) {
             springSteps = vrm.springStepCounts
+            playsMotion = !vrm.playingMotionIDs.isEmpty
+            motionFrames = vrm.motionFrameCount
             avatarPoses = vrm.subjects.map(\.poseID)
             membraneGeometry = scene.membraneGeometryRevision
             objects = scene.objects
@@ -162,7 +171,7 @@ final class PhotoPreviewDelivery {
 
         func hasChanged(scene: SceneState, vrm: VRMPhotoStage) -> Bool {
             if scene.membraneGeometryRevision != membraneGeometry { return true }
-            guard vrm.springStepCounts != springSteps else { return false }
+            guard vrm.springStepCounts != springSteps || vrm.motionFrameCount != motionFrames else { return false }
             // A spring tick also used to refresh other moving objects in the same photo.
             return vrm.subjects.map(\.poseID) != avatarPoses || scene.objects != objects
         }

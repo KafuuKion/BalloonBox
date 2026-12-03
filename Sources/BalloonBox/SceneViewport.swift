@@ -14,6 +14,9 @@ struct SceneViewport: View {
         Binding(get: { state.transformTool }, set: { state.chooseTransformTool($0) })
     }
     @AppStorage(TransformTool.combinedControlsPreference) private var combinesMoveAndRotate = false
+    /// Shows the models only: no ground, grid, handles, outlines or markers. The scene and photography are unchanged.
+    @AppStorage(SceneViewport.drawingReferencePreference) private var drawingReference = false
+    static let drawingReferencePreference = "workspace.drawingReferenceView"
     @State private var framingRequest = 0
     @State private var showsFocalLength = false
     @State private var focalLengthText = ""
@@ -119,6 +122,14 @@ struct SceneViewport: View {
         }
     }
 
+    private var toolKeys: String {
+        let keyboard = WorkspaceKeyboardNavigation.shared
+        let keys = [(TransformTool.move, WorkspaceNavigationCommand.moveTool), (.rotate, .rotateTool)].compactMap { tool, command in
+            keyboard.chords(for: command).isEmpty ? nil : tool.title + " " + keyboard.label(for: command)
+        }
+        return keys.isEmpty ? "" : "视口快捷键：" + keys.joined(separator: "，") + "。"
+    }
+
     private var navigationMenu: some View {
         Menu {
             navigationButtons([.orbitLeft, .orbitRight, .orbitUp, .orbitDown])
@@ -126,6 +137,8 @@ struct SceneViewport: View {
             navigationButtons([.panLeft, .panRight, .panUp, .panDown])
             Divider()
             navigationButtons([.zoomIn, .zoomOut, .frameSelected, .clearObservationCenter])
+            Divider()
+            Toggle("作画参考视图", isOn: $drawingReference)
             Divider()
             SettingsLink { Text("工作区设置…") }
         } label: {
@@ -157,6 +170,7 @@ struct SceneViewport: View {
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
+            showsOverlays: !drawingReference,
             boxSelectionEnabled: $boxSelectionEnabled,
             framingRequest: framingRequest,
             cameraRevision: state.viewCameraRevision, navigationEnabled: navigationEnabled,
@@ -180,7 +194,7 @@ struct SceneViewport: View {
                         .frame(width: 156)
                         .padding(5)
                         .glassEffect(.regular, in: .capsule)
-                        .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。")
+                        .help("按住Shift拖动旋转环，沿圆环切线方向旋转，垂直方向平移。" + toolKeys)
                     }
 
                     Toggle(isOn: $boxSelectionEnabled) {
@@ -191,6 +205,15 @@ struct SceneViewport: View {
                     .buttonStyle(.glass)
                     .disabled(!navigationEnabled)
                     .help("拖框选择投影范围与框相交的物体。按 Shift 加选，按 Command 移出选区。按 Esc 退出。普通模式下按 Command 点按可加选或移出单个物体。")
+
+                    Toggle(isOn: $drawingReference) {
+                        Label("作画参考视图", systemImage: "pencil.and.outline")
+                            .labelStyle(.iconOnly)
+                    }
+                    .toggleStyle(.button)
+                    .buttonStyle(.glass)
+                    .help("只显示模型，隐藏地面网格、变换控件、穿入轮廓和标记。不改变场景和摄影。" +
+                          WorkspaceKeyboardNavigation.shared.hint(for: .toggleDrawingReference))
 
                     navigationMenu
 
@@ -238,7 +261,8 @@ struct SceneViewport: View {
                     }
                     .buttonStyle(.glass)
                     .disabled(!navigationEnabled || state.selectedObjectIgnoringPose == nil)
-                    .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。")
+                    .help("将选中物体置于视口中央。右键点按物体表面可设为观察中心。" +
+                          WorkspaceKeyboardNavigation.shared.hint(for: .frameSelected))
                 }
             }
             .padding(16)
@@ -286,6 +310,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
     let combinesMoveAndRotate: Bool
+    let showsOverlays: Bool
     @Binding var boxSelectionEnabled: Bool
     let framingRequest: Int
     let cameraRevision: UUID
@@ -306,7 +331,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
                     selection: selection,
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
-                    combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: framingRequest,
+                    combinesMoveAndRotate: combinesMoveAndRotate, showsOverlays: showsOverlays, framingRequest: framingRequest,
                     membranes: membranes, importedMembranes: importedMembranes, preparedRoundPads: preparedRoundPads,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
@@ -332,6 +357,10 @@ final class WorkspaceARView: ARView {
     private let anchor = AnchorEntity(world: .zero)
     private let camera = PerspectiveCamera()
     private let objectRoot = Entity()
+    /// Ground, grid, handles, outlines and markers: everything the drawing reference view hides.
+    private let overlayRoot = Entity()
+    private var showsOverlays = true
+    var viewPreferences = UserDefaults.standard
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
     private var placementOutlines: [UUID: Entity] = [:]
@@ -357,7 +386,8 @@ final class WorkspaceARView: ARView {
     private var vrmForceArrowActive: Bool?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
-    private var fixedPointMarker: ModelEntity?
+    /// One marker per anchor of the selected balloon, in its list order.
+    private var fixedPointMarkers: [ModelEntity] = []
     private var tool: TransformTool = .move
     private var combinesMoveAndRotate = false
     private var framingRequest = 0
@@ -366,7 +396,7 @@ final class WorkspaceARView: ARView {
     private var navigationEnabled = true
     private var onObjectTransformEnded: ((UUID?) -> Void)?
     var mouseNavigation = WorkspaceMouseNavigation.shared
-    private let keyboardNavigation = WorkspaceKeyboardNavigation.shared
+    var keyboardNavigation = WorkspaceKeyboardNavigation.shared
     private enum NavigationSource: Equatable {
         case key(UInt16, WorkspaceNavigationCommand)
         case mouse(button: Int, action: WorkspaceMouseNavigation.Action)
@@ -435,6 +465,7 @@ final class WorkspaceARView: ARView {
         springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
         combinesMoveAndRotate: Bool = false,
+        showsOverlays: Bool = true,
         framingRequest: Int,
         membranes: [UUID: MembraneSnapshot.Display] = [:],
         importedMembranes: [UUID: ImportedMembraneSurface] = [:],
@@ -468,6 +499,12 @@ final class WorkspaceARView: ARView {
         }
         if case .handle(let active) = pointerAction, !combinesMoveAndRotate, active.tool != tool {
             finishDrag()
+        }
+        if self.showsOverlays != showsOverlays {
+            // A hidden handle or marker must not keep an edit it no longer shows.
+            if !showsOverlays, pointerAction != nil { finishDrag() }
+            self.showsOverlays = showsOverlays
+            overlayRoot.isEnabled = showsOverlays
         }
         self.navigationEnabled = navigationEnabled
         self.onObjectTransformEnded = onObjectTransformEnded
@@ -598,7 +635,7 @@ final class WorkspaceARView: ARView {
         for object in objects where ids.contains(object.id) {
             let outline = placementOutlines[object.id] ?? makePlacementOutline(size: object.size)
             if outline.parent == nil {
-                anchor.addChild(outline)
+                overlayRoot.addChild(outline)
                 placementOutlines[object.id] = outline
             }
             updatePlacement(of: object, on: outline)
@@ -798,7 +835,8 @@ final class WorkspaceARView: ARView {
         scene.anchors.append(anchor)
         anchor.addChild(camera)
         anchor.addChild(objectRoot)
-        anchor.addChild(gizmo)
+        anchor.addChild(overlayRoot)
+        overlayRoot.addChild(gizmo)
         camera.camera.fieldOfViewOrientation = .vertical
         updateCamera()
         addFloor()
@@ -822,7 +860,7 @@ final class WorkspaceARView: ARView {
             mesh: .generatePlane(width: Self.floorWidth, depth: Self.floorWidth),
             materials: [UnlitMaterial(color: color(0.17, 0.20, 0.24))]
         )
-        anchor.addChild(floor)
+        overlayRoot.addChild(floor)
 
         // One entity with one part per line colour, instead of an entity per line.
         let regular = UnlitMaterial(color: color(0.21, 0.25, 0.29))
@@ -835,7 +873,7 @@ final class WorkspaceARView: ARView {
             lines[part].addBox(center: [offset, 0.003, 0], size: [0.009, 0.002, 14])
         }
         guard let mesh = try? MeshResource.generate(from: lines.map(\.descriptor)) else { return }
-        anchor.addChild(ModelEntity(mesh: mesh, materials: [regular, center]))
+        overlayRoot.addChild(ModelEntity(mesh: mesh, materials: [regular, center]))
     }
 
     /// Boxes merged into one mesh part, each with its own flat-shaded faces.
@@ -1033,12 +1071,12 @@ final class WorkspaceARView: ARView {
             }
         }
         guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
         if object.kind == .vrm {
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             let actor = state?.vrm.subject(withID: object.id)
             if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
                let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
@@ -1065,10 +1103,10 @@ final class WorkspaceARView: ARView {
         }
         guard let anchors = authoringAnchors, object.id == anchors.objectID else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             return
         }
-        updateFixedPointMarker(anchors.fixedPoint, on: object)
+        updateFixedPointMarkers(anchors.fixedPoints, on: object)
         guard anchors.force != nil || anchors.sculpt != nil,
               let basis = Self.authoringSurface(for: object).map({ (mesh: $0.surface.mesh, modelID: $0.modelID) }) else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
@@ -1129,7 +1167,7 @@ final class WorkspaceARView: ARView {
             marker = springTailHandle
         } else {
             marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemCyan)])
-            anchor.addChild(marker)
+            overlayRoot.addChild(marker)
             springTailHandle = marker
         }
         marker.position = tail
@@ -1159,7 +1197,7 @@ final class WorkspaceARView: ARView {
             let pigment: NSColor = kind == .force ? .systemOrange : .systemCyan
             marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: pigment)])
             // No CollisionComponent or InputTargetComponent: existing picks ignore this entity.
-            anchor.addChild(marker)
+            overlayRoot.addChild(marker)
             surfaceMarkers[kind] = marker
         }
         let position = point.position + 0.32 * radius * point.normal
@@ -1186,7 +1224,7 @@ final class WorkspaceARView: ARView {
             handle.position.y = tip.position.y + 1.25
             arrow.addChild(handle)
             vrmForceDirectionHandle = handle
-            anchor.addChild(arrow)
+            overlayRoot.addChild(arrow)
             vrmForceArrow = arrow
         }
         if vrmForceArrowActive != active {
@@ -1206,17 +1244,27 @@ final class WorkspaceARView: ARView {
         if !arrow.isEnabled { arrow.isEnabled = true }
     }
 
-    private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
-        guard let point else { fixedPointMarker?.isEnabled = false; return }
-        let marker = fixedPointMarker ?? newAnchorMarker()
-        fixedPointMarker = marker
-        showAnchorMarker(marker, at: SIMD3<Float>(point.worldTargetMetres),
-                         active: point.isEnabled && state?.canSolveSurfaceAnchor(on: object.id) == true, object: object)
+    private func updateFixedPointMarkers(_ points: [ImportedSurfaceAnchor.Checkpoint], on object: SceneObject) {
+        while fixedPointMarkers.count < points.count { fixedPointMarkers.append(newAnchorMarker()) }
+        let solvable = state?.canSolveSurfaceAnchor(on: object.id) == true
+        for (index, marker) in fixedPointMarkers.enumerated() {
+            guard points.indices.contains(index) else {
+                if marker.isEnabled { marker.isEnabled = false }
+                continue
+            }
+            let point = points[index]
+            showAnchorMarker(marker, at: SIMD3<Float>(point.worldTargetMetres), active: point.isEnabled && solvable,
+                             object: object)
+        }
+    }
+
+    private func hideFixedPointMarkers() {
+        for marker in fixedPointMarkers where marker.isEnabled { marker.isEnabled = false }
     }
 
     private func newAnchorMarker() -> ModelEntity {
         let marker = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .systemYellow)])
-        anchor.addChild(marker)
+        overlayRoot.addChild(marker)
         return marker
     }
 
@@ -1241,16 +1289,25 @@ final class WorkspaceARView: ARView {
         if !marker.isEnabled { marker.isEnabled = true }
     }
 
+    /// The shown anchor marker nearest the pointer, within 10 points, unless another object is in front.
     private func fixedPointDrag(at point: CGPoint, hit: (object: SceneObject, position: SIMD3<Float>)?) -> FixedPointDrag? {
-        guard fixedPointMarker?.isEnabled == true, let object = selectedObject, state?.selection == object.id,
-              let fixedPoint = state?.importedSurfaceAnchor(on: object.id) else { return nil }
-        let target = SIMD3<Float>(fixedPoint.worldTargetMetres)
-        guard let screen = project(target), hypot(point.x - screen.x, point.y - screen.y) <= 10 else { return nil }
+        guard let object = selectedObject, let state, state.selection == object.id else { return nil }
+        var nearest: (index: Int, target: SIMD3<Double>, distance: CGFloat)?
+        for (index, fixedPoint) in state.importedSurfaceAnchors(on: object.id).enumerated()
+            where fixedPointMarkers.indices.contains(index) && fixedPointMarkers[index].isEnabledInHierarchy {
+            guard let screen = project(SIMD3<Float>(fixedPoint.worldTargetMetres)) else { continue }
+            let distance = hypot(point.x - screen.x, point.y - screen.y)
+            if distance <= 10, distance < (nearest?.distance ?? .infinity) {
+                nearest = (index, fixedPoint.worldTargetMetres, distance)
+            }
+        }
+        guard let nearest else { return nil }
+        let target = SIMD3<Float>(nearest.target)
         if let hit, hit.object.id != object.id,
            simd_distance_squared(hit.position, pose.eye) < simd_distance_squared(target, pose.eye) { return nil }
         let normal = camera.orientation.act([0, 0, 1])
         guard let grab = planePoint(at: point, center: target, normal: normal) else { return nil }
-        return FixedPointDrag(objectID: object.id, original: fixedPoint.worldTargetMetres, grab: grab, normal: normal)
+        return FixedPointDrag(objectID: object.id, index: nearest.index, original: nearest.target, grab: grab, normal: normal)
     }
 
     private static func surfaceMarkerPoint(_ anchor: ImportedSurfaceForce.Anchor, mesh: PhotoMesh,
@@ -1706,7 +1763,8 @@ final class WorkspaceARView: ARView {
         case .fixedPoint(let drag):
             guard state?.selection == drag.objectID else { finishDrag(); return }
             if let destination = planePoint(at: point, center: SIMD3<Float>(drag.original), normal: drag.normal) {
-                state?.moveSurfaceAnchor(on: drag.objectID, to: drag.original + SIMD3<Double>(destination - drag.grab))
+                state?.moveSurfaceAnchor(on: drag.objectID, at: drag.index,
+                                         to: drag.original + SIMD3<Double>(destination - drag.grab))
             }
         case .handle(var handle):
             apply(&handle, at: point, previous: previous, offset: offset)
@@ -1871,7 +1929,7 @@ final class WorkspaceARView: ARView {
         }
         var anchorMoved = false
         if case .fixedPoint(let drag) = pointerAction {
-            anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID)?.worldTargetMetres != drag.original
+            anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID, at: drag.index)?.worldTargetMetres != drag.original
         } else if case .vrmAnchor(let drag) = pointerAction,
                   let target = state?.vrm.anchors(for: drag.actor).first(where: { $0.id == drag.anchor.id }) {
             anchorMoved = target.targetInModel != drag.anchor.targetInModel
@@ -2278,8 +2336,12 @@ final class WorkspaceARView: ARView {
            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
             switch event.specialKey {
             case .backspace, .delete, .deleteForward:
-                if !event.isARepeat, let state, let id = state.selection {
-                    state.sceneHistory?.removeSceneObject(id)
+                // Like the scene list: the whole selection leaves the scene in one undoable step.
+                // Source files are untouched.
+                if !event.isARepeat, let state {
+                    var ids = state.listSelectionIDs
+                    if let id = state.selection { ids.insert(id) }
+                    state.sceneHistory?.removeSceneObjects(ids)
                 }
                 return
             default: break
@@ -2297,6 +2359,8 @@ final class WorkspaceARView: ARView {
         if event.isARepeat {
             // Modifiers can change while the physical key is still held.
             guard case let .key(code, active)? = navigationStart?.source, code == event.keyCode else {
+                // A held workspace command acts once.
+                if let held = keyboardNavigation.command(for: event), held.cameraAction == nil { return }
                 super.keyDown(with: event)
                 return
             }
@@ -2309,11 +2373,33 @@ final class WorkspaceARView: ARView {
             command = assigned
             finishInteractions()
         }
+        guard let action = command.cameraAction else {
+            performWorkspaceCommand(command)
+            return
+        }
         let source = NavigationSource.key(event.keyCode, command)
-        guard beginNavigation(source, title: command.cameraAction.rawValue) else { return }
+        guard beginNavigation(source, title: action.rawValue) else { return }
         let previous = pose
         command.apply(to: &pose, target: selectedObject, viewportSize: bounds.size)
         if pose != previous { updateCamera() }
+    }
+
+    private func performWorkspaceCommand(_ command: WorkspaceNavigationCommand) {
+        guard let state else { return }
+        switch command {
+        case .moveTool, .rotateTool:
+            // Combined controls already show both handle sets.
+            guard !combinesMoveAndRotate else { return }
+            state.chooseTransformTool(command == .moveTool ? .move : .rotate)
+        case .togglePhysics:
+            state.togglePhysicsPaused()
+        case .toggleDrawingReference:
+            // The SwiftUI toggle observes this preference and passes it back through `update`.
+            let key = SceneViewport.drawingReferencePreference
+            viewPreferences.set(!viewPreferences.bool(forKey: key), forKey: key)
+        default:
+            break
+        }
     }
 
     override func keyUp(with event: NSEvent) {
@@ -2411,7 +2497,7 @@ final class WorkspaceARView: ARView {
     private func handle(
         at point: CGPoint, objectHit: (object: SceneObject, position: SIMD3<Float>)?
     ) -> HandleDrag? {
-        guard let object = selectedObject else { return nil }
+        guard showsOverlays, let object = selectedObject else { return nil }
         let ray = ray(through: point)
         let pointer = SIMD2<Float>(Float(point.x), Float(point.y))
         var closest: HandleDrag?
@@ -2599,6 +2685,7 @@ final class WorkspaceARView: ARView {
 
     private struct FixedPointDrag {
         let objectID: UUID
+        let index: Int
         let original: SIMD3<Double>
         let grab: SIMD3<Float>
         let normal: SIMD3<Float>
@@ -2794,7 +2881,9 @@ extension WorkspaceARView {
                selection: state.selection, surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
                vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
                localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
-               springPosePick: state.selectedVRMSpringPosePick, tool: .move, framingRequest: 0, membranes: state.membraneDisplaySurfaces,
+               springPosePick: state.selectedVRMSpringPosePick, tool: .move,
+               showsOverlays: !viewPreferences.bool(forKey: SceneViewport.drawingReferencePreference),
+               framingRequest: 0, membranes: state.membraneDisplaySurfaces,
                importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
                placementPenetrationIDs: state.penetrationHighlightIDs)
@@ -2809,7 +2898,7 @@ extension WorkspaceARView {
         let viewport = WorkspaceARView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
         viewport.syncForOffscreenCheck(scene)
         return Set(viewport.placementOutlines.compactMap { id, outline in
-            outline.parent === viewport.anchor && !outline.children.isEmpty ? id : nil
+            outline.parent === viewport.overlayRoot && !outline.children.isEmpty ? id : nil
         })
     }
 
@@ -2822,12 +2911,25 @@ extension WorkspaceARView {
     var offscreenAvatarError: String? { activeAvatarFrames?.error }
     func offscreenEntity(_ id: UUID) -> Entity? { entities[id] }
     var offscreenForceArrow: Entity? { vrmForceArrow?.isEnabled == true ? vrmForceArrow : nil }
+    /// The ground, grid and any shown handles, outlines or markers draw; the drawing reference view hides them all.
+    var offscreenShowsOverlays: Bool { overlayRoot.isEnabledInHierarchy && gizmo.parent === overlayRoot }
 
     func offscreenPick(origin: SIMD3<Float>, direction: SIMD3<Float>) -> UUID? {
         guard let hit = scene.raycast(origin: origin, direction: direction, query: .nearest).first,
               let object = objectOwning(hit.entity) else { return nil }
         state?.selection = object.id
         return object.id
+    }
+
+    /// The scene this viewport shows inside the real workspace.
+    var offscreenSceneState: SceneState? { state }
+
+    var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
+
+    /// The object whose body a left press at this view point would drag, not one of its handles.
+    func offscreenBodyGrab(at point: CGPoint) -> UUID? {
+        guard let hit = objectHit(at: point), handle(at: point, objectHit: hit) == nil else { return nil }
+        return hit.object.id
     }
 }
 
@@ -2913,9 +3015,9 @@ extension WorkspaceARView {
         let history = try OffscreenCheck.value(state.sceneHistory, "viewport history")
         let initialHistoryCount = history.rows.count
 
-        func updateViewport(tool: TransformTool? = nil, combinesMoveAndRotate: Bool = false) {
+        func updateViewport(tool: TransformTool? = nil, combinesMoveAndRotate: Bool = false, showsOverlays: Bool = true) {
             update(state: state, objects: state.objects, selection: state.selection, tool: tool ?? state.transformTool,
-                   combinesMoveAndRotate: combinesMoveAndRotate, framingRequest: 0)
+                   combinesMoveAndRotate: combinesMoveAndRotate, showsOverlays: showsOverlays, framingRequest: 0)
         }
 
         func mouse(_ type: NSEvent.EventType, at point: CGPoint) throws {
@@ -3102,7 +3204,28 @@ extension WorkspaceARView {
         try OffscreenCheck.require(state.editorCamera == cameraBefore, "late drag events preserve the restored camera")
         try await history.redo()
         try OffscreenCheck.require(state.editorCamera == cameraAfter, "redo the whole orbit")
+
+        state.setPosition(balloon.position, for: balloon.id)
+        state.selection = balloon.id
         updateViewport(combinesMoveAndRotate: true)
+        let yHandle = try OffscreenCheck.value(project(balloon.position + Axis.y.direction * handleRadius * 0.9),
+                                               "project the Y handle for the drawing reference view")
+        try OffscreenCheck.require(gizmo.isEnabledInHierarchy && handle(at: yHandle, objectHit: objectHit(at: yHandle)) != nil,
+                                   "the Y handle shows and takes input in the ordinary view")
+        let referenceRows = history.rows.count
+        let referenceObjects = state.objects
+        updateViewport(combinesMoveAndRotate: true, showsOverlays: false)
+        try OffscreenCheck.require(!overlayRoot.isEnabledInHierarchy && !gizmo.isEnabledInHierarchy &&
+                                   entities[balloon.id]?.isEnabledInHierarchy == true &&
+                                   handle(at: yHandle, objectHit: objectHit(at: yHandle)) == nil &&
+                                   state.objects == referenceObjects && history.rows.count == referenceRows,
+                                   "the drawing reference view hides ground, grid and handles, keeps the models and changes nothing")
+        let referenceURL = snapshotURL.deletingPathExtension().appendingPathExtension("drawing-reference.png")
+        try await captureOffscreen(in: window, to: referenceURL)
+        updateViewport(combinesMoveAndRotate: true)
+        try OffscreenCheck.require(overlayRoot.isEnabledInHierarchy && gizmo.isEnabledInHierarchy,
+                                   "leaving the drawing reference view restores the overlays")
+        print("Drawing reference view: overlays hidden, hidden handles ignore input, scene unchanged")
         try await captureOffscreen(in: window, to: snapshotURL)
     }
 

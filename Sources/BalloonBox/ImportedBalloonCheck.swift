@@ -179,8 +179,18 @@ enum ImportedBalloonCheck {
         }
         try OffscreenCheck.require(!meshNodes.isEmpty && mouthNodes.count == 1, "native clone contains visible geometry and one mouth anchor")
         let mouth = mouthNodes[0]
+        // The pack authors the mesh either beside MouthAnchor or under it (`MouthAnchor/Geometry`);
+        // the product reads the mouth from any non-mesh MouthAnchor either way.
+        func descends(_ node: Entity, from ancestor: Entity) -> Bool {
+            var parent = node.parent
+            while let current = parent {
+                if current === ancestor { return true }
+                parent = current.parent
+            }
+            return false
+        }
         let hasGeometrySibling = meshNodes.contains { node in
-            node !== mouth && node.parent != nil && node.parent === mouth.parent
+            node !== mouth && node.parent != nil && (node.parent === mouth.parent || descends(node, from: mouth))
         }
         let mouthPosition = mouth.position(relativeTo: clone)
         let axis = mouth.transformMatrix(relativeTo: clone).columns.1
@@ -188,7 +198,7 @@ enum ImportedBalloonCheck {
         try OffscreenCheck.require(hasGeometrySibling && mouth.components[ModelComponent.self] == nil &&
                                    simd_distance(mouthPosition, expectedMouth) < tolerance &&
                                    simd_distance(mouthAxis, [0, 1, 0]) < tolerance,
-                                   "MouthAnchor is a non-mesh sibling at its source pose")
+                                   "MouthAnchor is a non-mesh node beside or above the mesh at its source pose")
 
         return StaticGeometry(clone: clone, meshNodes: meshNodes, centre: bounds.center,
                               mouthPosition: mouthPosition, mouthAxis: mouthAxis)

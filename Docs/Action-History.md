@@ -14,6 +14,7 @@
 - Blender是默认鼠标预设。中键拖动环绕，Shift+中键拖动平移，Control+中键拖动缩放。既有Option+左键环绕也可使用。[Blender 5.0导航](https://docs.blender.org/manual/en/5.0/editors/3dview/navigate/navigation.html)
 - 在macOS「设置」或「视图导航」菜单的「导航设置」可切换Maya或编辑三项自定义鼠标绑定。Maya用Option+左键环绕、Option+中键平移、Option+右键拉近或拉远视点。Mouse 4跟随当前中键绑定和修饰键。自定义会提示重复、占用普通左/右键或Control+左键快捷菜单的组合。「恢复默认设置」切回Blender并重置自定义绑定。[Maya三键鼠标导航](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Basics/files/GUID-941480C1-9BDA-4DB3-8EA8-113A0D6FAF1F.htm)
 - 各鼠标预设共用同一套触控板操作。双指滑动环绕，Shift+双指滑动平移，捏合、滚轮或Control/Command+双指上下滑动缩放。方向键也可平移，`+`或`=`拉近，`-`拉远。「视图导航」菜单可执行环绕、平移、缩放和聚焦选中物体。[Blender触控板](https://docs.blender.org/manual/en/4.4/getting_started/configuration/hardware.html#touchpad) · [Blender 5.0捏合实现](https://github.com/blender/blender/blob/v5.0.0/intern/ghost/intern/GHOST_SystemCocoa.mm#L1803-L1815)
+- 视口获得键盘焦点后的默认键参照Blender，均可在「导航设置」改绑：数字键盘`4` `6` `8` `2`每次环绕15°；数字键盘`.`聚焦选中物体，没有数字键盘时用`F`（同Maya）；`G`／`R`切换移动／旋转工具（Blender的抓取与旋转），各记一行；`P`暂停或继续物理，不用空格，因为开启全键盘操控时空格会按下焦点所在的按钮；`⌥⇧Z`切换作画参考视图（Blender的叠加层开关）。工具、物理和作画参考视图的键按住不放只执行一次。`Delete`或`⌫`把所有选中物体作为一项移出场景，与场景列表的右键菜单一致，不删除原文件。文本框有焦点时这些键照常输入文字。
 - 自定义绑定重复时，「导航设置」显示具体组合、冲突的操作及当前生效的操作。选好不同组合后点「应用自定义绑定」。已应用的设置在切换Blender、Maya以及返回自定义后保留。
 - `⌘Z`撤回，`⌘⇧Z`重做。菜单按活动窗口的第一响应者执行。场景列表和视口使用同一份项目历史。编辑或选择文字时优先执行原生文字撤回，文件面板沿用原生编辑。深度编辑器的「撤销一笔」按钮可回退该照片的上一笔，这次操作也进入全局历史。3D视口在摄影预览盖住时交出焦点。
 - 正在编辑检查器数字时，可用中键或Mouse 4导航视口，文字焦点继续留在数字框。此时撤回和重做仍作用于文字。普通左键点击视口后，方向键、撤回和重做作用于工作区。

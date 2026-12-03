@@ -132,7 +132,143 @@ enum WorkspaceNavigationCheck {
         try menu(.redo, in: window, history: history)
         try OffscreenCheck.require(state.objects.count == count, "redo restores the added object")
         try await checkBlenderNavigation(viewport: viewport, window: window, scene: state, photo: photo, history: history, suite: suite)
+        try checkWorkspaceKeys(viewport: viewport, window: window, field: field, scene: state, history: history, suite: suite)
         print("Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application")
+    }
+
+    private static func checkWorkspaceKeys(viewport: WorkspaceARView, window: NSWindow, field: NSTextField,
+                                           scene: SceneState, history: ProjectActionHistory, suite: UserDefaults) throws {
+        let keyG = (code: UInt16(5), characters: "g")
+        let keyR = (code: UInt16(15), characters: "r")
+        let keyF = (code: UInt16(3), characters: "f")
+        let keyP = (code: UInt16(35), characters: "p")
+        let keypadPeriod = (code: UInt16(65), characters: ".")
+        let keypadFour = (code: UInt16(86), characters: "4")
+        let rowFour = (code: UInt16(21), characters: "4")
+        let delete = (code: UInt16(51), characters: "\u{7F}")
+        let keys = WorkspaceKeyboardNavigation(defaults: suite)
+        viewport.keyboardNavigation = keys
+        try OffscreenCheck.require(keys.label(for: .frameSelected) == "数字键盘 . / F" && keys.label(for: .moveTool) == "G" &&
+                                   keys.label(for: .rotateTool) == "R" && keys.label(for: .togglePhysics) == "P" &&
+                                   keys.label(for: .orbitLeft) == "数字键盘 4", "the settings list the default workspace keys")
+        let balloon = try OffscreenCheck.value(scene.objects.first(where: \.isBalloon), "balloon for workspace keys")
+        scene.selection = balloon.id
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(window.makeFirstResponder(viewport) && scene.transformTool == .move,
+                                   "focus the viewport with the move tool")
+        func press(_ key: (code: UInt16, characters: String), flags: NSEvent.ModifierFlags = []) throws {
+            try send(.keyDown, key, flags: flags, in: window)
+            try send(.keyDown, key, flags: flags, isRepeat: true, in: window)
+            try send(.keyUp, key, flags: flags, in: window)
+        }
+
+        let toolRow = history.cursor
+        try press(keyR)
+        try OffscreenCheck.require(scene.transformTool == .rotate && history.cursor == toolRow + 1 &&
+                                   history.rows.last?.title == "切换至旋转工具", "a held R chooses the rotate tool once")
+        try press(keyG)
+        try OffscreenCheck.require(scene.transformTool == .move && history.cursor == toolRow + 2, "G returns to the move tool")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.transformTool == .rotate, "undo the G tool change")
+        try menu(.redo, in: window, history: history)
+        try OffscreenCheck.require(scene.transformTool == .move, "redo the G tool change")
+
+        field.selectText(nil)
+        let editor = try OffscreenCheck.value(field.currentEditor() as? NSTextView, "type into a focused field")
+        let typed = editor.string
+        let paused = scene.isPaused
+        let camera = scene.editorCamera
+        for key in [keyR, keyP, keyF] { try send(.keyDown, key, in: window) }
+        try OffscreenCheck.require(scene.transformTool == .move && scene.isPaused == paused && scene.editorCamera == camera &&
+                                   editor.string != typed && history.cursor == toolRow + 2,
+                                   "R, P and F type into a focused text field without workspace commands")
+        try OffscreenCheck.require(window.makeFirstResponder(viewport), "return focus to the viewport for workspace keys")
+
+        var away = scene.editorCamera
+        away.focus = balloon.position + SIMD3<Float>(1.5, 0.4, 0)
+        scene.setViewCamera(away)
+        viewport.syncForOffscreenCheck(scene)
+        let frameKeys: [((code: UInt16, characters: String), NSEvent.ModifierFlags)] = [(keypadPeriod, .numericPad), (keyF, [])]
+        for (key, flags) in frameKeys {
+            let row = history.cursor
+            try press(key, flags: flags)
+            try OffscreenCheck.require(scene.editorCamera.focus == balloon.position && history.cursor == row + 1 &&
+                                       history.rows.last?.title == WorkspaceCameraAction.frame.rawValue,
+                                       "\(flags.isEmpty ? "" : "keypad ")\(key.characters) frames the selection in one step")
+            try menu(.undo, in: window, history: history)
+            try OffscreenCheck.require(scene.editorCamera == away, "undo framing by key")
+            viewport.syncForOffscreenCheck(scene)
+        }
+
+        try send(.keyDown, rowFour, in: window)
+        try send(.keyUp, rowFour, in: window)
+        try OffscreenCheck.require(scene.editorCamera == away, "the number row 4 leaves the camera alone")
+        try press(keypadFour, flags: .numericPad)
+        let orbited = scene.editorCamera
+        try OffscreenCheck.require(orbited.yaw != away.yaw && orbited.focus == away.focus && orbited.distance == away.distance &&
+                                   history.rows.last?.title == WorkspaceCameraAction.orbit.rawValue, "keypad 4 orbits as in Blender")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.editorCamera == away, "undo the keypad orbit")
+        viewport.syncForOffscreenCheck(scene)
+
+        try OffscreenCheck.require(scene.canTogglePhysicsPaused, "the check scene can switch physics")
+        try press(keyP)
+        try OffscreenCheck.require(scene.isPaused == !paused && history.rows.last?.title == (paused ? "继续物理" : "暂停物理"),
+                                   "a held P switches physics once")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.isPaused == paused, "undo the physics switch")
+
+        let box = scene.add(.box)
+        let sphere = scene.add(.sphere)
+        scene.setPosition([1.4, 0.3, 0.9], for: box)
+        scene.setPosition([-1.4, 0.3, 0.9], for: sphere)
+        scene.selectWorkspaceRows([box, sphere])
+        viewport.syncForOffscreenCheck(scene)
+        let objects = scene.workspaceObjects.count
+        let removalRow = history.cursor
+        try send(.keyDown, delete, in: window)
+        try send(.keyDown, delete, isRepeat: true, in: window)
+        try send(.keyUp, delete, in: window)
+        try OffscreenCheck.require(scene.workspaceObject(box) == nil && scene.workspaceObject(sphere) == nil &&
+                                   scene.workspaceObjects.count == objects - 2 && history.cursor == removalRow + 1,
+                                   "Delete in the viewport removes the whole selection in one step")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.workspaceObject(box) != nil && scene.workspaceObject(sphere) != nil &&
+                                   scene.listSelectionIDs == [box, sphere], "one undo restores both objects and the selection")
+
+        try keys.setShortcut(.init("t"), for: .moveTool)
+        let refused = (try? keys.setShortcut(.init("r"), for: .togglePhysics)) == nil
+        try OffscreenCheck.require(refused && WorkspaceKeyboardNavigation(defaults: suite).label(for: .moveTool) == "T",
+                                   "a rebound key persists and a key owned by another action is refused")
+        scene.selection = balloon.id
+        viewport.syncForOffscreenCheck(scene)
+        try press(keyR)
+        try press(keyG)
+        try OffscreenCheck.require(scene.transformTool == .rotate, "the replaced G no longer chooses a tool")
+        try press((17, "t"))
+        try OffscreenCheck.require(scene.transformTool == .move, "the rebound T chooses the move tool")
+        keys.restoreDefaults()
+
+        viewport.viewPreferences = suite
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(viewport.offscreenShowsOverlays && keys.label(for: .toggleDrawingReference) == "⌥⇧Z",
+                                   "the workspace starts with its ground, grid and handles")
+        let placed = scene.workspaceObjects
+        let framing = scene.editorCamera
+        let referenceRow = history.cursor
+        let overlaysKey = (code: UInt16(6), characters: "Z")
+        try press(overlaysKey, flags: [.option, .shift])
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(suite.bool(forKey: SceneViewport.drawingReferencePreference) && !viewport.offscreenShowsOverlays &&
+                                   viewport.offscreenEntity(balloon.id)?.isEnabledInHierarchy == true &&
+                                   scene.workspaceObjects == placed && scene.editorCamera == framing && history.cursor == referenceRow,
+                                   "a held Shift-Option-Z hides the overlays once and leaves models, scene, camera and history alone")
+        try press(overlaysKey, flags: [.option, .shift])
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(!suite.bool(forKey: SceneViewport.drawingReferencePreference) && viewport.offscreenShowsOverlays,
+                                   "Shift-Option-Z shows the overlays again")
+        viewport.viewPreferences = .standard
+        print("Workspace keys: G/R tools, keypad period and F framing, keypad orbit, P physics, viewport Delete of a multi-selection, field isolation, rebinding, Shift-Option-Z drawing reference view")
     }
 
     private enum CameraMotion { case orbit, pan, zoom }

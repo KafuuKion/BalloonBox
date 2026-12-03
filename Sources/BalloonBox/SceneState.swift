@@ -421,7 +421,7 @@ final class SceneState {
               let item = roundPadPreparations[roundID], let basis = item.basis,
               let round = workspaceObject(roundID), round.fixed, case .imported(let model) = round.kind,
               model.id == item.key.balloonModel, let shell = model.rigidContact,
-              let anchor = importedSurfaceAnchors[roundID], canSolveSurfaceAnchor(on: roundID),
+              let anchor = soleSurfaceAnchor(on: roundID), canSolveSurfaceAnchor(on: roundID),
               let tool = workspaceObject(item.key.toolID), tool.fixed, case .imported(let toolModel) = tool.kind,
               toolModel.id == item.key.toolModel, let padMesh = toolModel.rigidContact else { return }
         let held = roundPadSupports[roundID]
@@ -474,8 +474,9 @@ final class SceneState {
     @ObservationIgnored private var unavailableImportedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint] = [:]
     @ObservationIgnored private var importedSurfaceSculpts: [UUID: ImportedSurfaceSculpt] = [:]
     @ObservationIgnored private var unavailableImportedSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint] = [:]
-    @ObservationIgnored private var importedSurfaceAnchors: [UUID: ImportedSurfaceAnchor] = [:]
-    @ObservationIgnored private var unavailableImportedSurfaceAnchors: [UUID: ImportedSurfaceAnchor.Checkpoint] = [:]
+    /// Each balloon's anchors in the order they were added (BX-07). A balloon with none has no entry.
+    @ObservationIgnored private var importedSurfaceAnchors: [UUID: [ImportedSurfaceAnchor]] = [:]
+    @ObservationIgnored private var unavailableImportedSurfaceAnchors: [UUID: [ImportedSurfaceAnchor.Checkpoint]] = [:]
     @ObservationIgnored private var unavailableImportedMembranes: [UUID: ImportedLocalMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
     @ObservationIgnored private var unavailableImportedMembraneProps: Set<UUID> = []
@@ -861,8 +862,8 @@ final class SceneState {
     }
 
     private var activeRoundAnchorIDs: Set<UUID> {
-        Set(importedSurfaceAnchors.compactMap { id, anchor in
-            anchor.checkpoint.isEnabled && anchor.checkpoint.geometry.isRoundNormalAsset ? id : nil
+        Set(importedSurfaceAnchors.compactMap { id, anchors in
+            anchors.contains { $0.checkpoint.isEnabled && $0.checkpoint.geometry.isRoundNormalAsset } ? id : nil
         })
     }
 
@@ -894,14 +895,14 @@ final class SceneState {
         runningRoundPlacements.removeAll()
         let showsForce = importedSurfaceForces.keys.contains { importedMembraneSurfaces[$0] != nil }
         let checksRigidProps = physical.contains { !$0.fixed && !$0.isBalloon && $0.supportsFixing }
-        let showsAnchor = importedSurfaceAnchors.contains { id, anchor in
-            anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id)
+        let showsAnchor = importedSurfaceAnchors.keys.contains { id in
+            hasEnabledSurfaceAnchor(on: id) && canSolveSurfaceAnchor(on: id)
         }
         // A built-in balloon with a live shell is judged on its real triangles, like an imported balloon.
         let shellBalloons = Set(physical.filter { object in
             object.kind == .balloon && membranes[object.id] == nil &&
                 (importedMembranes[object.id] != nil || importedSurfaceForces[object.id] != nil ||
-                 importedSurfaceAnchors[object.id]?.checkpoint.isEnabled == true)
+                 hasEnabledSurfaceAnchor(on: object.id))
         }.map(\.id))
         let checksImportedBalloons = physical.contains(where: \.importedAsBalloon) || !shellBalloons.isEmpty
         let previewBalloons = balloons == nil ? physical.filter {
@@ -972,8 +973,7 @@ final class SceneState {
                     // Check the whole frozen display, even if a paused tool was just
                     // moved into a previously clear force or sculpt area.
                     if balloons != nil || hasForce || combinesOpenPressure ||
-                        (importedSurfaceAnchors[balloon.id]?.checkpoint.isEnabled == true &&
-                         canSolveSurfaceAnchor(on: balloon.id)) {
+                        (hasEnabledSurfaceAnchor(on: balloon.id) && canSolveSurfaceAnchor(on: balloon.id)) {
                         appliesDisplay = true
                         for edit in displayed.edits { positions[edit.index] = edit.position }
                     }
@@ -1205,7 +1205,7 @@ final class SceneState {
         let newPad = MembranePose(moved)
         var changed: [UUID] = []
         for round in objects where round.fixed && candidates.contains(round.id) {
-            guard canSolveSurfaceAnchor(on: round.id), let anchor = importedSurfaceAnchors[round.id],
+            guard canSolveSurfaceAnchor(on: round.id), let anchor = soleSurfaceAnchor(on: round.id),
                   case .imported(let model) = round.kind, let shell = model.rigidContact else { continue }
             let held = roundPadSupports[round.id]
             guard held == nil || held?.toolID == previous.id else { continue }
@@ -1293,7 +1293,7 @@ final class SceneState {
         var placed: Set<UUID> = []
         let pose = MembranePose(tool)
         for ball in objects where ball.fixed && (balloonID == nil || ball.id == balloonID) {
-            guard let anchor = importedSurfaceAnchors[ball.id], anchor.checkpoint.isEnabled,
+            guard let anchor = soleSurfaceAnchor(on: ball.id), anchor.checkpoint.isEnabled,
                   canSolveSurfaceAnchor(on: ball.id), case .imported(let model) = ball.kind,
                   model.isExactRoundNormalCarrier else { continue }
             let frame = MembranePose(ball)
@@ -1364,7 +1364,7 @@ final class SceneState {
     private func releaseClearRoundPadSupports(toolID: UUID?) {
         for (id, support) in roundPadSupports where toolID == nil || support.toolID == toolID {
             guard let round = workspaceObject(id), case .imported(let balloon) = round.kind,
-                  let shell = balloon.rigidContact, let anchor = importedSurfaceAnchors[id],
+                  let shell = balloon.rigidContact, let anchor = soleSurfaceAnchor(on: id),
                   canSolveSurfaceAnchor(on: id) else { continue }
             let frame = MembranePose(round)
             if let tool = workspaceObject(support.toolID), case .imported(let model) = tool.kind,
@@ -1645,14 +1645,12 @@ final class SceneState {
                     roundPadSupports.removeValue(forKey: id)
                     unresolvedRoundHeldPads.removeValue(forKey: id)
                 }
-                // A free balloon keeps its authored force without acting until it is fixed again.
-                if parkImportedSurfaceForce(for: id) {
-                    importedMembraneSurfaces[id] = displayImportedSurface(on: id)
-                    membraneGeometryRevision = UUID()
-                }
+                // The sustained force keeps acting on the free balloon (BX-33): it deforms the shell and
+                // pushes the body. Only the local press, which needs a fixed centre, ends here.
                 setImportedMembrane(false, for: id)
+                importedMembraneSurfaces[id] = displayImportedSurface(on: id)
+                membraneGeometryRevision = UUID()
             }
-            clearImportedSurfaceSculptPick(on: id)
         } else {
             restoreParkedImportedSurfaceForce(for: id)
         }
@@ -1734,8 +1732,8 @@ final class SceneState {
         _ = membraneMembershipRevision
         _ = importedSurfaceForceRevision
         _ = importedSurfaceAnchorRevision
-        let anchored = importedSurfaceAnchors.compactMap { id, anchor in
-            anchor.checkpoint.isEnabled && canSolveSurfaceAnchor(on: id) ? id : nil
+        let anchored = importedSurfaceAnchors.keys.filter { id in
+            hasEnabledSurfaceAnchor(on: id) && canSolveSurfaceAnchor(on: id)
         }
         return Set(importedMembranes.keys).union(importedSurfaceForces.keys).union(anchored)
             .union(importedSurfaceSculpts.keys.filter { canDisplayImportedSculpt(on: $0) })
@@ -1790,16 +1788,18 @@ final class SceneState {
         let objectID: UUID
         let force: ImportedSurfaceForce.Anchor?
         let sculpt: ImportedSurfaceForce.Anchor?
-        let fixedPoint: ImportedSurfaceAnchor.Checkpoint?
+        /// Every anchor of the object, in list order; a marker's index is its anchor's.
+        let fixedPoints: [ImportedSurfaceAnchor.Checkpoint]
     }
 
     /// Only the selected object's pending or committed point is shown in the workspace.
     var selectedSurfaceAuthoringAnchors: SurfaceAuthoringAnchors? {
         _ = membraneMembershipRevision
         guard let id = selection else { return nil }
-        let fixedPoint = importedSurfaceAnchor(on: id)
+        let fixedPoints = importedSurfaceAnchors(on: id)
         guard canDisplayImportedSculpt(on: id) else {
-            return fixedPoint.map { SurfaceAuthoringAnchors(objectID: id, force: nil, sculpt: nil, fixedPoint: $0) }
+            return fixedPoints.isEmpty ? nil
+                : SurfaceAuthoringAnchors(objectID: id, force: nil, sculpt: nil, fixedPoints: fixedPoints)
         }
         let pendingForce = pendingSurfaceForcePick?.objectID == id ? pendingSurfaceForcePick?.anchor : nil
         let force: ImportedSurfaceForce.Anchor?
@@ -1815,13 +1815,33 @@ final class SceneState {
             sculpt = (pendingSurfaceSculptPick?.objectID == id ? pendingSurfaceSculptPick?.anchor : nil)
                 ?? importedSurfaceSculptPlacement(for: id)?.anchor
         }
-        guard force != nil || sculpt != nil || fixedPoint != nil else { return nil }
-        return SurfaceAuthoringAnchors(objectID: id, force: force, sculpt: sculpt, fixedPoint: fixedPoint)
+        guard force != nil || sculpt != nil || !fixedPoints.isEmpty else { return nil }
+        return SurfaceAuthoringAnchors(objectID: id, force: force, sculpt: sculpt, fixedPoints: fixedPoints)
     }
 
-    func importedSurfaceAnchor(on id: UUID) -> ImportedSurfaceAnchor.Checkpoint? {
+    /// The balloon's anchors in list order (BX-07).
+    func importedSurfaceAnchors(on id: UUID) -> [ImportedSurfaceAnchor.Checkpoint] {
         _ = importedSurfaceAnchorRevision
-        return importedSurfaceAnchors[id]?.checkpoint
+        return importedSurfaceAnchors[id]?.map(\.checkpoint) ?? []
+    }
+
+    /// One anchor by its list position; the first when no index is given.
+    func importedSurfaceAnchor(on id: UUID, at index: Int = 0) -> ImportedSurfaceAnchor.Checkpoint? {
+        _ = importedSurfaceAnchorRevision
+        guard let anchors = importedSurfaceAnchors[id], anchors.indices.contains(index) else { return nil }
+        return anchors[index].checkpoint
+    }
+
+    private func hasEnabledSurfaceAnchor(on id: UUID) -> Bool {
+        importedSurfaceAnchors[id]?.contains { $0.checkpoint.isEnabled } == true
+    }
+
+    /// The Round Normal held-pad solver, its refinement and its project payload follow one anchored
+    /// point. They run only while the balloon has exactly that one anchor; a second anchor ends them
+    /// and pad placement falls back to the ordinary paused check (BX-23).
+    private func soleSurfaceAnchor(on id: UUID) -> ImportedSurfaceAnchor? {
+        guard let anchors = importedSurfaceAnchors[id], anchors.count == 1 else { return nil }
+        return anchors[0]
     }
 
     func supportsSurfaceAnchor(on id: UUID) -> Bool {
@@ -1834,10 +1854,11 @@ final class SceneState {
         return importedDoublePresses[id] == nil && importedMembranes[id]?.checkpoint.chamber == nil && membranes[id] == nil
     }
 
+    /// Any number of anchors may share a balloon, as on a VRM actor. Overlapping anchored parts are
+    /// applied in list order, so a later anchor's point is the one held exactly where they overlap.
     func canAddSurfaceAnchor(at hit: WorkspaceSurfacePicker.Hit) -> Bool {
         let id = hit.objectID
-        guard selection == id, supportsSurfaceAnchor(on: id), canSolveSurfaceAnchor(on: id),
-              importedSurfaceAnchor(on: id) == nil else { return false }
+        guard selection == id, supportsSurfaceAnchor(on: id), canSolveSurfaceAnchor(on: id) else { return false }
         return !usesRelativeImportedSurfaceForce(on: id) || RoundNormalBodyPairing.allowsOuterFace(hit.triangle.corners)
     }
 
@@ -1858,31 +1879,36 @@ final class SceneState {
             radiusMetres: ImportedSurfaceAnchor.Checkpoint.radius(for: surface))
         guard let anchor = ImportedSurfaceAnchor(restoring: checkpoint, mesh: surface.mesh, index: surface.index,
                                                 geometry: geometry, sheet: surface.sheet) else { return false }
-        importedSurfaceAnchors[id] = anchor
+        importedSurfaceAnchors[id, default: []].append(anchor)
+        unresolvedRoundHeldPads.removeValue(forKey: id)
         publishSurfaceAnchorEdit(on: id)
         return true
     }
 
     @discardableResult
-    func moveSurfaceAnchor(on id: UUID, to target: SIMD3<Double>) -> Bool {
-        guard selection == id, var anchor = importedSurfaceAnchors[id], target != anchor.checkpoint.worldTargetMetres,
-              anchor.setWorldTarget(target) else { return false }
-        importedSurfaceAnchors[id] = anchor
+    func moveSurfaceAnchor(on id: UUID, at index: Int = 0, to target: SIMD3<Double>) -> Bool {
+        guard selection == id, var anchors = importedSurfaceAnchors[id], anchors.indices.contains(index),
+              target != anchors[index].checkpoint.worldTargetMetres,
+              anchors[index].setWorldTarget(target) else { return false }
+        importedSurfaceAnchors[id] = anchors
         unresolvedRoundHeldPads.removeValue(forKey: id)
         publishSurfaceAnchorEdit(on: id)
         return true
     }
 
-    func setSurfaceAnchorEnabled(_ enabled: Bool, on id: UUID) {
-        guard selection == id, var anchor = importedSurfaceAnchors[id], anchor.checkpoint.isEnabled != enabled else { return }
-        anchor.setEnabled(enabled)
-        importedSurfaceAnchors[id] = anchor
+    func setSurfaceAnchorEnabled(_ enabled: Bool, on id: UUID, at index: Int = 0) {
+        guard selection == id, var anchors = importedSurfaceAnchors[id], anchors.indices.contains(index),
+              anchors[index].checkpoint.isEnabled != enabled else { return }
+        anchors[index].setEnabled(enabled)
+        importedSurfaceAnchors[id] = anchors
         unresolvedRoundHeldPads.removeValue(forKey: id)
         publishSurfaceAnchorEdit(on: id)
     }
 
-    func removeSurfaceAnchor(on id: UUID) {
-        guard selection == id, importedSurfaceAnchors.removeValue(forKey: id) != nil else { return }
+    func removeSurfaceAnchor(on id: UUID, at index: Int = 0) {
+        guard selection == id, var anchors = importedSurfaceAnchors[id], anchors.indices.contains(index) else { return }
+        anchors.remove(at: index)
+        importedSurfaceAnchors[id] = anchors.isEmpty ? nil : anchors
         unresolvedRoundHeldPads.removeValue(forKey: id)
         publishSurfaceAnchorEdit(on: id)
     }
@@ -1899,7 +1925,7 @@ final class SceneState {
 
     @discardableResult
     private func refreshSurfaceAnchorAfterPoseEdit(on id: UUID, evenWhenDisabled: Bool = false) -> Bool {
-        guard evenWhenDisabled || importedSurfaceAnchors[id]?.checkpoint.isEnabled == true else { return false }
+        guard evenWhenDisabled || hasEnabledSurfaceAnchor(on: id) else { return false }
         let snapshot = displayImportedSurface(on: id)
         guard importedMembraneSurfaces[id] != snapshot else { return false }
         importedMembraneSurfaces[id] = snapshot
@@ -1909,12 +1935,25 @@ final class SceneState {
         return true
     }
 
+    /// One record per anchor, grouped by balloon and in each balloon's list order. A balloon with a
+    /// single anchor writes exactly the record earlier versions wrote.
     private func surfaceAnchorRecords() -> [ImportedSurfaceAnchor.Record] {
         var states = unavailableImportedSurfaceAnchors
-        for (id, anchor) in importedSurfaceAnchors { states[id] = anchor.checkpoint }
-        return states.keys.sorted { $0.uuidString < $1.uuidString }.compactMap { id in
-            states[id].map { .init(objectID: id, state: $0) }
+        for (id, anchors) in importedSurfaceAnchors { states[id] = anchors.map(\.checkpoint) }
+        return states.keys.sorted { $0.uuidString < $1.uuidString }.flatMap { id in
+            (states[id] ?? []).map { ImportedSurfaceAnchor.Record(objectID: id, state: $0) }
         }
+    }
+
+    /// Every saved anchor of one balloon bound to its shell, or nil when any of them does not bind.
+    private static func bindSurfaceAnchors(_ saved: [ImportedSurfaceAnchor.Checkpoint], to object: SceneObject)
+        -> [ImportedSurfaceAnchor]? {
+        var bound: [ImportedSurfaceAnchor] = []
+        for state in saved {
+            guard let anchor = bindSurfaceAnchor(state, to: object) else { return nil }
+            bound.append(anchor)
+        }
+        return bound
     }
 
     private static func bindSurfaceAnchor(_ saved: ImportedSurfaceAnchor.Checkpoint, to object: SceneObject)
@@ -2002,6 +2041,13 @@ final class SceneState {
         return true
     }
 
+    /// A new force draft's load on a free balloon in physics: a gentle drift rather than a deformation-sized push.
+    func freeBalloonDraftNewtons(on id: UUID) -> Double? {
+        guard let object = workspaceObjectIgnoringPose(id), object.isBalloon, !object.fixed, object.physicsEnabled
+        else { return nil }
+        return FreeBalloonDynamics.gentlePushNewtons(size: object.size)
+    }
+
     private static func sculptGeometry(_ object: SceneObject) -> ImportedSurfaceForce? {
         balloonShell(for: object).map { $0.surface.kernel(modelID: $0.modelID) }
     }
@@ -2016,8 +2062,10 @@ final class SceneState {
         return length.isFinite && length > 0 ? length : nil
     }
 
+    /// A sculpt is a shape edit in the balloon's own frame: it shows and moves with the balloon whether
+    /// the centre is fixed or free, and stays when the balloon leaves physics (BX-33, BX-38).
     private func canDisplayImportedSculpt(on id: UUID) -> Bool {
-        guard let object = workspaceObjectIgnoringPose(id), object.fixed else { return false }
+        guard let object = workspaceObjectIgnoringPose(id) else { return false }
         if object.kind == .balloon { return membranes[id] == nil }
         return object.importedAsBalloon && importedDoublePresses[id] == nil &&
             importedMembranes[id]?.checkpoint.chamber == nil
@@ -2108,8 +2156,9 @@ final class SceneState {
         if removed || removedUnavailable || removedParked { importedSurfaceForceRevision = UUID() }
     }
 
-    /// Unfixing a balloon (or a mode that cannot carry the force) keeps the authored force without
-    /// its motion. It does not act while parked and returns once the balloon can carry it again.
+    /// A mode that cannot carry the force (the built-in whole-body membrane) keeps the authored force
+    /// without its motion. It does not act while parked and returns once the balloon can carry it again.
+    /// Files from before BX-33 reached free balloons also parked a force when its balloon was unfixed.
     @discardableResult
     private func parkImportedSurfaceForce(for id: UUID) -> Bool {
         guard let force = importedSurfaceForces.removeValue(forKey: id) else { return false }
@@ -2120,6 +2169,21 @@ final class SceneState {
         clearImportedSurfaceForcePick(on: id)
         importedSurfaceForceRevision = UUID()
         return true
+    }
+
+    /// Whether a parked force could act now: its balloon can carry a force again.
+    func canResumeParkedImportedSurfaceForce(on id: UUID) -> Bool {
+        _ = membraneMembershipRevision
+        _ = importedSurfaceForceRevision
+        guard importedSurfaceForces[id] == nil, parkedImportedSurfaceForces[id] != nil,
+              let object = workspaceObjectIgnoringPose(id) else { return false }
+        return surfaceForceShell(for: object) != nil
+    }
+
+    /// Let a force parked by an earlier version on a free balloon act on it. Undoable as one action.
+    func resumeParkedImportedSurfaceForce(on id: UUID) {
+        guard canResumeParkedImportedSurfaceForce(on: id) else { return }
+        restoreParkedImportedSurfaceForce(for: id)
     }
 
     private func restoreParkedImportedSurfaceForce(for id: UUID) {
@@ -2148,10 +2212,11 @@ final class SceneState {
         return true
     }
 
-    /// A fixed balloon carries a sustained force on its own shell, with or without the local press.
-    /// Only the Donut's sealed chamber, its two-pad trial and the built-in whole-body membrane exclude it.
+    /// A balloon carries a sustained force on its own shell, with or without the local press, fixed or
+    /// free (BX-33); a free balloon's body also takes the force's resultant. Only the Donut's sealed
+    /// chamber, its two-pad trial and the built-in whole-body membrane exclude it.
     private func surfaceForceShell(for object: SceneObject) -> (surface: BalloonSurface, modelID: UUID)? {
-        guard object.fixed, object.isBalloon, membranes[object.id] == nil, importedDoublePresses[object.id] == nil,
+        guard object.isBalloon, membranes[object.id] == nil, importedDoublePresses[object.id] == nil,
               importedMembranes[object.id]?.checkpoint.chamber == nil else { return nil }
         return Self.balloonShell(for: object)
     }
@@ -2482,6 +2547,12 @@ final class SceneState {
         refreshPlacementPenetrations()
     }
 
+    /// Plays character motions by displayed time. Animation is not physics (BX-03), so this runs while paused.
+    func advanceMotionPlayback(by delta: Float) {
+        guard documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
+        vrm.advanceMotions(by: Double(delta))
+    }
+
     func advance(by delta: Float) {
         guard !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         validateRunningRoundAnchorPlacement()
@@ -2515,12 +2586,25 @@ final class SceneState {
         var updated = objects
         var membraneChanged = false
         var pairedExperimentNeedsPause = false
+        let drives = freeBalloonDrives(activeBalloons.map { objects[$0] })
 
         while simulationRemainder >= Self.step && !pairedExperimentNeedsPause {
             let previous = membranes.isEmpty ? [] : updated
             for index in activeBalloons {
-                let exactImports = membranes[updated[index].id] == nil ? [:] : completeSolids
-                PreviewPhysics.advance(&updated[index], step: Self.step, obstacles: fixedObstacles, exactImports: exactImports)
+                let id = updated[index].id
+                let exactImports = membranes[id] == nil ? [:] : completeSolids
+                var drive = drives[id]
+                if FreeBalloonDynamics.isDriven(updated[index], by: drive) {
+                    // Read per step: the force advances below, in the same loop.
+                    drive?.load = importedSurfaceForces[id]?.bodyLoad
+                    FreeBalloonDynamics.integrate(&updated[index], step: Self.step, drive: drive)
+                    let moved = updated[index]
+                    PreviewPhysics.resolveContacts(&updated[index], obstacles: fixedObstacles, exactImports: exactImports)
+                    FreeBalloonDynamics.touched(&updated[index], before: moved)
+                } else {
+                    PreviewPhysics.advance(&updated[index], step: Self.step, obstacles: fixedObstacles,
+                                           exactImports: exactImports)
+                }
             }
             if hasFreeProp {
                 PropRigidDynamics.advance(&updated, step: Self.step, manipulatedID: manipulatedID,
@@ -2605,6 +2689,24 @@ final class SceneState {
         }
     }
 
+    /// What drives each free balloon about to step (BX-33, BX-07): its sustained force, when one is
+    /// authored with a load, and its enabled anchors. A balloon with neither keeps the preview fall.
+    /// Balloons out of physics, fixed or held by a drag never reach here.
+    private func freeBalloonDrives(_ balloons: [SceneObject]) -> [UUID: FreeBalloonDynamics.Drive] {
+        var drives: [UUID: FreeBalloonDynamics.Drive] = [:]
+        for balloon in balloons {
+            let pushed = importedSurfaceForces[balloon.id]?.control.map { $0.load.value > 0 } == true
+            let anchors = canSolveSurfaceAnchor(on: balloon.id) ? (importedSurfaceAnchors[balloon.id] ?? []).compactMap {
+                anchor -> FreeBalloonDynamics.Anchor? in
+                guard anchor.checkpoint.isEnabled else { return nil }
+                return .init(localPoint: anchor.localMaterialPoint, worldTarget: anchor.checkpoint.worldTargetMetres)
+            } : []
+            guard pushed || !anchors.isEmpty else { continue }
+            drives[balloon.id] = .init(load: nil, anchors: anchors)
+        }
+        return drives
+    }
+
     /// Whether an authored force or sculpt area stays clear of the live press and of nearby props.
     /// A conforming press edits exactly the touched sheet and its rim, so its own extent (the bounds
     /// of its edited positions) is the test; the Donut's single patch is judged by its support sphere.
@@ -2680,8 +2782,8 @@ final class SceneState {
 
         struct Pinned {
             let base: ImportedMembraneSurface?
-            let anchor: ImportedSurfaceAnchor.Checkpoint
-            let target: SIMD3<Double>
+            let anchors: [ImportedSurfaceAnchor.Checkpoint]
+            let targets: [SIMD3<Double>]
             let result: ImportedMembraneSurface?
         }
 
@@ -2705,19 +2807,27 @@ final class SceneState {
 
     private func displayImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
         let base = unanchoredImportedSurface(on: id, at: positions)
-        guard let anchor = importedSurfaceAnchors[id], anchor.checkpoint.isEnabled, canSolveSurfaceAnchor(on: id),
+        let enabled = (importedSurfaceAnchors[id] ?? []).filter(\.checkpoint.isEnabled)
+        guard !enabled.isEmpty, canSolveSurfaceAnchor(on: id),
               let object = (positions ?? objects).first(where: { $0.id == id }) else { return base }
-        let target = MembranePose(object).local(anchor.checkpoint.worldTargetMetres)
+        let pose = MembranePose(object)
+        let targets = enabled.map { pose.local($0.checkpoint.worldTargetMetres) }
+        let checkpoints = enabled.map(\.checkpoint)
         let pinned: ImportedMembraneSurface?
-        if let last = displayCompositions[id]?.pinned, last.anchor == anchor.checkpoint, last.target == target,
+        if let last = displayCompositions[id]?.pinned, last.anchors == checkpoints, last.targets == targets,
            ImportedMembraneSurface.isSamePublication(last.base, base) {
             pinned = last.result
         } else {
-            pinned = anchor.surface(over: base, localTarget: target)
-            displayCompositions[id, default: .init()].pinned = .init(base: base, anchor: anchor.checkpoint,
-                                                                     target: target, result: pinned)
+            // Each anchor reads the surface the previous ones left, so where anchored parts overlap
+            // the later anchor's point is the one held exactly.
+            var surface = base
+            for (anchor, target) in zip(enabled, targets) { surface = anchor.surface(over: surface, localTarget: target) }
+            pinned = surface
+            displayCompositions[id, default: .init()].pinned = .init(base: base, anchors: checkpoints,
+                                                                     targets: targets, result: pinned)
         }
-        guard let support = roundPadSupports[id] else { return pinned }
+        // A held pad belongs to a balloon with exactly one anchor, which is then the enabled one.
+        guard let support = roundPadSupports[id], enabled.count == 1, let target = targets.first else { return pinned }
         if let refined = support.refined, refined.basis.target != target { return pinned }
         var edits: [Int: ImportedMembraneSurface.VertexEdit] = [:]
         for edit in pinned?.edits ?? [] { edits[edit.index] = edit }
@@ -2892,9 +3002,11 @@ final class SceneState {
         let pose = MembranePose(object)
         let tool = MembranePose(obstacle)
         var positions = importedDoublePresses[object.id]?.collisionPositions ?? membrane.collisionPositions
-        if let anchor = importedSurfaceAnchors[object.id], canSolveSurfaceAnchor(on: object.id) {
-            positions = anchor.collisionPositions(over: positions,
-                localTarget: pose.local(anchor.checkpoint.worldTargetMetres))
+        if canSolveSurfaceAnchor(on: object.id) {
+            for anchor in importedSurfaceAnchors[object.id] ?? [] {
+                positions = anchor.collisionPositions(over: positions,
+                    localTarget: pose.local(anchor.checkpoint.worldTargetMetres))
+            }
         }
         return shape.exteriorContact(with: toolMesh, obstacleOrigin: pose.local(tool.origin),
                                      obstacleRotation: pose.rotation.inverse * tool.rotation,
@@ -2914,7 +3026,7 @@ extension SceneState {
         fileprivate let missingDoublePresses: [UUID: ImportedDoublePressMembrane.Checkpoint]
         fileprivate let missingSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let missingSurfaceSculpts: [UUID: ImportedSurfaceSculpt.Checkpoint]
-        fileprivate let missingSurfaceAnchors: [UUID: ImportedSurfaceAnchor.Checkpoint]
+        fileprivate let missingSurfaceAnchors: [UUID: [ImportedSurfaceAnchor.Checkpoint]]
         fileprivate let missingProps: Set<UUID>
         fileprivate let requiredResources: Set<UUID>
         fileprivate let order: [UUID]
@@ -2930,7 +3042,7 @@ extension SceneState {
         fileprivate let surfaceForces: [UUID: ImportedSurfaceForce]
         fileprivate let parkedSurfaceForces: [UUID: ImportedSurfaceForce.Checkpoint]
         fileprivate let surfaceSculpts: [UUID: ImportedSurfaceSculpt]
-        fileprivate let surfaceAnchors: [UUID: ImportedSurfaceAnchor]
+        fileprivate let surfaceAnchors: [UUID: [ImportedSurfaceAnchor]]
         fileprivate let roundPadSupports: [UUID: RoundPadSupport]
         fileprivate let unresolvedRoundHeldPads: [UUID: RoundHeldPadState]
         fileprivate let solids: [UUID: (solids: [MembraneSolid], isComplete: Bool)]
@@ -2951,7 +3063,7 @@ extension SceneState {
                 missingSurfaceForces == other.missingSurfaceForces && parkedSurfaceForces == other.parkedSurfaceForces &&
                 missingSurfaceSculpts == other.missingSurfaceSculpts &&
                 missingSurfaceAnchors == other.missingSurfaceAnchors &&
-                surfaceAnchors.mapValues(\.checkpoint) == other.surfaceAnchors.mapValues(\.checkpoint) &&
+                surfaceAnchors.mapValues { $0.map(\.checkpoint) } == other.surfaceAnchors.mapValues { $0.map(\.checkpoint) } &&
                 roundPadSupports == other.roundPadSupports && unresolvedRoundHeldPads == other.unresolvedRoundHeldPads &&
                 doublePresses.mapValues(\.checkpoint) == other.doublePresses.mapValues(\.checkpoint)
         }
@@ -3143,8 +3255,11 @@ extension SceneState {
         let bodies = records.filter { !$0.fixed }.map { record in
             if let saved = unavailableBodies[record.id] { return saved }
             let object = live[record.id]
+            // A free balloon turns only under its own force or anchors; at rest it writes what earlier versions wrote.
+            let spin = record.kind.isBalloon ? (object?.angularVelocity).flatMap { $0 == .zero ? nil : $0 }
+                : object?.angularVelocity
             return SceneDocument.Checkpoint.Body(objectID: record.id, velocity: object?.velocity ?? .zero,
-                angularVelocity: record.kind.isBalloon ? nil : object?.angularVelocity)
+                angularVelocity: spin)
         }
         let savedMembranes = records.compactMap { record in
             membranes[record.id].map { SceneDocument.Checkpoint.Membrane(objectID: record.id, state: $0.checkpoint) }
@@ -3204,7 +3319,7 @@ extension SceneState {
         var records = unresolvedRoundHeldPads
         for (id, support) in roundPadSupports {
             guard let balloon = workspaceObject(id), balloon.fixed,
-                  let anchor = importedSurfaceAnchors[id], anchor.checkpoint.isEnabled else { continue }
+                  let anchor = soleSurfaceAnchor(on: id), anchor.checkpoint.isEnabled else { continue }
             let pose = MembranePose(balloon)
             let target = pose.local(anchor.checkpoint.worldTargetMetres)
             let pressure: RoundHeldPadState.Pressure
@@ -3254,9 +3369,9 @@ extension SceneState {
             ($0.objectID, $0.state)
         })
         let sculptStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceSculpts ?? []).map { ($0.objectID, $0.state) })
-        let surfaceAnchorStates = Dictionary(uniqueKeysWithValues: (checkpoint?.importedSurfaceAnchors ?? []).map {
-            ($0.objectID, $0.state)
-        })
+        // A balloon's records keep their saved order; earlier files hold at most one per balloon.
+        let surfaceAnchorStates = Dictionary(grouping: checkpoint?.importedSurfaceAnchors ?? [], by: \.objectID)
+            .mapValues { $0.map(\.state) }
         let parkedForceIDs = Set((checkpoint?.parkedSurfaceForces ?? []).map(\.objectID))
         let importedProps = checkpoint?.requiredImportedPropIDs ?? []
         var restored: [SceneObject] = []
@@ -3266,7 +3381,7 @@ extension SceneState {
         var restoredDoublePresses: [UUID: ImportedDoublePressMembrane] = [:]
         var restoredSurfaceForces: [UUID: ImportedSurfaceForce] = [:]
         var restoredSculpts: [UUID: ImportedSurfaceSculpt] = [:]
-        var restoredSurfaceAnchors: [UUID: ImportedSurfaceAnchor] = [:]
+        var restoredSurfaceAnchors: [UUID: [ImportedSurfaceAnchor]] = [:]
         for record in document.objects {
             try Task.checkCancellation()
             let kind: SceneObject.Kind
@@ -3305,9 +3420,9 @@ extension SceneState {
                 if kind == .balloon { throw SceneDocument.DocumentError.invalidContents }
                 missing.append(record)
             }
-            let boundAnchor: ImportedSurfaceAnchor?
+            let boundAnchor: [ImportedSurfaceAnchor]?
             if let saved = surfaceAnchorStates[record.id] {
-                guard let anchor = Self.bindSurfaceAnchor(saved, to: object) else {
+                guard let anchor = Self.bindSurfaceAnchors(saved, to: object) else {
                     // Preserve the authored point with its unavailable original.
                     try unavailable()
                     continue
@@ -3381,7 +3496,7 @@ extension SceneState {
         var restoredPads: [UUID: RoundPadSupport] = [:]
         var unresolvedPads: [UUID: RoundHeldPadState] = [:]
         for state in roundHeldPads {
-            guard surfaceAnchorStates[state.balloonID] == state.anchor else { throw SceneDocument.DocumentError.invalidContents }
+            guard surfaceAnchorStates[state.balloonID] == [state.anchor] else { throw SceneDocument.DocumentError.invalidContents }
             guard let balloon = restoredObjects[state.balloonID], let tool = restoredObjects[state.toolID] else {
                 unresolvedPads[state.balloonID] = state
                 continue
@@ -3389,7 +3504,7 @@ extension SceneState {
             guard restoredDoublePresses[balloon.id] == nil, restoredImportedMembranes[balloon.id]?.checkpoint.chamber == nil
             else { throw SceneDocument.DocumentError.invalidContents }
             restoredPads[balloon.id] = try await Self.restoreRoundHeldPad(state, balloon: balloon, tool: tool,
-                                                                        anchor: restoredSurfaceAnchors[balloon.id])
+                                                                        anchor: restoredSurfaceAnchors[balloon.id]?.first)
         }
         let ready: ImportedModel.PreparedMembraneViewport?
         if let id = document.selectedID, let selected = restoredObjects[id], selected.importedAsBalloon,
@@ -3439,7 +3554,11 @@ extension SceneState {
         importedSurfaceAnchors = restoredSurfaceAnchors
         // Earlier files parked a Donut force while its local press was off. A fixed balloon
         // now carries a force without the press, so the same authored force resumes on it.
-        for id in Array(parkedImportedSurfaceForces.keys) { restoreParkedImportedSurfaceForce(for: id) }
+        // A force parked on a free balloon stays parked, so the file reopens and runs as saved;
+        // the inspector offers to let it act on the free balloon.
+        for id in Array(parkedImportedSurfaceForces.keys) where restored.first(where: { $0.id == id })?.fixed == true {
+            restoreParkedImportedSurfaceForce(for: id)
+        }
         discardRoundPadPreparations()
         roundPadSupports = restoredPads
         unresolvedRoundHeldPads = unresolvedPads
@@ -3670,14 +3789,14 @@ extension SceneState {
         } else {
             relinkedSculpt = nil
         }
-        let relinkedAnchor: ImportedSurfaceAnchor?
+        let relinkedAnchors: [ImportedSurfaceAnchor]?
         if let saved = unavailableImportedSurfaceAnchors[id] {
-            guard let anchor = Self.bindSurfaceAnchor(saved, to: object) else {
+            guard let anchors = Self.bindSurfaceAnchors(saved, to: object) else {
                 throw SceneDocument.DocumentError.invalidContents
             }
-            relinkedAnchor = anchor
+            relinkedAnchors = anchors
         } else {
-            relinkedAnchor = nil
+            relinkedAnchors = nil
         }
         var reboundPads: [UUID: RoundPadSupport] = [:]
         var heldDependencies: [UUID: SceneObject] = [:]
@@ -3689,7 +3808,8 @@ extension SceneState {
             let counterpart = state.balloonID == id ? tool : balloon
             heldDependencies[counterpart.id] = counterpart
             heldRecords[balloon.id] = state
-            let anchor = state.balloonID == id ? relinkedAnchor : importedSurfaceAnchors[balloon.id]
+            let anchors = state.balloonID == id ? relinkedAnchors : importedSurfaceAnchors[balloon.id]
+            let anchor = anchors?.count == 1 ? anchors?.first : nil
             reboundPads[balloon.id] = try await Self.restoreRoundHeldPad(state, balloon: balloon, tool: tool, anchor: anchor)
         }
         try Task.checkCancellation()
@@ -3739,8 +3859,8 @@ extension SceneState {
             membraneMembershipRevision = UUID()
             membraneGeometryRevision = UUID()
         }
-        if let relinkedAnchor {
-            importedSurfaceAnchors[id] = relinkedAnchor
+        if let relinkedAnchors {
+            importedSurfaceAnchors[id] = relinkedAnchors.isEmpty ? nil : relinkedAnchors
             unavailableImportedSurfaceAnchors.removeValue(forKey: id)
             publishSurfaceAnchorEdit(on: id)
         }
@@ -3797,11 +3917,18 @@ extension SceneState {
 // A conservative spherical contact proxy for the preview balloon. Real membrane
 // deformation, material response, and buoyancy belong in the full solver.
 private enum PreviewPhysics {
+    static let gravity = FreeBalloonDynamics.previewGravity
+
     static func advance(_ balloon: inout SceneObject, step: Float, obstacles: [SceneObject],
                         exactImports: [UUID: [MembraneSolid]]) {
-        balloon.velocity.y -= 2.6 * step
+        balloon.velocity.y -= gravity * step
         balloon.position += balloon.velocity * step
+        resolveContacts(&balloon, obstacles: obstacles, exactImports: exactImports)
+    }
 
+    /// The floor and obstacle pass after the centre has moved. It moves the centre only.
+    static func resolveContacts(_ balloon: inout SceneObject, obstacles: [SceneObject],
+                                exactImports: [UUID: [MembraneSolid]]) {
         resolveFloor(for: &balloon)
         for obstacle in obstacles {
             switch obstacle.kind {

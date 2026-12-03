@@ -8,6 +8,8 @@ struct WorkspaceHistorySlider: View {
     let action: String
     var step: Double? = nil
     var holdsPhotographyPreview = false
+    /// Pointer down and up on the slider, and a release when the slider goes away mid-drag.
+    var onEditingChanged: ((Bool) -> Void)? = nil
     @Environment(\.appearsActive) private var windowActive
     @State private var token: UUID?
     @State private var initialValue: Double?
@@ -23,7 +25,10 @@ struct WorkspaceHistorySlider: View {
         .onChange(of: windowActive) { _, active in
             if !active { endRecording() }
         }
-        .onDisappear { finish() }
+        .onDisappear {
+            if initialValue != nil { onEditingChanged?(false) }
+            finish()
+        }
     }
 
     private var trackedValue: Binding<Double> {
@@ -39,6 +44,7 @@ struct WorkspaceHistorySlider: View {
     }
 
     private func editingChanged(_ editing: Bool) {
+        onEditingChanged?(editing)
         if editing {
             guard initialValue == nil || (scene.sceneHistory != nil && token == nil) else { return }
             initialValue = value.wrappedValue
