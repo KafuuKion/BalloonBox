@@ -187,7 +187,7 @@
     - GPU 拖动帧 17 ms：预览命令缓冲 7 ms（GPU 执行约 5 ms），其余是人物摆姿等 CPU 准备；之后的呈现转换另需约 7 ms。原尺寸帧的 GPU 执行约 150 ms，主要是几乎覆盖全画幅的遮挡蒙版；读回 3–17 ms。
     - 镜头：均衡档可分离扩散 3.3 ms，标准档聚集 4.6 ms（720×960，半径 13）、21.5 ms（六叶片，半径 27）；原尺寸 0.85–1.04 s，加上光圈核生成约 30 ms 和读回。CPU 上的同一步要 60–80 s。
   - 呈现转换（本阶段的第 3 项，未改）：拖动尺寸 720×960 时，读回后转 CGImage 0.2 ms，HDR 标记（含 CG 的 `calculatedContentHeadroom`）1.6–2.2 ms，SDR 5.2 ms；原尺寸 2.3、0.7–2.2、约 5 ms，基本是固定开销，不随像素数增长。单独测：`CIContext.createCGImage(deferred: true)` 本身约 5 ms，延后的色调映射在第一次绘制时再花 4.5–8 ms。CG 的高光余量不是简单的分量最大值（同为 2 的红、绿、蓝分别得 1.63、1.91、1.98），色调映射来自 Core Image，换成自写的 GPU 核无法保证与现有输出相同（BX-27），所以没有改。下一步可考虑复用渲染目标的 `CIRenderDestination`，或用 Metal 纹理直接做 EDR 呈现，省掉每帧的 CGImage 往返。
-  - 其他验证：`--offscreen-camera-lens-check`（生成的方向 6 深度夹具）通过；`--offscreen-fixed-photo-object-edit-check`（茶杯照片，默认路由与强制 CPU）、`--offscreen-object-png-check`、`--offscreen-photo-occlusion-mask-check`（巴哥犬，默认路由与强制 CPU，各项计数相同：失焦边缘 806、导出 6451、合焦 0）、`--offscreen-photo-exif-check first|off|on`（hdr-depth 夹具，同一输出目录）通过。
+  - 其他验证：发行版与诊断版都编译通过；`--offscreen-camera-lens-check`（生成的方向 6 深度夹具）通过；`--offscreen-fixed-photo-object-edit-check`（茶杯照片，默认路由与强制 CPU）、`--offscreen-object-png-check`、`--offscreen-photo-occlusion-mask-check`（巴哥犬，默认路由与强制 CPU，各项计数相同：失焦边缘 806、导出 6451、合焦 0）、`--offscreen-photo-exif-check first|off|on`（hdr-depth 夹具，同一输出目录）通过。
   - 看过的图：Alicia 棚拍与照片场景的 CPU、GPU 对照（脸部放大，睫毛、眼睛高光与刘海的前后次序一致）；人物站在桌后，桌面与茶杯挡住下半身和手臂；两种光圈的整图；镜头检查里五边形光圈、猫眼、旋转的点光散景（两种设备的形状一致，只差 1–6 个像素的 1/255）。
   - 下一阶段：呈现转换（见上）；镜头聚集按行跨度或分块继续加速；PSD 分层在 GPU 上按物体累加；照片边缘像素的净化颜色（可选）。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
