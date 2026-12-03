@@ -94,7 +94,7 @@ struct WorkspaceObjectExport: Sendable {
             switch row {
             case .object(let object): objects.append(Object(id: object.id, name: object.name))
             case .unavailable(let record): missing.append(record.name)
-            case .unavailableAvatar(let record): missing.append(record.resource.filename)
+            case .unavailableAvatar(let record): missing.append(SceneDocumentPanels.savedAvatarName(record))
             }
         }
         guard missing.isEmpty else {

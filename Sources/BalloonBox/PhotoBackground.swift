@@ -1339,7 +1339,7 @@ final class PhotoBackground {
             hasProjectionBlurScale(workspaceCamera: workspaceCamera)
         var subjects = objects.map { PhotoLayerSubject(id: $0.id, name: $0.name) }
         for vrm in avatars where !objects.contains(where: { $0.id == vrm.id }) {
-            subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.avatar.name))
+            subjects.append(PhotoLayerSubject(id: vrm.id, name: vrm.name))
         }
         var request = RenderRequest(photo: photo, photoDepth: photoDepth,
                              photoObjects: photoObjects, incompleteModels: incompleteModels, layerSubjects: subjects,

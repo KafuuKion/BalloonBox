@@ -279,6 +279,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
         let id: UUID
         let resource: Resource
+        /// The person's name as the user set it. Written only when it differs from the file's own name, so
+        /// earlier files and unrenamed people keep their bytes; older apps ignore the key.
+        let name: String?
         let position: SIMD3<Float>
         let rotationDegrees: SIMD3<Float>
         let angles: [String: SIMD3<Float>]
@@ -292,13 +295,14 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let anchors: [VRMPosePlaybackSnapshot.Anchor]?
         let springForce: VRMLocalSpringForce?
 
-        init(id: UUID, resource: Resource, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
+        init(id: UUID, resource: Resource, name: String? = nil, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
              springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil,
              selectedPoseLimb: VRMLimbPose.Limb? = nil, springPaused: Bool? = nil,
              anchors: [VRMPosePlaybackSnapshot.Anchor]? = nil, springForce: VRMLocalSpringForce? = nil) {
             self.id = id
             self.resource = resource
+            self.name = name
             self.position = position
             self.rotationDegrees = rotationDegrees
             self.angles = angles

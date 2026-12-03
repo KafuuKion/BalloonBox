@@ -291,9 +291,9 @@ private struct PhotoPreviewView: View {
                                                 scene.edit("选择人物") { scene.selection = id }
                                             })) {
                                                 ForEach(vrm.subjectsIgnoringPose, id: \.id) { character in
-                                                    let namesakes = vrm.subjectsIgnoringPose.filter { $0.avatar.name == character.avatar.name }
+                                                    let namesakes = vrm.subjectsIgnoringPose.filter { $0.name == character.name }
                                                     let index = namesakes.firstIndex { $0.id == character.id } ?? 0
-                                                    let name = character.avatar.name
+                                                    let name = character.name
                                                     Text(namesakes.count > 1 ? "\(name) · \(index + 1)" : name).tag(Optional(character.id))
                                                 }
                                             }

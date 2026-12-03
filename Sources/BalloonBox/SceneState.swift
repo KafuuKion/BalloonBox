@@ -553,7 +553,7 @@ final class SceneState {
     }
 
     private func avatarObject(_ subject: VRMPhotoSubject) -> SceneObject {
-        SceneObject(id: subject.id, kind: .vrm, name: subject.avatar.name, position: subject.position,
+        SceneObject(id: subject.id, kind: .vrm, name: subject.name, position: subject.position,
                     rotationDegrees: subject.rotationDegrees, size: subject.avatar.size)
     }
 
@@ -595,10 +595,16 @@ final class SceneState {
         return name
     }
 
+    /// Renames a placed object or a person as one undoable step. A person's name is saved only when it
+    /// differs from its file's own name; matching poses, drops and relinks never reads it.
     @discardableResult
     func renameObject(_ id: UUID, to input: String) -> Bool {
-        guard let name = Self.validObjectName(input), let index = objects.firstIndex(where: { $0.id == id }),
-              objects[index].name != name else { return false }
+        guard let name = Self.validObjectName(input) else { return false }
+        if let person = vrm.subjectIgnoringPose(withID: id) {
+            guard person.name != name else { return false }
+            return edit("重命名人物") { vrm.renameSubject(id, to: name) } == true
+        }
+        guard let index = objects.firstIndex(where: { $0.id == id }), objects[index].name != name else { return false }
         return edit("重命名对象") {
             objects[index].name = name
             return true
@@ -682,7 +688,7 @@ final class SceneState {
 
     func removableObjectName(_ id: UUID) -> String? {
         workspaceObject(id)?.name ?? unavailableResources.first(where: { $0.id == id })?.name ??
-            vrm.unavailableAvatar(withID: id)?.resource.filename
+            vrm.unavailableAvatar(withID: id).map(SceneDocumentPanels.savedAvatarName)
     }
 
     #if BALLOONBOX_OFFSCREEN

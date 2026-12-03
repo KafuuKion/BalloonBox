@@ -113,8 +113,8 @@ enum SceneDocumentPanels {
     /// The pose picker numbers available people differently, so no person number is shown here. Same-named
     /// actors whose rounded positions also match get a missing-list sequence number such as「#1」.
     static func unavailableAvatarDetail(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String? {
-        let name = record.resource.filename
-        let namesakes = stage.unavailableDocumentAvatars.filter { $0.resource.filename == name }
+        let name = savedAvatarName(record)
+        let namesakes = stage.unavailableDocumentAvatars.filter { savedAvatarName($0) == name }
         return unavailableNamesakeDetail(id: record.id, position: record.position,
                                          namesakes: namesakes.map { (id: $0.id, position: $0.position) })
     }
@@ -172,12 +172,20 @@ enum SceneDocumentPanels {
         }
     }
 
-    static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
-        record.resource.filename + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "")
+    /// A missing person's saved name, else its file name.
+    static func savedAvatarName(_ record: SceneDocument.Avatar) -> String {
+        record.name.flatMap(SceneState.validObjectName) ?? record.resource.filename
     }
 
+    static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
+        savedAvatarName(record) + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "")
+    }
+
+    /// A renamed person's entry also names the file to find.
     static func relinkAvatarTitle(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
-        "重新关联「\(record.resource.filename)」" + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "") + "…"
+        let name = savedAvatarName(record)
+        let file = name == record.resource.filename ? "" : "的原件「\(record.resource.filename)」"
+        return "重新关联「\(name)」" + file + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "") + "…"
     }
 
     /// Name without the project suffix, for a panel that adds the chosen format's suffix.

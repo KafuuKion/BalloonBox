@@ -285,7 +285,7 @@ struct BalloonWorkspaceView: View {
                 .allowsHitTesting(!state.placementPenetrationIDs.isEmpty)
             }
             if !affected.isEmpty {
-                let names = affected.map { $0.avatar.name }.joined(separator: "、")
+                let names = affected.map(\.name).joined(separator: "、")
                 Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .padding(8)
@@ -1281,8 +1281,32 @@ private struct SceneObjectList: View {
     let canExport: Bool
     let export: (Set<UUID>, ObjectExportLayout, ObjectExportFraming, ObjectExportFormat) -> Void
 
-    @State private var renameTarget: ObjectEditorOwner?
+    /// The row being renamed in place, as in the Finder and Blender's outliner.
+    @State private var renaming: ObjectEditorOwner?
     @State private var renameDraft = ""
+    @FocusState private var renameFocused: Bool
+
+    private func isRenaming(_ id: UUID) -> Bool {
+        renaming == ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
+    }
+
+    private func beginRename(_ id: UUID) {
+        guard let object = state.workspaceObjectIgnoringPose(id) else { return }
+        renameDraft = object.name
+        renaming = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
+    }
+
+    /// Return or leaving the field keeps the name, as in the Finder; an empty name keeps the old one.
+    private func commitRename() {
+        guard let target = renaming else { return }
+        renaming = nil
+        guard state.openedDocumentRevision == target.documentRevision else { return }
+        state.renameObject(target.objectID, to: renameDraft)
+    }
+
+    private func cancelRename() {
+        renaming = nil
+    }
 
     var body: some View {
         let rows = state.workspaceRows
@@ -1295,10 +1319,19 @@ private struct SceneObjectList: View {
                 switch row {
                 case .object(let object):
                     let springPaused = object.kind == .vrm && state.vrm.isSpringPaused(for: object.id)
+                    let editingName = isRenaming(object.id)
                     HStack {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(object.name)
+                                if editingName {
+                                    TextField(object.kind == .vrm ? "人物名称" : "对象名称", text: $renameDraft)
+                                        .focused($renameFocused)
+                                        .onSubmit(commitRename)
+                                        .onExitCommand(perform: cancelRename)
+                                        .task { renameFocused = true }
+                                } else {
+                                    Text(object.name)
+                                }
                                 if namesakes.contains(object.id) {
                                     NamesakeModelDetail(state: state, rows: rows, objectID: object.id)
                                 }
@@ -1344,7 +1377,7 @@ private struct SceneObjectList: View {
                                 .accessibilityLabel(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
                         }
                     }
-                    .accessibilityElement(children: .combine)
+                    .accessibilityElement(children: editingName ? .contain : .combine)
                     .accessibilityValue(object.isPhotographySet ? "摄影布景" : object.isBalloon ? "气球" : "")
                     .tag(object.id)
 
@@ -1400,30 +1433,24 @@ private struct SceneObjectList: View {
                     }
                 }
                 .disabled(!canExport)
-                if ids.count == 1, let id = ids.first,
-                   let object = state.workspaceObjectIgnoringPose(id), object.kind != .vrm {
-                    Button("重命名对象…", systemImage: "pencil") {
-                        renameDraft = object.name
-                        renameTarget = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
-                    }
+                if ids.count == 1, let id = ids.first, state.workspaceObjectIgnoringPose(id) != nil {
+                    Button("重命名", systemImage: "pencil") { beginRename(id) }
                 }
                 removeButton(ids)
             }
+        } primaryAction: { ids in
+            // Double-clicking a row renames it in place, as in the Finder and Blender's outliner.
+            if ids.count == 1, let id = ids.first { beginRename(id) }
         }
-        .alert("重命名对象", isPresented: Binding(
-            get: { renameTarget != nil },
-            set: { if !$0 { renameTarget = nil } }
-        ), presenting: renameTarget) { target in
-            TextField("对象名称", text: $renameDraft)
-            Button("取消", role: .cancel) {}
-            Button("重命名") {
-                guard state.openedDocumentRevision == target.documentRevision else { return }
-                state.renameObject(target.objectID, to: renameDraft)
-            }
-            .disabled(SceneState.validObjectName(renameDraft) == nil)
-        } message: { _ in
-            EmptyView()
+        .onChange(of: renameFocused) { _, focused in
+            // Clicking elsewhere keeps the typed name, as the Finder does.
+            if !focused { commitRename() }
         }
+        .onChange(of: state.listSelectionIDs) {
+            // Selecting another row ends the rename, as in the Finder.
+            if let target = renaming, state.listSelectionIDs != [target.objectID] { commitRename() }
+        }
+        .onChange(of: state.openedDocumentRevision) { cancelRename() }
         .onDeleteCommand {
             WorkspaceSceneSelectionCommand.remove(in: NSApp.keyWindow, event: NSApp.currentEvent, scene: state)
         }
@@ -1817,19 +1844,14 @@ private struct ObjectInspector: View {
         }
     }
 
-    @ViewBuilder
     private func nameEditor(for object: SceneObject) -> some View {
-        if object.kind == .vrm {
-            LabeledContent("对象", value: object.name)
-        } else {
-            let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
-            ObjectNameEditor(name: object.name) { name in
-                guard state.openedDocumentRevision == owner.documentRevision,
-                      state.selection == owner.objectID else { return false }
-                return state.renameObject(owner.objectID, to: name)
-            }
-            .id(owner)
+        let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
+        return ObjectNameEditor(name: object.name, isPerson: object.kind == .vrm) { name in
+            guard state.openedDocumentRevision == owner.documentRevision,
+                  state.selection == owner.objectID else { return false }
+            return state.renameObject(owner.objectID, to: name)
         }
+        .id(owner)
     }
 }
 
@@ -1884,14 +1906,17 @@ private struct ObjectPoseFields: View {
 
 private struct ObjectNameEditor: View {
     let name: String
+    var isPerson = false
     let rename: (String) -> Bool
     @State private var isEditing = false
     @State private var draft = ""
     @FocusState private var nameFocused: Bool
 
+    private var title: String { isPerson ? "人物" : "对象" }
+
     var body: some View {
         if isEditing {
-            TextField("对象名称", text: $draft)
+            TextField(title + "名称", text: $draft)
                 .focused($nameFocused)
                 .onSubmit(applyName)
                 .onExitCommand { isEditing = false }
@@ -1903,18 +1928,18 @@ private struct ObjectNameEditor: View {
             }
             .buttonStyle(.borderless)
         } else {
-            LabeledContent("对象") {
+            LabeledContent(title) {
                 HStack(spacing: 6) {
                     Text(name)
                         .lineLimit(1)
-                    Button("重命名对象", systemImage: "pencil") {
+                    Button("重命名" + title, systemImage: "pencil") {
                         draft = name
                         isEditing = true
                         nameFocused = true
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
-                    .help("重命名对象")
+                    .help(isPerson ? "重命名人物。姿势和原件仍按文件内容匹配。" : "重命名对象")
                 }
             }
         }
