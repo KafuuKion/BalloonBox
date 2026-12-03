@@ -81,7 +81,13 @@ struct LinearPhotoImage: Equatable, Sendable {
     }
 
     func cgImage() throws -> CGImage {
-        let data = pixels.withUnsafeBytes { Data($0) }
+        try pixels.withUnsafeBytes { try Self.cgImage(width: width, height: height, copying: $0) }
+    }
+
+    /// The image `cgImage()` makes from stored pixels held elsewhere, such as a frame's Metal buffer.
+    static func cgImage(width: Int, height: Int, copying stored: UnsafeRawBufferPointer) throws -> CGImage {
+        precondition(stored.count == width * height * 8)
+        let data = Data(stored)
         guard let provider = CGDataProvider(data: data as CFData),
               let image = CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
                 bytesPerRow: width * 8, space: Self.colorSpace, bitmapInfo: Self.bitmapInfo,
