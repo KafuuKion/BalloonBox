@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import QuartzCore
 import SwiftUI
 
 struct ObjectCoordinateField<Value: BinaryFloatingPoint>: View {
@@ -125,6 +126,15 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
     private var shown: Float?
     private var draft = ObjectCoordinateDraft<Float>()
     private var observation = 0
+    /// A visible field follows a moving value once per display refresh, at most 60 times a second as
+    /// physics publishes, however often poses change: a pointer drag publishes at the pointer's rate,
+    /// and every new text costs a layout and redraw in the window's commit.
+    private var refreshLink: CADisplayLink?
+    private var refreshPending = false
+    #if BALLOONBOX_OFFSCREEN
+    /// Rounded values the fields have shown, for the on-screen frame-rate diagnostic.
+    static var shownTextChanges = 0
+    #endif
 
     init() {
         super.init(frame: .zero)
@@ -169,20 +179,74 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
     func stopObserving() {
         observation &+= 1
         value = nil
+        stopRefreshLink()
     }
 
-    /// One refresh per main-actor turn however many poses were published in it, as the viewport does.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        // A display link belongs to one window's display; the next change makes a new one.
+        stopRefreshLink()
+    }
+
     private func observe() {
         observation &+= 1
         let current = observation
         guard let value else { return }
         let reading = withObservationTracking { value() } onChange: { [weak self] in
+            // The observed models are main-actor isolated, so this runs on the main thread while
+            // the change is being made; the field reads the new value later.
+            guard Thread.isMainThread else {
+                Task { @MainActor [weak self] in self?.valueWillChange(observation: current) }
+                return
+            }
+            MainActor.assumeIsolated { self?.valueWillChange(observation: current) }
+        }
+        show(reading)
+    }
+
+    /// One refresh per display frame however many poses were published in it. Without a visible
+    /// window (no refreshes arrive) the field refreshes in the next main-actor turn instead.
+    private func valueWillChange(observation current: Int) {
+        guard observation == current else { return }
+        guard let window, window.occlusionState.contains(.visible) else {
             Task { @MainActor [weak self] in
                 guard let self, self.observation == current else { return }
                 self.observe()
             }
+            return
         }
-        show(reading)
+        if refreshLink == nil {
+            let link = displayLink(target: LiveCoordinateRefreshTarget(self),
+                                   selector: #selector(LiveCoordinateRefreshTarget.refresh(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            refreshLink = link
+        }
+        refreshPending = true
+        refreshLink?.isPaused = false
+    }
+
+    /// The link keeps running while the value changes every frame and pauses after a frame without one.
+    fileprivate func refreshFromDisplay() {
+        guard refreshPending else {
+            refreshLink?.isPaused = true
+            return
+        }
+        refreshPending = false
+        observe()
+    }
+
+    private func stopRefreshLink() {
+        refreshLink?.invalidate()
+        refreshLink = nil
+        guard refreshPending else { return }
+        refreshPending = false
+        // The change already arrived; show it now rather than wait for one that may not come.
+        let current = observation
+        Task { @MainActor [weak self] in
+            guard let self, self.observation == current else { return }
+            self.observe()
+        }
     }
 
     private func show(_ reading: Float?) {
@@ -190,7 +254,12 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         shown = reading
         guard let editor = currentEditor() as? NSTextView else {
             let text = draft.display(reading, focused: false, locale: locale)
-            if stringValue != text { stringValue = text }
+            if stringValue != text {
+                stringValue = text
+                #if BALLOONBOX_OFFSCREEN
+                Self.shownTextChanges += 1
+                #endif
+            }
             return
         }
         // Typed text stays; otherwise the focused field follows the live value at full precision.
@@ -240,5 +309,21 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         draft = ObjectCoordinateDraft()
         showFocused()
         return true
+    }
+}
+
+/// The display link retains its target; this one does not keep the field alive.
+@MainActor
+private final class LiveCoordinateRefreshTarget: NSObject {
+    private weak var field: LiveCoordinateTextField?
+
+    init(_ field: LiveCoordinateTextField) { self.field = field }
+
+    @objc func refresh(_ link: CADisplayLink) {
+        guard let field else {
+            link.invalidate()
+            return
+        }
+        field.refreshFromDisplay()
     }
 }

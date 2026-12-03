@@ -426,10 +426,21 @@ private func projectedLayerSources(_ objects: [PhotoObject], frame: PhotoCameraG
 }
 
 private func rasterizePhotoObjects(
-    _ objects: [PhotoObject], frame: PhotoCameraGeometry, region: PhotoPixelBounds, lighting: PhotoLighting?,
+    _ sourceObjects: [PhotoObject], frame: PhotoCameraGeometry, region: PhotoPixelBounds, lighting: PhotoLighting?,
     ownersByID: [UUID: Int32]? = nil, needsSource: ((Int, Int) -> Bool)? = nil,
-    initialSurface: ProjectedSurface? = nil, skippingPrefix: Int = 0
+    initialSurface: ProjectedSurface? = nil, skippingPrefix sourcePrefix: Int = 0
 ) throws -> PhotoProjectionRaster {
+    let objects = photoObjectsWithOutlines(sourceObjects, frame: frame)
+    // Each hull directly follows its surface, so a skipped leading surface also skips its hull.
+    var skippingPrefix = 0
+    var skippedSources = 0
+    while skippingPrefix < objects.count {
+        if objects[skippingPrefix].material?.isOutlineHull != true {
+            if skippedSources == sourcePrefix { break }
+            skippedSources += 1
+        }
+        skippingPrefix += 1
+    }
     let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
     let nearDepth = PhotoCameraGeometry.nearDepth
     let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
@@ -640,7 +651,8 @@ private func rasterizePhotoObjects(
                 } else {
                     localNormal = facingNormal
                 }
-                let normal = simd_normalize(localNormal)
+                // An outline hull shows its rear faces. MToon lights them with the outward normal, away from the camera.
+                let normal = material.isOutlineHull ? -simd_normalize(localNormal) : simd_normalize(localNormal)
                 let illumination = Float(simd_dot(normal, light))
                 let brightness: Float = shading == nil ? 0.58 + 0.42 * max(0, illumination) : 1
                 let attributes = PhotoMaterial.Attributes(mesh: object.mesh, indices: triangle, weights: weights)
@@ -650,7 +662,12 @@ private func rasterizePhotoObjects(
                 let viewPoint = (a * (screenWeights.x * reciprocalZ.x) + b * (screenWeights.y * reciprocalZ.y) +
                                  c * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
                 let lit = shading?.linearColor(albedo, facing: normal, at: viewPoint) ?? albedo
-                var linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
+                var linearRGB: SIMD3<Float>
+                if material.isOutlineHull, let outline = material.outline {
+                    linearRGB = outline.radiance(lit: SIMD3<Float>(lit))
+                } else {
+                    linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
+                }
                 if let matcap = material.toon?.matcap {
                     let offset = frame.cameraOffset(for: sample)
                     let towardsEye = SIMD3(-offset.x, offset.y, -1)

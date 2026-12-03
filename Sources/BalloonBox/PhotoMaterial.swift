@@ -104,9 +104,10 @@ final class PhotoTextureImage: Sendable, Equatable {
 
     func emissionImage(factor: SIMD3<Float>) throws -> CGImage {
         if factor == .one { return try colorImage() }
+        // An MToon 0.x HDR emission color can exceed 1. This 8-bit texture keeps its displayable part.
         let encoded = PhotoMaterial.linearBytes.map { linear in
             SIMD3<UInt8>((0..<3).map {
-                UInt8((255 * PhotoLighting.srgb(Double(linear * factor[$0]))).rounded())
+                UInt8((255 * min(1, PhotoLighting.srgb(Double(linear * factor[$0])))).rounded())
             })
         }
         let row = width * 4
@@ -140,6 +141,13 @@ final class PhotoTextureImage: Sendable, Equatable {
         let rgb = straightRGB(at: i)
         return [PhotoMaterial.linearBytes[Int(rgb.x)], PhotoMaterial.linearBytes[Int(rgb.y)],
                 PhotoMaterial.linearBytes[Int(rgb.z)], Float(rgba[i + 3]) / 255]
+    }
+
+    /// Stored values of a data texture, without the sRGB decode of a color texture.
+    fileprivate func dataTexel(x: Int, y: Int) -> SIMD4<Float> {
+        let i = y * stride + x * 4
+        let rgb = SIMD3<Float>(straightRGB(at: i)) / 255
+        return SIMD4(rgb, Float(rgba[i + 3]) / 255)
     }
 
     private func straightRGB(at i: Int) -> SIMD3<UInt8> {
@@ -180,6 +188,27 @@ struct PhotoTexture: Equatable, Sendable {
         let bottom = Self.address(y + 1, count: image.height, mode: wrapT)
         let a = simd_mix(image.texel(x: left, y: top), image.texel(x: right, y: top), .init(repeating: fraction.x))
         let b = simd_mix(image.texel(x: left, y: bottom), image.texel(x: right, y: bottom), .init(repeating: fraction.x))
+        return simd_mix(a, b, .init(repeating: fraction.y))
+    }
+
+    /// Samples a non-color texture, such as an outline width mask, at its stored values.
+    func sampleData(_ uv: SIMD2<Float>) -> SIMD4<Float> {
+        guard uv.x.isFinite, uv.y.isFinite else { return .one }
+        let dimensions = SIMD2(Float(image.width), Float(image.height))
+        let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
+        if filter == .nearest {
+            return image.dataTexel(x: min(image.width - 1, Int(point.x)), y: min(image.height - 1, Int(point.y)))
+        }
+        let position = point - 0.5
+        let lower = position.rounded(.down)
+        let fraction = position - lower
+        let x = Int(lower.x), y = Int(lower.y)
+        let left = Self.address(x, count: image.width, mode: wrapS)
+        let right = Self.address(x + 1, count: image.width, mode: wrapS)
+        let top = Self.address(y, count: image.height, mode: wrapT)
+        let bottom = Self.address(y + 1, count: image.height, mode: wrapT)
+        let a = simd_mix(image.dataTexel(x: left, y: top), image.dataTexel(x: right, y: top), .init(repeating: fraction.x))
+        let b = simd_mix(image.dataTexel(x: left, y: bottom), image.dataTexel(x: right, y: bottom), .init(repeating: fraction.x))
         return simd_mix(a, b, .init(repeating: fraction.y))
     }
 
@@ -253,6 +282,29 @@ struct PhotoMaterial: Equatable, Sendable {
         let texture: PhotoTexture?
     }
 
+    /// MToon's outline pass: the same mesh pushed out along its normals, drawn with front faces culled.
+    struct Outline: Equatable, Sendable {
+        enum Width: Equatable, Sendable {
+            /// Metres along the surface normal.
+            case world(Float)
+            /// A fraction of the image height. MToon 0.x thins the outline beyond its scaled maximum distance.
+            case screen(Float, scaledMaxDistance: Float?)
+        }
+
+        var width: Width
+        var widthTexture: PhotoTexture? = nil
+        /// MToon 0.x reads the red channel of its width texture, VRM 1.0 the green.
+        var widthChannel = 1
+        /// Linear RGB.
+        var color: SIMD3<Float>
+        /// 0 keeps the outline colour, 1 multiplies it by the lit surface colour.
+        var lightingMix: Float
+
+        func radiance(lit: SIMD3<Float>) -> SIMD3<Float> {
+            color * simd_mix(SIMD3<Float>(repeating: 1), lit, SIMD3<Float>(repeating: lightingMix))
+        }
+    }
+
     var baseColorFactor: SIMD4<Float> = .one
     var baseColorTexture: PhotoTexture? = nil
     var alphaMode: AlphaMode = .opaque
@@ -260,6 +312,9 @@ struct PhotoMaterial: Equatable, Sendable {
     var doubleSided = false
     var toon: Toon? = nil
     var emission: Emission? = nil
+    var outline: Outline? = nil
+    /// Set only on the hull generated for `outline`. The renderers color it with the outline and do not let it cast shadows.
+    var isOutlineHull = false
 
     var authorTransparentDepthQueue: Int? {
         toon?.writesTransparentDepth == true ? toon?.transparentRenderQueue : nil
