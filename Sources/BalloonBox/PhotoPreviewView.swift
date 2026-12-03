@@ -228,7 +228,9 @@ private struct PhotoPreviewView: View {
             importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
         // Painting an occlusion mask needs the edge detail the brush works on.
         let edge = photography.depthTools.tool == .occlusionMask ? 1280 : 576
-        return try await request.render(longestEdge: edge).displayImage
+        let frame = try await request.render(longestEdge: edge)
+        // The depth canvas draws a CGImage. Make it off the main actor, where the renderer used to make it.
+        return await Task.detached(priority: .userInitiated) { frame.displayImage }.value
     }
 
     @ViewBuilder
@@ -244,9 +246,14 @@ private struct PhotoPreviewView: View {
                 else { .normal(revision) }
             let visible = delivery.visible(for: previewRevision, preferCompleted: editing, dragToken: drag?.token)
             let frame = delivery.finished(for: revision)
-            let image = isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color
+            // A rendered frame is presented from its pixels (BB-D28); selections on the photo show the photo itself.
+            let shown: PhotoPaneContent = if !isSelectingOnPhoto, let display = visible?.display {
+                .frame(display, hdrEnabled: photography.isHDREnabled)
+            } else {
+                .image(photo.color)
+            }
             #if BALLOONBOX_OFFSCREEN
-            let _ = PhotoPreviewProbe.active?.evaluated(image)
+            let _ = PhotoPreviewProbe.active?.evaluated(shown.identity)
             #endif
             let source: ProjectPreviewSnapshot.Source = if isSelectingOnPhoto || visible == nil {
                 .photography
@@ -256,10 +263,10 @@ private struct PhotoPreviewView: View {
                 frame == nil ? .photographyPreviousFrame : .photography
             }
             let awaitingComposition = !isSelectingOnPhoto && (frame == nil || editing || drag != nil)
-            let snapshot = WorkspaceProjectPreview.Photograph(sourceID: revision.source, image: image, source: source,
+            let snapshot = WorkspaceProjectPreview.Photograph(sourceID: revision.source, content: shown, source: source,
                                                                awaitingComposition: awaitingComposition)
             VStack(spacing: 0) {
-                photoFrame(image, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
+                photoFrame(shown, sourceSize: sourceSize, poseCamera: visible?.cameraGeometry,
                            photographDepth: visible?.photographDepth, revision: revision,
                            focusFrame: awaitingComposition ? nil : frame)
                     .id(revision.source)
@@ -361,7 +368,8 @@ private struct PhotoPreviewView: View {
                         .fixedSize()
                         .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样和软阴影采样。")
                         if !editing {
-                            let displayedSize = frame.map { PhotoPreviewSize($0.image) } ?? revision.previewSize
+                            let displayedSize = frame.map { PhotoPreviewSize(width: $0.display.width, height: $0.display.height) }
+                                ?? revision.previewSize
                                 ?? sourceSize.limited(to: revision.quality.editingLongestEdge)
                             previewSizeControl(displayed: displayedSize, source: sourceSize)
                         }
@@ -829,7 +837,7 @@ private struct PhotoPreviewView: View {
     /// Everything a click or the keyboard picks on the photo goes through here, so the keyboard cursor
     /// picks exactly what a click at its location would. Returns what VoiceOver reads after a keyboard pick.
     @discardableResult
-    private func pickOnPhoto(_ pick: PhotoPick, at location: CGPoint, size: CGSize, image: CGImage,
+    private func pickOnPhoto(_ pick: PhotoPick, at location: CGPoint, size: CGSize, image: PhotoPaneContent,
                              focusFrame: PhotoBackground.Frame?, revision: PhotoPreviewDelivery.Revision,
                              fromKeyboard: Bool = false) -> String? {
         let (width, height) = (size.width, size.height)
@@ -885,7 +893,7 @@ private struct PhotoPreviewView: View {
         return true
     }
 
-    private func pickAtKeyboardCursor(size: CGSize, reveal: Bool, image: CGImage, focusFrame: PhotoBackground.Frame?,
+    private func pickAtKeyboardCursor(size: CGSize, reveal: Bool, image: PhotoPaneContent, focusFrame: PhotoBackground.Frame?,
                                       revision: PhotoPreviewDelivery.Revision) -> Bool {
         guard let pick = photoPick else { return false }
         guard let keyboardCursor else { return reveal && moveKeyboardCursor(by: .zero, size: size) }
@@ -930,7 +938,20 @@ private struct PhotoPreviewView: View {
         return instruction + PhotoKeyboardPickCommand.hint
     }
 
-    private func photoFrame(_ image: CGImage, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
+    /// A rendered frame is presented from its Metal buffer (BB-D28). The photo itself, and any frame without a
+    /// buffer on the presentation device, is drawn as a CGImage as before.
+    @ViewBuilder
+    private func shownImage(_ content: PhotoPaneContent) -> some View {
+        if case .frame(let frame, let hdr) = content, PhotoFrameView.canPresent(frame) {
+            PhotoFrameView(frame: frame, hdr: hdr)
+        } else {
+            Image(decorative: content.image, scale: 1)
+                .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
+                .resizable()
+        }
+    }
+
+    private func photoFrame(_ image: PhotoPaneContent, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
                             photographDepth: PhotoDepthSnapshot?, revision: PhotoPreviewDelivery.Revision,
                             focusFrame: PhotoBackground.Frame?) -> some View {
         let screenScale = displayScale
@@ -938,9 +959,7 @@ private struct PhotoPreviewView: View {
             let fitted = sourceSize.fitted(in: geometry.size)
             let (width, height) = (fitted.width, fitted.height)
             let photo = ZStack(alignment: .topLeading) {
-                Image(decorative: image, scale: 1)
-                    .allowedDynamicRange(photography.isHDREnabled ? .high : .standard)
-                    .resizable()
+                shownImage(image)
                     .frame(width: width, height: height)
                 if isEditingReceiver {
                     receiverOutline(width: width, height: height)
@@ -1096,7 +1115,7 @@ private struct PhotoPreviewView: View {
             .shadow(color: .black, radius: 2)
     }
 
-    private func receiverSelection(size: CGSize, image: CGImage, focusFrame: PhotoBackground.Frame?,
+    private func receiverSelection(size: CGSize, image: PhotoPaneContent, focusFrame: PhotoBackground.Frame?,
                                    revision: PhotoPreviewDelivery.Revision) -> some Gesture {
         let (width, height) = (size.width, size.height)
         func photoPoint(_ point: CGPoint) -> SIMD2<Double> {
