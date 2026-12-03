@@ -335,7 +335,7 @@ private struct PhotoPreviewView: View {
                         }
                         .pickerStyle(.menu)
                         .fixedSize()
-                        .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样。")
+                        .help("均衡保留简化景深，流畅显示清晰构图。写实摄影在编辑时还会减少每像素采样和软阴影采样。")
                         if !editing {
                             let displayedSize = frame.map { PhotoPreviewSize($0.image) } ?? revision.previewSize
                                 ?? sourceSize.limited(to: revision.quality.editingLongestEdge)

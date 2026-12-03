@@ -10,13 +10,31 @@ struct PhotoKeyLightArea: Codable, Equatable, Sendable {
     }
 }
 
+/// The points of a light's disk a photoreal frame traces for a soft shadow. Every light with a size uses the
+/// same 16-point pattern, rotated per camera sample. Saving always renders with the standard tier.
+enum PhotoShadowSampling {
+    /// One point in each equal-area quarter of the 16-point pattern, spread around the disk. Their mean squared
+    /// radius equals the full pattern's, so the penumbra keeps its width.
+    static let balancedIndices = [0, 4, 11, 15]
+
+    /// All 16 points, the four above, or only the centre, which casts a hard shadow.
+    static func subset<Point>(_ pattern: [Point], centre: Point, quality: PhotoPreviewQuality) -> [Point] {
+        switch quality {
+        case .standard: pattern
+        case .balanced: balancedIndices.map { pattern[$0] }
+        case .fast: [centre]
+        }
+    }
+}
+
 struct PhotoKeyLightDisk: Sendable {
     private static let phaseCount = 32
     private static let pointsPerPhase = 16
     private let positions: [[SIMD3<Double>]]
     let axis: SIMD3<Double>
 
-    init?(settings: PhotoKeyLightArea, focus: SIMD3<Double>, axis: SIMD3<Double>, cameraRight: SIMD3<Double>) {
+    init?(settings: PhotoKeyLightArea, focus: SIMD3<Double>, axis: SIMD3<Double>, cameraRight: SIMD3<Double>,
+          quality: PhotoPreviewQuality = .standard) {
         guard settings.isValid, settings.diameter > 0 else { return nil }
         let center = focus + settings.distance * axis
         let tangent = simd_normalize(cameraRight - simd_dot(cameraRight, axis) * axis)
@@ -27,11 +45,12 @@ struct PhotoKeyLightDisk: Sendable {
         let goldenAngle = Double.pi * (3 - sqrt(5.0))
         positions = (0..<Self.phaseCount).map { phase in
             let rotation = 2 * Double.pi * Double(phase) / Double(Self.phaseCount)
-            return (0..<Self.pointsPerPhase).map { index in
+            let pattern = (0..<Self.pointsPerPhase).map { index in
                 let r = radius * sqrt((Double(index) + 0.5) / Double(Self.pointsPerPhase))
                 let angle = rotation + Double(index) * goldenAngle
                 return center + r * (cos(angle) * tangent + sin(angle) * bitangent)
             }
+            return PhotoShadowSampling.subset(pattern, centre: center, quality: quality)
         }
     }
 
