@@ -199,6 +199,7 @@ final class PhotoBackground {
             let developsLens = lens.isEnabled && editingQuality != .fast
             let hasCommonLensDepth = photo.depth?.accuracy != .relative || depthScale != nil
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
+                let started = ContinuousClock.now
                 let renderObjects = try posedPhotoObjects()
                 let layerCapture = captureLayers ? PhotoLayerCapture(subjects: objectSubjects ?? layerSubjects) : nil
                 let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
@@ -288,6 +289,7 @@ final class PhotoBackground {
                     )
                 }
                 try Task.checkCancellation()
+                let rendered = ContinuousClock.now
                 let layerExport = layerCapture.flatMap { capture in
                     capture.result.withLock { $0 }.map {
                         PhotoLayerExport(subjects: capture.subjects, capture: $0, sharp: image, hasLens: developsLens)
@@ -338,6 +340,11 @@ final class PhotoBackground {
                 // Only display frames leave this renderer with an SDR presentation.
                 let sdr = try requiresSDRPresentation ? PhotoOutput.presentationImage(master, hdrEnabled: false) : master
                 let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
+                if PhotoGPU.logsTimings {
+                    func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+                    PhotoGPU.log("frame \(width)x\(height) \(editingQuality.rawValue) \(mode.label): render \(ms(rendered - started)) ms, " +
+                                 "lens and output \(ms(ContinuousClock.now - rendered)) ms")
+                }
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
