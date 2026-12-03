@@ -131,10 +131,14 @@ enum PhotoMaterialLightCheck {
     }
 
     static func write(_ frame: Frame, to url: URL) throws {
+        try write(frame.image, to: url)
+    }
+
+    static func write(_ image: CGImage, to url: URL) throws {
         guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             throw OffscreenCheck(step: "open material and light PNG destination")
         }
-        CGImageDestinationAddImage(destination, try PhotoOutput.sdrPNGImage(frame.image), nil)
+        CGImageDestinationAddImage(destination, try PhotoOutput.sdrPNGImage(image), nil)
         try OffscreenCheck.require(CGImageDestinationFinalize(destination), "write material and light PNG")
     }
 }
@@ -148,6 +152,8 @@ extension PhotoMaterialLightCheck {
         var lights: [String: Int] = [:]
         var materials: [String: [Double]] = [:]
         var reopenedDigest = ""
+        var previewMilliseconds: [String: Double] = [:]
+        var exportDigests: [String: String] = [:]
     }
 
     private static func checkFeatures(_ stage: Stage, defaults: [String: Frame], output: URL) async throws {
@@ -241,6 +247,17 @@ extension PhotoMaterialLightCheck {
         try OffscreenCheck.require(previewShadows["brighter"] == 0 && previewShadows["darker", default: 0] > 400,
                                    "the lightweight preview shows the added lights' shadows")
         photography.setPhotorealistic(true)
+
+        // Photoreal editing time on each preview tier with the three lights, and the saved image at full quality.
+        try await timeTiers(stage, name: "three-lights", output: output, report: &report)
+        if let round = stage.round, let closeUp = stage.closeUp {
+            // A see-through film's coloured shadow walks every membrane crossing on each shadow ray.
+            photography.setMembraneMaterial(.roundPink, for: round)
+            photography.setMembraneShadowsEnabled(true)
+            try await timeTiers(stage, name: "closeup-film-shadows", camera: closeUp, output: output, report: &report)
+            photography.setMembraneShadowsEnabled(false)
+            photography.setMembraneMaterial(nil, for: round)
+        }
 
         // Editable materials. Every start comes from the editor's own defaults for that kind of object.
         let heartKind = try OffscreenCheck.value(scene.workspaceObject(stage.heart)?.kind, "the Heart kind")
@@ -367,6 +384,39 @@ extension PhotoMaterialLightCheck {
         try encoder.encode(report).write(to: output.appendingPathComponent("material-light.json"), options: .atomic)
         print("Photo materials and lights verified without a window: floor shadows \(shadows), " +
               "Heart see-through \(heartThrough.count)/\(heartPixels.count), glass bent \(glassBent.count)/\(glassPixels.count)")
+    }
+
+    /// Each tier renders at its editing size with the preview cache the app keeps. The first render of a tier
+    /// prepares that cache and is left out of the median. Saving always renders at full quality.
+    private static func timeTiers(_ stage: Stage, name: String, camera: WorkspaceCamera? = nil, output: URL,
+                                  report: inout Report) async throws {
+        let photography = stage.photography
+        let request = try photography.prepareRender(objects: stage.objects, mode: photography.renderMode,
+                                                    workspaceCamera: camera)
+        let inputs = PhotoPreviewCache.Inputs(cache: PhotoPreviewCache(), depthRevision: photography.depthEditRevision)
+        for quality in PhotoPreviewQuality.allCases {
+            let size = request.nativeSize.limited(to: quality.editingLongestEdge)
+            var milliseconds: [Double] = []
+            var frame: PhotoBackground.Frame?
+            for _ in 0..<4 {
+                let start = ContinuousClock.now
+                frame = try await request.render(previewSize: size, editingQuality: quality, previewInputs: inputs)
+                milliseconds.append((ContinuousClock.now - start) / .milliseconds(1))
+            }
+            let median = milliseconds.dropFirst().sorted()[1]
+            report.previewMilliseconds["\(name)-\(quality.rawValue)"] = median
+            print("\(name) \(quality.rawValue) preview \(size.width)x\(size.height) ms " +
+                  "\(milliseconds.map { Int($0.rounded()) }) median \(Int(median.rounded()))")
+            if let frame { try write(frame.image, to: output.appendingPathComponent("\(name)-preview-\(quality.rawValue).png")) }
+        }
+        let start = ContinuousClock.now
+        let saved = try await request.exportSnapshot(captureLayers: false)
+        let elapsed = (ContinuousClock.now - start) / .milliseconds(1)
+        try saved.writePNG(to: output.appendingPathComponent("\(name)-export.png"), includeCaptureMetadata: false)
+        let bytes = try OffscreenCheck.value(saved.image.dataProvider?.data as Data?, "the saved image's pixels")
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        report.exportDigests[name] = digest
+        print("\(name) export \(saved.image.width)x\(saved.image.height) ms \(Int(elapsed.rounded())) pixel-sha256=\(digest)")
     }
 
     private static func addLight(_ kind: PhotoLight.Kind, _ photography: PhotoBackground, camera: WorkspaceCamera,

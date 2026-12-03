@@ -597,16 +597,22 @@ private struct PhotoRayTracer: Sendable {
     private let receiver: PhotoShadowReceiver?
     private let receiverMultiplier: Point
     private let membraneShadows: Bool
+    /// The unit-disk points traced toward an added light with a size, for each pattern rotation.
+    private let shadowPattern: [[SIMD2<Double>]]
 
+    /// Lower editing tiers trace fewer points per soft shadow on every path: surfaces, the photo's ground
+    /// and see-through films. Saving renders with the standard tier.
     init(scene: PhotoRayScene, camera: PhotoCameraGeometry, lighting: PhotoLighting.Shading?, receiver: PhotoShadowReceiver?,
-         membraneShadows: Bool, keyLightArea: PhotoKeyLightArea, focus: Point) {
+         membraneShadows: Bool, keyLightArea: PhotoKeyLightArea, focus: Point, shadowQuality: PhotoPreviewQuality = .standard) {
         self.scene = scene
         self.camera = camera
         self.lighting = lighting
+        shadowPattern = Self.diskPattern.map { PhotoShadowSampling.subset($0, centre: .zero, quality: shadowQuality) }
         if let lighting, lighting.hasKeyLight {
             let axis = lighting.worldDirection
             towardKey = axis
-            keyDisk = PhotoKeyLightDisk(settings: keyLightArea, focus: focus, axis: axis, cameraRight: camera.right)
+            keyDisk = PhotoKeyLightDisk(settings: keyLightArea, focus: focus, axis: axis, cameraRight: camera.right,
+                                        quality: shadowQuality)
         } else {
             towardKey = nil
             keyDisk = nil
@@ -759,7 +765,7 @@ private struct PhotoRayTracer: Sendable {
             radius = emitter.radius
         }
         let (tangent, bitangent) = Self.tangents(of: axis)
-        let pattern = Self.diskPattern[Int(Self.samplePhase(sample) % 32)]
+        let pattern = shadowPattern[Int(Self.samplePhase(sample) % 32)]
         var occludedSamples = 0, sampleCount = 0
         var totalWeight = 0.0, unoccludedWeight = 0.0
         var weightedTransmission = Point.zero
@@ -1463,7 +1469,7 @@ func renderPhotoTransmission(
     let tracer = PhotoRayTracer(scene: scene, camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
                                 membraneShadows: membraneShadows && !membranes.isEmpty,
-                                keyLightArea: keyLightArea, focus: Point(camera.focus))
+                                keyLightArea: keyLightArea, focus: Point(camera.focus), shadowQuality: editingQuality)
     let background = try preparedBackground ?? LinearPhotoImage(photo.color, width: width, height: height)
     let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
     // Restrict where preview rays start. Each traced sample can still follow

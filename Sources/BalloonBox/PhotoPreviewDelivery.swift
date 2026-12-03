@@ -66,7 +66,7 @@ enum PhotoPreviewQuality: String, CaseIterable, Codable, Sendable {
         guard self != .standard else { return nil }
         var effects: [String] = []
         if lens { effects.append(self == .balanced ? "简化景深" : "暂不显示景深") }
-        if photorealistic { effects.append(self == .balanced ? "每像素双采样" : "每像素单采样") }
+        if photorealistic { effects.append(self == .balanced ? "每像素双采样，软阴影简化" : "每像素单采样，硬阴影") }
         guard !effects.isEmpty else { return nil }
         return "编辑预览" + effects.joined(separator: "，") + "。保存时使用完整效果。"
     }
