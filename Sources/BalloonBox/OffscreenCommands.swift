@@ -34,6 +34,7 @@ enum OffscreenCommands {
         "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
         "--offscreen-photo-lighting-check", "--offscreen-photo-shadow-check", "--offscreen-photo-receiver-check",
         "--offscreen-photo-material-light-check", "--offscreen-photo-occlusion-mask-check", "--offscreen-photo-gpu-check",
+        "--offscreen-photo-present-check",
         "--offscreen-vrm-photo-check", "--offscreen-vrm-limb-history-check", "--offscreen-vrm-spring-check",
         "--offscreen-vrm-spring-photo", "--offscreen-vrm-spring-collider-check",
     ]
@@ -210,6 +211,9 @@ enum OffscreenCommands {
         case "--offscreen-photo-occlusion-mask-check":
             guard arguments.count == 4 else { usage("--offscreen-photo-occlusion-mask-check <depth-photo> <output-directory>") }
             try await PhotoOcclusionMaskCheck.run(photoURL: url(2), output: url(3))
+        case "--offscreen-photo-present-check":
+            guard arguments.count == 4 else { usage("--offscreen-photo-present-check <depth-photo> <output-directory>") }
+            try await PhotoPresentCheck.run(photoURL: url(2), output: url(3))
         case "--offscreen-photo-receiver-check":
             guard (3...4).contains(arguments.count) else { usage("--offscreen-photo-receiver-check <output-directory> [depth.heic]") }
             try await PhotoReceiverCheck.run(outputDirectory: url(2), depthPhoto: arguments.count == 4 ? url(3) : nil)

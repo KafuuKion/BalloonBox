@@ -59,7 +59,7 @@ final class PhotoFrameImage: @unchecked Sendable {
             return device?.makeBuffer(bytes: base, length: stored.count * 8, options: .storageModeShared)
         }
         guard let buffer else {
-            let headroom = image.withUnsafeStorage { Self.headroom(of: $0) }
+            let headroom = image.withUnsafeStorage { Self.headroom(of: $0, width: width, height: height) }
             return PhotoFrameImage(width: width, height: height, pixels: nil, headroom: headroom) { try image.cgImage() }
         }
         return display(buffer: buffer, width: width, height: height)
@@ -71,7 +71,7 @@ final class PhotoFrameImage: @unchecked Sendable {
         let count = width * height
         precondition(buffer.length >= count * 8)
         let stored = UnsafeBufferPointer(start: buffer.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count)
-        let headroom = Self.headroom(of: stored)
+        let headroom = Self.headroom(of: stored, width: width, height: height)
         let held = UncheckedSendable(buffer)
         return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom) {
             // The same image `LinearPhotoImage.cgImage()` makes from these pixels.
@@ -106,7 +106,7 @@ final class PhotoFrameImage: @unchecked Sendable {
                 target.buffer[index] = LinearPhotoImage.stored(source[index])
             }
         }
-        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: Self.headroom(of: source)) { linear }
+        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: Self.headroom(of: source, width: width, height: height)) { linear }
     }
 
     /// The HDR master, tagged with its headroom: what saves, exports and checks read.
@@ -168,40 +168,47 @@ final class PhotoFrameImage: @unchecked Sendable {
         [0.7538269, 0.1986032, 0.0475698], [0.0457511, 0.9417547, 0.0124941], [-0.0012097, 0.0176101, 0.9835996]
     )
 
-    static func headroom(of stored: UnsafeBufferPointer<SIMD4<Float16>>) -> Float {
-        headroom(count: stored.count) { SIMD4<Float>(stored[$0]) }
+    static func headroom(of stored: UnsafeBufferPointer<SIMD4<Float16>>, width: Int, height: Int) -> Float {
+        headroom(width: width, height: height) { SIMD4<Float>(stored[$0]) }
     }
 
-    static func headroom(of pixels: UnsafeBufferPointer<SIMD4<Float>>) -> Float {
-        headroom(count: pixels.count) { pixels[$0] }
+    static func headroom(of pixels: UnsafeBufferPointer<SIMD4<Float>>, width: Int, height: Int) -> Float {
+        headroom(width: width, height: height) { pixels[$0] }
     }
 
-    /// As `calculatedContentHeadroom`: the largest BT.2020 component of the unpremultiplied pixels, at least 0.
-    private static func headroom(count: Int, pixel: (Int) -> SIMD4<Float>) -> Float {
+    /// As CG's `calculatedContentHeadroom`, measured from its results: CG reads the image at most 256 samples a side,
+    /// one bilinear tap at the centre of each f×f cell (f the smallest power of two that fits, so a tap averages the
+    /// 2×2 premultiplied pixels around the centre, edges clamped), unpremultiplies, and takes the largest BT.2020
+    /// component over all taps, at least 0.
+    private static func headroom(width: Int, height: Int, pixel: (Int) -> SIMD4<Float>) -> Float {
+        guard width > 0, height > 0 else { return 0 }
+        var factor = 1
+        while (width + factor - 1) / factor > 256 || (height + factor - 1) / factor > 256 { factor *= 2 }
+        let columns = (width + factor - 1) / factor, rows = (height + factor - 1) / factor
         let (r0, r1, r2) = toBT2020
-        let bands = max(1, min(64, count / 65536))
-        var maxima = [Float](repeating: 0, count: bands)
-        maxima.withUnsafeMutableBufferPointer { storage in
-            let output = UncheckedSendableBuffer(storage)
-            withoutActuallyEscaping(pixel) { pixel in
-                let read = UncheckedSendable(pixel)
-                DispatchQueue.concurrentPerform(iterations: bands) { band in
-                    var best: Float = 0
-                    for index in (band * count / bands)..<((band + 1) * count / bands) {
-                        let value = read.value(index)
-                        var rgb = SIMD3(value.x, value.y, value.z)
-                        if value.w != 1 {
-                            guard value.w > 0 else { continue }
-                            rgb /= value.w
-                        }
-                        let measure = max((r0 * rgb).sum(), (r1 * rgb).sum(), (r2 * rgb).sum())
-                        if measure > best { best = measure }
-                    }
-                    output.buffer[band] = best
+        var best: Float = 0
+        for row in 0..<rows {
+            let y0 = factor == 1 ? row : min(row * factor + factor / 2 - 1, height - 1)
+            let y1 = factor == 1 ? row : min(y0 + 1, height - 1)
+            for column in 0..<columns {
+                let x0 = factor == 1 ? column : min(column * factor + factor / 2 - 1, width - 1)
+                let x1 = factor == 1 ? column : min(x0 + 1, width - 1)
+                var value = pixel(y0 * width + x0)
+                if factor > 1 {
+                    let top = (value + pixel(y0 * width + x1)) * 0.5
+                    let bottom = (pixel(y1 * width + x0) + pixel(y1 * width + x1)) * 0.5
+                    value = (top + bottom) * 0.5
                 }
+                var rgb = SIMD3(value.x, value.y, value.z)
+                if value.w != 1 {
+                    guard value.w > 0 else { continue }
+                    rgb /= value.w
+                }
+                let measure = max((r0 * rgb).sum(), (r1 * rgb).sum(), (r2 * rgb).sum())
+                if measure > best { best = measure }
             }
         }
-        return maxima.max() ?? 0
+        return best
     }
 }
 

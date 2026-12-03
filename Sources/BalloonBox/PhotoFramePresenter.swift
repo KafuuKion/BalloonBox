@@ -200,6 +200,8 @@ final class PhotoFrameLayerView: NSView {
     static var presentsInHiddenWindows = false
     /// Called after each present with the frame and the drawable's texture.
     var onPresent: ((PhotoFrameImage, MTLTexture) -> Void)?
+    /// Main-thread wall time of the last present waiting for a drawable, and for its command buffer to be scheduled.
+    private(set) var lastPresentWaits: (drawable: Double, scheduled: Double) = (0, 0)
     #endif
 
     override init(frame: NSRect) {
@@ -296,10 +298,16 @@ final class PhotoFrameLayerView: NSView {
         guard drawableSize.width >= 1, drawableSize.height >= 1 else { return }
         configure(for: frameImage)
         if metalLayer.drawableSize != drawableSize { metalLayer.drawableSize = drawableSize }
+        #if BALLOONBOX_OFFSCREEN
+        let waitStarted = CACurrentMediaTime()
+        #endif
         guard let drawable = metalLayer.nextDrawable(), let commands = presenter.queue.makeCommandBuffer() else {
             scheduleRetry()
             return
         }
+        #if BALLOONBOX_OFFSCREEN
+        let drawableWait = CACurrentMediaTime() - waitStarted
+        #endif
         commands.label = "BalloonBox photo presentation"
         do {
             try presenter.encode(frameImage, hdr: hdr, into: drawable.texture, commands: commands)
@@ -308,11 +316,15 @@ final class PhotoFrameLayerView: NSView {
             return
         }
         commands.commit()
+        #if BALLOONBOX_OFFSCREEN
+        let scheduleStarted = CACurrentMediaTime()
+        #endif
         // With `presentsWithTransaction` the drawable goes out with this run-loop turn's commit.
         commands.waitUntilScheduled()
         drawable.present()
         pending = false
         #if BALLOONBOX_OFFSCREEN
+        lastPresentWaits = (drawableWait, CACurrentMediaTime() - scheduleStarted)
         onPresent?(frameImage, drawable.texture)
         #endif
     }
