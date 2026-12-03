@@ -872,13 +872,20 @@ extension PhotoGPU {
     /// 8192 already fill the GPU and 65536 cost no more; the headroom is for GPUs with more cores.
     private static let threadsPerSlice = 32_768
 
-    /// Traces `count` requests in slices of about 100 ms of GPU time each, measured as the frame goes, with about
-    /// 400 ms of work queued so the GPU never waits on a busy CPU. Slices run one after another, so the window
-    /// server and the viewport get the GPU in between; macOS stops a slice that holds it too long, and such a slice
-    /// is traced again in halves. A slice keeps at least 32768 requests: intersection without ray-tracing hardware
-    /// (M1, M2) needs many threads per core to hide memory latency, and on M1 Pro a full-size export took 72 s in
-    /// 49152-request slices but 258 s in 7700-request ones. Cancelling the task raises a flag every thread checks
-    /// before it takes another request. Returns the number of slices and of retried slices.
+    /// GPU time and requests per slice, and work kept queued so the GPU never waits on a busy CPU. Each slice ends
+    /// with its slowest pixels running nearly alone, about 50 ms on the iPhone portrait's full-size export: 295
+    /// slices of about 100 ms took 46 s, 150 of about 250 ms (this setting) 39 s. A minimum of 131072 requests made
+    /// it 35 s but the 720x960 previews 6% slower. Another process's small GPU jobs, sent every 8 ms during the
+    /// export, still finished within 1 ms at the 99th percentile: other processes get the GPU during a slice.
+    private static let sliceMilliseconds = 400.0
+    private static let minimumSlice = 32_768
+    private static let queuedMilliseconds = 1_000.0
+
+    /// Traces `count` requests in slices of about `sliceMilliseconds` of GPU time each, measured as the frame goes.
+    /// Slices run one after another: macOS stops a slice that holds the GPU too long, and such a slice is traced
+    /// again in halves. Letting slices overlap (untracked outputs) got slices stopped in both exports tried, then GPU
+    /// hang errors, and one export took minutes. Cancelling the task raises a flag every thread checks before it
+    /// takes another request. Returns the number of slices and of retried slices.
     @discardableResult
     private func trace(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
                        colors: MTLBuffer, depths: MTLBuffer) async throws -> (slices: Int, retried: Int) {
@@ -931,8 +938,7 @@ extension PhotoGPU {
             return Slice(completion: completion, buffer: commands, range: range)
         }
 
-        let minimumSlice = 32_768
-        var chunk = minimumSlice
+        var chunk = Self.minimumSlice
         var millisecondsPerRequest: Double?
         var next = 0
         var retries: [Range<Int>] = []
@@ -945,7 +951,7 @@ extension PhotoGPU {
                 while inFlight.count < 64 {
                     if let rate = millisecondsPerRequest {
                         let queued = Double(inFlight.reduce(0) { $0 + $1.range.count }) * rate
-                        if queued >= 400 { break }
+                        if queued >= Self.queuedMilliseconds { break }
                     } else if inFlight.count >= 4 {
                         break
                     }
@@ -986,7 +992,7 @@ extension PhotoGPU {
                     let rate = milliseconds / Double(head.range.count)
                     let smoothed = millisecondsPerRequest.map { 0.7 * $0 + 0.3 * rate } ?? rate
                     millisecondsPerRequest = smoothed
-                    chunk = min(262_144, max(minimumSlice, Int(100 / smoothed)))
+                    chunk = min(262_144, max(Self.minimumSlice, Int(Self.sliceMilliseconds / smoothed)))
                 }
             }
         } onCancel: {
