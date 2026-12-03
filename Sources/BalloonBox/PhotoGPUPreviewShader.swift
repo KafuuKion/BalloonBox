@@ -190,22 +190,12 @@ struct PreviewTargets {
     float depth [[color(1)]];
 };
 
-fragment PreviewTargets previewFragment(PreviewVertexOut in [[stage_in]],
-                                        constant PreviewFrame& f [[buffer(0)]],
-                                        constant PreviewDraw& d [[buffer(1)]],
-                                        device const ObjectRecord& o [[buffer(2)]],
-                                        device const MaterialRecord* materials [[buffer(3)]],
-                                        device const TextureEntry* textures [[buffer(4)]],
-                                        device const EmitterRecord* emitters [[buffer(5)]]) {
-    PreviewTargets out;
-    float depth = NEAR_DEPTH / in.position.z;
-    if (!isfinite(depth) || !(depth > 0)) discard_fragment();
-    out.depth = depth;
-    if (in.mode != 2) {
-        float4 value = in.mode == 1 ? float4(in.color.xyz, 1) : in.flatColor;
-        out.color = half4(clamp(value, -65504.0f, 65504.0f));
-        return out;
-    }
+/// `rasterizeMaterial`'s colour of one material fragment: linear sRGB and opacity, or false where the CPU skips the
+/// sample (alpha-mask cutoff, zero blend alpha, a non-finite value).
+inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant PreviewFrame& f, constant PreviewDraw& d,
+                                  device const ObjectRecord& o, device const MaterialRecord* materials,
+                                  device const TextureEntry* textures, device const EmitterRecord* emitters,
+                                  thread float4& linearSRGB) {
     device const MaterialRecord& m = materials[d.info.y];
     Scene s;
     s.frame = nullptr;
@@ -241,8 +231,12 @@ fragment PreviewTargets previewFragment(PreviewVertexOut in [[stage_in]],
     float4 baseTexel = texel(s, o, m.textures.x, m.sets.x, idx, w);
     float4 base = baseColor(m, baseTexel, o, idx, w);
     uint mode = m.modes.y;
-    if (mode == 1 && !(base.w >= m.params.x)) discard_fragment();
     float opacity = 1;
+    if (mode == 1 && !(base.w >= m.params.x)) return false;
+    if (mode == 2) {
+        if (!(base.w > 0)) return false;
+        opacity = min(1.0f, base.w);
+    }
     float3 litColor = base.xyz;
     float4 sampled;
     if ((flags & MAT_TOON) == 0) {
@@ -255,7 +249,7 @@ fragment PreviewTargets previewFragment(PreviewVertexOut in [[stage_in]],
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
-    if (!all(isfinite(sampled))) discard_fragment();
+    if (!all(isfinite(sampled))) return false;
     float3 lit = shaded ? previewLit(f, emitters, sampled.xyz, normal, in.view) : sampled.xyz;
     float3 rgb;
     if (hull && (flags & MAT_OUTLINE) != 0) {
@@ -288,8 +282,171 @@ fragment PreviewTargets previewFragment(PreviewVertexOut in [[stage_in]],
             rgb += sampleTexture(s, m.textures.w, uv).xyz;
         }
     }
-    out.color = half4(clamp(float4(fromLinearSRGB(rgb), sampled.w), -65504.0f, 65504.0f));
+    linearSRGB = float4(rgb, sampled.w);
+    return true;
+}
+
+fragment PreviewTargets previewFragment(PreviewVertexOut in [[stage_in]],
+                                        constant PreviewFrame& f [[buffer(0)]],
+                                        constant PreviewDraw& d [[buffer(1)]],
+                                        device const ObjectRecord& o [[buffer(2)]],
+                                        device const MaterialRecord* materials [[buffer(3)]],
+                                        device const TextureEntry* textures [[buffer(4)]],
+                                        device const EmitterRecord* emitters [[buffer(5)]]) {
+    PreviewTargets out;
+    float depth = NEAR_DEPTH / in.position.z;
+    if (!isfinite(depth) || !(depth > 0)) discard_fragment();
+    out.depth = depth;
+    if (in.mode != 2) {
+        float4 value = in.mode == 1 ? float4(in.color.xyz, 1) : in.flatColor;
+        out.color = half4(clamp(value, -65504.0f, 65504.0f));
+        return out;
+    }
+    float4 linearSRGB;
+    if (!previewMaterialSample(in, f, d, o, materials, textures, emitters, linearSRGB)) discard_fragment();
+    out.color = half4(clamp(float4(fromLinearSRGB(linearSRGB.xyz), linearSRGB.w), -65504.0f, 65504.0f));
     return out;
+}
+
+// MARK: Blended transparent fragments
+
+/// One blended fragment of `rasterizeMaterial` (a `ProjectedFragment`), in a per-pixel list.
+struct FragmentNode {
+    float4 color;    // linear sRGB, straight alpha
+    float depth;
+    uint key;        // `ProjectedFragment.fartherFirst`'s tie order: object ID string, then surface index
+    uint next;
+    uint pad;
+};
+
+struct TransparentDraw {
+    uint key;
+    uint flags;      // 1: hidden where an earlier author queue of the actor is nearer; 2: writes this queue's depth
+    uint capacity;   // nodes
+    uint width;
+};
+
+constant uint LIST_END = 0xffffffffu;
+constant uint TRANSPARENT_LIMITED = 1u;
+constant uint TRANSPARENT_RECORDS_DEPTH = 2u;
+
+/// Appends each blended fragment to its pixel's list. A depth-writing draw has its own cleared depth attachment
+/// with the test before this function, so a fragment arrives here only where it is nearest of the draw's earlier
+/// triangles, as the CPU's per-draw `transparentDepth` rejects it, whatever its alpha.
+[[early_fragment_tests]]
+fragment void previewTransparentFragment(PreviewVertexOut in [[stage_in]],
+                                         constant PreviewFrame& f [[buffer(0)]],
+                                         constant PreviewDraw& d [[buffer(1)]],
+                                         device const ObjectRecord& o [[buffer(2)]],
+                                         device const MaterialRecord* materials [[buffer(3)]],
+                                         device const TextureEntry* textures [[buffer(4)]],
+                                         device const EmitterRecord* emitters [[buffer(5)]],
+                                         constant TransparentDraw& t [[buffer(6)]],
+                                         device atomic_uint* heads [[buffer(7)]],
+                                         device FragmentNode* nodes [[buffer(8)]],
+                                         device atomic_uint* counter [[buffer(9)]],
+                                         device const float* limit [[buffer(10)]],
+                                         device atomic_uint* written [[buffer(11)]]) {
+    float depth = NEAR_DEPTH / in.position.z;
+    if (!isfinite(depth) || !(depth > 0)) return;
+    uint2 position = uint2(in.position.xy);
+    uint pixel = position.y * t.width + position.x;
+    // Positive floats order as their bits.
+    if ((t.flags & TRANSPARENT_RECORDS_DEPTH) != 0) atomic_fetch_min_explicit(&written[pixel], as_type<uint>(depth), memory_order_relaxed);
+    // A nearer draw of an earlier author queue of the same actor hides this fragment, even at zero alpha.
+    if ((t.flags & TRANSPARENT_LIMITED) != 0 && limit[pixel] < depth) return;
+    float4 linearSRGB;
+    if (!previewMaterialSample(in, f, d, o, materials, textures, emitters, linearSRGB)) return;
+    uint index = atomic_fetch_add_explicit(counter, 1u, memory_order_relaxed);
+    if (index >= t.capacity) return;
+    nodes[index].color = linearSRGB;
+    nodes[index].depth = depth;
+    nodes[index].key = t.key;
+    nodes[index].next = atomic_exchange_explicit(&heads[pixel], index, memory_order_relaxed);
+}
+
+/// The CPU rasterizer's `precedes`: the half-precision colours in x, y, z order.
+inline bool fragmentColorPrecedes(float4 a, float4 b) {
+    half3 x = half3(a.xyz), y = half3(b.xyz);
+    if (x.x != y.x) return x.x < y.x;
+    if (x.y != y.y) return x.y < y.y;
+    if (x.z != y.z) return x.z < y.z;
+    // Equal at half precision: any fixed choice keeps frames deterministic.
+    if (a.x != b.x) return a.x < b.x;
+    if (a.y != b.y) return a.y < b.y;
+    if (a.z != b.z) return a.z < b.z;
+    return a.w < b.w;
+}
+
+/// Whether `a` composites before (behind) `b`: `ProjectedFragment.fartherFirst`. One draw's fragments at the same
+/// pixel and depth are one fragment (`rasterizeMaterial` keeps the colour that precedes).
+inline bool fragmentBefore(FragmentNode a, FragmentNode b) {
+    if (a.depth != b.depth) return a.depth > b.depth;
+    if (a.key != b.key) return a.key < b.key;
+    return fragmentColorPrecedes(a.color, b.color);
+}
+
+/// The pixel's fragments nearer than `limit`, composited farther first over `destination` (`compositeLinear`).
+inline float4 compositeFragments(float4 destination, float limit, uint head, device const FragmentNode* nodes) {
+    bool started = false;
+    float lastDepth = INFINITY;
+    uint lastKey = 0;
+    while (true) {
+        bool found = false;
+        FragmentNode best;
+        for (uint i = head; i != LIST_END; i = nodes[i].next) {
+            FragmentNode n = nodes[i];
+            if (!(n.depth > 0 && n.depth < limit)) continue;
+            // Only fragments after the last composited depth and tie key.
+            if (started && !(n.depth < lastDepth || (n.depth == lastDepth && n.key > lastKey))) continue;
+            if (!found || fragmentBefore(n, best)) {
+                best = n;
+                found = true;
+            }
+        }
+        if (!found) break;
+        float3 rgb = fromLinearSRGB(best.color.xyz);
+        float4 source = float4(rgb * best.color.w, best.color.w);
+        destination = source + destination * (1 - source.w);
+        started = true;
+        lastDepth = best.depth;
+        lastKey = best.key;
+    }
+    return destination;
+}
+
+/// The nearest blended fragment with coverage (all listed fragments have some), or infinity.
+inline float nearestFragment(uint head, device const FragmentNode* nodes) {
+    float nearest = INFINITY;
+    for (uint i = head; i != LIST_END; i = nodes[i].next) {
+        float depth = nodes[i].depth;
+        if (nodes[i].color.w > 0 && depth > 0) nearest = min(nearest, depth);
+    }
+    return nearest;
+}
+
+/// A painted object's own nearest surface also counts its blended fragments (`nearestVirtualDepth`).
+kernel void previewMaskFragments(constant uint4& size [[buffer(0)]],      // width, height, mask index
+                                 device const uint* heads [[buffer(1)]],
+                                 device const FragmentNode* nodes [[buffer(2)]],
+                                 device const int* maskOfKey [[buffer(3)]],
+                                 texture2d<float, access::read_write> depth [[texture(0)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= size.x || gid.y >= size.y) return;
+    uint head = heads[gid.y * size.x + gid.x];
+    if (head == LIST_END) return;
+    float nearest = depth.read(gid).x;
+    if (!(isfinite(nearest) && nearest > 0)) nearest = INFINITY;
+    bool changed = false;
+    for (uint i = head; i != LIST_END; i = nodes[i].next) {
+        if (maskOfKey[nodes[i].key] != int(size.z)) continue;
+        float d = nodes[i].depth;
+        if (nodes[i].color.w > 0 && d > 0 && d < nearest) {
+            nearest = d;
+            changed = true;
+        }
+    }
+    if (changed) depth.write(float4(nearest, 0, 0, 0), gid);
 }
 
 // MARK: Preview shadows
@@ -492,7 +649,7 @@ kernel void previewShadowApply(instance_acceleration_structure accel [[buffer(0)
 
 struct CompositeFrame {
     uint4 size;          // width, height, map width, map height
-    float4 scale;        // depth scale, has photo depth (aligned), records depth
+    float4 scale;        // depth scale, has photo depth (aligned), records depth, has blended fragments
 };
 
 /// The photo's camera depth at a pixel by `ScreenDepth.value`: the nearest map sample, or infinity.
@@ -511,6 +668,8 @@ kernel void previewComposite(constant CompositeFrame& c [[buffer(0)]],
                              device float* visibleDepth [[buffer(4)]],
                              device float* virtualDepth [[buffer(5)]],
                              device atomic_int* bounds [[buffer(6)]],
+                             device const uint* heads [[buffer(7)]],
+                             device const FragmentNode* nodes [[buffer(8)]],
                              texture2d<half, access::read> color [[texture(0)]],
                              texture2d<float, access::read> depth [[texture(1)]],
                              uint2 gid [[thread_position_in_grid]]) {
@@ -523,14 +682,24 @@ kernel void previewComposite(constant CompositeFrame& c [[buffer(0)]],
     float objectDepth = depth.read(gid).x;
     float4 destination = float4(plate[pixel]);
     bool present = isfinite(objectDepth) && objectDepth > 0;
-    if (objectColor.w == 1 && objectDepth > 0 && objectDepth < nearest) destination = objectColor;
+    float virtualValue = present ? objectDepth : INFINITY;
+    uint head = c.scale.w != 0 ? heads[pixel] : LIST_END;
+    // The z-buffer's surface, then blended fragments with coverage, in front of opaque faces too.
+    if (head != LIST_END) virtualValue = min(virtualValue, nearestFragment(head, nodes));
+    if (objectColor.w == 1 && objectDepth > 0 && objectDepth < nearest) {
+        destination = objectColor;
+        nearest = objectDepth;
+    }
+    if (head != LIST_END) destination = compositeFragments(destination, nearest, head, nodes);
     output[pixel] = half4(clamp(destination, -65504.0f, 65504.0f));
     if (c.scale.z != 0) {
-        float visible = present ? objectDepth : INFINITY;
-        if (isfinite(nearest) && nearest > 0) visible = min(visible, nearest);
+        float visible = virtualValue;
+        float photoNearest = isfinite(photo) ? photo * c.scale.x : INFINITY;
+        if (isfinite(photoNearest) && photoNearest > 0) visible = min(visible, photoNearest);
         visibleDepth[pixel] = visible;
     }
-    virtualDepth[pixel] = present ? objectDepth : INFINITY;
+    virtualDepth[pixel] = virtualValue;
+    present = isfinite(virtualValue);
     if (present) {
         atomic_fetch_min_explicit(&bounds[0], int(gid.y), memory_order_relaxed);
         atomic_fetch_min_explicit(&bounds[1], int(gid.x), memory_order_relaxed);
@@ -966,6 +1135,9 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
                        device const float* virtualDepth [[buffer(3)]],
                        device const float* hard [[buffer(4)]],
                        device const float* soft [[buffer(5)]],
+                       device const uint* heads [[buffer(6)]],
+                       device const FragmentNode* nodes [[buffer(7)]],
+                       constant uint& hasFragments [[buffer(8)]],
                        texture2d<half, access::read> color [[texture(0)]],
                        texture2d<float, access::read> depth [[texture(1)]],
                        uint2 gid [[thread_position_in_grid]]) {
@@ -981,7 +1153,13 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
     float4 open = background;
     float4 objectColor = float4(color.read(frame));
     float objectDepth = depth.read(frame).x;
-    if (objectColor.w == 1 && objectDepth > 0 && objectDepth < INFINITY) open = objectColor;
+    // `unoccludedPreview`: the nearest opaque surface, then the blended fragments in front of it.
+    float nearest = INFINITY;
+    if (objectColor.w == 1 && objectDepth > 0 && objectDepth < INFINITY) {
+        open = objectColor;
+        nearest = objectDepth;
+    }
+    if (hasFragments != 0 && heads[pixel] != LIST_END) open = compositeFragments(open, nearest, heads[pixel], nodes);
     float4 observed = float4(output[pixel]);
     float4 axis = open - background;
     float length = dot(axis, axis);

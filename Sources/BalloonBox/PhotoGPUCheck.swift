@@ -52,6 +52,12 @@ enum PhotoGPUCheck {
         if lightweight {
             for url in edgePhotos { scenarios.append(try await edgeScenario(url)) }
             if let first = edgePhotos.first { scenarios.append(try await edgeScenario(first, painted: true)) }
+            if let vrm, let photo {
+                // Blended VRM 0.x materials over a depth photo, without and with the lens (BX-41 stage 3).
+                scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: nil))
+                scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .round))
+                scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .bladed))
+            }
         }
         if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
         var report: [Comparison] = []
@@ -228,6 +234,96 @@ enum PhotoGPUCheck {
                 return copy
             }
             return try photography.prepareRender(objects: moved + [box], mode: photography.renderMode)
+        }
+        return scenario
+    }
+
+    enum LensChoice {
+        /// A round pupil with the box-spread balanced tier: metric focus, soft edge, double edge, cat's eye,
+        /// highlight gain, field curvature and a near and far clear range.
+        case round
+        /// A bladed, rotated pupil, which the balanced tier scatters: relative focus, soft and double edges.
+        case bladed
+
+        var settings: CameraLensSettings {
+            var lens = CameraLensSettings()
+            lens.isEnabled = true
+            switch self {
+            case .round:
+                lens.alignedFocusUsesSceneDistance = true
+                lens.fNumber = 1.8
+                lens.focalLengthMM = 50
+                lens.focusDistanceMeters = 1.3
+                lens.nearClearMeters = 0.05
+                lens.farClearMeters = 0.1
+                lens.softness = 0.35
+                lens.rim = 0.4
+                lens.catsEye = 0.6
+                lens.highlightBoost = 1.5
+                lens.fieldCurvature = 0.3
+            case .bladed:
+                lens.fNumber = 1.4
+                lens.focalLengthMM = 35
+                lens.relativeFocus = 0.75
+                lens.relativeNearClear = 0.02
+                lens.relativeFarClear = 0.05
+                lens.bladeCount = 6
+                lens.rotationRadians = 0.4
+                lens.softness = 0.2
+                lens.rim = 0.3
+                lens.catsEye = 0.3
+                lens.highlightBoost = 1
+                lens.fieldCurvature = -0.2
+            }
+            return lens
+        }
+    }
+
+    /// A user VRM 0.x (blended and depth-writing MToon: eyelashes, bangs, outlines) standing in a real iPhone
+    /// portrait with aligned depth, partly behind the photographed person, with the photo's occlusion blur.
+    private static func vrmPhotoScenario(_ url: URL, photo: URL, lens: LensChoice?) async throws -> Scenario {
+        let camera = WorkspaceCamera(yaw: 0, tilt: 0, distance: 3)
+        let photography = PhotoBackground()
+        try await photography.load(from: photo, camera: camera)
+        photography.setHDREnabled(true)
+        try OffscreenCheck.require(photography.photo?.depth != nil, "the portrait carries depth")
+        if photography.needsDepthScale {
+            try OffscreenCheck.require(photography.selectReference(at: [0.4, 0.72]) && photography.alignDepth(referenceMetres: 1),
+                                       "align the portrait's depth")
+        }
+        let view = photography.camera
+        let eye = SIMD3<Double>(view.eye), forward = simd_normalize(SIMD3<Double>(view.focus) - eye)
+        let right = simd_normalize(simd_cross(forward, [0, 1, 0])), up = simd_cross(right, forward)
+        let scene = SceneState()
+        scene.isPaused = true
+        try await scene.vrm.load(from: url, rightEdge: -0.1)
+        var subject = try OffscreenCheck.value(scene.vrm.subject, "the loaded VRM")
+        // About 1.25 m away, a little right of centre and lowered so the head sits mid-frame, facing the camera.
+        let centre = eye + 1.25 * forward + 0.12 * right - 0.45 * up
+        subject.position = SIMD3<Float>(centre)
+        subject.heading = Float(atan2(-forward.x, -forward.z) * 180 / .pi)
+        photography.setPhotoLightingEnabled(true)
+        try addLight(.point, photography, camera: view) {
+            $0.position = centre + 0.9 * up - 0.6 * right - 0.6 * forward
+            $0.color = [1, 0.85, 0.7]
+            $0.intensity = 1.5
+            $0.size = 0.15
+        }
+        photography.setOcclusionBlurStrength(0.6)
+        var name = "vrm-photo-" + url.deletingPathExtension().lastPathComponent
+        if let lens {
+            photography.setLensSettings(lens.settings)
+            name += lens == .round ? "-lens-round" : "-lens-bladed"
+        }
+        let request = try photography.prepareRender(objects: [], avatars: [subject])
+        var scenario = Scenario(name: name, request: request, depthRevision: photography.depthEditRevision)
+        // The drag moves the person sideways a few millimetres per pointer sample.
+        let placed = subject
+        let sideways = SIMD3<Float>(right)
+        scenario.drag = Drag(moving: placed.id) { step in
+            var moved = placed
+            moved.position += sideways * (0.004 * Float(step))
+            return try photography.prepareRender(objects: [], avatars: [moved])
         }
         return scenario
     }
