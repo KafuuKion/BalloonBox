@@ -28,20 +28,38 @@ enum PhotoGPUCheck {
         let name: String
         let request: PhotoBackground.RenderRequest
         let depthRevision: UUID
+        /// A drag of one object: the request with that object moved by a step.
+        var drag: Drag? = nil
+        /// A normalized photo point on an in-focus occluding edge, for crops.
+        var edge: SIMD2<Float>? = nil
+    }
+
+    private struct Drag {
+        let moving: UUID
+        let request: @MainActor (Int) throws -> PhotoBackground.RenderRequest
     }
 
     /// `gpuOnly` times the GPU frames alone, for timing runs after a comparison has checked the pixels.
     /// `only` keeps the scenes whose names start with it; `previewsOnly` skips the full-size exports.
     static func run(output: URL, roundModel: URL, vrm: URL?, photo: URL?, cpuExports: Bool, gpuOnly: Bool = false,
-                    only: String? = nil, previewsOnly: Bool = false) async throws {
+                    only: String? = nil, previewsOnly: Bool = false, lightweight: Bool = false,
+                    edgePhotos: [URL] = []) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         guard PhotoGPU.shared != nil else { throw PhotoCheckError("这台机器没有可用的GPU光线追踪。") }
-        var scenarios = try await studioScenarios(roundModel: roundModel)
-        if let vrm { scenarios.append(try await vrmScenario(vrm)) }
-        if let photo { scenarios.append(try await photoScenario(photo)) }
+        var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
+        if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
+        if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
+        if lightweight {
+            for url in edgePhotos { scenarios.append(try await edgeScenario(url)) }
+            if let first = edgePhotos.first { scenarios.append(try await edgeScenario(first, painted: true)) }
+        }
         if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
         var report: [Comparison] = []
         for scenario in scenarios {
+            if lightweight {
+                report += try await lightweightComparisons(scenario, output: output, previewsOnly: previewsOnly)
+                continue
+            }
             let size = scenario.request.nativeSize.limited(to: 960)
             for quality in [PhotoPreviewQuality.fast, .balanced, .standard] {
                 report.append(gpuOnly ? try await timeGPU(scenario, tier: quality.rawValue, size: size, quality: quality, output: output)
@@ -98,10 +116,10 @@ enum PhotoGPUCheck {
 
     /// The material-and-light stage: three coloured lights, a latex film Heart, a solid glass sphere and the
     /// imported Round P balloon with its preset walls and coloured membrane shadows, seen wide and close.
-    private static func studioScenarios(roundModel: URL) async throws -> [Scenario] {
+    private static func studioScenarios(roundModel: URL, photoreal: Bool) async throws -> [Scenario] {
         let stage = try await PhotoMaterialLightCheck.makeStage(roundModel: roundModel)
         let photography = stage.photography
-        photography.setPhotorealistic(true)
+        photography.setPhotorealistic(photoreal)
         photography.setPhotoLightingEnabled(true)
         try addThreeLights(photography, camera: stage.scene.editorCamera, focus: [0, 0.55, 0])
         let heartKind = try OffscreenCheck.value(stage.scene.workspaceObject(stage.heart)?.kind, "the Heart kind")
@@ -116,12 +134,13 @@ enum PhotoGPUCheck {
         let wide = try photography.prepareRender(objects: stage.objects, mode: photography.renderMode)
         let close = try photography.prepareRender(objects: stage.objects, mode: photography.renderMode,
                                                   workspaceCamera: stage.closeUp)
-        return [Scenario(name: "studio-three-lights", request: wide, depthRevision: photography.depthEditRevision),
-                Scenario(name: "round-p-closeup", request: close, depthRevision: photography.depthEditRevision)]
+        let prefix = photoreal ? "" : "preview-"
+        return [Scenario(name: prefix + "studio-three-lights", request: wide, depthRevision: photography.depthEditRevision),
+                Scenario(name: prefix + "round-p-closeup", request: close, depthRevision: photography.depthEditRevision)]
     }
 
     /// A user VRM with MToon textures and outlines beside a film balloon, under the key, fill and two lights.
-    private static func vrmScenario(_ url: URL) async throws -> Scenario {
+    private static func vrmScenario(_ url: URL, photoreal: Bool) async throws -> Scenario {
         let scene = SceneState()
         scene.isPaused = true
         let balloon = try OffscreenCheck.value(scene.selectedObject?.id, "the built-in Heart")
@@ -131,7 +150,7 @@ enum PhotoGPUCheck {
         let photography = PhotoBackground()
         try await scene.vrm.load(from: url, rightEdge: -0.1)
         photography.presentVRM(camera: camera)
-        photography.setPhotorealistic(true)
+        photography.setPhotorealistic(photoreal)
         photography.setPhotoLightingEnabled(true)
         try addLight(.point, photography, camera: camera) {
             $0.position = [-1.0, 1.8, 1.4]
@@ -149,13 +168,13 @@ enum PhotoGPUCheck {
         photography.setPhotoMaterial(.custom(PhotoMaterialChoice.startingParameters(for: kind, current: nil)), for: balloon)
         let subject = try OffscreenCheck.value(scene.vrm.subject, "the loaded VRM")
         let request = try photography.prepareRender(objects: scene.objects, mode: photography.renderMode, vrm: subject)
-        return Scenario(name: "vrm-" + url.deletingPathExtension().lastPathComponent, request: request,
-                        depthRevision: photography.depthEditRevision)
+        return Scenario(name: (photoreal ? "" : "preview-") + "vrm-" + url.deletingPathExtension().lastPathComponent,
+                        request: request, depthRevision: photography.depthEditRevision)
     }
 
     /// A real iPhone portrait with depth: aligned depth, three lights, a film Heart, glass, an opaque box,
     /// the registered ground receiver and the soft photo occlusion.
-    private static func photoScenario(_ url: URL) async throws -> Scenario {
+    private static func photoScenario(_ url: URL, photoreal: Bool) async throws -> Scenario {
         let camera = WorkspaceCamera(yaw: 0, tilt: 0, distance: 3)
         let photography = PhotoBackground()
         try await photography.load(from: url, camera: camera)
@@ -178,7 +197,7 @@ enum PhotoGPUCheck {
         let glass = scene.add(.sphere)
         scene.setPosition(place(1.05, 0.2, -0.3), for: glass)
         let box = SceneObject(kind: .box, name: "Box", position: place(1.6, 0.05, -0.55), size: [0.35, 0.3, 0.3])
-        photography.setPhotorealistic(true)
+        photography.setPhotorealistic(photoreal)
         photography.setPhotoLightingEnabled(true)
         try addThreeLights(photography, camera: view, focus: SIMD3<Double>(place(1.3, 0, -0.2)))
         let heartKind = try OffscreenCheck.value(scene.workspaceObject(heart)?.kind, "the Heart kind")
@@ -196,7 +215,167 @@ enum PhotoGPUCheck {
         }
         photography.setOcclusionBlurStrength(0.6)
         let request = try photography.prepareRender(objects: scene.objects + [box], mode: photography.renderMode)
-        return Scenario(name: "iphone-portrait", request: request, depthRevision: photography.depthEditRevision)
+        var scenario = Scenario(name: (photoreal ? "" : "preview-") + "iphone-portrait", request: request,
+                                depthRevision: photography.depthEditRevision)
+        // The drag moves the heart sideways a few millimetres per pointer sample.
+        let objects = scene.objects
+        let sideways = SIMD3<Float>(right)
+        scenario.drag = Drag(moving: heart) { step in
+            let moved = objects.map { object -> SceneObject in
+                guard object.id == heart else { return object }
+                var copy = object
+                copy.position += sideways * (0.004 * Float(step))
+                return copy
+            }
+            return try photography.prepareRender(objects: moved + [box], mode: photography.renderMode)
+        }
+        return scenario
+    }
+
+    /// BX-39 at full size: a balloon half behind an in-focus occluding edge of a real depth photo (the pug's head,
+    /// the rim of the tea glass), where the depth map is about a fifth of the photo's resolution.
+    private static func edgeScenario(_ url: URL, painted: Bool = false) async throws -> Scenario {
+        let camera = WorkspaceCamera(focus: .zero, yaw: 0, tilt: 0, distance: 6)
+        let photography = PhotoBackground()
+        try await photography.load(from: url, camera: camera, applyCameraExif: false)
+        photography.setHDREnabled(true)
+        let source = try OffscreenCheck.value(photography.photo, "loaded photo")
+        let depth = try OffscreenCheck.value(source.depth, "photo depth")
+        // Going down each central column, the first strong far-to-near jump; keep the strongest.
+        var best: (point: SIMD2<Float>, ratio: Float)?
+        for column in stride(from: Float(0.3), through: 0.7, by: 0.01) {
+            let x = min(depth.width - 1, Int(column * Float(depth.width)))
+            for y in Int(0.15 * Float(depth.height))..<Int(0.85 * Float(depth.height)) {
+                let far = depth.values[y * depth.width + x], near = depth.values[(y + 2) * depth.width + x]
+                guard far.isFinite, near.isFinite, far > 0, near > 0, near < 0.75 * far else { continue }
+                let point = SIMD2(column, (Float(y + 2) + 0.5) / Float(depth.height))
+                if best == nil || far / near > best!.ratio { best = (point, far / near) }
+                break
+            }
+        }
+        let edge = try OffscreenCheck.value(best?.point, "an occluding edge in \(url.lastPathComponent)")
+        try OffscreenCheck.require(photography.selectReference(at: edge) && photography.alignDepth(referenceMetres: 1.2),
+                                   "align the depth at the occluder")
+        let scene = SceneState()
+        scene.isPaused = true
+        let balloon = try OffscreenCheck.value(scene.selectedObject?.id, "the built-in balloon")
+        let size = PhotoPreviewSize(source.color)
+        let request = try photography.prepareRender(objects: scene.objects, avatars: [])
+        let geometry = try PhotoCameraGeometry(camera: photography.renderingCamera(workspaceCamera: nil),
+                                               intrinsics: request.projectionIntrinsics(for: size),
+                                               width: size.width, height: size.height)
+        let direction = geometry.direction(for: SIMD2(Double(edge.x) * Double(size.width), Double(edge.y) * Double(size.height)))
+        let position = geometry.eye + 1.5 / simd_dot(direction, geometry.forward) * direction
+        scene.setPosition(SIMD3<Float>(position), for: balloon)
+        photography.setPhotoLightingEnabled(true)
+        var name = "edge-" + url.deletingPathExtension().lastPathComponent
+        if painted {
+            // A hide stroke across the balloon and a reveal one over the occluder, with feather (BX-39 masks).
+            _ = photography.beginOcclusionStroke(on: balloon, mode: .hide, diameter: 0.04, hardness: 0.5, opacity: 1,
+                                                 at: edge + SIMD2(-0.03, -0.05))
+            photography.moveOcclusionStroke(to: edge + SIMD2(0.03, -0.04))
+            photography.finishOcclusionStroke()
+            _ = photography.beginOcclusionStroke(on: balloon, mode: .reveal, diameter: 0.03, hardness: 0.8, opacity: 0.7,
+                                                 at: edge + SIMD2(0.01, 0.02))
+            photography.finishOcclusionStroke()
+            photography.setOcclusionFeather(0.002, for: balloon)
+            name += "-painted"
+        }
+        print("\(name): occluding edge at \(edge), balloon 1.5 m from the camera, 0.3 m behind the occluder")
+        var scenario = Scenario(name: name, request: try photography.prepareRender(objects: scene.objects, avatars: []),
+                                depthRevision: photography.depthEditRevision)
+        scenario.edge = edge
+        let objects = scene.objects
+        let sideways = SIMD3<Float>(geometry.right)
+        scenario.drag = Drag(moving: balloon) { step in
+            let moved = objects.map { object -> SceneObject in
+                guard object.id == balloon else { return object }
+                var copy = object
+                copy.position += sideways * (0.003 * Float(step))
+                return copy
+            }
+            return try photography.prepareRender(objects: moved, avatars: [])
+        }
+        return scenario
+    }
+
+    // MARK: Lightweight preview
+
+    /// CPU against GPU for the lightweight preview: each tier at 960, a drag, the full-size frame, the export and,
+    /// on an occluding edge, crops of both devices.
+    private static func lightweightComparisons(_ scenario: Scenario, output: URL, previewsOnly: Bool) async throws -> [Comparison] {
+        var report: [Comparison] = []
+        let size = scenario.request.nativeSize.limited(to: 960)
+        for quality in [PhotoPreviewQuality.fast, .balanced, .standard] {
+            report.append(try await compare(scenario, tier: quality.rawValue, size: size, quality: quality, output: output))
+        }
+        if let drag = scenario.drag {
+            report.append(try await timeDrag(scenario, drag: drag, size: size))
+        }
+        guard !previewsOnly else { return report }
+        // The complete frame at full size on the standard tier, and the saved export.
+        report.append(try await compare(scenario, tier: "full-size", size: scenario.request.nativeSize, quality: .standard,
+                                        output: output))
+        report.append(try await compare(scenario, tier: "export", size: nil, quality: .standard, output: output))
+        if let edge = scenario.edge {
+            let suffix = PhotoOcclusionRefinement.diagnosticEdgeRefinement ? "" : "-before"
+            for device in [PhotoRenderDevicePreference.cpu, .gpu] {
+                PhotoGPU.diagnosticPreference.withLock { $0 = device }
+                let image = try await scenario.request.exportSnapshot(captureLayers: false).image
+                try writeCrop(image, around: edge, half: 90, scale: 4,
+                              to: output.appendingPathComponent("\(scenario.name)-edge-\(device.rawValue)\(suffix).png"))
+                let inputs = PhotoPreviewCache.Inputs(cache: PhotoPreviewCache(), depthRevision: scenario.depthRevision)
+                let preview = try await scenario.request.render(previewSize: size, editingQuality: .standard,
+                                                                previewInputs: inputs).image
+                try writeCrop(preview, around: edge, half: 40, scale: 6,
+                              to: output.appendingPathComponent("\(scenario.name)-edge960-\(device.rawValue)\(suffix).png"))
+            }
+        }
+        return report
+    }
+
+    /// A drag on the fluid tier: one object moves a little for every frame, through the drag projection.
+    private static func timeDrag(_ scenario: Scenario, drag: Drag, size: PhotoPreviewSize) async throws -> Comparison {
+        var result = Comparison()
+        result.scene = scenario.name
+        result.tier = "drag"
+        result.size = [size.width, size.height]
+        for device in [PhotoRenderDevicePreference.gpu, .cpu] {
+            PhotoGPU.diagnosticPreference.withLock { $0 = device }
+            let inputs = PhotoPreviewCache.Inputs(cache: PhotoPreviewCache(), depthRevision: scenario.depthRevision)
+            let projection = PhotoDragProjection(movingID: drag.moving)
+            var times: [Double] = []
+            for step in 0..<20 {
+                let request = try drag.request(step)
+                let start = ContinuousClock.now
+                _ = try await request.render(previewSize: size, editingQuality: .fast, previewInputs: inputs,
+                                             recordsPreviewDepth: false, dragProjection: projection)
+                times.append((ContinuousClock.now - start) / .milliseconds(1))
+            }
+            if device == .gpu {
+                result.gpuMilliseconds = Array(times.dropFirst(4))
+            } else {
+                result.cpuMilliseconds = Array(times.dropFirst(4))
+            }
+        }
+        print(summary(result))
+        return result
+    }
+
+    private static func writeCrop(_ image: CGImage, around point: SIMD2<Float>, half: Int, scale: Int, to url: URL) throws {
+        let x = Int(point.x * Float(image.width)), y = Int(point.y * Float(image.height))
+        let rect = CGRect(x: max(0, x - half), y: max(0, y - half), width: 2 * half, height: 2 * half)
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let cropped = try OffscreenCheck.value(PhotoOutput.sdrPNGImage(image).cropping(to: rect), "crop \(url.lastPathComponent)")
+        let width = cropped.width * scale, height = cropped.height * scale
+        guard let space = CGColorSpace(name: CGColorSpace.displayP3),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            throw OffscreenCheck(step: "crop context")
+        }
+        context.interpolationQuality = .none
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+        try write(try OffscreenCheck.value(context.makeImage(), "scaled crop"), to: url, sdr: false)
     }
 
     // MARK: Rendering

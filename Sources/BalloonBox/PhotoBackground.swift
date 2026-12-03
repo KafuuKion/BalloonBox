@@ -89,7 +89,8 @@ final class PhotoBackground {
         private func occlusionRefinement(editingQuality: PhotoPreviewQuality, depthScale: Float?) -> PhotoOcclusionRefinement {
             let measures = fixedPhoto && occlusion.blurStrength > 0 && editingQuality != .fast && depthScale != nil
             let model = measures ? originalDepth.flatMap { PhotoDefocusModel.cached(color: photo.color, depth: $0) } : nil
-            return PhotoOcclusionRefinement(settings: fixedPhoto ? occlusion : PhotoOcclusionSettings(), model: model)
+            return PhotoOcclusionRefinement(settings: fixedPhoto ? occlusion : PhotoOcclusionSettings(), model: model,
+                                            refinesEdges: fixedPhoto && depthScale != nil && photo.depth != nil)
         }
 
         var nativeSize: PhotoPreviewSize { studioOutputSize ?? PhotoPreviewSize(photo.color) }
@@ -198,6 +199,7 @@ final class PhotoBackground {
             let developsLens = lens.isEnabled && editingQuality != .fast
             let hasCommonLensDepth = photo.depth?.accuracy != .relative || depthScale != nil
             let worker = Task.detached(priority: .userInitiated) { [self] () async throws -> Frame in
+                let started = ContinuousClock.now
                 let renderObjects = try posedPhotoObjects()
                 let layerCapture = captureLayers ? PhotoLayerCapture(subjects: objectSubjects ?? layerSubjects) : nil
                 let depthEdges: PhotoOcclusionSampling.EdgeFlags? = if let previewInputs, let depth = photo.depth, depthScale != nil,
@@ -220,6 +222,25 @@ final class PhotoBackground {
                 let occlusion = occlusionRefinement(editingQuality: editingQuality, depthScale: depthScale)
                 switch mode {
                 case .preview:
+                    let recordsDepth = recordsPreviewDepth || (developsLens && hasCommonLensDepth)
+                    // BX-41: raster, shadows, composite and matte on the GPU (BB-D26).
+                    if let gpu = PhotoGPUPreview.route(objects: renderObjects, capturesLayers: layerCapture != nil,
+                                                       needsSurface: developsLens && !hasCommonLensDepth) {
+                        do {
+                            (image, depth) = try await gpu.render(.init(
+                                objects: renderObjects, frame: cameraGeometry, lighting: lighting,
+                                shadows: lighting != nil && editingQuality != .fast, sceneCache: previewInputs?.cache.rayScene,
+                                photo: photo, depthScale: depthScale, preparedPlate: background, occlusion: occlusion,
+                                recordsDepth: recordsDepth))
+                            evidence = nil
+                            break
+                        } catch {
+                            // As for photoreal frames, a GPU failure other than cancellation renders this frame on the CPU.
+                            if error is CancellationError || Task.isCancelled { throw error }
+                            PhotoGPU.log("preview GPU failed, this frame uses the CPU: \(error)")
+                        }
+                    }
+                    let cpuStarted = ContinuousClock.now
                     var surface: ProjectedSurface
                     if let dragProjection, layerCapture == nil {
                         surface = try dragProjection.project(renderObjects, camera: camera, intrinsics: intrinsics,
@@ -239,17 +260,19 @@ final class PhotoBackground {
                     }
                     let plate = occlusion.isActive ? try background ?? LinearPhotoImage(photo.color, width: width, height: height)
                         : background
+                    // With the colour edge refinement the matte places the occlusion edge (BB-D26).
+                    let refinesEdges = occlusion.edgeGuide(photo: photo, depthScale: depthScale, width: width, height: height) != nil
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: plate, depthEdges: depthEdges, layerCapture: layerCapture,
-                                                          recordsVisibleDepth: recordsPreviewDepth ||
-                                                              (developsLens && hasCommonLensDepth))
+                                                          recordsVisibleDepth: recordsDepth, guidesEdges: !refinesEdges)
+                    let cpuComposited = ContinuousClock.now
                     if occlusion.isActive, let plate {
                         try Task.checkCancellation()
                         let objectDepth = try photoOcclusionObjectDepths(renderObjects, masks: occlusion.paintedMasks,
                                                                          camera: camera, intrinsics: intrinsics,
                                                                          width: width, height: height)
                         let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
-                                                                             depthScale: depthScale)
+                                                                             depthScale: depthScale, plate: plate)
                         if let matte = occlusion.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
                                                        objectDepth: objectDepth) {
                             var layers = layerCapture?.result.withLock { $0?.pixels }
@@ -262,6 +285,11 @@ final class PhotoBackground {
                         }
                     }
                     if developsLens { lensSurface = surface }
+                    if PhotoGPU.logsTimings {
+                        func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+                        PhotoGPU.log("CPU preview \(width)x\(height): raster+composite \(ms(cpuComposited - cpuStarted)) ms, " +
+                                     "matte \(ms(ContinuousClock.now - cpuComposited)) ms")
+                    }
                     evidence = nil
                 case .photorealistic(let membranes):
                     (image, evidence, depth) = try await renderPhotoTransmission(
@@ -274,6 +302,7 @@ final class PhotoBackground {
                     )
                 }
                 try Task.checkCancellation()
+                let rendered = ContinuousClock.now
                 let layerExport = layerCapture.flatMap { capture in
                     capture.result.withLock { $0 }.map {
                         PhotoLayerExport(subjects: capture.subjects, capture: $0, sharp: image, hasLens: developsLens)
@@ -324,6 +353,11 @@ final class PhotoBackground {
                 // Only display frames leave this renderer with an SDR presentation.
                 let sdr = try requiresSDRPresentation ? PhotoOutput.presentationImage(master, hdrEnabled: false) : master
                 let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
+                if PhotoGPU.logsTimings {
+                    func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+                    PhotoGPU.log("frame \(width)x\(height) \(editingQuality.rawValue) \(mode.label): render \(ms(rendered - started)) ms, " +
+                                 "lens and output \(ms(ContinuousClock.now - rendered)) ms")
+                }
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,
                              incompleteModels: incompleteModels, transmission: evidence, photoDepth: photoDepth,
@@ -660,6 +694,7 @@ final class PhotoBackground {
             if studioFramingIsIndependent { self.camera.equivalentFocalLengthMM = focal }
         }
         showsPreview = true
+        PhotoGPUPreview.prewarm()
         refresh()
     }
 
@@ -1098,6 +1133,7 @@ final class PhotoBackground {
             }
         }
         if isPhotorealistic { PhotoGPU.prewarm() }
+        if showsPreview { PhotoGPUPreview.prewarm() }
         refresh()
     }
 
@@ -1131,6 +1167,7 @@ final class PhotoBackground {
         photoLighting = loaded?.lighting
         usesPhotoLighting = usesPhotoLighting && photoLighting != nil
         photoSourceRevision = UUID()
+        if loaded != nil { PhotoGPUPreview.prewarm() }
     }
 
     private static func readEmbeddedPhoto(_ original: ProjectAttachmentArchive.Photo, resource: SceneDocument.Resource,

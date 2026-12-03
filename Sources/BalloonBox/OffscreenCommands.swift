@@ -198,10 +198,15 @@ enum OffscreenCommands {
             func value(_ name: String) -> String? {
                 arguments.firstIndex(of: name).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
             }
+            // --lightweight compares the lightweight preview instead; each --edge-photo adds a balloon behind an
+            // in-focus occluding edge of that depth photo, with full-size crops of both devices.
+            let edgePhotos = arguments.indices.filter { arguments[$0] == "--edge-photo" && $0 + 1 < arguments.count }
+                .map { URL(fileURLWithPath: arguments[$0 + 1]) }
             try await PhotoGPUCheck.run(output: url(2), roundModel: url(3), vrm: value("--vrm").map(URL.init(fileURLWithPath:)),
                                         photo: value("--photo").map(URL.init(fileURLWithPath:)),
                                         cpuExports: arguments.contains("--cpu-exports"), gpuOnly: arguments.contains("--gpu-only"),
-                                        only: value("--only"), previewsOnly: arguments.contains("--previews-only"))
+                                        only: value("--only"), previewsOnly: arguments.contains("--previews-only"),
+                                        lightweight: arguments.contains("--lightweight"), edgePhotos: edgePhotos)
         case "--offscreen-photo-occlusion-mask-check":
             guard arguments.count == 4 else { usage("--offscreen-photo-occlusion-mask-check <depth-photo> <output-directory>") }
             try await PhotoOcclusionMaskCheck.run(photoURL: url(2), output: url(3))

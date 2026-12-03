@@ -10,10 +10,11 @@ import Synchronization
 /// `PhotoRayTracer`. Request building, compositing, the lens and PSD layers stay on the CPU.
 final class PhotoGPU: @unchecked Sendable {
     let device: MTLDevice
-    private let queue: MTLCommandQueue
+    /// Shared with the preview (PhotoGPUPreview), so its kernels run after the structures this queue builds.
+    let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     /// Indexed by `samplerIndex`.
-    private let samplers: [MTLSamplerState]
+    let samplers: [MTLSamplerState]
     private let placeholder: MTLBuffer
     private let textures = Mutex<[ObjectIdentifier: CachedTexture]>([:])
 
@@ -83,7 +84,7 @@ final class PhotoGPU: @unchecked Sendable {
 
     private static let addressModes: [MTLSamplerAddressMode] = [.clampToEdge, .mirrorRepeat, .repeat]
 
-    private static func samplerIndex(_ texture: PhotoTexture) -> Int {
+    static func samplerIndex(_ texture: PhotoTexture) -> Int {
         func wrap(_ mode: PhotoTexture.Wrap) -> Int {
             switch mode {
             case .clamped: 0
@@ -94,7 +95,7 @@ final class PhotoGPU: @unchecked Sendable {
         return wrap(texture.wrapS) * 6 + wrap(texture.wrapT) * 2 + (texture.filter == .nearest ? 0 : 1)
     }
 
-    fileprivate func texture(for image: PhotoTextureImage) throws -> MTLTexture {
+    func texture(for image: PhotoTextureImage) throws -> MTLTexture {
         let key = ObjectIdentifier(image)
         if let cached = textures.withLock({ $0[key].flatMap { $0.image === image ? $0.texture : nil } }) { return cached }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: image.width,
@@ -114,14 +115,14 @@ final class PhotoGPU: @unchecked Sendable {
         return texture
     }
 
-    fileprivate func makeBuffer<T>(_ values: [T]) throws -> MTLBuffer {
+    func makeBuffer<T>(_ values: [T]) throws -> MTLBuffer {
         guard !values.isEmpty else { return placeholder }
         let buffer = values.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         guard let buffer else { throw PhotoGPUError("无法分配\(MemoryLayout<T>.stride * values.count)字节的GPU缓冲") }
         return buffer
     }
 
-    fileprivate func makeBuffer(length: Int) throws -> MTLBuffer {
+    func makeBuffer(length: Int) throws -> MTLBuffer {
         guard let buffer = device.makeBuffer(length: max(16, length), options: .storageModeShared) else {
             throw PhotoGPUError("无法分配\(length)字节的GPU缓冲")
         }
@@ -197,7 +198,7 @@ extension PhotoGPU {
 
 // MARK: - Records shared with the kernel
 
-private struct GPUObjectRecord {
+struct GPUObjectRecord {
     var positions: UInt64 = 0
     var indices: UInt64 = 0
     var normals: UInt64 = 0
@@ -213,7 +214,7 @@ private struct GPUObjectRecord {
     var vertexCount: UInt32 = 0
 }
 
-private struct GPUSurfaceRecord {
+struct GPUSurfaceRecord {
     var albedo: SIMD4<Float> = .zero
     var kind: UInt32 = 0
     var material: UInt32 = 0
@@ -225,7 +226,7 @@ private struct GPUSurfaceRecord {
     var pad: UInt32 = 0
 }
 
-private struct GPUMaterialRecord {
+struct GPUMaterialRecord {
     var baseColorFactor: SIMD4<Float> = .one
     var shade: SIMD4<Float> = .zero
     var emission: SIMD4<Float> = .zero
@@ -243,7 +244,7 @@ private struct GPUOpticsRecord {
     var extra: SIMD4<Float>
 }
 
-private struct GPUEmitterRecord {
+struct GPUEmitterRecord {
     var radiance: SIMD4<Float>
     var worldDirection: SIMD4<Float>
     var viewDirection: SIMD4<Float>
@@ -253,7 +254,7 @@ private struct GPUEmitterRecord {
     var viewAxis: SIMD4<Float>
 }
 
-private struct GPUTextureEntry {
+struct GPUTextureEntry {
     var texture: MTLResourceID
     var sampler: MTLResourceID
 }
@@ -356,7 +357,7 @@ final class PhotoGPUSceneCache: Sendable {
 }
 
 /// A frame's scene: an instance structure over the object geometries and the records the kernel reads.
-private struct PhotoGPUScene {
+struct PhotoGPUScene {
     let instances: MTLAccelerationStructure?
     let objects: MTLBuffer
     let surfaces: MTLBuffer
@@ -443,7 +444,7 @@ extension PhotoGPU {
     /// Prepares the frame's acceleration structures and records. Unchanged objects keep their structure;
     /// a moved or deformed object with the same faces refits into a new one; anything else rebuilds.
     /// The build is committed before the function returns, so later traces on the queue see it complete.
-    fileprivate func prepareScene(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial],
+    func prepareScene(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial],
                                   cache: PhotoGPUSceneCache?) throws -> PhotoGPUScene {
         let previous = cache?.lookup() ?? [:]
         var next: [PhotoGPUSceneCache.Key: PhotoGPUGeometry] = [:]
@@ -1094,14 +1095,32 @@ extension PhotoGPU {
         if let refinement = occlusionMatte, refinement.isActive {
             try Task.checkCancellation()
             let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
-            let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
-                                                  width: width, height: height)
-            let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
-                                                             intrinsics: projectionIntrinsics, width: width, height: height)
-            let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
-                                                                 depthScale: depthScale)
-            if let matte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
-                                            objectDepth: objectDepth) {
+            var gpuMatte: PhotoOcclusionMatte??
+            if let preview = PhotoGPUPreview.route(objects: objects, capturesLayers: false, needsSurface: false) {
+                // BX-41 stage 2: the lightweight raster and the matte on the GPU. A failure computes it on the CPU.
+                let frame = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics, width: width, height: height)
+                do {
+                    gpuMatte = .some(try await preview.occlusionMatte(objects: objects, frame: frame, photo: photo, depthScale: depthScale,
+                                                                      plate: background, occlusion: refinement))
+                } catch {
+                    if error is CancellationError || Task.isCancelled { throw error }
+                    Self.log("occlusion matte GPU failed, using the CPU: \(error)")
+                }
+            }
+            let occlusionMatte: PhotoOcclusionMatte?
+            if let gpuMatte {
+                occlusionMatte = gpuMatte
+            } else {
+                let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
+                                                      width: width, height: height)
+                let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
+                                                                 intrinsics: projectionIntrinsics, width: width, height: height)
+                let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
+                                                                     depthScale: depthScale, plate: background)
+                occlusionMatte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
+                                                  objectDepth: objectDepth)
+            }
+            if let matte = occlusionMatte {
                 let pixels = matte.changedPixels
                 var open: [Int: SIMD4<Float>] = [:]
                 if !pixels.isEmpty, scene.instances != nil {

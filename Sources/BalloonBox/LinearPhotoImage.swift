@@ -18,6 +18,12 @@ struct LinearPhotoImage: Equatable, Sendable {
         pixels = .init(repeating: .zero, count: width * height)
     }
 
+    /// Stored pixels read back from the GPU, row-major.
+    init(width: Int, height: Int, copying stored: UnsafeBufferPointer<SIMD4<Float16>>) {
+        precondition(stored.count == width * height)
+        self.init(width: width, height: height, pixels: Array(stored))
+    }
+
     private init(width: Int, height: Int, pixels: [SIMD4<Float16>]) {
         self.width = width
         self.height = height

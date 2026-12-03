@@ -388,21 +388,39 @@ struct PhotoOcclusionRefinement: Sendable {
     let model: PhotoDefocusModel?
     /// Masks with strokes or feather, in a stable order.
     let paintedMasks: [PhotoOcclusionMask]
+    /// The aligned photo depth's edges follow the photo's colour (BB-D26) at sizes where the map is coarse.
+    let refinesEdges: Bool
 
-    init(settings: PhotoOcclusionSettings, model: PhotoDefocusModel?) {
+    #if BALLOONBOX_OFFSCREEN
+    /// Diagnostic builds only: BBOX_OCCLUSION_EDGE=off keeps the earlier depth-cell edge, for before and after images.
+    static let diagnosticEdgeRefinement = ProcessInfo.processInfo.environment["BBOX_OCCLUSION_EDGE"] != "off"
+    #else
+    static let diagnosticEdgeRefinement = true
+    #endif
+
+    init(settings: PhotoOcclusionSettings, model: PhotoDefocusModel?, refinesEdges: Bool = false) {
         self.settings = settings
         self.model = settings.blurStrength > 0 ? model : nil
+        self.refinesEdges = refinesEdges && Self.diagnosticEdgeRefinement
         paintedMasks = settings.masks.values.filter { !$0.isEmpty }.sorted { $0.objectID.uuidString < $1.objectID.uuidString }
     }
 
     var softensDepthEdges: Bool { model != nil }
-    var isActive: Bool { softensDepthEdges || !paintedMasks.isEmpty }
+    var isActive: Bool { softensDepthEdges || !paintedMasks.isEmpty || refinesEdges }
+
+    /// The colour edge refinement of a render at this size, if it applies. The compositor then keeps the hard
+    /// per-pixel depth test and leaves the edge to the matte.
+    func edgeGuide(photo: FixedCameraPhoto, depthScale: Float?, width: Int, height: Int) -> PhotoOcclusionEdgeGuide? {
+        refinesEdges ? PhotoOcclusionEdgeGuide(map: photo.depth, depthScale: depthScale, width: width, height: height) : nil
+    }
 
     struct Photograph {
         let width: Int
         let height: Int
         let photo: FixedCameraPhoto
         let depthScale: Float?
+        /// The plate at the render's size: the guide of the edge refinement.
+        var plate: LinearPhotoImage? = nil
 
         /// The photographed camera depth and its raw map sample, at the compositor's center sample.
         func sample(x: Int, y: Int) -> (camera: Float, map: Float)? {
@@ -415,19 +433,21 @@ struct PhotoOcclusionRefinement: Sendable {
     /// frame; `objectDepth` holds each painted object's own nearest surface.
     func matte(photograph: Photograph, virtualDepth: [Float], objectDepth: [UUID: [Float]]) -> PhotoOcclusionMatte? {
         let (width, height) = (photograph.width, photograph.height)
-        guard isActive, virtualDepth.count == width * height else { return nil }
+        let plate = photograph.plate.flatMap { $0.width == width && $0.height == height ? $0 : nil }
+        let guide = plate == nil ? nil : edgeGuide(photo: photograph.photo, depthScale: photograph.depthScale,
+                                                   width: width, height: height)
+        guard softensDepthEdges || !paintedMasks.isEmpty || guide != nil, virtualDepth.count == width * height else { return nil }
+        let started = ContinuousClock.now
         var covered = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
         for y in 0..<height {
             for x in 0..<width where virtualDepth[y * width + x].isFinite { covered.include(x: x, y: y) }
         }
         guard !covered.isEmpty else { return nil }
+        let coveredDone = ContinuousClock.now
         let long = max(width, height), short = Float(min(width, height))
-        // A blur wider than a twentieth of the frame is not an edge any more.
-        let cap = 0.05 * short
-        let dofBound = min(cap, settings.blurStrength * (model?.maximumSigma(renderLongEdge: long) ?? 0))
         let masks = paintedMasks
         let featherBound = masks.map { $0.featherFraction * short }.max() ?? 0
-        let reach = Int(ceil(2.5 * (dofBound + featherBound))) + 2
+        let (reach, cap) = extent(width: width, height: height, guide: guide)
         let region = PhotoPixelBounds(top: covered.top - reach, left: covered.left - reach,
                                       bottom: covered.bottom + reach, right: covered.right + reach)
             .intersection(PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width))
@@ -438,24 +458,44 @@ struct PhotoOcclusionRefinement: Sendable {
         // Extend the virtual layer past its silhouette, so the photo still hides it there
         // and a blur does not let the silhouette show through a foreground.
         var virtual = [Float](repeating: .infinity, count: count)
-        for local in 0..<count { virtual[local] = virtualDepth[global(local)] }
+        for row in 0..<rh {
+            let start = (region.top + row) * width + region.left
+            virtual.replaceSubrange((row * rw)..<((row + 1) * rw), with: virtualDepth[start..<(start + rw)])
+        }
+        let copied = ContinuousClock.now
         let virtualSite = Self.nearestSites(width: rw, height: rh, limit: Float(reach)) { virtual[$0].isFinite }
+        let sited = ContinuousClock.now
         var photoDepth = [Float](repeating: .infinity, count: count)
         var mapDepth = [Float](repeating: .infinity, count: count)
         var hard = [Float](repeating: 0, count: count)
-        for local in 0..<count {
-            let x = region.left + local % rw, y = region.top + local / rw
-            if let sample = photograph.sample(x: x, y: y) {
-                photoDepth[local] = sample.camera
-                mapDepth[local] = sample.map
+        if let map = photograph.photo.depth, let scale = photograph.depthScale {
+            // `ScreenDepth.value`: the nearest map sample of each pixel centre, by row and column.
+            let columns = (region.left..<region.right).map { (2 * $0 + 1) * map.width / (2 * width) }
+            let rows = (region.top..<region.bottom).map { (2 * $0 + 1) * map.height / (2 * height) }
+            map.values.withUnsafeBufferPointer { values in
+                for row in 0..<rh {
+                    let base = rows[row] * map.width
+                    for column in 0..<rw {
+                        let local = row * rw + column
+                        let sample = values[base + columns[column]]
+                        if sample.isFinite, sample > 0 {
+                            photoDepth[local] = sample * scale
+                            mapDepth[local] = sample
+                        }
+                        let site = virtualSite[local]
+                        guard site >= 0 else { continue }
+                        // The compositor shows a virtual surface only when it is strictly nearer than the photo.
+                        if photoDepth[local].isFinite, !(virtual[Int(site)] < photoDepth[local]) { hard[local] = 1 }
+                    }
+                }
             }
-            let site = virtualSite[local]
-            guard site >= 0 else { continue }
-            // The compositor shows a virtual surface only when it is strictly nearer than the photo.
-            if photoDepth[local].isFinite, !(virtual[Int(site)] < photoDepth[local]) { hard[local] = 1 }
         }
 
-        var automatic = hard
+        let hardDone = ContinuousClock.now
+        // The hard test steps along the depth map's cells. Move it onto the photo's own edges first.
+        let edge = if let guide, let plate { guide.refine(hard: hard, plate: plate, region: region) } else { hard }
+        let refined = ContinuousClock.now
+        var automatic = edge
         if let model {
             var own = [Float](repeating: 0, count: count)
             for local in 0..<count where hard[local] == 1 {
@@ -472,7 +512,7 @@ struct PhotoOcclusionRefinement: Sendable {
                 let dx = Float(local % rw - Int(site) % rw), dy = Float(local / rw - Int(site) / rw)
                 if (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 { sigma[local] = s }
             }
-            automatic = Self.blur(hard, sigma: sigma, width: rw, height: rh)
+            automatic = Self.blur(edge, sigma: sigma, width: rw, height: rh)
         }
 
         var combined = automatic
@@ -508,54 +548,91 @@ struct PhotoOcclusionRefinement: Sendable {
         }
         var present = [Bool](repeating: false, count: count)
         for local in 0..<count { present[local] = virtual[local].isFinite }
+        if PhotoGPU.logsTimings {
+            func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+            PhotoGPU.log("CPU matte \(rw)x\(rh): covered \(ms(coveredDone - started)), copy \(ms(copied - coveredDone)), " +
+                         "sites \(ms(sited - copied)), hard \(ms(hardDone - sited)) ms, edge \(ms(refined - hardDone)) ms, " +
+                         "rest \(ms(ContinuousClock.now - refined)) ms")
+        }
         return PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: combined, present: present)
     }
 
-    /// Two-pass chamfer propagation of the nearest site, within `limit` pixels.
-    private static func nearestSites(width: Int, height: Int, limit: Float, isSite: (Int) -> Bool) -> [Int32] {
+    /// The matte's margin around the virtual layer, and the widest blur, for a render of this size.
+    func extent(width: Int, height: Int, guide: PhotoOcclusionEdgeGuide?) -> (reach: Int, cap: Float) {
+        let long = max(width, height), short = Float(min(width, height))
+        // A blur wider than a twentieth of the frame is not an edge any more.
+        let cap = 0.05 * short
+        let dofBound = min(cap, settings.blurStrength * (model?.maximumSigma(renderLongEdge: long) ?? 0))
+        let featherBound = paintedMasks.map { $0.featherFraction * short }.max() ?? 0
+        return (Int(ceil(2.5 * (dofBound + featherBound))) + 2 + (guide?.reach ?? 0), cap)
+    }
+
+    /// The nearest site within `limit` pixels by jump flooding (Rong and Tan 2006): steps from the power of two
+    /// at or above the limit down to one, then one more step of one. Ties go to the lower site index. The GPU
+    /// (`matteJumpFlood`) runs the same passes, so both devices pick the same sites. Here a site is packed as
+    /// y · 65536 + x, which orders like its index and needs no division.
+    static func nearestSites(width: Int, height: Int, limit: Float, isSite: (Int) -> Bool) -> [Int32] {
         let count = width * height
-        var site = [Int32](repeating: -1, count: count)
-        for index in 0..<count where isSite(index) { site[index] = Int32(index) }
-        func distanceSquared(_ index: Int, _ other: Int32) -> Int {
-            let dx = index % width - Int(other) % width, dy = index / width - Int(other) / width
-            return dx * dx + dy * dy
-        }
-        func relax(_ index: Int, _ neighbor: Int) {
-            let candidate = site[neighbor]
-            guard candidate >= 0 else { return }
-            if site[index] < 0 || distanceSquared(index, candidate) < distanceSquared(index, site[index]) {
-                site[index] = candidate
-            }
-        }
+        guard width < 65536, height < 32768 else { return [Int32](repeating: -1, count: count) }
+        var current = [Int32](repeating: -1, count: count)
         for y in 0..<height {
-            for x in 0..<width {
-                let i = y * width + x
-                if x > 0 { relax(i, i - 1) }
-                if y > 0 {
-                    relax(i, i - width)
-                    if x > 0 { relax(i, i - width - 1) }
-                    if x + 1 < width { relax(i, i - width + 1) }
-                }
-            }
-            for x in stride(from: width - 2, through: 0, by: -1) { relax(y * width + x, y * width + x + 1) }
+            for x in 0..<width where isSite(y * width + x) { current[y * width + x] = Int32(y << 16 | x) }
         }
-        for y in stride(from: height - 1, through: 0, by: -1) {
-            for x in stride(from: width - 1, through: 0, by: -1) {
-                let i = y * width + x
-                if x + 1 < width { relax(i, i + 1) }
-                if y + 1 < height {
-                    relax(i, i + width)
-                    if x + 1 < width { relax(i, i + width + 1) }
-                    if x > 0 { relax(i, i + width - 1) }
+        var step = 1
+        while Float(step) < limit { step *= 2 }
+        var steps: [Int] = []
+        while step >= 1 { steps.append(step); step /= 2 }
+        steps.append(1)
+        var next = current
+        for jump in steps {
+            current.withUnsafeMutableBufferPointer { source in
+                let read = UncheckedSendableBuffer(source)
+                next.withUnsafeMutableBufferPointer { target in
+                    let output = UncheckedSendableBuffer(target)
+                    DispatchQueue.concurrentPerform(iterations: height) { y in
+                        let input = read.buffer.baseAddress!, result = output.buffer.baseAddress! + y * width
+                        for x in 0..<width {
+                            var best = input[y * width + x]
+                            var bestDistance = Int.max
+                            if best >= 0 {
+                                let dx = x - Int(best & 0xffff), dy = y - Int(best >> 16)
+                                bestDistance = dx * dx + dy * dy
+                            }
+                            for j in -1...1 {
+                                let ny = y + j * jump
+                                guard ny >= 0, ny < height else { continue }
+                                let row = input + ny * width
+                                for i in -1...1 where i != 0 || j != 0 {
+                                    let nx = x + i * jump
+                                    guard nx >= 0, nx < width else { continue }
+                                    let candidate = row[nx]
+                                    guard candidate >= 0 else { continue }
+                                    let dx = x - Int(candidate & 0xffff), dy = y - Int(candidate >> 16)
+                                    let distance = dx * dx + dy * dy
+                                    if distance < bestDistance || (distance == bestDistance && candidate < best) {
+                                        best = candidate
+                                        bestDistance = distance
+                                    }
+                                }
+                            }
+                            result[x] = best
+                        }
+                    }
                 }
             }
-            for x in 1..<max(1, width) { relax(y * width + x, y * width + x - 1) }
+            swap(&current, &next)
         }
         let limitSquared = Int(ceil(limit * limit))
-        for index in 0..<count where site[index] >= 0 && distanceSquared(index, site[index]) > limitSquared {
-            site[index] = -1
+        for y in 0..<height {
+            for x in 0..<width {
+                let packed = current[y * width + x]
+                guard packed >= 0 else { continue }
+                let sx = Int(packed & 0xffff), sy = Int(packed >> 16)
+                let dx = x - sx, dy = y - sy
+                current[y * width + x] = dx * dx + dy * dy > limitSquared ? -1 : Int32(sy * width + sx)
+            }
         }
-        return site
+        return current
     }
 
     /// Gaussian-like blur with a per-pixel sigma: two box passes of half-width sigma·√1.5 each, read from
