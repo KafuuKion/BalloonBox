@@ -220,6 +220,13 @@ final class PhotoPreviewDelivery {
             if case .pendingObjectPose = self { return true }
             return false
         }
+
+        var frame: PhotoBackground.Frame? {
+            switch self {
+            case .developingLens: nil
+            case .objectPreview(let frame), .pendingObjectPose(let frame), .complete(let frame, _): frame
+            }
+        }
     }
 
     private struct DragFrame {
@@ -326,6 +333,13 @@ final class PhotoPreviewDelivery {
         let objectID = drag.initialObject.id
         let projection = PhotoDragProjection(movingID: objectID)
         let token = drag.token
+        // Grabbed again before the release's frame arrived, the pane still shows an older drag frame.
+        // Show the grabbed pose now instead of when the pointer first moves.
+        if let shown = displayed, shown.revision.forMovingObject(drag.initialObject) == revision, isCurrent(),
+           let object = scene.workspaceObject(objectID), Self.samePose(object, drag.initialObject) {
+            try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
+                                        projection: projection, isCurrent: isCurrent)
+        }
         let changes = Observations<Void, Never>.untilFinished {
             guard scene.sceneHistory?.photoObjectDrag?.token == token,
                   scene.workspaceObject(objectID) != nil else { return .finish }
@@ -410,12 +424,22 @@ final class PhotoPreviewDelivery {
     }
 
     func previewSize(forDrag token: UUID?) -> PhotoPreviewSize? {
-        guard let token, dragFrame?.token == token else { return nil }
-        return dragFrame?.revision.previewSize
+        guard let token else { return nil }
+        if let dragFrame, dragFrame.token == token { return dragFrame.revision.previewSize }
+        // Released before its first drag frame: the frame still shown keeps its size.
+        return displayed?.revision.previewSize
     }
 
     func retainCommittedDragFrame(token: UUID, currentObject: (UUID) -> SceneObject?, previous: Revision, next: Revision) {
-        guard let dragFrame, dragFrame.token == token else { return }
+        guard let dragFrame, dragFrame.token == token else {
+            // Released before the drag's first frame. Keep the newest frame shown, pending the
+            // committed pose, instead of falling back to an older completed frame.
+            if let shown = displayed, shown.revision == previous, previous.source == next.source,
+               let frame = shown.presentation.frame {
+                displayed = (next, .pendingObjectPose(frame))
+            }
+            return
+        }
         self.dragFrame = nil
         guard dragFrame.revision == previous.forMovingObject(dragFrame.object), previous.source == next.source,
               let object = currentObject(dragFrame.object.id) else { return }
