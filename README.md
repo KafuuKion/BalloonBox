@@ -163,6 +163,13 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 
 该入口调用「导入USDZ气球…」使用的产品导入路径，核对米制尺寸、居中枢轴、自动选中、默认固定和气嘴锚位姿，成功后写出 `static-balloon-import.json` 并退出。检查不创建窗口、不渲染、不推进模拟。产品导入仍会构建碰撞索引。
 
+按资产身份放行的载体路径用一条命令复验：Donut P r866 的开放局部膜（4 毫米杆穿孔与偏置压移）、BX-23 与 BX-38、「试验气室」开放与封闭、双压具及其封闭对压，以及可选的 Round Normal H 成对壁施力与锚点。参数为过渡包的 `donut.usdz`、`ContactRod_4mm.usdz` 和 `round_normal_open.usdz`（哈希与代码钉住值不符时跳过 Round）。24 毫米压具和两块压垫由命令在输出目录生成为 GLB，存档也写在那里。release 诊断版约 20 秒。
+
+```sh
+"$app/Contents/MacOS/BalloonBox" --offscreen-carrier-regression-check "$out" \
+  "$pack/Core/Assets/donut.usdz" "$pack/Core/Fixtures/ContactRod_4mm.usdz" "$pack/Additional/Assets/round_normal_open.usdz"
+```
+
 其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。照片类命令所需的深度HEIC由[`make_fixtures.swift`](Experiments/FixedCameraDepth/README.md#复跑)生成，VRM类命令的合成人物由`Experiments/VRMProbe/make_*.py`生成。
 
 ## 现场验收清单
