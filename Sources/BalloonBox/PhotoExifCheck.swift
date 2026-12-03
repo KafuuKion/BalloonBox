@@ -12,6 +12,9 @@ enum PhotoExifCheck {
     // specific to this test folder exercises the app's preferences without editing the user's.
     static func run(phase: String, photoURL: URL, output: URL) async throws {
         guard ["first", "off", "on"].contains(phase) else { throw PhotoCheckError("EXIF检查阶段应为first、off或on。") }
+        // Create the folder first: standardizing drops a /private prefix only for an existing path,
+        // so every phase must name the same preferences domain.
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let id = SHA256.hash(data: Data(output.standardizedFileURL.path.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
         let domain = "local.balloonbox.exif-check." + id
         let defaults = try OffscreenCheck.value(UserDefaults(suiteName: domain), "test preferences domain")
@@ -20,7 +23,6 @@ enum PhotoExifCheck {
         let include = option.state == .on
         try OffscreenCheck.require(option.isEnabled && include == (phase != "off") &&
                                    include == PhotoExportPreferences.includesCaptureMetadata(in: defaults), "restore EXIF choice in process \(ProcessInfo.processInfo.processIdentifier)")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         // Any camera photo with depth works: exported capture fields must equal the source's own.
         let sourceInfo = try properties(photoURL)
         let sourceExif = sourceInfo[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
@@ -64,7 +66,7 @@ enum PhotoExifCheck {
                                        (info[kCGImagePropertyGPSDictionary as String] != nil) == (include && sourceGPS),
                                        "discard source focus coordinates; GPS follows the source and the EXIF choice")
         }
-        try PhotoHDRCheck.readExport(url: heic)
+        try PhotoHDRCheck.readExport(url: heic, masterHasHighlights: frame.image.calculatedContentHeadroom > 1.05)
         let depth = try depthMap(heic)
         if phase != "first" {
             let initial = try depthMap(output.appendingPathComponent("first.heic"))
