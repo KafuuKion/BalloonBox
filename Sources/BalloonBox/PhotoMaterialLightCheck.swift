@@ -49,9 +49,48 @@ enum PhotoMaterialLightCheck {
 
     static func run(output: URL, roundModel: URL?) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try await checkFilmReflectsPassedSurface()
         let stage = try await makeStage(roundModel: roundModel)
         let defaults = try await renderDefaults(stage, output: output)
         try await checkFeatures(stage, defaults: defaults, output: output)
+    }
+
+    /// A single-sided VRM-style surface seen from behind lets the camera ray pass; a thin film behind it must
+    /// still show that surface's front in its reflection (the two-sided cloth rule keeps passed faces out of
+    /// later hits from the same point only).
+    static func checkFilmReflectsPassedSurface() async throws {
+        let camera = WorkspaceCamera(focus: [0, 1, 0], yaw: 0.3, tilt: 0.1, distance: 4)
+        let forward = simd_normalize(camera.focus - camera.eye)
+        func quad(at distance: Float, facing normal: SIMD3<Float>, id: UUID, material: PhotoMaterial?) -> PhotoObject {
+            let mesh = PhotoMesh(positions: [[-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]],
+                                 indices: [0, 1, 2, 0, 2, 3], normals: Array(repeating: [0, 0, 1], count: 4))
+            return PhotoObject(mesh: mesh, position: camera.eye + distance * forward, size: [2, 2, 2],
+                               orientation: simd_quatf(from: [0, 0, 1], to: normal), color: [255, 255, 255, 255],
+                               objectID: id, material: material)
+        }
+        let surfaceID = UUID(), filmID = UUID()
+        var surface = PhotoMaterial()
+        surface.baseColorFactor = [1, 0, 0, 1]
+        let objects = [quad(at: 1.5, facing: forward, id: surfaceID, material: surface),
+                       quad(at: 2.5, facing: -forward, id: filmID, material: nil)]
+        let film = PhotoMaterialParameters(surfaceColor: .one, opacity: 0, absorptionColor: .one, absorptionDensity: 0,
+                                           filmThicknessMM: 0.1, refractiveIndex: 1.5, roughness: 0)
+        let (width, height) = (64, 48)
+        let space = try OffscreenCheck.value(CGColorSpace(name: CGColorSpace.sRGB), "sRGB")
+        let context = try OffscreenCheck.value(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), "plate context")
+        context.setFillColor(CGColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let plate = FixedCameraPhoto(color: try OffscreenCheck.value(context.makeImage(), "plate"), depth: nil,
+                                     auxiliaryKind: nil, orientation: .up, auxiliaryUnavailable: false)
+        let (_, evidence, _) = try await renderPhotoTransmission(objects, membranes: [filmID: .custom(film)], camera: camera,
+            photo: plate, depthScale: nil, width: width, height: height, captureEvidence: true, lighting: nil)
+        let rays = try OffscreenCheck.value(evidence, "film ray evidence").rays.values
+        let crossing = rays.filter { !$0.interfaces.isEmpty }.count
+        let reflecting = rays.filter { $0.reflections.contains { $0.terminalObject == surfaceID } }.count
+        print("film behind a passed surface: \(reflecting) of \(crossing) film rays see the surface in reflection")
+        try OffscreenCheck.require(crossing > 0 && reflecting > crossing / 4,
+                                   "a thin film reflects a surface the camera ray passed from behind")
     }
 
     static func makeStage(roundModel: URL?) async throws -> Stage {
