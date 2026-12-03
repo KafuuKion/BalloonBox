@@ -2973,6 +2973,14 @@ extension WorkspaceARView {
         guard let hit = objectHit(at: point), handle(at: point, objectHit: hit) == nil else { return nil }
         return hit.object.id
     }
+
+    /// How the last left press was interpreted, for diagnosing a press that started no edit.
+    var offscreenPointerDiagnostic: String {
+        let action = pointerAction.map { "\($0.historyLabel) object=\($0.objectID != nil)" } ?? "nil"
+        return "navigation=\(navigationEnabled) boxSelection=\(boxSelectionEnabled) action=\(action) " +
+            "started=\(pointerStart != nil) token=\(pointerStart?.token != nil) navigationDrag=\(navigationDrag != nil) " +
+            "firstResponder=\(window?.firstResponder === self) tool=\(tool)"
+    }
 }
 
 extension SceneViewport {

@@ -80,6 +80,13 @@ enum OnscreenFrameRate {
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
         app.activate()
+        // macOS may leave another app active while the user works in it. The first click on an
+        // inactive window only activates it, so a run there would measure nothing.
+        let activationStart = CACurrentMediaTime()
+        while !window.isKeyWindow, CACurrentMediaTime() - activationStart < 5 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try requireActive(window)
 
         let driver = FrameDriver()
         driver.attach(to: window)
@@ -440,7 +447,16 @@ enum OnscreenFrameRate {
             let grab = try grabPoint(in: view)
             log.grab = log.event()
             mouse(.leftMouseDown, at: grab, in: window)
-            try OffscreenCheck.require(history.photoObjectDrag != nil, "the body drag starts a photo object drag")
+            if history.photoObjectDrag == nil {
+                try requireActive(window)
+                try await Task.sleep(for: .milliseconds(50))
+                let late = history.photoObjectDrag != nil
+                let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+                throw OffscreenCheck(step: "the body drag starts a photo object drag (\(tier.rawValue); busy=\(history.isBusy) " +
+                                     "loading=\(history.isLoadingImport) blocked=\(history.isHistoryNavigationBlocked) " +
+                                     "startedLate=\(late) windowKey=\(window.isKeyWindow) appActive=\(NSApp.isActive) " +
+                                     "frontmost=\(frontmost) \(view.offscreenPointerDiagnostic))")
+            }
             var last = grab
             var dragEvents = 0
             log.dragStart = CACurrentMediaTime()
@@ -504,6 +520,12 @@ enum OnscreenFrameRate {
     }
 
     // MARK: Input
+
+    private static func requireActive(_ window: NSWindow) throws {
+        guard !window.isKeyWindow else { return }
+        let frontmost = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
+        throw OffscreenCheck(step: "the measured window is active (\(frontmost) is in front; run again while the Mac is idle)")
+    }
 
     private static func mouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow, button: Int = 0) {
         let up = type == .leftMouseUp || type == .otherMouseUp
