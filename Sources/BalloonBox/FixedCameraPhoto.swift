@@ -841,9 +841,11 @@ struct ProjectedSurface: Sendable {
     }
 }
 
+/// `guidesEdges` false keeps the hard per-pixel depth test at depth edges, for a render whose occlusion matte
+/// refines them along the photo's colour (BB-D26).
 func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, depthScale: Float?,
                       background: LinearPhotoImage?, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
-                      layerCapture: PhotoLayerCapture? = nil, recordsVisibleDepth: Bool = true
+                      layerCapture: PhotoLayerCapture? = nil, recordsVisibleDepth: Bool = true, guidesEdges: Bool = true
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     if let depthScale, !depthScale.isFinite || depthScale <= 0 {
         throw PhotoCheckError("无法使用当前的照片深度比例。")
@@ -853,7 +855,7 @@ func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, dept
     let result = try compositeLinear(photo, surfaces: [surface], depthScale: depthScale, background: background,
                                      alignedDepthSurface: aligned && collectsDepth ? surface : nil,
                                      colorOnlySurface: collectsDepth ? nil : surface,
-                                     depthEdges: depthEdges, layerCapture: layerCapture)
+                                     depthEdges: depthEdges, layerCapture: layerCapture, guidesEdges: guidesEdges)
     if aligned || !collectsDepth { return result }
     return (result.color, try PhotoFrameDepth.preview(photo: photo, depthScale: depthScale, surface: surface))
 }
@@ -861,7 +863,7 @@ func compositePreview(_ photo: FixedCameraPhoto, surface: ProjectedSurface, dept
 private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurface], depthScale: Float?,
                              background: LinearPhotoImage? = nil, alignedDepthSurface: ProjectedSurface? = nil,
                              colorOnlySurface: ProjectedSurface? = nil, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
-                             layerCapture: PhotoLayerCapture? = nil
+                             layerCapture: PhotoLayerCapture? = nil, guidesEdges: Bool = true
 ) throws -> (color: LinearPhotoImage, depth: PhotoFrameDepth?) {
     var color = try background ?? LinearPhotoImage(photo.color, width: surfaces.first?.color.width, height: surfaces.first?.color.height)
     let (width, height) = (color.width, color.height)
@@ -870,7 +872,8 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     }
     let hasBlendedFragments = surfaces.contains { !$0.fragments.isEmpty }
     let recordsDepth = alignedDepthSurface != nil
-    let occlusion = PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height, edges: depthEdges)
+    let occlusion = guidesEdges ? PhotoOcclusionSampling(map: photo.depth, scale: depthScale, width: width, height: height,
+                                                         edges: depthEdges) : nil
     let backgroundForOcclusion = occlusion == nil ? nil : color
     let plate = layerCapture == nil ? nil : color
     var layerPixels = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }

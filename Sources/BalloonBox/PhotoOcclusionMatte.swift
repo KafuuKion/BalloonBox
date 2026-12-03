@@ -388,21 +388,39 @@ struct PhotoOcclusionRefinement: Sendable {
     let model: PhotoDefocusModel?
     /// Masks with strokes or feather, in a stable order.
     let paintedMasks: [PhotoOcclusionMask]
+    /// The aligned photo depth's edges follow the photo's colour (BB-D26) at sizes where the map is coarse.
+    let refinesEdges: Bool
 
-    init(settings: PhotoOcclusionSettings, model: PhotoDefocusModel?) {
+    #if BALLOONBOX_OFFSCREEN
+    /// Diagnostic builds only: BBOX_OCCLUSION_EDGE=off keeps the earlier depth-cell edge, for before and after images.
+    static let diagnosticEdgeRefinement = ProcessInfo.processInfo.environment["BBOX_OCCLUSION_EDGE"] != "off"
+    #else
+    static let diagnosticEdgeRefinement = true
+    #endif
+
+    init(settings: PhotoOcclusionSettings, model: PhotoDefocusModel?, refinesEdges: Bool = false) {
         self.settings = settings
         self.model = settings.blurStrength > 0 ? model : nil
+        self.refinesEdges = refinesEdges && Self.diagnosticEdgeRefinement
         paintedMasks = settings.masks.values.filter { !$0.isEmpty }.sorted { $0.objectID.uuidString < $1.objectID.uuidString }
     }
 
     var softensDepthEdges: Bool { model != nil }
-    var isActive: Bool { softensDepthEdges || !paintedMasks.isEmpty }
+    var isActive: Bool { softensDepthEdges || !paintedMasks.isEmpty || refinesEdges }
+
+    /// The colour edge refinement of a render at this size, if it applies. The compositor then keeps the hard
+    /// per-pixel depth test and leaves the edge to the matte.
+    func edgeGuide(photo: FixedCameraPhoto, depthScale: Float?, width: Int, height: Int) -> PhotoOcclusionEdgeGuide? {
+        refinesEdges ? PhotoOcclusionEdgeGuide(map: photo.depth, depthScale: depthScale, width: width, height: height) : nil
+    }
 
     struct Photograph {
         let width: Int
         let height: Int
         let photo: FixedCameraPhoto
         let depthScale: Float?
+        /// The plate at the render's size: the guide of the edge refinement.
+        var plate: LinearPhotoImage? = nil
 
         /// The photographed camera depth and its raw map sample, at the compositor's center sample.
         func sample(x: Int, y: Int) -> (camera: Float, map: Float)? {
@@ -415,19 +433,19 @@ struct PhotoOcclusionRefinement: Sendable {
     /// frame; `objectDepth` holds each painted object's own nearest surface.
     func matte(photograph: Photograph, virtualDepth: [Float], objectDepth: [UUID: [Float]]) -> PhotoOcclusionMatte? {
         let (width, height) = (photograph.width, photograph.height)
-        guard isActive, virtualDepth.count == width * height else { return nil }
+        let plate = photograph.plate.flatMap { $0.width == width && $0.height == height ? $0 : nil }
+        let guide = plate == nil ? nil : edgeGuide(photo: photograph.photo, depthScale: photograph.depthScale,
+                                                   width: width, height: height)
+        guard softensDepthEdges || !paintedMasks.isEmpty || guide != nil, virtualDepth.count == width * height else { return nil }
         var covered = PhotoPixelBounds(top: height, left: width, bottom: 0, right: 0)
         for y in 0..<height {
             for x in 0..<width where virtualDepth[y * width + x].isFinite { covered.include(x: x, y: y) }
         }
         guard !covered.isEmpty else { return nil }
         let long = max(width, height), short = Float(min(width, height))
-        // A blur wider than a twentieth of the frame is not an edge any more.
-        let cap = 0.05 * short
-        let dofBound = min(cap, settings.blurStrength * (model?.maximumSigma(renderLongEdge: long) ?? 0))
         let masks = paintedMasks
         let featherBound = masks.map { $0.featherFraction * short }.max() ?? 0
-        let reach = Int(ceil(2.5 * (dofBound + featherBound))) + 2
+        let (reach, cap) = extent(width: width, height: height, guide: guide)
         let region = PhotoPixelBounds(top: covered.top - reach, left: covered.left - reach,
                                       bottom: covered.bottom + reach, right: covered.right + reach)
             .intersection(PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width))
@@ -455,7 +473,9 @@ struct PhotoOcclusionRefinement: Sendable {
             if photoDepth[local].isFinite, !(virtual[Int(site)] < photoDepth[local]) { hard[local] = 1 }
         }
 
-        var automatic = hard
+        // The hard test steps along the depth map's cells. Move it onto the photo's own edges first.
+        let edge = if let guide, let plate { guide.refine(hard: hard, plate: plate, region: region) } else { hard }
+        var automatic = edge
         if let model {
             var own = [Float](repeating: 0, count: count)
             for local in 0..<count where hard[local] == 1 {
@@ -472,7 +492,7 @@ struct PhotoOcclusionRefinement: Sendable {
                 let dx = Float(local % rw - Int(site) % rw), dy = Float(local / rw - Int(site) / rw)
                 if (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 { sigma[local] = s }
             }
-            automatic = Self.blur(hard, sigma: sigma, width: rw, height: rh)
+            automatic = Self.blur(edge, sigma: sigma, width: rw, height: rh)
         }
 
         var combined = automatic
@@ -509,6 +529,16 @@ struct PhotoOcclusionRefinement: Sendable {
         var present = [Bool](repeating: false, count: count)
         for local in 0..<count { present[local] = virtual[local].isFinite }
         return PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: combined, present: present)
+    }
+
+    /// The matte's margin around the virtual layer, and the widest blur, for a render of this size.
+    func extent(width: Int, height: Int, guide: PhotoOcclusionEdgeGuide?) -> (reach: Int, cap: Float) {
+        let long = max(width, height), short = Float(min(width, height))
+        // A blur wider than a twentieth of the frame is not an edge any more.
+        let cap = 0.05 * short
+        let dofBound = min(cap, settings.blurStrength * (model?.maximumSigma(renderLongEdge: long) ?? 0))
+        let featherBound = paintedMasks.map { $0.featherFraction * short }.max() ?? 0
+        return (Int(ceil(2.5 * (dofBound + featherBound))) + 2 + (guide?.reach ?? 0), cap)
     }
 
     /// Two-pass chamfer propagation of the nearest site, within `limit` pixels.

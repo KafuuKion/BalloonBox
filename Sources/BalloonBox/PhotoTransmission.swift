@@ -1652,7 +1652,7 @@ func renderPhotoTransmission(
             let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
                                                              intrinsics: projectionIntrinsics, width: width, height: height)
             let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
-                                                                 depthScale: depthScale)
+                                                                 depthScale: depthScale, plate: background)
             if let matte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
                                             objectDepth: objectDepth) {
                 try Task.checkCancellation()

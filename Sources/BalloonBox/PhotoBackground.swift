@@ -89,7 +89,8 @@ final class PhotoBackground {
         private func occlusionRefinement(editingQuality: PhotoPreviewQuality, depthScale: Float?) -> PhotoOcclusionRefinement {
             let measures = fixedPhoto && occlusion.blurStrength > 0 && editingQuality != .fast && depthScale != nil
             let model = measures ? originalDepth.flatMap { PhotoDefocusModel.cached(color: photo.color, depth: $0) } : nil
-            return PhotoOcclusionRefinement(settings: fixedPhoto ? occlusion : PhotoOcclusionSettings(), model: model)
+            return PhotoOcclusionRefinement(settings: fixedPhoto ? occlusion : PhotoOcclusionSettings(), model: model,
+                                            refinesEdges: fixedPhoto && depthScale != nil && photo.depth != nil)
         }
 
         var nativeSize: PhotoPreviewSize { studioOutputSize ?? PhotoPreviewSize(photo.color) }
@@ -220,6 +221,19 @@ final class PhotoBackground {
                 let occlusion = occlusionRefinement(editingQuality: editingQuality, depthScale: depthScale)
                 switch mode {
                 case .preview:
+                    let recordsDepth = recordsPreviewDepth || (developsLens && hasCommonLensDepth)
+                    // BX-41: raster, shadows, composite and matte on the GPU (BB-D26).
+                    if let gpu = PhotoGPUPreview.route(objects: renderObjects, occlusion: occlusion,
+                                                       capturesLayers: layerCapture != nil,
+                                                       needsSurface: developsLens && !hasCommonLensDepth) {
+                        (image, depth) = try await gpu.render(.init(
+                            objects: renderObjects, frame: cameraGeometry, lighting: lighting,
+                            shadows: lighting != nil && editingQuality != .fast, sceneCache: previewInputs?.cache.rayScene,
+                            photo: photo, depthScale: depthScale, preparedPlate: background, occlusion: occlusion,
+                            recordsDepth: recordsDepth))
+                        evidence = nil
+                        break
+                    }
                     var surface: ProjectedSurface
                     if let dragProjection, layerCapture == nil {
                         surface = try dragProjection.project(renderObjects, camera: camera, intrinsics: intrinsics,
@@ -239,17 +253,18 @@ final class PhotoBackground {
                     }
                     let plate = occlusion.isActive ? try background ?? LinearPhotoImage(photo.color, width: width, height: height)
                         : background
+                    // With the colour edge refinement the matte places the occlusion edge (BB-D26).
+                    let refinesEdges = occlusion.edgeGuide(photo: photo, depthScale: depthScale, width: width, height: height) != nil
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: plate, depthEdges: depthEdges, layerCapture: layerCapture,
-                                                          recordsVisibleDepth: recordsPreviewDepth ||
-                                                              (developsLens && hasCommonLensDepth))
+                                                          recordsVisibleDepth: recordsDepth, guidesEdges: !refinesEdges)
                     if occlusion.isActive, let plate {
                         try Task.checkCancellation()
                         let objectDepth = try photoOcclusionObjectDepths(renderObjects, masks: occlusion.paintedMasks,
                                                                          camera: camera, intrinsics: intrinsics,
                                                                          width: width, height: height)
                         let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
-                                                                             depthScale: depthScale)
+                                                                             depthScale: depthScale, plate: plate)
                         if let matte = occlusion.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
                                                        objectDepth: objectDepth) {
                             var layers = layerCapture?.result.withLock { $0?.pixels }
@@ -660,6 +675,7 @@ final class PhotoBackground {
             if studioFramingIsIndependent { self.camera.equivalentFocalLengthMM = focal }
         }
         showsPreview = true
+        PhotoGPUPreview.prewarm()
         refresh()
     }
 
@@ -1098,6 +1114,7 @@ final class PhotoBackground {
             }
         }
         if isPhotorealistic { PhotoGPU.prewarm() }
+        if showsPreview { PhotoGPUPreview.prewarm() }
         refresh()
     }
 
@@ -1131,6 +1148,7 @@ final class PhotoBackground {
         photoLighting = loaded?.lighting
         usesPhotoLighting = usesPhotoLighting && photoLighting != nil
         photoSourceRevision = UUID()
+        if loaded != nil { PhotoGPUPreview.prewarm() }
     }
 
     private static func readEmbeddedPhoto(_ original: ProjectAttachmentArchive.Photo, resource: SceneDocument.Resource,
