@@ -1079,6 +1079,12 @@ private final class PhotoFocusKeyboardView: NSView {
     override var acceptsFirstResponder: Bool { isPicking }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // Holds keyboard focus only while picking, so VoiceOver then reads what the next click does.
+    override func isAccessibilityElement() -> Bool { isPicking }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "点按对焦" }
+    override func accessibilityHelp() -> String? { "点按摄影画面中的可见表面对焦，按 Esc 取消。" }
+
     func takeFocus() {
         guard let window, window.firstResponder !== self else { return }
         let previous = window.firstResponder

@@ -80,11 +80,13 @@ struct VRMPoseLibraryControls: View {
                         if selectedID == entry.id {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(Color.accentColor)
+                                .accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selectedID == entry.id ? .isSelected : [])
                 .padding(.horizontal, 7)
                 .padding(.vertical, 5)
                 .background(selectedID == entry.id ? Color.accentColor.opacity(0.12) : .clear,
@@ -93,6 +95,7 @@ struct VRMPoseLibraryControls: View {
                 Button("改名", systemImage: "pencil") { beginRename(entry) }
                     .labelStyle(.iconOnly)
                     .help("改名")
+                    .accessibilityLabel("改名「\(entry.name)」")
                     .buttonStyle(.borderless)
             }
         }

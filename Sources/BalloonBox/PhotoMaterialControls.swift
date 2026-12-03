@@ -173,7 +173,9 @@ private struct PhotoMaterialEditor: View {
             .help("白光在材质内走过 1 毫米后保留的颜色。")
         LabeledContent("吸收强度") {
             HStack {
-                Slider(value: $draft.absorptionDensity, in: 0...10)
+                Slider(value: $draft.absorptionDensity, in: 0...10) { Text("吸收强度") }
+                    .labelsHidden()
+                    .accessibilityValue(draft.absorptionDensity.formatted(.number.precision(.significantDigits(1...3))))
                 TextField("吸收强度", value: $draft.absorptionDensity, format: .number.precision(.significantDigits(1...3)))
                     .labelsHidden()
                     .frame(width: 56)
@@ -218,12 +220,16 @@ private struct PhotoMaterialEditor: View {
     }
 
     private func slider(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>, digits: Int = 2) -> some View {
-        LabeledContent(title) {
+        let display = value.wrappedValue.formatted(.number.precision(.fractionLength(digits)))
+        return LabeledContent(title) {
             HStack {
-                Slider(value: value, in: range)
-                Text(value.wrappedValue.formatted(.number.precision(.fractionLength(digits))))
+                Slider(value: value, in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue(display)
+                Text(display)
                     .monospacedDigit()
                     .frame(width: 44, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
         }
     }

@@ -107,6 +107,8 @@ struct BalloonWorkspaceView: View {
         }
         .padding(16)
         .frame(minWidth: 440, minHeight: 270)
+        // The report's only button also answers Esc, as a one-button sheet does.
+        .onExitCommand { objectExportResult = nil }
     }
 
     private var fileDropWindow: some View {
@@ -345,7 +347,7 @@ struct BalloonWorkspaceView: View {
         .alert("无法导出物体", isPresented: Binding(get: { objectExportError != nil }, set: {
             if !$0 { objectExportError = nil }
         })) {
-            Button("好") { objectExportError = nil }
+            Button("好", role: .cancel) { objectExportError = nil }
         } message: {
             Text(objectExportError ?? "")
         }
@@ -1338,6 +1340,7 @@ private struct SceneObjectList: View {
                         if state.penetrationHighlightIDs.contains(object.id) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
+                                .help(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
                                 .accessibilityLabel(object.kind == .vrm ? "锚点穿入人物碰撞体" : "与其他物体穿入")
                         }
                     }
@@ -1849,10 +1852,12 @@ private struct ObjectPoseFields: View {
         ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
             // One row like a labelled text field: the field takes the width after the label.
             HStack {
+                // The field's own label names the axis and unit, so VoiceOver reads it once.
                 Text(name)
+                    .accessibilityHidden(true)
                 LiveCoordinateField(
                     identity: FieldID(owner: owner, rotation: rotation, axis: axis),
-                    accessibilityLabel: "\(rotation ? "旋转" : "位置") \(name)",
+                    accessibilityLabel: rotation ? "旋转 \(name)（度）" : "位置 \(name)（米）",
                     value: { [state, rotation] in
                         state.workspaceObject(owner.objectID).map { (rotation ? $0.rotationDegrees : $0.position)[axis] }
                     }

@@ -169,7 +169,8 @@ struct PhotoDepthEditorView: View {
         }
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
-        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, handleKey: handleCanvasKey,
+        .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, label: tools.displayMode.accessibilityLabel,
+                                            hint: toolInstruction, handleKey: handleCanvasKey,
                                             onFocusLost: { loseCanvasFocus(keepingPausedLasso: true) },
                                             onNavigationStart: interruptForNavigation,
                                             navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
@@ -1110,6 +1111,9 @@ struct PhotoDepthEditorView: View {
 
 private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let view: PhotoDepthCanvasKeyView
+    /// What VoiceOver reads when Tab or a click gives the canvas keyboard focus, as for the SwiftUI canvas.
+    let label: String
+    let hint: String
     let handleKey: (String) -> Bool
     let onFocusLost: () -> Void
     let onNavigationStart: () -> Void
@@ -1122,6 +1126,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
     func updateNSView(_ view: PhotoDepthCanvasKeyView, context: Context) {
+        view.setAccessibilityLabel("深度编辑画布：" + label)
+        view.setAccessibilityHelp(hint)
         view.handleKey = handleKey
         view.onFocusLost = onFocusLost
         view.onNavigationStart = onNavigationStart
@@ -1171,6 +1177,8 @@ final class PhotoDepthCanvasKeyView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
 
     // The SwiftUI canvas owns all pointer input, including the click that gives this view focus.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

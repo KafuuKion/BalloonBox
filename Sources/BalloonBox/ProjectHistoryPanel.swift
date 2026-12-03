@@ -138,6 +138,7 @@ private struct ProjectHistoryPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(current ? "当前位置" : "")
+        .accessibilityAddTraits(current ? .isSelected : [])
         .id(id?.uuidString ?? "start")
     }
 
