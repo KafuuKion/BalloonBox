@@ -128,12 +128,22 @@ enum SceneDocumentPanels {
         return "X \(rounded[0]) Y \(rounded[1]) Z \(rounded[2]) 米" + (sequence ?? "")
     }
 
+    /// Imported models, and VRM people, that share a name, such as several copies of one file.
     private static func namesakeModelGroups(in rows: [SceneState.WorkspaceRow]) -> [[SceneState.WorkspaceObjectRow]] {
         let models = rows.compactMap { row -> SceneState.WorkspaceObjectRow? in
-            guard case .object(let object) = row, case .imported = object.kind else { return nil }
-            return object
+            guard case .object(let object) = row else { return nil }
+            switch object.kind {
+            case .imported, .vrm: return object
+            default: return nil
+            }
         }
-        return Dictionary(grouping: models, by: \.name).values.filter { $0.count > 1 }
+        let groups = Dictionary(grouping: models) { NamesakeKey(isPerson: $0.kind == .vrm, name: $0.name) }
+        return groups.values.filter { $0.count > 1 }
+    }
+
+    private struct NamesakeKey: Hashable {
+        let isPerson: Bool
+        let name: String
     }
 
     /// The models whose rows show a position; this reads no pose.

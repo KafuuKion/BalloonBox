@@ -1508,9 +1508,19 @@ final class VRMPhotoStage {
     /// A new import starts at 0, looping at 1×; a saved record restores its time, loop and rate.
     private static func readMotion(from url: URL, avatar: VRMAvatar, sceneResource: SceneDocument.Resource? = nil,
                                    saved: SceneDocument.Avatar.Motion? = nil) async throws -> Motion {
-        let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url, sceneResource: sceneResource) }
-        let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        let loaded = try await readClip(from: url, sceneResource: sceneResource)
         try Task.checkCancellation()
+        return try motion(loaded, from: url, avatar: avatar, saved: saved)
+    }
+
+    private static func readClip(from url: URL, sceneResource: SceneDocument.Resource?) async throws
+        -> (clip: VRMAnimation, resource: SceneDocument.Resource?) {
+        let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url, sceneResource: sceneResource) }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func motion(_ loaded: (clip: VRMAnimation, resource: SceneDocument.Resource?), from url: URL,
+                               avatar: VRMAvatar, saved: SceneDocument.Avatar.Motion?) throws -> Motion {
         let time = saved?.time ?? 0
         guard (0...loaded.clip.duration).contains(time) else { throw SceneDocument.DocumentError.invalidContents }
         let joints = try avatar.motionJoints(loaded.clip.boneNames)
@@ -1863,6 +1873,13 @@ final class VRMPhotoStage {
         let clipMotion = try await Self.readMotion(from: url, avatar: subject.avatar)
         try Task.checkCancellation()
         guard characters[id] === character, character.motionLoadID == loadID else { throw CancellationError() }
+        // Importing or dropping the very file this person's motion is missing relinks it, keeping the saved
+        // time, loop, rate and springs instead of starting the clip over.
+        if let missing = character.unavailableMotion?.record.resource.sha256?.lowercased(),
+           clipMotion.resource?.sha256?.lowercased() == missing {
+            try await relinkMotion(from: url, for: id)
+            return
+        }
         let rotations = clipMotion.localRotations()
         // A new clip opens paused at its first frame, as the scrub-only import did.
         if character.isPlayingMotion { character.isPlayingMotion = false }
@@ -1871,27 +1888,45 @@ final class VRMPhotoStage {
         character.unavailableMotion = nil
     }
 
+    /// Relinks the person's missing motion to the original file or a byte-identical copy. Other people missing
+    /// the same file relink in the same step, as people do when their VRM is relinked, each at its own saved
+    /// time, loop, rate and springs.
     func relinkMotion(from url: URL, for id: UUID) async throws {
-        guard let character = characters[id], let subject = character.subject,
-              let saved = character.unavailableMotion?.record else { throw MotionFailure.changedSubject }
-        guard let digest = saved.resource.sha256 else { throw SceneDocument.DocumentError.identityUnverified }
+        guard let chosen = characters[id], chosen.subject != nil,
+              let saved = chosen.unavailableMotion?.record else { throw MotionFailure.changedSubject }
+        guard let digest = saved.resource.sha256?.lowercased() else { throw SceneDocument.DocumentError.identityUnverified }
         guard url.pathExtension.lowercased() == "vrma" else { throw VRMAnimation.Failure.invalidFile }
         let reference = try SceneDocument.Resource.capture(url, sha256: digest)
+        let missing = order.compactMap { characters[$0] }.filter { character in
+            character === chosen || (character.subject != nil &&
+                character.unavailableMotion?.record.resource.sha256?.lowercased() == digest)
+        }
         let loadID = UUID()
-        character.motionLoadID = loadID
-        let motion = try await Self.readMotion(from: url, avatar: subject.avatar, sceneResource: reference, saved: saved)
+        for character in missing { character.motionLoadID = loadID }
+        // One read verifies the content fingerprint for everyone.
+        let loaded = try await Self.readClip(from: url, sceneResource: reference)
         try Task.checkCancellation()
-        guard characters[id] === character, character.motionLoadID == loadID,
-              let missing = character.unavailableMotion, missing.record == saved,
-              var current = character.subject else { throw CancellationError() }
+        guard characters[id] === chosen, chosen.motionLoadID == loadID,
+              chosen.unavailableMotion?.record == saved else { throw CancellationError() }
 
-        current.motionRotations = motion.localRotations()
-        var restored = try Self.prepareSubject(current, paused: isPaused, checkpoint: missing.checkpoint,
-                                               locallyPaused: character.spring?.simulation.isLocallyPaused == true,
-                                               anchors: character.anchors, localForce: character.localForce)
-        restored.motion = motion
-        restored.selectedPoseLimb = character.selectedPoseLimb
-        applyRelinkedAvatar(restored)
+        var restored: [DocumentAvatarRestore] = []
+        for character in missing {
+            guard characters[character.id] === character, character.motionLoadID == loadID,
+                  let record = character.unavailableMotion, var current = character.subject else { continue }
+            do {
+                let motion = try Self.motion(loaded, from: url, avatar: current.avatar, saved: record.record)
+                current.motionRotations = motion.localRotations()
+                var next = try Self.prepareSubject(current, paused: isPaused, checkpoint: record.checkpoint,
+                                                   locallyPaused: character.spring?.simulation.isLocallyPaused == true,
+                                                   anchors: character.anchors, localForce: character.localForce)
+                next.motion = motion
+                next.selectedPoseLimb = character.selectedPoseLimb
+                restored.append(next)
+            } catch let error where character !== chosen && !(error is CancellationError) {
+                continue // Another person whose saved motion no longer fits stays missing; the chosen one still relinks.
+            }
+        }
+        for entry in restored { applyRelinkedAvatar(entry) }
     }
 
     func setMotionTime(_ time: Double, for id: UUID) {

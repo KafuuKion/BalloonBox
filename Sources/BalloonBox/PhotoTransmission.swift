@@ -430,24 +430,26 @@ private struct PhotoRayScene: Sendable {
     }
 
     func nearest(_ ray: Ray, after minimum: Double, before maximum: Double,
-                 excluding previous: Int?, query: Query = .camera, subject: UUID? = nil) -> Hit? {
+                 excluding previous: Int?, passed: [Int] = [], query: Query = .camera, subject: UUID? = nil) -> Hit? {
         guard !nodes.isEmpty, minimum < maximum else { return nil }
         var closest = maximum
         var hit: Hit?
-        search(0, ray, minimum, previous, query: query, subject: subject, closest: &closest, hit: &hit)
+        search(0, ray, minimum, previous, passed, query: query, subject: subject, closest: &closest, hit: &hit)
         return hit
     }
 
-    private func search(_ index: Int, _ ray: Ray, _ minimum: Double, _ previous: Int?, query: Query, subject: UUID?,
-                        closest: inout Double, hit: inout Hit?) {
+    private func search(_ index: Int, _ ray: Ray, _ minimum: Double, _ previous: Int?, _ passed: [Int],
+                        query: Query, subject: UUID?, closest: inout Double, hit: inout Hit?) {
         let node = nodes[index]
         guard node.bounds.intersects(ray, after: minimum, before: closest) else { return }
         if let axis = node.axis {
             let forward = ray.direction[axis] >= 0
-            search(forward ? node.start : node.end, ray, minimum, previous, query: query, subject: subject, closest: &closest, hit: &hit)
-            search(forward ? node.end : node.start, ray, minimum, previous, query: query, subject: subject, closest: &closest, hit: &hit)
+            search(forward ? node.start : node.end, ray, minimum, previous, passed, query: query, subject: subject,
+                   closest: &closest, hit: &hit)
+            search(forward ? node.end : node.start, ray, minimum, previous, passed, query: query, subject: subject,
+                   closest: &closest, hit: &hit)
         } else {
-            for index in node.start..<node.end where index != previous {
+            for index in node.start..<node.end where index != previous && (passed.isEmpty || !passed.contains(index)) {
                 let triangle = triangles[index]
                 if let subject, surfaces[triangle.surface].owner != subject { continue }
                 // Include an exact tie with an existing mesh hit. The initial
@@ -538,6 +540,8 @@ private struct PhotoRayTracer: Sendable {
         var minimum: Double
         var maximum: Double
         var previous: Int?
+        /// Material faces this ray has already passed within rounding of its current origin.
+        var passed: [Int] = []
         var interfaces = 0
         var weight = 1.0
         var filter = Point(repeating: 1)
@@ -923,7 +927,7 @@ private struct PhotoRayTracer: Sendable {
             while path.interfaces < 24 && (path.weight >= Self.minimumBranchWeight || (capture && primary)) {
                 let ray = path.ray
                 guard let hit = scene.nearest(ray, after: path.minimum, before: path.maximum,
-                                              excluding: path.previous, subject: subject) else {
+                                              excluding: path.previous, passed: path.passed, subject: subject) else {
                     if path.maximum.isFinite { absorbPinkWall(path.maximum, along: &path) }
                     // Only a camera ray that actually reaches the original plate can composite a receiver shadow.
                     if subject == nil, primary, path.interfaces == 0, let shadow = photoShadow(at: sample, along: direction, depth: depth) {
@@ -948,7 +952,7 @@ private struct PhotoRayTracer: Sendable {
                 let outward = surface.reversesWinding ? -triangle.normal : triangle.normal
                 let entering = simd_dot(ray.direction, outward) < 0
                 let opposing = entering ? outward : -outward
-                absorbPinkWall(hit.intersection.distance, along: &path)
+                absorbPinkWall(max(0, hit.intersection.distance), along: &path)
                 guard let membrane = surface.membrane else {
                     if let material = surface.material, let mesh = surface.attributedMesh {
                         // Rejected coverage continues along the same ray without taking the depth of the rear surface.
@@ -1001,8 +1005,15 @@ private struct PhotoRayTracer: Sendable {
                             if alpha == 1 { break }
                             path.weight *= 1 - alpha
                         }
+                        // Two-sided cloth often pairs each face with a coincident reversed copy. Rounding of
+                        // the skinned single-precision vertices can put either copy first, as a rasterizer's
+                        // depth test tolerates. Keep faces within that precision behind this point eligible,
+                        // so a passed back face cannot hide its front twin, and skip faces already passed here.
+                        let contact = 8 * Double(Float(max(1, simd_reduce_max(simd_abs(point)))).ulp)
+                        if hit.intersection.distance > contact { path.passed.removeAll(keepingCapacity: true) }
+                        path.passed.append(hit.triangle)
                         path.ray = Ray(origin: point, direction: ray.direction)
-                        path.minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
+                        path.minimum = -contact
                         path.maximum -= hit.intersection.distance
                         path.previous = hit.triangle
                         continue
@@ -1056,6 +1067,7 @@ private struct PhotoRayTracer: Sendable {
                             reflected.minimum = roundoff
                             reflected.maximum = limitAtPhoto(reflected.ray)
                             reflected.previous = hit.triangle
+                            reflected.passed = []
                             reflected.firstReflection = path.firstReflection ?? path.interfaces
                             reflected.interfaces += 1
                             reflected.weight *= h.gloss
@@ -1076,6 +1088,7 @@ private struct PhotoRayTracer: Sendable {
                     path.minimum = roundoff
                     path.maximum -= hit.intersection.distance
                     path.previous = hit.triangle
+                    path.passed = []
                     path.interfaces += 1
                     continue
                 }
@@ -1091,6 +1104,7 @@ private struct PhotoRayTracer: Sendable {
                 // Reject numerical re-hits without shifting either wall's physical intersection.
                 path.minimum = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
                 path.previous = hit.triangle
+                path.passed = []
                 path.interfaces += 1
                 if let transmitted = scatter.transmitted {
                     let reflectedWeight = path.weight * scatter.reflectance

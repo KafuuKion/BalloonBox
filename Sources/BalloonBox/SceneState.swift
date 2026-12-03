@@ -305,10 +305,13 @@ final class SceneState {
         return nil
     }
 
+    /// Each missing file once, though several objects or people may use it.
     func unavailableResourceNames(photography: PhotoBackground, avatarStage: VRMPhotoStage) -> [String] {
-        unavailableResources.map { $0.resource?.filename ?? $0.name } +
+        let names = unavailableResources.map { $0.resource?.filename ?? $0.name } +
             [photography.unavailableDocumentPhotography?.resource.filename].compactMap { $0 } +
             avatarStage.unavailableResourceNames
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted }
     }
 
     private struct RigidPlacement: Equatable {
