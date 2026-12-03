@@ -133,7 +133,7 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 "$app/Contents/MacOS/BalloonBox" --offscreen-import-check "$sample_dir/ContactPads.usdz" "$sample_dir/contact.png"
 ```
 
-静态USDZ气球可单件无窗口复验。将诊断版路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有与网格同级的独立 `MouthAnchor`，局部+Y朝内。
+静态USDZ气球可单件无窗口复验。将诊断版路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有独立的非网格 `MouthAnchor`（与网格同级，或作为网格的父节点），局部+Y朝内。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-static-balloon-import-check \
