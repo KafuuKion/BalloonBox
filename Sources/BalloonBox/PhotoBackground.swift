@@ -309,6 +309,7 @@ final class PhotoBackground {
                     }
                 }
                 var linear = try image.cgImage()
+                let converted = ContinuousClock.now
                 var objectLens: PhotoObjectLens?
                 if developsLens {
                     if case .preview = mode, let onPreviewLensInput {
@@ -349,14 +350,17 @@ final class PhotoBackground {
                                                        preparedRelativeRange: relativeRange,
                                                        opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
                 }
+                let lensDone = ContinuousClock.now
                 let master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
+                let hdrDone = ContinuousClock.now
                 // Only display frames leave this renderer with an SDR presentation.
                 let sdr = try requiresSDRPresentation ? PhotoOutput.presentationImage(master, hdrEnabled: false) : master
                 let deliveredDepth: PhotoFrameDepth? = if case .preview = mode, !recordsPreviewDepth { nil } else { depth }
                 if PhotoGPU.logsTimings {
                     func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
                     PhotoGPU.log("frame \(width)x\(height) \(editingQuality.rawValue) \(mode.label): render \(ms(rendered - started)) ms, " +
-                                 "lens and output \(ms(ContinuousClock.now - rendered)) ms")
+                                 "lens and output \(ms(ContinuousClock.now - rendered)) ms (image \(ms(converted - rendered)), " +
+                                 "lens \(ms(lensDone - converted)), HDR \(ms(hdrDone - lensDone)), SDR \(ms(ContinuousClock.now - hdrDone)))")
                 }
                 return Frame(image: master, depth: deliveredDepth, captureMetadata: photo.captureMetadata, sdrImage: sdr,
                              hdrEnabled: hdrEnabled, sourceURL: sourceURL, sourceResource: sourceResource, mode: mode,

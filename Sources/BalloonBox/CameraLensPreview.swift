@@ -206,6 +206,51 @@ extension CameraLensRender {
         return output
     }
 
+    /// `approximateBokeh`'s tables for the GPU (BX-41): the box extents per field cell and radius, each source column's
+    /// and row's field offset into them, and every axis profile as dense weights over offsets -boxHalo...boxHalo.
+    struct ApproximatePlan {
+        let boxHalo: Int
+        let pupils: [SIMD2<Int32>]
+        let horizontalField: [Int32]
+        let verticalField: [Int32]
+        let profiles: [Float]
+    }
+
+    static func approximatePlan(halo: Int, width: Int, height: Int, lens: CameraLensSettings) -> ApproximatePlan {
+        // The same values as `approximateBokeh`.
+        let boxRadii = (0...halo).map { max(1, ($0 * 7 + 4) / 8) }
+        let boxHalo = boxRadii[halo]
+        let fieldPositions = lens.catsEye > 0 ? Array(-4...4) : [0]
+        let diagonal = hypot(Double(width), Double(height))
+        func fieldIndex(_ coordinate: Int, dimension: Int) -> Int {
+            guard fieldPositions.count > 1 else { return 0 }
+            return Int((4 * Double(2 * coordinate + 1 - dimension) / diagonal).rounded()) + 4
+        }
+        let horizontalField = (0..<width).map { Int32(fieldIndex($0, dimension: width) * boxRadii.count) }
+        let verticalField = (0..<height).map { Int32(fieldIndex($0, dimension: height) * fieldPositions.count * boxRadii.count) }
+        let pupils = fieldPositions.flatMap { y in
+            fieldPositions.flatMap { x in
+                let extent = previewPupilExtent(field: SIMD2(Float(x), Float(y)) / 4, catsEye: Float(lens.catsEye))
+                return boxRadii.map { radius in
+                    SIMD2(Int32((Float(radius) * extent.x).rounded()), Int32((Float(radius) * extent.y).rounded()))
+                }
+            }
+        }
+        let feather = CameraBokehPupil.featherWidth(softness: Float(lens.softness))
+        let rimStrength = previewRimStrength(amount: Float(lens.rim), feather: feather)
+        let columns = 2 * boxHalo + 1
+        var profiles = [Float](repeating: 0, count: (boxHalo + 1) * columns)
+        for radius in 0...boxHalo {
+            for (offsets, weight) in PreviewPupilAxis(radius: radius, feather: feather, rimStrength: rimStrength).spans {
+                for offset in offsets where (-boxHalo...boxHalo).contains(offset) {
+                    profiles[radius * columns + offset + boxHalo] += weight
+                }
+            }
+        }
+        return ApproximatePlan(boxHalo: boxHalo, pupils: pupils, horizontalField: horizontalField,
+                               verticalField: verticalField, profiles: profiles)
+    }
+
     private static func previewRimStrength(amount: Float, feather: Float) -> Float {
         guard amount > 0 else { return 0 }
         // Integrate the full circular pupil across one axis to estimate shoulder contrast.

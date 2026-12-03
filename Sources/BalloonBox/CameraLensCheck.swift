@@ -205,6 +205,10 @@ enum CameraLensCheck {
             default: break
             }
             try save(pixels, name: "studio-\(name)", to: output)
+            if let gpu = gpuDefocus {
+                try save(gpu.image, name: "studio-\(name)-gpu", to: output)
+                print("lens control \(name): GPU against CPU, \(gpu.over2) pixels over 2/255, largest \(gpu.maximum)/255")
+            }
             effects.append(Effect(name: name, changedPixels: altered, centralPoint: central, edgePoint: edge))
         }
         for (name, key, value) in variants {
@@ -215,6 +219,11 @@ enum CameraLensCheck {
         var polygon = narrowLens
         polygon.bladeCount = 5
         try record("pentagonal-pupil", lens: polygon)
+        if !gpuMismatch.isEmpty {
+            let worst = gpuMismatch.map(\.maximum).max() ?? 0, over2 = gpuMismatch.map(\.over2).max() ?? 0
+            print("GPU lens: \(gpuMismatch.count) defocus passes against the CPU, at most \(over2) of \(width * height) " +
+                  "pixels over 2/255, largest difference \(worst)/255")
+        }
 
         let finalColor = try RGBAImage(PhotoOutput.sdrPNGImage(projected.color.cgImage()))
         try OffscreenCheck.require(fingerprint(projected.cameraDepth) == originalDepth && linearPixels(finalColor) == source,
@@ -430,10 +439,35 @@ enum CameraLensCheck {
         (0..<(image.width * image.height)).map { PhotoMaterial.linearPixel(image[$0]) }
     }
 
+    /// BX-41: each defocus also runs on the GPU lens; its 8-bit result and the pixels that differ from the CPU's.
+    private static var gpuDefocus: (image: RGBAImage, over2: Int, maximum: Int)?
+    private static var gpuMismatch: [(over2: Int, maximum: Int)] = []
+
     private static func defocus(_ source: [SIMD4<Float>], depth: [Float], lens: CameraLensSettings) throws -> RGBAImage {
         let linear = try OffscreenCheck.value(CameraLensRender.apply(source, depth: depth, relative: false,
                                                                      width: width, height: height, lens: lens),
                                              "finish metric defocus pass")
+        let cpu = encoded(linear)
+        gpuDefocus = nil
+        if let gpu = CameraLensGPU.route() {
+            let blurred = try OffscreenCheck.value(CameraLensRender.apply(source, depth: depth, relative: false, width: width,
+                                                                          height: height, lens: lens, gpu: gpu),
+                                                   "finish the GPU metric defocus pass")
+            let image = encoded(blurred)
+            var over2 = 0, maximum = 0
+            for index in 0..<(width * height) {
+                let a = SIMD4<Int>(truncatingIfNeeded: cpu[index]), b = SIMD4<Int>(truncatingIfNeeded: image[index])
+                let largest = max(abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z), abs(a.w - b.w))
+                maximum = max(maximum, largest)
+                if largest > 2 { over2 += 1 }
+            }
+            gpuDefocus = (image, over2, maximum)
+            gpuMismatch.append((over2, maximum))
+        }
+        return cpu
+    }
+
+    private static func encoded(_ linear: [SIMD4<Float>]) -> RGBAImage {
         var pixels = RGBAImage(width: width, height: height)
         for index in linear.indices {
             let pixel = linear[index]

@@ -33,7 +33,7 @@ enum CameraLensFrame {
         let useRelative = relativeDepth && lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil)
         let inverseRange = useRelative ? (preparedRelativeRange ?? photoDepth.map(relativeInverseRange)) : nil
         let mixed = relativeDepth && depthScale == nil
-        let sample: (Int, Int, Int) -> (distance: Float, relative: Bool)
+        let sample: @Sendable (Int, Int, Int) -> (distance: Float, relative: Bool)
         if let visibleDepth {
             guard visibleDepth.width == width, visibleDepth.height == height, visibleDepth.metres.count == count,
                   !mixed else { throw PhotoCheckError("镜头深度与渲染画幅不一致。") }
@@ -62,39 +62,69 @@ enum CameraLensFrame {
         }
         let fx = lens.focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         var radii = [Int8](repeating: .min, count: count)
-        var halo = 0
 
-        for y in 0..<height {
-            try Task.checkCancellation()
-            for x in 0..<width {
-                let index = y * width + x
-                let (distance, relative) = sample(index, x, y)
-                guard distance.isFinite, distance > 0 else { continue }
-                let u = (Double(x) + 0.5) / Double(width)
-                let v = (Double(y) + 0.5) / Double(height)
-                let radius: Double
-                if relative, let inverseRange {
-                    let position = relativeProximity(distance, in: inverseRange)
-                    radius = lens.relativeRadiusPixels(proximity: mixed ? position : Double(Float(position)), x: u, y: v,
-                                                       width: width, height: height, resolvedFocalPixels: fx, opticalCenter: opticalCenter)
-                } else {
-                    radius = lens.metricRadiusPixels(depthMeters: Double(distance), x: u, y: v,
-                                                     width: width, height: height, resolvedFocalPixels: fx, opticalCenter: opticalCenter)
+        // Each row is independent; bands of rows run on every core (BX-41 keeps this double-precision step on the CPU).
+        let bands = min(height, 64)
+        var bandHalo = [Int](repeating: 0, count: bands)
+        try Task.checkCancellation()
+        radii.withUnsafeMutableBufferPointer { storage in
+            let output = UncheckedSendableBuffer(storage)
+            bandHalo.withUnsafeMutableBufferPointer { halos in
+                let halos = UncheckedSendableBuffer(halos)
+                DispatchQueue.concurrentPerform(iterations: bands) { band in
+                    var halo = 0
+                    for y in (band * height / bands)..<((band + 1) * height / bands) {
+                        if Task.isCancelled { return }
+                        for x in 0..<width {
+                            let index = y * width + x
+                            let (distance, relative) = sample(index, x, y)
+                            guard distance.isFinite, distance > 0 else { continue }
+                            let u = (Double(x) + 0.5) / Double(width)
+                            let v = (Double(y) + 0.5) / Double(height)
+                            let radius: Double
+                            if relative, let inverseRange {
+                                let position = relativeProximity(distance, in: inverseRange)
+                                radius = lens.relativeRadiusPixels(proximity: mixed ? position : Double(Float(position)), x: u, y: v,
+                                                                   width: width, height: height, resolvedFocalPixels: fx,
+                                                                   opticalCenter: opticalCenter)
+                            } else {
+                                radius = lens.metricRadiusPixels(depthMeters: Double(distance), x: u, y: v,
+                                                                 width: width, height: height, resolvedFocalPixels: fx,
+                                                                 opticalCenter: opticalCenter)
+                            }
+                            let quantized = CameraLensRender.quantizedRadius(mixed ? Double(Float(radius)) : radius)
+                            output.buffer[index] = quantized
+                            if quantized != .min { halo = max(halo, abs(Int(quantized))) }
+                        }
+                    }
+                    halos.buffer[band] = halo
                 }
-                let quantized = CameraLensRender.quantizedRadius(mixed ? Double(Float(radius)) : radius)
-                radii[index] = quantized
-                if quantized != .min { halo = max(halo, abs(Int(quantized))) }
             }
         }
+        try Task.checkCancellation()
+        let halo = bandHalo.max() ?? 0
         guard halo > 0 else { return image }
 
         let source = try readLinear(image)
-        let blurred = if simplifiedBokeh {
-            CameraLensRender.approximateBokeh(source, radii: radii, halo: halo, width: width, height: height,
-                                              lens: lens, cancelled: { Task.isCancelled })
-        } else {
-            CameraLensRender.scatter(source, radii: radii, halo: halo, width: width, height: height,
-                                     lens: lens, cancelled: { Task.isCancelled })
+        var blurred: [SIMD4<Float>]?
+        // BX-41 stage 3: the same kernels on the GPU; a GPU failure other than cancellation blurs this frame on the CPU.
+        if let gpu = CameraLensGPU.route() {
+            do {
+                blurred = try gpu.blur(source, radii: radii, halo: halo, width: width, height: height, lens: lens,
+                                       simplified: simplifiedBokeh)
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                PhotoGPU.log("lens GPU failed, this frame uses the CPU: \(error)")
+            }
+        }
+        if blurred == nil {
+            blurred = if simplifiedBokeh {
+                CameraLensRender.approximateBokeh(source, radii: radii, halo: halo, width: width, height: height,
+                                                  lens: lens, cancelled: { Task.isCancelled })
+            } else {
+                CameraLensRender.scatter(source, radii: radii, halo: halo, width: width, height: height,
+                                         lens: lens, cancelled: { Task.isCancelled })
+            }
         }
         guard let blurred else { throw CancellationError() }
         let master = try makeLinearImage(blurred, width: width, height: height)
