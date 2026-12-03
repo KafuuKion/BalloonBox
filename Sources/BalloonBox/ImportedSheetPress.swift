@@ -99,13 +99,16 @@ struct ImportedSheetPress {
     private var rimDistance: [Double] = []
     private var rimSource: [Int32] = []
     private var settled = false
-    // A step that changes the motions leaves both stale. Collision positions refresh when a step reads
-    // them; the display is built once, after the frame's last step (`publishDisplay`).
+    // A step that changes the motions leaves these stale. A step reads only the bounds; the collision
+    // positions refresh for the settle recheck, and the display is built once, after the frame's last
+    // step (`publishDisplay`).
+    private var boundsStale = false
+    private var stepBounds: ImportedRigidContact.Bounds?
     private var positionsStale = false
     private var displayStale = false
     /// The display as of the last `publishDisplay`.
     private(set) var surface: ImportedMembraneSurface?
-    /// The bounds of the edited positions, as of the last refresh of the collision positions.
+    /// The bounds of the edited positions as of the last `publishDisplay`.
     private(set) var editBounds = ImportedRigidContact.Bounds()
     /// As of the last `publishDisplay`.
     private(set) var contactCenter: SIMD3<Double>?
@@ -119,8 +122,39 @@ struct ImportedSheetPress {
     /// The bounds of the edited positions after the latest step, which open layers are tested against
     /// every step; nil while the press moves nothing, when it also shows no surface.
     mutating func pressedBounds() -> ImportedRigidContact.Bounds? {
-        refreshPositions()
-        return editedCopies.isEmpty ? nil : editBounds
+        if boundsStale {
+            boundsStale = false
+            stepBounds = movedBounds()
+        }
+        return stepBounds
+    }
+
+    /// The bounds of the shown positions, read from the motions without writing them: every copy of a
+    /// moved welded vertex shows that vertex's position, so these are the bounds over the edited
+    /// copies. Lower and upper are minima and maxima, which no order of the vertices changes.
+    private func movedBounds() -> ImportedRigidContact.Bounds? {
+        let rest = mesh.positions, live = self.live, offsets = self.offsets
+        let chunk = 1024, blocks = (live.count + chunk - 1) / chunk
+        var parts = [ImportedRigidContact.Bounds?](repeating: nil, count: blocks)
+        parts.withUnsafeMutableBufferPointer { output in
+            guard let parts = SlotWriter(output) else { return }
+            DispatchQueue.concurrentPerform(iterations: blocks) { block in
+                var bounds = ImportedRigidContact.Bounds(), moved = false
+                for slot in block * chunk..<min(live.count, (block + 1) * chunk) {
+                    let vertex = live[slot]
+                    let shown = SIMD3<Float>(SIMD3<Double>(rest[vertex]) + offsets[slot])
+                    guard (0..<3).allSatisfy({ shown[$0].isFinite }), shown != rest[vertex] else { continue }
+                    bounds.include(.init(lower: shown, upper: shown))
+                    moved = true
+                }
+                parts.write(moved ? bounds : nil, at: block)
+            }
+        }
+        var result: ImportedRigidContact.Bounds?
+        for case let part? in parts {
+            if result == nil { result = part } else { result?.include(part) }
+        }
+        return result
     }
 
     /// `scale` is the balloon's surface scale in metres; rim and clearance follow it.
@@ -147,6 +181,7 @@ struct ImportedSheetPress {
             clearance[contact.tool] = contact.clearanceMetres
             followed.append(.init(tool: contact.tool, origin: contact.origin, rotation: contact.rotation, clearanceMetres: nil))
         }
+        boundsStale = true
         positionsStale = true
         displayStale = true
         publishDisplay()
@@ -218,6 +253,7 @@ struct ImportedSheetPress {
         // A settled sheet under unmoved props has nothing to integrate.
         let changed = !moved && settled ? false : integrate(by: seconds, earlier: earlier)
         if changed {
+            boundsStale = true
             positionsStale = true
             displayStale = true
         }
@@ -640,9 +676,9 @@ struct ImportedSheetPress {
         }
     }
 
-    /// Collision positions for every copy after the latest step, and their bounds, when a step changed
-    /// them since the last refresh. Each welded vertex owns its copies and each copy its own slots, so
-    /// the per-copy work spreads over the cores.
+    /// Collision positions for every copy after the latest step, when a step changed them since the
+    /// last refresh. Each welded vertex owns its copies and each copy its own slots, so the per-copy
+    /// work spreads over the cores.
     private mutating func refreshPositions() {
         guard positionsStale else { return }
         positionsStale = false
@@ -695,23 +731,6 @@ struct ImportedSheetPress {
         copies.reserveCapacity(runs.reduce(0) { $0 + $1.count })
         for run in runs { copies += run }
         editedCopies = copies
-        // The bounds per block of copies, then across blocks in order.
-        let positions = displaced, order = copies, boundsChunk = 256
-        let blocks = (order.count + boundsChunk - 1) / boundsChunk
-        var parts = [ImportedRigidContact.Bounds](repeating: .init(), count: blocks)
-        parts.withUnsafeMutableBufferPointer { output in
-            guard let parts = SlotWriter(output) else { return }
-            DispatchQueue.concurrentPerform(iterations: blocks) { block in
-                var bounds = ImportedRigidContact.Bounds()
-                for slot in block * boundsChunk..<min(order.count, (block + 1) * boundsChunk) {
-                    bounds.include(.init(lower: positions[order[slot]], upper: positions[order[slot]]))
-                }
-                parts.write(bounds, at: block)
-            }
-        }
-        var bounds = ImportedRigidContact.Bounds()
-        for part in parts { bounds.include(part) }
-        editBounds = bounds
     }
 
     /// Build the display from the collision positions, with normals turned by the sheet's own change,
@@ -721,6 +740,7 @@ struct ImportedSheetPress {
         guard displayStale else { return }
         displayStale = false
         refreshPositions()
+        editBounds = pressedBounds() ?? .init()
         let rest = mesh.positions, slots = self.slots, offsets = self.offsets, sheet = self.sheet
         let copies = editedCopies
         // The contact centre weighs each moved welded vertex by its motion, in vertex order.
