@@ -384,9 +384,9 @@ private struct PhotoPreviewView: View {
                     }
                     if photography.isPhotorealistic {
                         // Materials belong to object identities; reading poses here would redraw the toolbar every frame.
-                        let applied = Set(scene.objectsIgnoringPose.compactMap { photography.membraneMaterials[$0.id] })
+                        let applied = scene.objectsIgnoringPose.compactMap { photography.photoMaterials[$0.id]?.title }
                         if !applied.isEmpty {
-                            Text(PhotoMembraneMaterial.allCases.filter(applied.contains).map(\.title).joined(separator: "、"))
+                            Text(Array(NSOrderedSet(array: applied)).compactMap { $0 as? String }.joined(separator: "、"))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1143,6 +1143,7 @@ private struct PhotoLightingControls: View {
     let startGroundShadowCalibration: () -> Void
     @State private var draft: PhotoLighting
     @State private var areaDraft: AreaDraft
+    @State private var selection = PhotoLightSelection.key
 
     init(scene: SceneState, photography: PhotoBackground, lighting: PhotoLighting, canCalibrateGroundShadow: Bool,
          sliderEditingChanged: @escaping (Bool) -> Void, startGroundShadowCalibration: @escaping () -> Void) {
@@ -1179,7 +1180,40 @@ private struct PhotoLightingControls: View {
                 set: { enabled in scene.edit("切换透明膜阴影") { photography.setMembraneShadowsEnabled(enabled) } }
             ))
             .disabled(!photography.usesPhotoLighting)
+            Divider()
+            PhotoLightList(scene: scene, photography: photography, selection: $selection)
+            Divider()
+            if case .light(let id) = selection, let light = photography.photoLighting?.lights.first(where: { $0.id == id }) {
+                PhotoLightEditor(scene: scene, photography: photography, applied: light)
+                    .id(id)
+                    .disabled(!photography.usesPhotoLighting)
+            } else {
+                estimatedLightControls(area: area)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
+        .onChange(of: photography.photoLighting) { previous, lighting in
+            guard let lighting else { return }
+            var lightWithNewDirection = previous
+            lightWithNewDirection?.groundDirection = lighting.groundDirection
+            if lightWithNewDirection == lighting {
+                // A pending manual horizontal move must still override ground calibration on Apply.
+                draft.groundDirection = draft.source.x == lighting.source.x ? lighting.groundDirection : nil
+            } else {
+                draft = lighting
+            }
+        }
+        .onChange(of: photography.keyLightArea) {
+            areaDraft = AreaDraft(photography.keyLightArea)
+        }
+    }
+
+    // The estimated key and fill share one draft and one 应用 step, as before the light list.
+    @ViewBuilder
+    private func estimatedLightControls(area: PhotoKeyLightArea?) -> some View {
             Group {
+              if selection == .key {
                 Slider(value: Binding(
                     get: { draft.source.x },
                     set: {
@@ -1195,7 +1229,10 @@ private struct PhotoLightingControls: View {
                         .frame(width: 80)
                 }
                 ColorPicker("主光色调", selection: tint(\.keyColor), supportsOpacity: false)
+              }
+              if selection == .fill {
                 ColorPicker("补光色调", selection: tint(\.fillColor), supportsOpacity: false)
+              }
                 Slider(value: $draft.fillFraction, onEditingChanged: sliderEditingChanged) { Text("补光配比") }
                 LabeledContent("补光强度倍率") {
                     TextField("补光强度倍率", value: $draft.fillGain, format: .number)
@@ -1203,6 +1240,7 @@ private struct PhotoLightingControls: View {
                         .frame(width: 80)
                 }
                 .help("1 保留当前补光，0 关闭补光。调整倍率时主光强度不变。")
+              if selection == .key {
                 LabeledContent("主光直径（米）") {
                     TextField("主光直径（米）", text: $areaDraft.diameter)
                         .labelsHidden()
@@ -1215,6 +1253,7 @@ private struct PhotoLightingControls: View {
                 }
                 Text("距离从相机对准点量起。直径为0时使用硬光。")
                     .foregroundStyle(.secondary)
+              }
                 HStack {
                     Button(photography.isStudio ? "恢复默认灯光" : "还原初估") {
                         scene.edit("还原摄影灯光") { photography.resetPhotoLighting() }
@@ -1225,7 +1264,11 @@ private struct PhotoLightingControls: View {
                     Button("应用") {
                         guard let area else { return }
                         scene.edit("调整摄影灯光") {
-                            photography.setPhotoLighting(draft)
+                            var applied = draft
+                            applied.lights = photography.photoLighting?.lights ?? draft.lights
+                            applied.keyEnabled = photography.photoLighting?.keyEnabled ?? draft.keyEnabled
+                            applied.fillEnabled = photography.photoLighting?.fillEnabled ?? draft.fillEnabled
+                            photography.setPhotoLighting(applied)
                             _ = photography.setKeyLightArea(area)
                         }
                         areaDraft = AreaDraft(photography.keyLightArea)
@@ -1234,23 +1277,6 @@ private struct PhotoLightingControls: View {
                 }
             }
             .disabled(!photography.usesPhotoLighting)
-        }
-        .padding(16)
-        .frame(width: 292)
-        .onChange(of: photography.photoLighting) { previous, lighting in
-            guard let lighting else { return }
-            var lightWithNewDirection = previous
-            lightWithNewDirection?.groundDirection = lighting.groundDirection
-            if lightWithNewDirection == lighting {
-                // A pending manual horizontal move must still override ground calibration on Apply.
-                draft.groundDirection = draft.source.x == lighting.source.x ? lighting.groundDirection : nil
-            } else {
-                draft = lighting
-            }
-        }
-        .onChange(of: photography.keyLightArea) {
-            areaDraft = AreaDraft(photography.keyLightArea)
-        }
     }
 
     private func tint(_ key: WritableKeyPath<PhotoLighting, SIMD3<Double>>) -> Binding<Color> {

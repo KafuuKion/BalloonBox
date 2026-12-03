@@ -221,7 +221,7 @@ enum ProjectCheckpointCheck {
         try OffscreenCheck.require(photoConfiguration == original.photoConfiguration &&
                                    photography.showsPreview && photography.isPhotorealistic &&
                                    photography.photo == nil && photography.camera == camera &&
-                                   photography.membraneMaterials[original.fixtures.platform] == .roundPink,
+                                   photography.photoMaterials[original.fixtures.platform] == .preset(.roundPink),
                                    "independently restore the no-background studio and its imported object's material")
         func snapshot() throws -> SceneDocument {
             try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout)
