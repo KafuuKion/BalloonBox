@@ -99,10 +99,14 @@ struct ImportedLocalMembrane {
         let chamber: ChamberCheckpoint?
         /// A generic shell's conforming press. The single-patch fields above stay at rest.
         let sheet: ImportedSheetPress.State?
+        /// The prop the single patch pressed under on its last running step, where it stood in the
+        /// balloon frame (BB-D24); nil at rest. Optional: earlier files have none, earlier readers
+        /// ignore the key. A conforming press keeps its own in `sheet`.
+        let runningTool: ImportedSheetPress.State.Contact?
 
         init(anchor: SIMD3<Double>?, axis: SIMD3<Double>?, supportRadius: Double,
              displacement: Double, velocity: Double, chamber: ChamberCheckpoint? = nil,
-             sheet: ImportedSheetPress.State? = nil) {
+             sheet: ImportedSheetPress.State? = nil, runningTool: ImportedSheetPress.State.Contact? = nil) {
             self.anchor = anchor
             self.axis = axis
             self.supportRadius = supportRadius
@@ -110,12 +114,17 @@ struct ImportedLocalMembrane {
             self.velocity = velocity
             self.chamber = chamber
             self.sheet = sheet
+            self.runningTool = runningTool
         }
 
         static let rest = Self(anchor: nil, axis: nil, supportRadius: 0, displacement: 0, velocity: 0)
 
         var isValid: Bool {
             guard chamber?.isValid != false else { return false }
+            if let runningTool {
+                guard anchor != nil, sheet == nil, runningTool.hasFinitePose, runningTool.clearanceMetres == nil
+                else { return false }
+            }
             if let sheet { return sheet.isValid && !sheet.motions.isEmpty && chamber == nil && withSheet(nil) == .rest }
             guard let anchor, let axis else { return withChamber(nil) == .rest }
             let radius = Float(supportRadius)
@@ -127,12 +136,17 @@ struct ImportedLocalMembrane {
 
         func withChamber(_ chamber: ChamberCheckpoint?) -> Self {
             Self(anchor: anchor, axis: axis, supportRadius: supportRadius, displacement: displacement,
-                 velocity: velocity, chamber: chamber, sheet: sheet)
+                 velocity: velocity, chamber: chamber, sheet: sheet, runningTool: runningTool)
         }
 
         func withSheet(_ sheet: ImportedSheetPress.State?) -> Self {
             Self(anchor: anchor, axis: axis, supportRadius: supportRadius, displacement: displacement,
-                 velocity: velocity, chamber: chamber, sheet: sheet)
+                 velocity: velocity, chamber: chamber, sheet: sheet, runningTool: runningTool)
+        }
+
+        func withRunningTool(_ runningTool: ImportedSheetPress.State.Contact?) -> Self {
+            Self(anchor: anchor, axis: axis, supportRadius: supportRadius, displacement: displacement,
+                 velocity: velocity, chamber: chamber, sheet: sheet, runningTool: runningTool)
         }
 
         func hasSamePressGeometry(as other: Self) -> Bool {
@@ -264,9 +278,12 @@ struct ImportedLocalMembrane {
     /// A generic shell's press conforms to every prop it meets, rather than to one deepest contact.
     var conforms: Bool { sheetPress != nil }
 
-    /// Whether a conforming press last followed this prop at this pose (balloon frame).
+    /// Whether the running press last followed this prop at this pose (balloon frame): a conforming
+    /// press's contacts (BB-D23), or the prop the single patch last pressed under (BB-D24).
     func pressFollows(_ id: UUID, origin: SIMD3<Double>, rotation: simd_quatd) -> Bool {
-        sheetPress?.follows(id, origin: origin, rotation: rotation) ?? false
+        if let sheetPress { return sheetPress.follows(id, origin: origin, rotation: rotation) }
+        guard let tool = checkpoint.runningTool, tool.tool == id else { return false }
+        return tool.matches(origin: origin, rotation: rotation)
     }
 
     /// What an open force or sculpt layer must stay clear of: a conforming press's edited bounds, or the
@@ -317,11 +334,15 @@ struct ImportedLocalMembrane {
         staticBearing = nil
     }
 
-    mutating func advance(contact: ImportedRigidContact.SurfaceContact?, supportRadius: Double, by seconds: Double) {
+    /// A single-patch step. `tool` is the prop that gave `contact`, in the balloon frame; while the patch
+    /// stays loaded under it, it is kept as the running pose (BB-D24).
+    mutating func advance(contact: ImportedRigidContact.SurfaceContact?, supportRadius: Double, by seconds: Double,
+                          tool: ImportedSheetPress.State.Contact? = nil) {
         guard seconds.isFinite, seconds > 0 else { return }
         let previous = checkpoint
         let previousPatch = chamber == nil ? [] : patch
         advancePress(contact: contact, supportRadius: supportRadius, by: seconds)
+        checkpoint = checkpoint.withRunningTool(contact != nil && checkpoint.anchor != nil ? tool : nil)
         let pressChanged = !checkpoint.hasSamePressGeometry(as: previous)
         if let chamber, let parameters = checkpoint.chamber {
             let cachedFunction = pressChanged ? nil : chamberVolumeFunction

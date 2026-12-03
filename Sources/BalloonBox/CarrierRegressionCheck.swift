@@ -75,28 +75,24 @@ enum CarrierRegressionCheck {
                     "the open press starts at the first real overlap (\(String(describing: onset)) vs \(expectedOnset)) and follows the rod")
         print("Donut open press: onset sample \(expectedOnset), anchor slid \(fmt(slide * 1e3)) mm, peak \(fmt((surface()?.amplitude ?? 0) * 1e6)) µm")
 
-        // Save mid-press with half a step pending and reopen in a fresh scene. Both withdraw the rod and
-        // rebound alike. (Resuming with the rod still in place is judged by BX-23 on the exact triangles;
-        // the single patch only clears sampled points, so a curved tool may stay flagged.)
-        scene.advance(by: step / 2)
-        let pressed = surface()
-        let file = output.appendingPathComponent("donut-rod-press.bbproj")
-        try scene.makeDocument(includingCheckpoint: true).write(to: file)
-        let reopened = emptyScene()
-        try await reopened.open(SceneDocument.read(from: file))
-        try require(reopened.isPaused && reopened.importedMembraneSurfaces[id] == pressed && pressed != nil,
-                    "reopening restores the pressed Donut, paused")
+        // BB-D24: the rod left where the running press reached resumes in place after pausing, undo and
+        // reopening, though the single patch only clears vertices and face centres and the curved rod
+        // still crosses its triangles. On the 1 mm track the 9 mm line contact outruns the 3 mm patch.
+        try await resumesInPlace(scene, balloon: id, rod: rodID, deeper: world(through(offsetX + 0.0001, 60)),
+                                 output: output, name: "0.1 mm")
         let clear = world([0.1, ringY, 0])
-        reopened.setPosition(clear, for: rodID)
-        reopened.isPaused = false
-        try require(!reopened.isPaused, "the reopened scene resumes once the rod is clear")
         scene.setPosition(clear, for: rodID)
-        for tick in 0..<120 {
-            for state in [scene, reopened] { state.advance(by: tick == 0 ? step / 2 : step) }
-            try require(reopened.importedMembraneSurfaces[id] == surface(), "the reopened rebound matches at step \(tick)")
+        for _ in 0..<120 { scene.advance(by: step) }
+        try require(surface() == nil, "withdrawing the rod returns the rest membrane")
+        let wideX = wall + 0.001
+        for sample in 0...60 {
+            scene.setPosition(world(through(wideX, sample)), for: rodID)
+            scene.advance(by: step)
         }
-        try require(surface() == nil && reopened.makeDocument(includingCheckpoint: true).checkpoint ==
-                    scene.makeDocument(includingCheckpoint: true).checkpoint, "both rebound to the rest membrane")
+        try require(surface() != nil && !scene.isPaused, "the rod presses along the 1 mm track while running")
+        print("Donut 1 mm track: peak \(fmt((surface()?.amplitude ?? 0) * 1e6)) µm")
+        try await resumesInPlace(scene, balloon: id, rod: rodID, deeper: world(through(wideX + 0.0001, 60)),
+                                 output: output, name: "1 mm")
 
         // BX-38: a rod out of physics stops pressing and is never a crossing; back in physics it is one again.
         scene.setPosition(world(through(offsetX, 60)), for: rodID)
@@ -119,6 +115,59 @@ enum CarrierRegressionCheck {
         scene.setPosition(clear, for: rodID)
         scene.isPaused = false
         try require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "moving the rod clear allows resume")
+    }
+
+    /// The rod presses while running. Saved with half a step pending, the reopened press resumes with the
+    /// rod in place and steps like the running scene. Paused in place it is still that press; pushed 0.1 mm
+    /// deeper it is a crossing (BX-23), also after reopening, until undone or moved back.
+    private static func resumesInPlace(_ scene: SceneState, balloon id: UUID, rod: UUID, deeper: SIMD3<Float>,
+                                       output: URL, name: String) async throws {
+        let held = try value(scene.workspaceObject(rod)?.position, "the rod's running pose")
+        scene.advance(by: step / 2)
+        let file = output.appendingPathComponent("donut-rod-\(name.filter(\.isNumber)).bbproj")
+        try scene.makeDocument(includingCheckpoint: true).write(to: file)
+        let reopened = emptyScene()
+        try await reopened.open(SceneDocument.read(from: file))
+        try require(reopened.isPaused && scene.importedMembraneSurfaces[id] != nil &&
+                    reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id] &&
+                    reopened.penetrationHighlightIDs.isEmpty,
+                    "\(name): reopening restores the pressed Donut, paused and not flagged")
+        reopened.isPaused = false
+        try require(!reopened.isPaused, "\(name): the reopened press resumes with the rod in place")
+        for tick in 0..<30 {
+            for state in [scene, reopened] { state.advance(by: tick == 0 ? step / 2 : step) }
+            try require(reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id],
+                        "\(name): the reopened press continues alike at step \(tick)")
+        }
+        try require(reopened.makeDocument(includingCheckpoint: true).checkpoint ==
+                    scene.makeDocument(includingCheckpoint: true).checkpoint, "\(name): both keep the same running press")
+
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        try require(scene.penetrationHighlightIDs.isEmpty, "\(name): pausing leaves the running press unflagged")
+        let pressed = scene.historyState()
+        scene.setPosition(deeper, for: rod)
+        scene.isPaused = false
+        try require(scene.isPaused && scene.penetrationHighlightIDs == [id, rod] && scene.physicsHold?.blocksResume == true,
+                    "\(name): a paused push 0.1 mm deeper is highlighted on both and blocks resume")
+        let deepFile = output.appendingPathComponent("donut-rod-\(name.filter(\.isNumber))-deeper.bbproj")
+        try scene.makeDocument(includingCheckpoint: true).write(to: deepFile)
+        let deep = emptyScene()
+        try await deep.open(SceneDocument.read(from: deepFile))
+        deep.isPaused = false
+        try require(deep.isPaused && deep.penetrationHighlightIDs == [id, rod], "\(name): reopened, the deeper push still blocks resume")
+        scene.restoreHistory(pressed, camera: scene.editorCamera)
+        try require(scene.revalidatePlacementAfterHistoryRestore().isEmpty && scene.workspaceObject(rod)?.position == held,
+                    "\(name): undoing the paused push restores the running press, unflagged")
+        scene.setPosition(deeper, for: rod)
+        scene.recheckPlacementWithoutReuse()
+        try require(scene.penetrationHighlightIDs == [id, rod], "\(name): the paused push is flagged again")
+        scene.setPosition(held, for: rod)
+        scene.isPaused = false
+        try require(!scene.isPaused, "\(name): moved back to its running pose, the rod resumes in place")
+        for _ in 0..<30 { scene.advance(by: step) }
+        try require(scene.importedMembraneSurfaces[id] != nil && !scene.isPaused, "\(name): the press keeps running")
+        print("Donut \(name) track: paused, undone and reopened in place resume; 0.1 mm deeper blocks resume")
     }
 
     // MARK: Donut sealed air chamber with the 24 mm press
@@ -239,6 +288,12 @@ enum CarrierRegressionCheck {
         move([1], gap: -0.0001); tick(96)
         let both = sides()
         let disjoint = scene.doublePressPrototype(for: id)?.hasOverlappingEdits == false && anchorsOpposed()
+        // Both pads held where the running trial left them: pausing is no crossing, physics resumes in place.
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        let heldFlags = scene.penetrationHighlightIDs
+        scene.isPaused = false
+        try require(heldFlags.isEmpty && !scene.isPaused, "two pads held in place pause and resume (flagged \(heldFlags.count))")
         move([0], gap: 0.001); tick(132)
         let remaining = sides()
         move([1], gap: 0.001); tick(132)

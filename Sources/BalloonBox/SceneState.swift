@@ -1007,6 +1007,11 @@ final class SceneState {
                 // the moved faces, built once for every prop; other shells keep their padded query.
                 let refits = refinement == nil && importedMembranes[balloon.id]?.conforms == true &&
                     !displayedPositions.isEmpty
+                // The presses that keep the pose a running press reached: a conforming press (BB-D23) and
+                // the Donut's single patch (BB-D24), which only moves vertices and face centres clear of a
+                // tool, so a curved or long tool still crosses its triangles while it presses.
+                let keepsRunningPose = refinement == nil && importedDoublePresses[balloon.id] == nil &&
+                    (refits || importedMembranes[balloon.id]?.conforms == false)
                 // The pair stays unknown only while the pad stands where its running press left it.
                 let unknownTool = deferredRoundPadChecks.contains(balloon.id) && roundRefinementPending(on: balloon.id) &&
                     roundPadSupports[balloon.id].map({ $0.reachedWhileRunning(workspaceObject($0.toolID).map(MembranePose.init)) }) != false
@@ -1017,7 +1022,8 @@ final class SceneState {
                     let penetrates: Bool
                     if let previous = previousProps[id], previous.placement == prop.placement {
                         penetrates = previous.penetrates
-                    } else if refits, importedMembranes[balloon.id]?.pressFollows(id, origin: frame.local(prop.placement.pose.origin),
+                    } else if keepsRunningPose, importedMembranes[balloon.id]?.pressFollows(id,
+                                  origin: frame.local(prop.placement.pose.origin),
                                   rotation: frame.rotation.inverse * prop.placement.pose.rotation) == true {
                         // A prop still where the running press last followed it is that press, not a paused
                         // placement (BX-23, BB-D12): it settles once physics resumes, as it would have running.
@@ -2995,8 +3001,10 @@ final class SceneState {
             bearingBalloon = nil
         }
         var press: ImportedRigidContact.SurfaceContact?
+        var pressingTool: ImportedSheetPress.State.Contact?
         var supportRadius: Double = 0
         var staticBearing: ImportedLocalMembrane.StaticBearing?
+        let frame = MembranePose(object)
         for obstacle in obstacles {
             let key: ImportedLocalMembrane.StaticBearing.Key?
             if let bearingBalloon, obstacle.fixed, manipulatedID != obstacle.id, let tool = Self.pressShape(for: obstacle) {
@@ -3013,6 +3021,9 @@ final class SceneState {
             }
             guard let contact = hit, contact.contact.depth > (press?.contact.depth ?? -.infinity) else { continue }
             press = contact
+            let pose = MembranePose(obstacle)
+            pressingTool = .init(tool: obstacle.id, origin: frame.local(pose.origin),
+                                 rotation: (frame.rotation.inverse * pose.rotation).vector, clearanceMetres: nil)
             supportRadius = 0.75 * Double(simd_reduce_min(obstacle.size))
             // Keep only the winning zero-depth support. Other props still compete in scene order.
             if let key, contact.contact.depth == 0, contact.usesDeformedTriangle {
@@ -3022,7 +3033,7 @@ final class SceneState {
             }
         }
         membrane.staticBearing = staticBearing
-        membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step))
+        membrane.advance(contact: press, supportRadius: supportRadius, by: Double(Self.step), tool: pressingTool)
         importedMembranes[object.id] = membrane
     }
 
