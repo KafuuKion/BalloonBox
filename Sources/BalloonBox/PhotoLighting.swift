@@ -210,6 +210,8 @@ struct PhotoLighting: Equatable, Sendable {
 
         /// The estimated key as linear sRGB illuminance on a surface facing it.
         var keyRadiance: SIMD3<Double> { key }
+        /// The estimated fill as linear sRGB illuminance, the same on every surface.
+        var fillRadiance: SIMD3<Double> { fill }
 
         private static func tint(_ color: SIMD3<Double>, amount: Double) -> SIMD3<Double> {
             let linear = PhotoLighting.linearRGB(color)
