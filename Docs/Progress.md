@@ -128,6 +128,11 @@
   - 丢失动作：重命名时书签跟随文件，照常打开；复制到别处并删原件后显示缺件，人物位置、姿势、表情、发束检查点和动作记录原样保存，缺件时另存再开仍保留。内容不同的 VRMA 按同一指纹规则拒绝。重新关联一人时，同时恢复记录相同 SHA-256 的其他缺件人物，各回到自己的时点、循环、速度和发束，一步撤回。缺件时用「导入VRM动作…」或拖入同一文件也按重新关联处理，不再从 0 秒重来。缺件提示每个文件只列一次。
   - 同源多人：场景列表为同名人物显示位置，同处再加序号，与同名 USDZ 一致。两份 Twist 分别设骨骼、表情、手势、动作和发束暂停：选中行驱动对应人物；工作区 RealityKit 网格与各自姿势逐顶点一致；两种摄影各显各姿；撤回一人的编辑、移除一人、撤回移除及重开都不影响另一人。
   - 测试素材：CC0 动作 `success-cheer.vrma`、`drink-water.vrma`（作者へすい／rerofumi，取自固定版本 voxavatar 转存，SHA-256 与其清单一致），放系统临时目录，未入库。验证用临时离屏程序，未入库。
+- MToon 描边与 0.x 自发光（BX-07，2026-12-03，`4360f5e`、`94a0bca`）：补上上文「材质对照」未做的两项。
+  - 两种摄影为带描边的 MToon 材质在原网格后追加一份外壳：沿顶点法线外推、只画背面（inverted hull）。外壳沿用原网格的纹理坐标、透明模式和所属人物，照片深度、其他物体的遮挡、PSD 物体图层与蒙版及深度输出都把描边算作人物；外壳不投影，不加自发光和 MatCap。三个角宽度都为 0 的面（宽度贴图清零的脸内）不生成外壳，免得与两面材质的背面重合。工作区仍用 RealityKit PBR，不画描边。
+  - 1.0 读 `outlineWidthMode`（`worldCoordinates` 为米，`screenCoordinates` 为画面高度的比例）、`outlineWidthFactor`、`outlineWidthMultiplyTexture`（G 通道）、`outlineColorFactor`、`outlineLightingMixFactor`；0.x 读 `_OutlineWidthMode`（1 为厘米，2 为画面高度的 0.5%×宽度，远于 `_OutlineScaledMaxDistance` 不再加宽）、`_OutlineWidth`、`_OutlineWidthTexture`（R 通道）、`_OutlineColor`（sRGB）、`_OutlineColorMode`、`_OutlineLightingMix`。描边色 = 描边颜色 × lerp(1, 表面受光色, 混合系数)。0.x 的 `_EmissionColor`（按 UniVRM 迁移规则视为线性）与 `_EmissionMap` 按 1.0 自发光接入两种摄影和工作区。本机打不开规范网页，公式按 UniVRM 着色器的已知写法实现，未逐行对照原文。
+  - 离屏核对（debug 诊断版，临时探针未入库）：两件原件各渲正面、3/4、头部近景和脸部特写，两种摄影都渲。与改前同机位相比，变化只在轮廓、发束边缘、下颌、领口和袖口的细线上（每帧 0.2–1.8% 像素），脸内、眼、口和衣面不变；深度覆盖每帧只多出描边一圈（约 1.2k–3k 像素），没有像素失去深度。Twist 脸部特写的下颌是约 2.4 像素（0.8 mm）的深红线，与自带缩略图一致；发束之间也出线（头发声明了同样的描边），缩略图的头发没有，可能是作者截图时关了头发描边。Alicia 耳、鼻、脸颊为暖棕细线，与缩略图相符。全身取景时 0.5–0.8 mm 不到半个像素，只让边缘略暗。前方方块在两种摄影、人物 PNG 图层和 PSD 人物层里都挡住描边。给 Alicia 头发设 `_EmissionColor` 与 `_EmissionMap` 的临时副本在两种摄影里都发光。
+  - 最终诊断版：`--offscreen-vrm-photo-check`（重叠 7,787／7,270，与原记录相同）、`--offscreen-object-png-check` 通过；`--offscreen-vrm-spring-photo`（Alicia）通过，可见像素 11,008（原记录 10,893），12 步变化像素 7,395（原记录 1,471，属另查的已知漂移，未追）。
 
 ### 窗口拖放导入
 
