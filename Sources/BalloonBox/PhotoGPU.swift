@@ -857,28 +857,35 @@ extension PhotoGPU {
                            pattern: try makeBuffer(flatPattern), plate: plate)
     }
 
-    /// Traces `count` requests. All command buffers are committed at once, so the GPU never waits on the CPU;
-    /// each covers a slice of the requests small enough that other GPU work (the viewport, the window server)
-    /// runs between them. Cancelling the task raises a flag every later thread checks first, so the rest of the
-    /// queued buffers finish at once.
+    /// Traces `count` requests in slices of about 100 ms of GPU time each, measured as the frame goes, with about
+    /// 400 ms of work queued so the GPU never waits on a busy CPU. Slices run one after another, so the window
+    /// server and the viewport get the GPU in between; macOS stops a slice that holds it too long, and such a slice
+    /// is traced again in halves. A slice keeps at least 32768 requests: intersection without ray-tracing hardware
+    /// (M1, M2) needs many threads per core to hide memory latency, and on M1 Pro a full-size export took 72 s in
+    /// 49152-request slices but 258 s in 7700-request ones. Cancelling the task raises a flag every queued thread
+    /// checks first. Returns the number of slices and of retried slices.
+    @discardableResult
     private func trace(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
-                       colors: MTLBuffer, depths: MTLBuffer) async throws {
+                       colors: MTLBuffer, depths: MTLBuffer) async throws -> (slices: Int, retried: Int) {
         guard let instances = inputs.scene.instances else { throw PhotoGPUError("空场景") }
         let resources = inputs.scene.resources
         let width = pipeline.threadExecutionWidth
         let group = MTLSize(width: width * max(1, min(4, pipeline.maxTotalThreadsPerThreadgroup / width)), height: 1, depth: 1)
-        let chunk = 65_536 / max(1, Int(inputs.uniforms.options.x))
         let cancel = try makeBuffer(length: 16)
         memset(cancel.contents(), 0, 16)
-        let completion = Completion(count: (count + chunk - 1) / chunk)
-        for first in stride(from: 0, to: count, by: chunk) {
+
+        struct Slice {
+            let completion: Completion
+            let buffer: MTLCommandBuffer
+            let range: Range<Int>
+        }
+        func encode(_ range: Range<Int>) throws -> Slice {
             let commands = try makeCommandBuffer()
             commands.label = "BalloonBox photoreal trace"
             guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码光线追踪") }
             var uniforms = inputs.uniforms
             uniforms.options.z = plateWhenUntouched ? 1 : 0
-            let span = min(chunk, count - first)
-            uniforms.request = SIMD4(UInt32(span), UInt32(first), Self.heatmap ? 1 : 0, 0)
+            uniforms.request = SIMD4(UInt32(range.count), UInt32(range.lowerBound), Self.heatmap ? 1 : 0, 0)
             encoder.setComputePipelineState(pipeline)
             encoder.setAccelerationStructure(instances, bufferIndex: 0)
             encoder.setBytes(&uniforms, length: MemoryLayout<GPUFrameUniforms>.stride, index: 1)
@@ -897,26 +904,77 @@ extension PhotoGPU {
             encoder.setBuffer(depths, offset: 0, index: 14)
             encoder.setBuffer(cancel, offset: 0, index: 15)
             encoder.useResources(resources, usage: .read)
-            encoder.dispatchThreads(MTLSize(width: span, height: 1, depth: 1), threadsPerThreadgroup: group)
+            encoder.dispatchThreads(MTLSize(width: range.count, height: 1, depth: 1), threadsPerThreadgroup: group)
             encoder.endEncoding()
+            let completion = Completion(count: 1)
             completion.attach(commands)
             commands.commit()
+            return Slice(completion: completion, buffer: commands, range: range)
         }
+
+        let minimumSlice = 32_768
+        var chunk = minimumSlice
+        var millisecondsPerRequest: Double?
+        var next = 0
+        var retries: [Range<Int>] = []
+        var inFlight: [Slice] = []
+        var lastEnd: CFTimeInterval = 0
+        var slices = 0, retried = 0
         let flag = UncheckedSendablePointer(cancel.contents().bindMemory(to: UInt32.self, capacity: 4))
         try await withTaskCancellationHandler {
-            try await completion.wait()
+            while true {
+                while inFlight.count < 64 {
+                    if let rate = millisecondsPerRequest {
+                        let queued = Double(inFlight.reduce(0) { $0 + $1.range.count }) * rate
+                        if queued >= 400 { break }
+                    } else if inFlight.count >= 4 {
+                        break
+                    }
+                    let range: Range<Int>
+                    if let retry = retries.popLast() {
+                        range = retry
+                    } else if next < count {
+                        range = next..<min(count, next + chunk)
+                        next = range.upperBound
+                    } else {
+                        break
+                    }
+                    try Task.checkCancellation()
+                    inFlight.append(try encode(range))
+                    slices += 1
+                }
+                guard !inFlight.isEmpty else { break }
+                let head = inFlight.removeFirst()
+                do {
+                    try await head.completion.wait()
+                } catch {
+                    // The system stops a slice that keeps the display from the GPU. Trace it again in halves.
+                    retried += 1
+                    guard retried <= 64, head.range.count >= 64 else { throw error }
+                    Self.log("GPU slice of \(head.range.count) requests stopped (\(error.localizedDescription)); tracing it again in halves")
+                    let middle = head.range.lowerBound + head.range.count / 2
+                    retries.append(middle..<head.range.upperBound)
+                    retries.append(head.range.lowerBound..<middle)
+                    chunk = max(256, chunk / 2)
+                    millisecondsPerRequest = millisecondsPerRequest.map { $0 * 2 }
+                    continue
+                }
+                // Charge each slice only the time after the previous one finished.
+                let begin = max(head.buffer.gpuStartTime, lastEnd)
+                lastEnd = max(lastEnd, head.buffer.gpuEndTime)
+                let milliseconds = (head.buffer.gpuEndTime - begin) * 1000
+                if milliseconds > 0.05 {
+                    let rate = milliseconds / Double(head.range.count)
+                    let smoothed = millisecondsPerRequest.map { 0.7 * $0 + 0.3 * rate } ?? rate
+                    millisecondsPerRequest = smoothed
+                    chunk = min(262_144, max(minimumSlice, Int(100 / smoothed)))
+                }
+            }
         } onCancel: {
             flag.pointer.pointee = 1
         }
         try Task.checkCancellation()
-    }
-
-    /// An output buffer the trace slices write in disjoint ranges. Untracked, so consecutive slices may overlap.
-    private func makeOutput(length: Int) throws -> MTLBuffer {
-        guard let buffer = device.makeBuffer(length: max(16, length), options: [.storageModeShared, .hazardTrackingModeUntracked]) else {
-            throw PhotoGPUError("无法分配\(length)字节的GPU缓冲")
-        }
-        return buffer
+        return (slices, retried)
     }
 
     /// The photoreal frame of `renderPhotoTransmission` without evidence or layers, traced on the GPU.
@@ -959,6 +1017,7 @@ extension PhotoGPU {
         }
         var requestTime = Duration.zero
         var waitTime = Duration.zero
+        var slices = 0, retried = 0
 
         struct Band {
             let rows: Range<Int>
@@ -1013,14 +1072,16 @@ extension PhotoGPU {
                                        photo: photo, depthScale: depthScale, occlusion: occlusion, projected: projected,
                                        background: background, offsets: offsets, linear: linear)
             let guideBuffer = try makeBuffer(guides)
-            let colors = try makeOutput(length: count * MemoryLayout<SIMD4<Float>>.stride)
-            let depths = try makeOutput(length: count * MemoryLayout<Float>.stride)
+            let colors = try makeBuffer(length: count * MemoryLayout<SIMD4<Float>>.stride)
+            let depths = try makeBuffer(length: count * MemoryLayout<Float>.stride)
             requestTime += ContinuousClock.now - requestStart
             let traces = scene.instances != nil && count > 0
             if traces {
                 let waitStart = ContinuousClock.now
-                try await trace(inputs, requests: requests, guides: guideBuffer, count: count, plateWhenUntouched: true,
-                                colors: colors, depths: depths)
+                let stats = try await trace(inputs, requests: requests, guides: guideBuffer, count: count, plateWhenUntouched: true,
+                                            colors: colors, depths: depths)
+                slices += stats.slices
+                retried += stats.retried
                 waitTime += ContinuousClock.now - waitStart
             }
             try collect(Band(rows: rows, requests: requests, colors: colors, depths: depths, count: count, traced: traces))
@@ -1051,8 +1112,8 @@ extension PhotoGPU {
                                                     x: UInt32(pixel % width), y: UInt32(pixel / width)))
                     }
                     let requests = try makeBuffer(list)
-                    let colors = try makeOutput(length: pixels.count * MemoryLayout<SIMD4<Float>>.stride)
-                    let depths = try makeOutput(length: pixels.count * MemoryLayout<Float>.stride)
+                    let colors = try makeBuffer(length: pixels.count * MemoryLayout<SIMD4<Float>>.stride)
+                    let depths = try makeBuffer(length: pixels.count * MemoryLayout<Float>.stride)
                     var unlimited = inputs
                     unlimited.uniforms.options.y = 0
                     try await trace(unlimited, requests: requests, guides: placeholder, count: pixels.count,
@@ -1078,7 +1139,8 @@ extension PhotoGPU {
         if Self.logsTimings {
             func ms(_ duration: Duration) -> Int { Int((duration / .milliseconds(1)).rounded()) }
             Self.log("\(width)x\(height) \(editingQuality.rawValue) objects \(scene.instanceCount) scene \(ms(prepared - started)) ms, " +
-                     "requests \(ms(requestTime)) ms, GPU wait \(ms(waitTime)) ms, traced at \(ms(traced - started)) ms, " +
+                     "requests \(ms(requestTime)) ms, GPU wait \(ms(waitTime)) ms in \(slices) slices (\(retried) retried), " +
+                     "traced at \(ms(traced - started)) ms, " +
                      "total \(ms(ContinuousClock.now - started)) ms")
         }
         return (result, nil, depth)
