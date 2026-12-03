@@ -26,7 +26,23 @@ struct ImportedSheetPress {
             let velocityMetresPerSecond: SIMD3<Double>
         }
 
+        /// A prop the running press last followed: where it stood in the balloon frame, and the clearance
+        /// it grew to while the sheet settled on it (absent at the base clearance).
+        struct Contact: Codable, Equatable, Sendable {
+            let tool: UUID
+            let origin: SIMD3<Double>
+            let rotation: SIMD4<Double>
+            let clearanceMetres: Double?
+        }
+
         let motions: [Motion]
+        /// Optional: earlier files have none, and earlier readers ignore the key.
+        let contacts: [Contact]?
+
+        init(motions: [Motion], contacts: [Contact]? = nil) {
+            self.motions = motions
+            self.contacts = contacts
+        }
 
         var isValid: Bool {
             var previous = -1
@@ -36,7 +52,12 @@ struct ImportedSheetPress {
                 else { return false }
                 previous = motion.vertex
             }
-            return true
+            var tools: Set<UUID> = []
+            return (contacts ?? []).allSatisfy { contact in
+                tools.insert(contact.tool).inserted && (0..<3).allSatisfy { contact.origin[$0].isFinite } &&
+                    abs(simd_length_squared(contact.rotation) - 1) <= 1e-6 &&
+                    contact.clearanceMetres.map { $0.isFinite && $0 > 0 } != false
+            }
         }
     }
 
@@ -63,6 +84,9 @@ struct ImportedSheetPress {
     private var targets: [SIMD3<Double>] = []
     private var targetKey: [PoseKey]?
     private var touching: [Tool] = []
+    // Where each touching prop stood when the press last followed it, by prop ID. Saved, so a
+    // reopened press knows its own contacts before its first step (clearance stays in `clearance`).
+    private var followed: [State.Contact] = []
     // Props whose settled, unmoved press has been confirmed clear of the shell.
     private var verified: Set<UUID> = []
     // Dense displayed positions and the edited copies, so publishing reads arrays, not dictionaries.
@@ -102,14 +126,28 @@ struct ImportedSheetPress {
             offsets[entry] = motion.offsetMetres
             velocities[entry] = motion.velocityMetresPerSecond
         }
+        for contact in saved?.contacts ?? [] {
+            clearance[contact.tool] = contact.clearanceMetres
+            followed.append(.init(tool: contact.tool, origin: contact.origin, rotation: contact.rotation, clearanceMetres: nil))
+        }
         publish()
     }
 
     var state: State? {
         guard !live.isEmpty else { return nil }
+        let contacts = followed.map {
+            State.Contact(tool: $0.tool, origin: $0.origin, rotation: $0.rotation, clearanceMetres: clearance[$0.tool])
+        }
         return State(motions: live.indices.sorted { live[$0] < live[$1] }.map {
             .init(vertex: live[$0], offsetMetres: offsets[$0], velocityMetresPerSecond: velocities[$0])
-        })
+        }, contacts: contacts.isEmpty ? nil : contacts)
+    }
+
+    /// Whether the prop stands where this press last followed it, in the balloon frame: within 1 µm
+    /// and the same turn, the tolerance of a Round pad's running pose (BB-D22).
+    func follows(_ id: UUID, origin: SIMD3<Double>, rotation: simd_quatd) -> Bool {
+        guard let contact = followed.first(where: { $0.tool == id }) else { return false }
+        return simd_distance(contact.origin, origin) <= 1e-6 && abs(simd_dot(contact.rotation, rotation.vector)) >= 1 - 1e-12
     }
 
     var largestDisplacement: Double { offsets.reduce(0) { max($0, simd_length($1)) } }
@@ -258,6 +296,9 @@ struct ImportedSheetPress {
             }
         }
         let touchingIDs = Set(touching.map(\.id))
+        followed = touching.sorted { $0.id.uuidString < $1.id.uuidString }.map {
+            .init(tool: $0.id, origin: $0.origin, rotation: $0.rotation.vector, clearanceMetres: nil)
+        }
         clearance = clearance.filter { touchingIDs.contains($0.key) }
         verified = verified.intersection(touchingIDs)
         spreadRim(from: contact)

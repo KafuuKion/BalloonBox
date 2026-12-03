@@ -264,6 +264,11 @@ struct ImportedLocalMembrane {
     /// A generic shell's press conforms to every prop it meets, rather than to one deepest contact.
     var conforms: Bool { sheetPress != nil }
 
+    /// Whether a conforming press last followed this prop at this pose (balloon frame).
+    func pressFollows(_ id: UUID, origin: SIMD3<Double>, rotation: simd_quatd) -> Bool {
+        sheetPress?.follows(id, origin: origin, rotation: rotation) ?? false
+    }
+
     /// The bounds of a conforming press's edited positions; nil for the single-patch press.
     var pressedBounds: ImportedRigidContact.Bounds? { sheetPress?.editBounds }
 

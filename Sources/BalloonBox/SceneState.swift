@@ -1008,6 +1008,12 @@ final class SceneState {
                     let penetrates: Bool
                     if let previous = previousProps[id], previous.placement == prop.placement {
                         penetrates = previous.penetrates
+                    } else if refits, importedMembranes[balloon.id]?.pressFollows(id, origin: frame.local(prop.placement.pose.origin),
+                                  rotation: frame.rotation.inverse * prop.placement.pose.rotation) == true {
+                        // A prop still where the running press last followed it is that press, not a paused
+                        // placement (BX-23, BB-D12): it settles once physics resumes, as it would have running.
+                        // Pause, undo, redo, jumps and reopening judge it alike; moving it while paused does not.
+                        penetrates = false
                     } else if refits {
                         let pose = prop.placement.pose
                         let deformation = tested.deformation ?? displayedIndex.deformation(movedTo: displayedPositions)
