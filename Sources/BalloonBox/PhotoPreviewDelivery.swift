@@ -241,6 +241,10 @@ final class PhotoPreviewDelivery {
         // A released drag can already show the current pose before its settled
         // render finishes. Keep that pose when the next gesture starts.
         if case .objectPreview? = current { return current }
+        // So can the sharp composite of a settling lens render, and the last drag frame of a
+        // release still settling is newer than the completed frame from before that drag.
+        // Until the new drag's first frame, keep the newest pose rather than step back.
+        if dragToken != nil, let current { return current }
         if !preferCompleted, let current { return current }
         if let lastCompleted, lastCompleted.revision.source == revision.source {
             return lastCompleted.presentation
