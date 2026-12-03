@@ -110,6 +110,46 @@ private struct Ray {
     }
 }
 
+/// `PhotoRayScene.editableSourceBounds` of the scene `objects` would build, without building it: the GPU tracer's
+/// layer capture (BB-D29) uses it so the PSD's layer rectangles and tight crops match the CPU's. The same triangles
+/// (valid indices, positive finite area) of every owner except those with photoreal optics, projected the same way.
+func photoEditableSourceBounds(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial],
+                               in camera: PhotoCameraGeometry) throws -> [UUID: PhotoPixelBounds] {
+    var opticalOwners = Set<UUID>()
+    var bounds: [UUID: RayBounds] = [:]
+    for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
+        try Task.checkCancellation()
+        guard let owner = object.objectID else { continue }
+        let requested = membranes[owner]
+        let hRoles = requested == .preset(.roundNormalH) ? object.roundNormalHRoles : nil
+        if (requested == .preset(.roundNormalH) && hRoles == nil ? nil : requested) != nil { opticalOwners.insert(owner) }
+        let positions = object.mesh.positions.map {
+            SIMD3<Double>(object.position) + SIMD3<Double>(object.orientation.act($0 * object.size))
+        }
+        let indices = object.mesh.indices
+        var union = bounds[owner] ?? RayBounds()
+        for i in stride(from: 0, to: indices.count - 2, by: 3) {
+            let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
+            guard a < positions.count, b < positions.count, c < positions.count else { continue }
+            let pa = positions[a], pb = positions[b], pc = positions[c]
+            let areaSquared = simd_length_squared(simd_cross(pb - pa, pc - pa))
+            guard areaSquared > 0 && areaSquared.isFinite else { continue }
+            union.include(RayBounds(lower: simd_min(pa, simd_min(pb, pc)), upper: simd_max(pa, simd_max(pb, pc))))
+        }
+        bounds[owner] = union
+    }
+    var regions: [UUID: PhotoPixelBounds] = [:]
+    for (owner, box) in bounds where !opticalOwners.contains(owner) && box.lower.x <= box.upper.x {
+        guard let region = PhotoRayRegion.projected(box, in: camera) else {
+            regions[owner] = .init(top: 0, left: 0, bottom: Int(camera.dimensions.y), right: Int(camera.dimensions.x))
+            continue
+        }
+        regions[owner] = .init(top: region.rows.lowerBound, left: region.columns.lowerBound,
+                               bottom: region.rows.upperBound, right: region.columns.upperBound)
+    }
+    return regions
+}
+
 struct RayBounds: Sendable {
     var lower = SIMD3<Double>(repeating: .infinity)
     var upper = SIMD3<Double>(repeating: -.infinity)
@@ -1478,15 +1518,15 @@ func renderPhotoTransmission(
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
     let objects = photoObjectsWithOutlines(objects, frame: geometry)
-    // BX-41: trace on the GPU whenever the frame needs no per-ray evidence or PSD layers.
-    if let gpu = PhotoGPU.route(captureEvidence: captureEvidence, capturesLayers: layerCapture != nil, objects: objects) {
+    // BX-41: trace on the GPU whenever the frame needs no per-ray evidence; PSD layers are recorded there too (BB-D29).
+    if let gpu = PhotoGPU.route(captureEvidence: captureEvidence, objects: objects) {
         do {
             return try await gpu.renderTransmission(
                 objects, membranes: membranes, camera: camera, geometry: geometry, photo: photo, depthScale: depthScale,
                 width: width, height: height, lighting: lighting, receiver: receiver, membraneShadows: membraneShadows,
                 keyLightArea: keyLightArea, captureDepth: captureDepth, intrinsics: intrinsics, editingQuality: editingQuality,
                 sceneCache: sceneCache, depthEdges: depthEdges, preparedBackground: preparedBackground,
-                occlusionMatte: occlusionMatte)
+                occlusionMatte: occlusionMatte, layerCapture: layerCapture)
         } catch let error as CancellationError {
             throw error
         } catch {

@@ -1012,6 +1012,53 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
     return result;
 }
 
+\#(PhotoGPULayerShader.common)
+// MARK: - Layer hooks of the camera paths
+
+/// The plain tracer records no layers: its hooks compile to nothing.
+struct NoLayer {
+    int unused;
+};
+
+inline void layerReceiver(thread NoLayer&) {}
+inline void layerSurface(thread NoLayer&, uint, float4) {}
+inline void layerTerminal(thread NoLayer&, uint) {}
+
+/// One pixel's PSD layers in the layer tracer (PhotoGPULayerShader.trace): its contributions so far, and the camera
+/// sample in progress as `PhotoRayTracer.LayerSample.accumulate` folds it, blends in hit order.
+struct LayerTrace {
+    LayerList list;
+    device const int* subjects;   // surface owner index: captured subject, else -1
+    float remaining;
+    float4 taken;
+    float4 offset;                // the guide's plate change, w zero
+    float weight;
+    int terminal;
+    bool receiver;
+};
+
+inline float4 layerP3(float4 value) { return float4(fromLinearSRGB(value.xyz), value.w); }
+
+inline void layerReceiver(thread LayerTrace& layer) { layer.receiver = true; }
+
+/// A visible material surface with coverage on the camera's own path: an opaque one ends the sample's layers, a
+/// blended one of a captured object adds its share at once.
+inline void layerSurface(thread LayerTrace& layer, uint owner, float4 sampled) {
+    int subject = layer.subjects[owner];
+    if (sampled.w == 1) {
+        layer.terminal = subject;
+        return;
+    }
+    if (subject < 0) return;
+    float coverage = layer.remaining * sampled.w;
+    float4 value = float4(sampled.xyz, 1) * coverage;
+    layer.taken += value;
+    layer.remaining -= coverage;
+    layerAdd(layer.list, subject, layerP3((value + layer.offset * coverage) * layer.weight));
+}
+
+inline void layerTerminal(thread LayerTrace& layer, uint owner) { layer.terminal = layer.subjects[owner]; }
+
 // MARK: - Camera paths
 
 struct Path {
@@ -1168,9 +1215,11 @@ constant int SEGMENT_CONTINUES = 0;  // the path goes on from the hit
 constant int SEGMENT_ENDS = 1;       // the path stops here
 constant int SEGMENT_FINISHES = 2;   // the sample's colour is decided; `result` holds it
 
-/// One segment of the current path, branch for branch as `PhotoRayTracer.trace`.
+/// One segment of the current path, branch for branch as `PhotoRayTracer.trace`. `layer` records PSD layers in the
+/// layer tracer and nothing in the plain one.
+template <typename Layer>
 inline int segment(instance_acceleration_structure accel, thread const Scene& s, thread TraceState& t,
-                   thread TraceResult& result) {
+                   thread TraceResult& result, thread Layer& layer) {
     constant FrameUniforms& f = *s.frame;
     float3 eye = f.eye.xyz;
     thread Path& path = t.path;
@@ -1187,6 +1236,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
             float3 multiplier;
             if (receiverShadow(accel, s, sample, t.cameraDirection, depth, multiplier)) {
                 lightChange += path.weight * float4(multiplier - 1, 0) * base;
+                layerReceiver(layer);
             }
         }
         if (!isfinite(path.maximum) && path.interfaces == 1 && path.firstReflection == 0 && path.previous.x != NONE) {
@@ -1256,6 +1306,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
                     if (alpha > 0 && path.interfaces == 0 && isinf(t.firstSurfaceDepth)) {
                         t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
                     }
+                    if (alpha > 0 && path.interfaces == 0) layerSurface(layer, sf.owner, sampled.color);
                     if (alpha == 1 && path.weight == 1 && path.interfaces == 0) {
                         result.color = sampled.color;
                         result.depth = t.firstSurfaceDepth;
@@ -1286,6 +1337,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
         }
         ctx.enabled = path.interfaces == 0;
         if (path.interfaces == 0 && isinf(t.firstSurfaceDepth)) t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
+        if (path.interfaces == 0) layerTerminal(layer, sf.owner);
         float3 viewNormal = viewPoint(s, opposing);
         float4 pixel;
         if (f.keyView.w != 0) {
@@ -1308,6 +1360,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
 
     device const OpticsRecord& op = s.optics[sf.optics];
     if (path.interfaces == 0 && isinf(t.firstSurfaceDepth)) t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
+    if (path.interfaces == 0) layerTerminal(layer, sf.owner);
     int role = hRole(o, sf, hit.prim);
     if (role >= 0) {
         float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
@@ -1437,9 +1490,10 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
 }
 
 /// Traces one segment of the sample. Returns true when the sample is complete, with `result` set.
+template <typename Layer>
 NOINLINE bool stepTrace(instance_acceleration_structure accel, thread const Scene& s, thread TraceState& t,
-                        thread TraceResult& result) {
-    int outcome = segment(accel, s, t, result);
+                        thread TraceResult& result, thread Layer& layer) {
+    int outcome = segment(accel, s, t, result, layer);
     if (outcome != SEGMENT_FINISHES) {
         if (outcome == SEGMENT_CONTINUES && pathRuns(t.path)) return false;
         // The path stops. The latest reflection still waiting goes next.
@@ -1620,11 +1674,12 @@ kernel void photoTrace(instance_acceleration_structure accel [[buffer(0)]],
 
     PixelState p;
     TraceState t;
+    NoLayer none;
     bool tracing = false;
     while (true) {
         if (tracing) {
             TraceResult r;
-            if (stepTrace(accel, s, t, r)) {
+            if (stepTrace(accel, s, t, r, none)) {
                 foldTrace(p, r, requests, guides);
                 tracing = nextTrace(s, p, t, requests, guides);
                 if (!tracing) finishPixel(frame, p, requests, outColor, outDepth);

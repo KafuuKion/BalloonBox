@@ -166,9 +166,9 @@ extension PhotoGPU {
     @inline(__always) static func log(_ message: @autoclosure () -> String) {}
     #endif
 
-    /// The GPU renders a photoreal frame unless it records per-ray evidence or PSD layer mixtures,
-    /// which keep the CPU tracer for that render.
-    static func route(captureEvidence: Bool, capturesLayers: Bool, objects: [PhotoObject]) -> PhotoGPU? {
+    /// The GPU renders a photoreal frame, PSD layers included (BB-D29), unless it records per-ray evidence, which
+    /// keeps the CPU tracer for that render.
+    static func route(captureEvidence: Bool, objects: [PhotoObject]) -> PhotoGPU? {
         #if BALLOONBOX_OFFSCREEN
         if diagnosticPreference.withLock({ $0 }) == .cpu {
             if logsTimings { log("CPU: forced by the diagnostic switch") }
@@ -177,10 +177,6 @@ extension PhotoGPU {
         #endif
         if captureEvidence {
             log("CPU: this render records per-ray evidence")
-            return nil
-        }
-        if capturesLayers {
-            log("CPU: this render captures PSD layers")
             return nil
         }
         guard let gpu = shared else { return nil }
@@ -284,7 +280,7 @@ private struct GPUFrameUniforms {
     var request: SIMD4<UInt32> = .zero
 }
 
-private struct GPUPixelRequest {
+fileprivate struct GPUPixelRequest {
     var limits: SIMD4<Float>
     var photoDepth: Float
     var guide: Int32
@@ -367,6 +363,13 @@ struct PhotoGPUScene {
     let resources: [MTLResource]
     let bounds: RayBounds?
     let instanceCount: Int
+    /// Surface owner indices of the objects with an ID (0 is none), and per instance its structure, options, mask and
+    /// object, for a layer source's structure over one object alone.
+    var owners: [UUID: UInt32] = [:]
+    var structures: [MTLAccelerationStructure] = []
+    var opaque: [Bool] = []
+    var masks: [UInt32] = []
+    var instanceObjects: [UUID?] = []
 }
 
 extension PhotoGPU {
@@ -734,7 +737,50 @@ extension PhotoGPU {
                              materials: try makeBuffer(materials), optics: try makeBuffer(optics),
                              textures: try makeBuffer(textureEntries),
                              resources: geometries.flatMap(\.resources) + textureResources,
-                             bounds: bounds, instanceCount: geometries.count)
+                             bounds: bounds, instanceCount: geometries.count, owners: owners,
+                             structures: geometries.map(\.structure), opaque: opaque, masks: masks,
+                             instanceObjects: geometries.map(\.object.objectID))
+    }
+
+    /// An instance structure over the same instances in the same order, where only `subject`'s instances can be hit:
+    /// the others have mask zero. Instance and primitive IDs stay those of the frame (`PhotoRayScene.nearest` with
+    /// `subject`).
+    fileprivate func subjectInstances(_ scene: PhotoGPUScene, subject: UUID) throws -> MTLAccelerationStructure {
+        let stride = MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
+        let descriptors = try makeBuffer(length: stride * scene.structures.count)
+        let raw = descriptors.contents()
+        for index in scene.structures.indices {
+            var instance = MTLAccelerationStructureInstanceDescriptor()
+            instance.options = scene.opaque[index] ? .opaque : .nonOpaque
+            instance.mask = scene.instanceObjects[index] == subject ? scene.masks[index] : 0
+            instance.intersectionFunctionTableOffset = 0
+            instance.accelerationStructureIndex = UInt32(index)
+            withUnsafeMutableBytes(of: &instance.transformationMatrix) { matrix in
+                let floats = matrix.bindMemory(to: Float.self)
+                for i in 0..<12 { floats[i] = 0 }
+                floats[0] = 1
+                floats[4] = 1
+                floats[8] = 1
+            }
+            raw.storeBytes(of: instance, toByteOffset: index * stride, as: MTLAccelerationStructureInstanceDescriptor.self)
+        }
+        let descriptor = MTLInstanceAccelerationStructureDescriptor()
+        descriptor.instancedAccelerationStructures = scene.structures
+        descriptor.instanceCount = scene.structures.count
+        descriptor.instanceDescriptorBuffer = descriptors
+        descriptor.instanceDescriptorType = .default
+        let sizes = device.accelerationStructureSizes(descriptor: descriptor)
+        let commands = try makeCommandBuffer()
+        commands.label = "BalloonBox layer source structure"
+        guard let structure = device.makeAccelerationStructure(size: sizes.accelerationStructureSize),
+              let scratch = device.makeBuffer(length: max(sizes.buildScratchBufferSize, 256), options: .storageModePrivate),
+              let encoder = commands.makeAccelerationStructureCommandEncoder() else {
+            throw PhotoGPUError("无法编码图层来源的加速结构")
+        }
+        encoder.build(accelerationStructure: structure, descriptor: descriptor, scratchBuffer: scratch, scratchBufferOffset: 0)
+        encoder.endEncoding()
+        commands.commit()
+        return structure
     }
 
     private static func aligned(_ size: Int) -> Int { (size + 255) & ~255 }
@@ -789,7 +835,7 @@ extension PhotoGPU {
     }
 
     /// Constant inputs of one traced frame.
-    private struct FrameInputs {
+    fileprivate struct FrameInputs {
         let scene: PhotoGPUScene
         var uniforms: GPUFrameUniforms
         let emitters: MTLBuffer
@@ -887,13 +933,92 @@ extension PhotoGPU {
     /// again in halves. Letting slices overlap (untracked outputs) got slices stopped in both exports tried, then GPU
     /// hang errors, and one export took minutes. Cancelling the task raises a flag every thread checks before it
     /// takes another request. Returns the number of slices and of retried slices.
-    @discardableResult
-    private func trace(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
-                       colors: MTLBuffer, depths: MTLBuffer) async throws -> (slices: Int, retried: Int) {
-        guard let instances = inputs.scene.instances else { throw PhotoGPUError("空场景") }
-        let resources = inputs.scene.resources
+    /// `photoTraceLayers` and its outputs for a traced range of requests (BB-D29).
+    fileprivate struct TraceLayers {
+        let pipeline: MTLComputePipelineState
+        /// Surface owner index to captured subject, -1 for holdouts.
+        let subjects: MTLBuffer
+        let codes: MTLBuffer
+        let entries: MTLBuffer
+        let status: MTLBuffer
+        /// Pool capacity, shadow owner.
+        let options: SIMD4<UInt32>
+    }
+
+    /// One slice of requests on `instances` (the frame's, or a layer source's over one object).
+    private func encodeSlice(_ commands: MTLCommandBuffer, _ inputs: FrameInputs, instances: MTLAccelerationStructure,
+                             range: Range<Int>, requests: MTLBuffer, guides: MTLBuffer, plateWhenUntouched: Bool,
+                             colors: MTLBuffer, depths: MTLBuffer, cancel: MTLBuffer, layers: TraceLayers?) throws {
+        let pipeline = layers?.pipeline ?? self.pipeline
         let width = pipeline.threadExecutionWidth
         let group = MTLSize(width: width * max(1, min(4, pipeline.maxTotalThreadsPerThreadgroup / width)), height: 1, depth: 1)
+        guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码光线追踪") }
+        var uniforms = inputs.uniforms
+        uniforms.options.z = plateWhenUntouched ? 1 : 0
+        uniforms.request = SIMD4(UInt32(range.count), UInt32(range.lowerBound), Self.heatmap ? 1 : 0, 0)
+        encoder.setComputePipelineState(pipeline)
+        encoder.setAccelerationStructure(instances, bufferIndex: 0)
+        encoder.setBytes(&uniforms, length: MemoryLayout<GPUFrameUniforms>.stride, index: 1)
+        encoder.setBuffer(inputs.scene.objects, offset: 0, index: 2)
+        encoder.setBuffer(inputs.scene.surfaces, offset: 0, index: 3)
+        encoder.setBuffer(inputs.scene.materials, offset: 0, index: 4)
+        encoder.setBuffer(inputs.scene.optics, offset: 0, index: 5)
+        encoder.setBuffer(inputs.emitters, offset: 0, index: 6)
+        encoder.setBuffer(inputs.keyDisk, offset: 0, index: 7)
+        encoder.setBuffer(inputs.pattern, offset: 0, index: 8)
+        encoder.setBuffer(inputs.scene.textures, offset: 0, index: 9)
+        encoder.setBuffer(requests, offset: 0, index: 10)
+        encoder.setBuffer(guides, offset: 0, index: 11)
+        encoder.setBuffer(inputs.plate, offset: 0, index: 12)
+        encoder.setBuffer(colors, offset: 0, index: 13)
+        encoder.setBuffer(depths, offset: 0, index: 14)
+        encoder.setBuffer(cancel, offset: 0, index: 15)
+        // Counts the requests the slice's threads have taken.
+        let work = try makeBuffer(length: 16)
+        memset(work.contents(), 0, 16)
+        encoder.setBuffer(work, offset: 0, index: 16)
+        if let layers {
+            var options = layers.options
+            encoder.setBuffer(layers.subjects, offset: 0, index: 17)
+            encoder.setBuffer(layers.codes, offset: 0, index: 18)
+            encoder.setBuffer(layers.entries, offset: 0, index: 19)
+            encoder.setBuffer(layers.status, offset: 0, index: 20)
+            encoder.setBytes(&options, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 21)
+        }
+        encoder.useResources(inputs.scene.resources, usage: .read)
+        encoder.dispatchThreads(MTLSize(width: min(range.count, Self.threadsPerSlice), height: 1, depth: 1), threadsPerThreadgroup: group)
+        encoder.endEncoding()
+    }
+
+    /// Traces requests at once, in fixed slices, for a PSD layer's sources: the writer asks for them while it writes.
+    /// A slice the system stops is traced again in halves.
+    fileprivate func traceNow(_ inputs: FrameInputs, instances: MTLAccelerationStructure, requests: MTLBuffer, count: Int,
+                          colors: MTLBuffer, depths: MTLBuffer) throws {
+        let cancel = try makeBuffer(length: 16)
+        memset(cancel.contents(), 0, 16)
+        var pending = Array(stride(from: 0, to: count, by: 65_536).map { $0..<min(count, $0 + 65_536) }.reversed())
+        var retried = 0
+        while let range = pending.popLast() {
+            try Task.checkCancellation()
+            let commands = try makeCommandBuffer()
+            commands.label = "BalloonBox layer source trace"
+            try encodeSlice(commands, inputs, instances: instances, range: range, requests: requests, guides: placeholder,
+                            plateWhenUntouched: false, colors: colors, depths: depths, cancel: cancel, layers: nil)
+            commands.commit()
+            commands.waitUntilCompleted()
+            guard commands.status == .error else { continue }
+            retried += 1
+            guard retried <= 64, range.count >= 64 else { throw commands.error ?? PhotoGPUError("命令缓冲失败") }
+            let middle = range.lowerBound + range.count / 2
+            pending.append(middle..<range.upperBound)
+            pending.append(range.lowerBound..<middle)
+        }
+    }
+
+    @discardableResult
+    private func trace(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
+                       colors: MTLBuffer, depths: MTLBuffer, layers: TraceLayers? = nil) async throws -> (slices: Int, retried: Int) {
+        guard let instances = inputs.scene.instances else { throw PhotoGPUError("空场景") }
         let cancel = try makeBuffer(length: 16)
         memset(cancel.contents(), 0, 16)
 
@@ -905,34 +1030,8 @@ extension PhotoGPU {
         func encode(_ range: Range<Int>) throws -> Slice {
             let commands = try makeCommandBuffer()
             commands.label = "BalloonBox photoreal trace"
-            guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码光线追踪") }
-            var uniforms = inputs.uniforms
-            uniforms.options.z = plateWhenUntouched ? 1 : 0
-            uniforms.request = SIMD4(UInt32(range.count), UInt32(range.lowerBound), Self.heatmap ? 1 : 0, 0)
-            encoder.setComputePipelineState(pipeline)
-            encoder.setAccelerationStructure(instances, bufferIndex: 0)
-            encoder.setBytes(&uniforms, length: MemoryLayout<GPUFrameUniforms>.stride, index: 1)
-            encoder.setBuffer(inputs.scene.objects, offset: 0, index: 2)
-            encoder.setBuffer(inputs.scene.surfaces, offset: 0, index: 3)
-            encoder.setBuffer(inputs.scene.materials, offset: 0, index: 4)
-            encoder.setBuffer(inputs.scene.optics, offset: 0, index: 5)
-            encoder.setBuffer(inputs.emitters, offset: 0, index: 6)
-            encoder.setBuffer(inputs.keyDisk, offset: 0, index: 7)
-            encoder.setBuffer(inputs.pattern, offset: 0, index: 8)
-            encoder.setBuffer(inputs.scene.textures, offset: 0, index: 9)
-            encoder.setBuffer(requests, offset: 0, index: 10)
-            encoder.setBuffer(guides, offset: 0, index: 11)
-            encoder.setBuffer(inputs.plate, offset: 0, index: 12)
-            encoder.setBuffer(colors, offset: 0, index: 13)
-            encoder.setBuffer(depths, offset: 0, index: 14)
-            encoder.setBuffer(cancel, offset: 0, index: 15)
-            // Counts the requests the slice's threads have taken.
-            let work = try makeBuffer(length: 16)
-            memset(work.contents(), 0, 16)
-            encoder.setBuffer(work, offset: 0, index: 16)
-            encoder.useResources(resources, usage: .read)
-            encoder.dispatchThreads(MTLSize(width: min(range.count, Self.threadsPerSlice), height: 1, depth: 1), threadsPerThreadgroup: group)
-            encoder.endEncoding()
+            try encodeSlice(commands, inputs, instances: instances, range: range, requests: requests, guides: guides,
+                            plateWhenUntouched: plateWhenUntouched, colors: colors, depths: depths, cancel: cancel, layers: layers)
             let completion = Completion(count: 1)
             completion.attach(commands)
             commands.commit()
@@ -1010,7 +1109,7 @@ extension PhotoGPU {
         receiver: PhotoShadowReceiver?, membraneShadows: Bool, keyLightArea: PhotoKeyLightArea, captureDepth: Bool,
         intrinsics: PhotoIntrinsics?, editingQuality: PhotoPreviewQuality, sceneCache: PhotoRaySceneCache?,
         depthEdges: PhotoOcclusionSampling.EdgeFlags?, preparedBackground: LinearPhotoImage?,
-        occlusionMatte: PhotoOcclusionRefinement?
+        occlusionMatte: PhotoOcclusionRefinement?, layerCapture: PhotoLayerCapture? = nil
     ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
         let started = ContinuousClock.now
         let scene = try prepareScene(objects, membranes: membranes, cache: sceneCache?.gpu)
@@ -1031,6 +1130,43 @@ extension PhotoGPU {
 
         var result = background
         var virtualDepth = captureDepth ? [Float](repeating: .infinity, count: width * height) : []
+        // PSD layers (BB-D29): `photoTraceLayers` records each pixel's contributions as `LayerSample.accumulate` folds them.
+        var layers = layerCapture.map { _ in PhotoLayerPixels(count: width * height) }
+        var layeredPlate = layerCapture == nil ? nil : background
+        var layerTracing: (pipeline: MTLComputePipelineState, subjects: MTLBuffer, shadow: UInt32)?
+        if let layerCapture {
+            var table = [Int32](repeating: -1, count: scene.owners.count + 1)
+            for (id, owner) in scene.owners { table[Int(owner)] = layerCapture.indices[id] ?? -1 }
+            layerTracing = (try Self.layerTracer(), try makeBuffer(table), UInt32(layerCapture.shadow))
+        }
+        /// Layer buffers for `count` requests with room for `capacity` pooled contributions.
+        func layerOutputs(_ count: Int, capacity: Int, pooled: Bool) throws -> TraceLayers? {
+            guard let layerTracing else { return nil }
+            let status = try makeBuffer(length: 16)
+            memset(status.contents(), 0, 16)
+            return TraceLayers(pipeline: layerTracing.pipeline, subjects: layerTracing.subjects,
+                               codes: try makeBuffer(length: count * MemoryLayout<Int32>.stride),
+                               entries: try makeBuffer(length: max(1, capacity) * MemoryLayout<GPULayerEntry>.stride),
+                               status: status, options: SIMD4(UInt32(capacity), layerTracing.shadow, pooled ? 1 : 0, 0))
+        }
+        /// Traces with layer records, again with room for every contribution if the pool overflowed.
+        func traceLayers(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
+                         colors: MTLBuffer, depths: MTLBuffer, pooled: Bool) async throws -> (stats: (slices: Int, retried: Int),
+                                                                                              layers: TraceLayers?) {
+            var capacity = pooled ? 2 * count + 4096 : count * 3 / 2 + 4096
+            while true {
+                let outputs = try layerOutputs(count, capacity: capacity, pooled: pooled)
+                let stats = try await trace(inputs, requests: requests, guides: guides, count: count,
+                                            plateWhenUntouched: plateWhenUntouched, colors: colors, depths: depths, layers: outputs)
+                guard let outputs else { return (stats, nil) }
+                let status = outputs.status.contents().bindMemory(to: UInt32.self, capacity: 4)
+                if status[1] != 0 { throw PhotoGPUError("某个像素重叠的图层物体超过\(GPULayerEntry.maximumOwners)个") }
+                let needed = Int(status[0])
+                if needed <= capacity { return (stats, outputs) }
+                Self.log("photoreal layers: \(needed) entries overflowed the pool of \(capacity), tracing again")
+                capacity = needed + needed / 8 + 1024
+            }
+        }
         let linear: @Sendable (SIMD4<Float>) -> SIMD4<Float> = { pixel in
             SIMD4(LinearPhotoImage.toLinearSRGB(SIMD3(pixel.x, pixel.y, pixel.z)), pixel.w)
         }
@@ -1089,6 +1225,36 @@ extension PhotoGPU {
             }
         }
 
+        /// The band's layer records into the frame's, and the transparent plate's corrections (`plateCorrections`).
+        func collectLayers(_ band: Band, _ outputs: TraceLayers) {
+            guard layers != nil else { return }
+            let codes = outputs.codes.contents().bindMemory(to: Int32.self, capacity: band.count)
+            let pool = outputs.entries.contents().bindMemory(to: GPULayerEntry.self,
+                                                             capacity: outputs.entries.length / MemoryLayout<GPULayerEntry>.stride)
+            for row in 0..<band.rows.count {
+                let y = band.rows.lowerBound + row
+                for (offset, x) in columns.enumerated() {
+                    let item = row * columnCount + offset
+                    let index = y * width + x
+                    let code = codes[item]
+                    var covered = SIMD4<Float>.zero
+                    if code >= 0 {
+                        layers?.owners[index] = code
+                        covered.w = 1
+                    } else if code < -1 {
+                        let mixture = PhotoLayerPixels.mixture(code: code, pool: pool)
+                        layers?.owners[index] = PhotoLayerPixels.weighted
+                        layers?.mixtures[index] = mixture
+                        covered = mixture.reduce(.zero) { $0 + $1.value }
+                    }
+                    let plate = background[index]
+                    guard plate.w < 1, covered.w < 1 else { continue }
+                    let solved = (result[index] - covered) / (1 - covered.w)
+                    if solved != plate { layeredPlate?[index] = solved }
+                }
+            }
+        }
+
         for rows in bands {
             try Task.checkCancellation()
             let requestStart = ContinuousClock.now
@@ -1102,26 +1268,29 @@ extension PhotoGPU {
             let depths = try makeBuffer(length: count * MemoryLayout<Float>.stride)
             requestTime += ContinuousClock.now - requestStart
             let traces = scene.instances != nil && count > 0
+            var bandLayers: TraceLayers?
             if traces {
                 let waitStart = ContinuousClock.now
-                let stats = try await trace(inputs, requests: requests, guides: guideBuffer, count: count, plateWhenUntouched: true,
-                                            colors: colors, depths: depths)
-                slices += stats.slices
-                retried += stats.retried
+                let traced = try await traceLayers(inputs, requests: requests, guides: guideBuffer, count: count,
+                                                   plateWhenUntouched: true, colors: colors, depths: depths, pooled: false)
+                bandLayers = traced.layers
+                slices += traced.stats.slices
+                retried += traced.stats.retried
                 waitTime += ContinuousClock.now - waitStart
             }
-            try collect(Band(rows: rows, requests: requests, colors: colors, depths: depths, count: count, traced: traces))
+            let band = Band(rows: rows, requests: requests, colors: colors, depths: depths, count: count, traced: traces)
+            try collect(band)
+            if let bandLayers { collectLayers(band, bandLayers) }
         }
         let traced = ContinuousClock.now
 
         // BX-39: soften the occlusion where the photo's occluder is out of focus, then apply painted masks.
         // Only the changed pixels are traced again, without the photo's depth limit.
-        var noLayers: PhotoLayerPixels?
         if let refinement = occlusionMatte, refinement.isActive {
             try Task.checkCancellation()
             let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
             var gpuMatte: PhotoOcclusionMatte??
-            if let preview = PhotoGPUPreview.route(objects: objects, capturesLayers: false, needsSurface: false) {
+            if let preview = PhotoGPUPreview.route(objects: objects, needsSurface: false) {
                 // BX-41 stage 2: the lightweight raster and the matte on the GPU. A failure computes it on the CPU.
                 let frame = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics, width: width, height: height)
                 do {
@@ -1148,6 +1317,7 @@ extension PhotoGPU {
             if let matte = occlusionMatte {
                 let pixels = matte.changedPixels
                 var open: [Int: SIMD4<Float>] = [:]
+                var openLayers: [Int: [PhotoLayerContribution]] = [:]
                 if !pixels.isEmpty, scene.instances != nil {
                     var list = [GPUPixelRequest]()
                     list.reserveCapacity(pixels.count)
@@ -1160,16 +1330,26 @@ extension PhotoGPU {
                     let depths = try makeBuffer(length: pixels.count * MemoryLayout<Float>.stride)
                     var unlimited = inputs
                     unlimited.uniforms.options.y = 0
-                    try await trace(unlimited, requests: requests, guides: placeholder, count: pixels.count,
-                                    plateWhenUntouched: false, colors: colors, depths: depths)
+                    // With layers, every unoccluded sample keeps its contributions' values for the blend.
+                    let traced = try await traceLayers(unlimited, requests: requests, guides: placeholder, count: pixels.count,
+                                                       plateWhenUntouched: false, colors: colors, depths: depths, pooled: true)
                     try Task.checkCancellation()
                     let values = colors.contents().bindMemory(to: SIMD4<Float>.self, capacity: pixels.count)
                     for (index, pixel) in pixels.enumerated() { open[pixel] = values[index] }
+                    if let outputs = traced.layers {
+                        let codes = outputs.codes.contents().bindMemory(to: Int32.self, capacity: pixels.count)
+                        let pool = outputs.entries.contents().bindMemory(
+                            to: GPULayerEntry.self, capacity: outputs.entries.length / MemoryLayout<GPULayerEntry>.stride)
+                        for (index, pixel) in pixels.enumerated() where codes[index] < -1 {
+                            openLayers[pixel] = PhotoLayerPixels.mixture(code: codes[index], pool: pool)
+                        }
+                    }
                 }
                 let plate = background
                 let unoccluded = open
-                matte.apply(to: &result, plate: background, layers: &noLayers) { pixel in
-                    if let color = unoccluded[pixel] { return .init(color: color) }
+                let unoccludedLayers = openLayers
+                matte.apply(to: &result, plate: background, layers: &layers) { pixel in
+                    if let color = unoccluded[pixel] { return .init(color: color, contributions: unoccludedLayers[pixel] ?? []) }
                     // Without geometry the unoccluded sample is the plate itself.
                     let value = plate[pixel]
                     return .init(color: SIMD4(LinearPhotoImage.fromLinearSRGB(LinearPhotoImage.toLinearSRGB(
@@ -1180,6 +1360,29 @@ extension PhotoGPU {
         let depth = captureDepth ? try PhotoFrameDepth.composited(photo: photo, depthScale: depthScale, width: width,
                                                                    height: height, virtualDepth: virtualDepth,
                                                                    resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows)) : nil
+        if let layerCapture, let layers, let layeredPlate {
+            let registered = try depth ?? PhotoFrameDepth.composited(photo: photo, depthScale: depthScale,
+                width: width, height: height, virtualDepth: virtualDepth,
+                resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows), retainVirtualDepth: true)
+            // Each object's own sources trace it alone on the frame's lights, over transparency and without the photo's
+            // depth or the ground receiver (`trace` with `subject`).
+            var sourceInputs = inputs
+            sourceInputs.uniforms.receiverInfo.y = 0
+            sourceInputs.uniforms.options.y = 0
+            sourceInputs.uniforms.options.w = 0
+            let zero = try makeBuffer(length: max(1, width) * MemoryLayout<SIMD4<Float16>>.stride)
+            memset(zero.contents(), 0, zero.length)
+            let tracer = PhotoGPULayerSourceTracer(gpu: self, scene: scene, inputs: FrameInputs(
+                scene: scene, uniforms: sourceInputs.uniforms, emitters: inputs.emitters, keyDisk: inputs.keyDisk,
+                pattern: inputs.pattern, plate: zero))
+            let bounds = try photoEditableSourceBounds(objects, membranes: membranes, in: geometry)
+            let sources = PhotoLayerSources(bounds: bounds) { subject, region, needsSource, emit in
+                try tracer.visit(subject, region, needsSource, emit)
+            }
+            layerCapture.result.withLock {
+                $0 = .init(pixels: layers, background: layeredPlate, depth: registered, sources: sources)
+            }
+        }
         if Self.logsTimings {
             func ms(_ duration: Duration) -> Int { Int((duration / .milliseconds(1)).rounded()) }
             Self.log("\(width)x\(height) \(editingQuality.rawValue) objects \(scene.instanceCount) scene \(ms(prepared - started)) ms, " +
@@ -1248,6 +1451,63 @@ extension PhotoGPU {
             }
         }
         return guides
+    }
+}
+
+extension PhotoGPU {
+    /// `photoTraceLayers`, compiled after the tracer's source into its own library on the first photoreal capture.
+    private static let layerTracerState: Result<MTLComputePipelineState, Error> = {
+        guard let gpu = shared else { return .failure(PhotoGPUError("没有Metal设备")) }
+        do {
+            let options = MTLCompileOptions()
+            options.languageVersion = .version3_1
+            options.mathMode = .safe
+            options.mathFloatingPointFunctions = .precise
+            let started = ContinuousClock.now
+            let library = try gpu.device.makeLibrary(source: PhotoGPUShader.source + PhotoGPULayerShader.trace, options: options)
+            guard let function = library.makeFunction(name: "photoTraceLayers") else { throw PhotoGPUError("缺少photoTraceLayers") }
+            let pipeline = try gpu.device.makeComputePipelineState(function: function)
+            log("compiled the layer tracer in \(Int(((ContinuousClock.now - started) / .milliseconds(1)).rounded())) ms")
+            return .success(pipeline)
+        } catch {
+            return .failure(error)
+        }
+    }()
+
+    fileprivate static func layerTracer() throws -> MTLComputePipelineState { try layerTracerState.get() }
+}
+
+/// A photoreal layer's sources (`PhotoLayerSources.visit`): the pixels the PSD writer asks for, traced on the frame's
+/// scene where only the subject can be hit.
+private final class PhotoGPULayerSourceTracer: @unchecked Sendable {
+    private let gpu: PhotoGPU
+    private let scene: PhotoGPUScene
+    private let inputs: PhotoGPU.FrameInputs
+
+    init(gpu: PhotoGPU, scene: PhotoGPUScene, inputs: PhotoGPU.FrameInputs) {
+        self.gpu = gpu
+        self.scene = scene
+        self.inputs = inputs
+    }
+
+    func visit(_ subject: UUID, _ region: PhotoPixelBounds, _ needsSource: (Int, Int) -> Bool,
+               _ emit: (Int, Int, SIMD4<Float>) -> Void) throws {
+        var list: [GPUPixelRequest] = []
+        for y in region.top..<region.bottom {
+            try Task.checkCancellation()
+            for x in region.left..<region.right where needsSource(x, y) {
+                list.append(GPUPixelRequest(limits: SIMD4(repeating: .infinity), photoDepth: .infinity, guide: -1,
+                                            x: UInt32(x), y: UInt32(y)))
+            }
+        }
+        guard !list.isEmpty, scene.instanceObjects.contains(subject) else { return }
+        let instances = try gpu.subjectInstances(scene, subject: subject)
+        let requests = try gpu.makeBuffer(list)
+        let colors = try gpu.makeBuffer(length: list.count * MemoryLayout<SIMD4<Float>>.stride)
+        let depths = try gpu.makeBuffer(length: list.count * MemoryLayout<Float>.stride)
+        try gpu.traceNow(inputs, instances: instances, requests: requests, count: list.count, colors: colors, depths: depths)
+        let values = colors.contents().bindMemory(to: SIMD4<Float>.self, capacity: list.count)
+        for (index, request) in list.enumerated() { emit(Int(request.x), Int(request.y), values[index]) }
     }
 }
 
