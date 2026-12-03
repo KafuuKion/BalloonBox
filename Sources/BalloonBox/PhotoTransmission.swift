@@ -110,16 +110,16 @@ private struct Ray {
     }
 }
 
-private struct RayBounds: Sendable {
-    var lower = Point(repeating: .infinity)
-    var upper = Point(repeating: -.infinity)
+struct RayBounds: Sendable {
+    var lower = SIMD3<Double>(repeating: .infinity)
+    var upper = SIMD3<Double>(repeating: -.infinity)
 
     mutating func include(_ other: Self) {
         lower = simd_min(lower, other.lower)
         upper = simd_max(upper, other.upper)
     }
 
-    func intersects(_ ray: Ray, after floor: Double, before ceiling: Double) -> Bool {
+    fileprivate func intersects(_ ray: Ray, after floor: Double, before ceiling: Double) -> Bool {
         var near = floor
         var far = ceiling
         for axis in 0..<3 {
@@ -138,11 +138,46 @@ private struct RayBounds: Sendable {
     }
 }
 
-private struct PhotoRayRegion {
+struct PhotoRayRegion {
     let columns: Range<Int>
     let rows: Range<Int>
 
     static let empty = Self(columns: 0..<0, rows: 0..<0)
+
+    /// A camera sample can affect the plate if it hits geometry within `bounds` or falls inside
+    /// the registered receiver. A nil region asks the renderer to trace the frame.
+    static func affected(by bounds: RayBounds?, in camera: PhotoCameraGeometry, receiver: PhotoShadowReceiver?) -> Self? {
+        guard let bounds else { return .empty }
+        guard let geometry = projected(bounds, in: camera) else { return nil }
+        guard let receiver else { return geometry }
+        // photoShadow checks this rectangle on the primary sample. Keep every
+        // sample inside it even when the shadow extends beyond the caster.
+        let shadow = covering(lower: receiver.lower * camera.dimensions,
+                              upper: receiver.upper * camera.dimensions, dimensions: camera.dimensions)
+        return geometry.spanning(shadow)
+    }
+
+    static func projected(_ bounds: RayBounds, in camera: PhotoCameraGeometry) -> Self? {
+        // Use the inverse of the basis that generates the rays so the bound
+        // follows the same projection even with non-square or shifted intrinsics.
+        let worldToRay = simd_inverse(simd_double3x3(columns: (camera.right, camera.up, camera.forward)))
+        var lower = SIMD2<Double>(repeating: .infinity)
+        var upper = SIMD2<Double>(repeating: -.infinity)
+        for x in [bounds.lower.x, bounds.upper.x] {
+            for y in [bounds.lower.y, bounds.upper.y] {
+                for z in [bounds.lower.z, bounds.upper.z] {
+                    let corner = worldToRay * (SIMD3(x, y, z) - camera.eye)
+                    // Perspective bounds are unsafe when the box crosses the camera plane.
+                    guard corner.z > PhotoCameraGeometry.nearDepth else { return nil }
+                    let pixel = camera.project(corner)
+                    guard pixel.x.isFinite, pixel.y.isFinite else { return nil }
+                    lower = simd_min(lower, pixel)
+                    upper = simd_max(upper, pixel)
+                }
+            }
+        }
+        return covering(lower: lower, upper: upper, dimensions: camera.dimensions)
+    }
 
     static func covering(lower: SIMD2<Double>, upper: SIMD2<Double>, dimensions: SIMD2<Double>) -> Self {
         // Include all subpixel positions and leave a pixel of rounding margin.
@@ -207,6 +242,34 @@ private struct RayTriangle: Sendable {
     }
 }
 
+extension PhotoMesh {
+    /// Area-weighted vertex normals for a mesh without creases. A box keeps its flat faces.
+    func creaseAwareSmoothNormals() -> [SIMD3<Float>]? {
+        let count = positions.count
+        guard count > 0 else { return nil }
+        var sums = [SIMD3<Float>](repeating: .zero, count: count)
+        var faces: [(SIMD3<Int>, SIMD3<Float>)] = []
+        faces.reserveCapacity(indices.count / 3)
+        for i in stride(from: 0, to: indices.count - 2, by: 3) {
+            let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
+            guard a < count, b < count, c < count else { continue }
+            var normal = simd_cross(positions[b] - positions[a], positions[c] - positions[a])
+            if reversesWinding { normal = -normal }
+            guard simd_length_squared(normal) > 0 else { continue }
+            sums[a] += normal; sums[b] += normal; sums[c] += normal
+            faces.append((SIMD3(a, b, c), simd_normalize(normal)))
+        }
+        let normals = sums.map { simd_length_squared($0) > 0 ? simd_normalize($0) : $0 }
+        // A face more than 50 degrees from a corner's average marks a crease there. A box creases
+        // at every corner; a balloon's tip and knot are a few isolated corners.
+        var creased = Set<Int>()
+        for (corners, face) in faces {
+            for corner in [corners.x, corners.y, corners.z] where simd_dot(normals[corner], face) < 0.64 { creased.insert(corner) }
+        }
+        return creased.count * 10 > count ? nil : normals
+    }
+}
+
 private struct PhotoRayScene: Sendable {
     enum Query {
         case camera, opaqueShadow, membraneShadow
@@ -257,36 +320,7 @@ private struct PhotoRayScene: Sendable {
     /// A camera sample can affect the plate if it hits geometry or falls inside
     /// the registered receiver. A nil region asks the renderer to trace the frame.
     func affectedRayRegion(in camera: PhotoCameraGeometry, receiver: PhotoShadowReceiver?) -> PhotoRayRegion? {
-        guard let bounds = nodes.first?.bounds else { return .empty }
-        guard let geometry = Self.projectedRegion(bounds, in: camera) else { return nil }
-        guard let receiver else { return geometry }
-        // photoShadow checks this rectangle on the primary sample. Keep every
-        // sample inside it even when the shadow extends beyond the caster.
-        let shadow = PhotoRayRegion.covering(lower: receiver.lower * camera.dimensions,
-                                            upper: receiver.upper * camera.dimensions, dimensions: camera.dimensions)
-        return geometry.spanning(shadow)
-    }
-
-    private static func projectedRegion(_ bounds: RayBounds, in camera: PhotoCameraGeometry) -> PhotoRayRegion? {
-        // Use the inverse of the basis that generates the rays so the bound
-        // follows the same projection even with non-square or shifted intrinsics.
-        let worldToRay = simd_inverse(simd_double3x3(columns: (camera.right, camera.up, camera.forward)))
-        var lower = SIMD2<Double>(repeating: .infinity)
-        var upper = SIMD2<Double>(repeating: -.infinity)
-        for x in [bounds.lower.x, bounds.upper.x] {
-            for y in [bounds.lower.y, bounds.upper.y] {
-                for z in [bounds.lower.z, bounds.upper.z] {
-                    let corner = worldToRay * (Point(x, y, z) - camera.eye)
-                    // Perspective bounds are unsafe when the box crosses the camera plane.
-                    guard corner.z > PhotoCameraGeometry.nearDepth else { return nil }
-                    let pixel = camera.project(corner)
-                    guard pixel.x.isFinite, pixel.y.isFinite else { return nil }
-                    lower = simd_min(lower, pixel)
-                    upper = simd_max(upper, pixel)
-                }
-            }
-        }
-        return PhotoRayRegion.covering(lower: lower, upper: upper, dimensions: camera.dimensions)
+        PhotoRayRegion.affected(by: nodes.first?.bounds, in: camera, receiver: receiver)
     }
 
     func editableSourceBounds(in camera: PhotoCameraGeometry) throws -> [UUID: PhotoPixelBounds] {
@@ -299,7 +333,7 @@ private struct PhotoRayScene: Sendable {
             }
         }
         return bounds.mapValues {
-            guard let region = Self.projectedRegion($0, in: camera) else {
+            guard let region = PhotoRayRegion.projected($0, in: camera) else {
                 return .init(top: 0, left: 0, bottom: Int(camera.dimensions.y), right: Int(camera.dimensions.x))
             }
             return .init(top: region.rows.lowerBound, left: region.columns.lowerBound,
@@ -321,7 +355,7 @@ private struct PhotoRayScene: Sendable {
             var normals = optics != nil || object.material != nil ? object.mesh.normals?.map {
                 Point(object.orientation.act($0 / object.size))
             } : nil
-            if normals == nil, optics?.isCustom == true, let smooth = Self.smoothNormals(object.mesh) {
+            if normals == nil, optics?.isCustom == true, let smooth = object.mesh.creaseAwareSmoothNormals() {
                 // Built-in balloons and spheres carry no normals. A film reflects from the smooth surface they sample.
                 normals = smooth.map { Point(object.orientation.act($0 / object.size)) }
             }
@@ -356,32 +390,6 @@ private struct PhotoRayScene: Sendable {
             _ = try build(from: 0, to: triangles.count, previous: previous,
                           unchangedObjects: unchangedObjects, retainSubtree: retainSubtree)
         }
-    }
-
-    /// Area-weighted vertex normals for a mesh without creases. A box keeps its flat faces.
-    private static func smoothNormals(_ mesh: PhotoMesh) -> [SIMD3<Float>]? {
-        let count = mesh.positions.count
-        guard count > 0 else { return nil }
-        var sums = [SIMD3<Float>](repeating: .zero, count: count)
-        var faces: [(SIMD3<Int>, SIMD3<Float>)] = []
-        faces.reserveCapacity(mesh.indices.count / 3)
-        for i in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
-            let a = Int(mesh.indices[i]), b = Int(mesh.indices[i + 1]), c = Int(mesh.indices[i + 2])
-            guard a < count, b < count, c < count else { continue }
-            var normal = simd_cross(mesh.positions[b] - mesh.positions[a], mesh.positions[c] - mesh.positions[a])
-            if mesh.reversesWinding { normal = -normal }
-            guard simd_length_squared(normal) > 0 else { continue }
-            sums[a] += normal; sums[b] += normal; sums[c] += normal
-            faces.append((SIMD3(a, b, c), simd_normalize(normal)))
-        }
-        let normals = sums.map { simd_length_squared($0) > 0 ? simd_normalize($0) : $0 }
-        // A face more than 50 degrees from a corner's average marks a crease there. A box creases
-        // at every corner; a balloon's tip and knot are a few isolated corners.
-        var creased = Set<Int>()
-        for (corners, face) in faces {
-            for corner in [corners.x, corners.y, corners.z] where simd_dot(normals[corner], face) < 0.64 { creased.insert(corner) }
-        }
-        return creased.count * 10 > count ? nil : normals
     }
 
     private mutating func build(from start: Int, to end: Int, previous: Self?,
@@ -531,6 +539,8 @@ final class PhotoRaySceneCache: Sendable {
     }
 
     private let state = Mutex(State())
+    /// The GPU tracer's object structures for the same preview.
+    let gpu = PhotoGPUSceneCache()
 
     fileprivate func prepare(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial]) throws -> PhotoRayScene {
         try Task.checkCancellation()
@@ -607,7 +617,7 @@ private struct PhotoRayTracer: Sendable {
         self.scene = scene
         self.camera = camera
         self.lighting = lighting
-        shadowPattern = Self.diskPattern.map { PhotoShadowSampling.subset($0, centre: .zero, quality: shadowQuality) }
+        shadowPattern = PhotoShadowSampling.diskPattern.map { PhotoShadowSampling.subset($0, centre: .zero, quality: shadowQuality) }
         if let lighting, lighting.hasKeyLight {
             let axis = lighting.worldDirection
             towardKey = axis
@@ -711,17 +721,6 @@ private struct PhotoRayTracer: Sendable {
                                  sample: sample, subject: subject)?.transmission ?? .one
         }
         return LightShadows(key: key, emitters: transmissions)
-    }
-
-    // Equal-area unit-disk strata with a golden-angle offset, rotated per camera sample like the key disk.
-    private static let diskPattern: [[SIMD2<Double>]] = (0..<32).map { phase in
-        let goldenAngle = Double.pi * (3 - sqrt(5.0))
-        let rotation = 2 * Double.pi * Double(phase) / 32
-        return (0..<16).map { index in
-            let r = sqrt((Double(index) + 0.5) / 16)
-            let angle = rotation + Double(index) * goldenAngle
-            return SIMD2(r * cos(angle), r * sin(angle))
-        }
     }
 
     private static func samplePhase(_ sample: SIMD2<Double>, salt: UInt64 = 0) -> UInt64 {
@@ -1456,6 +1455,15 @@ private struct PhotoRayRows: Sendable {
     let plateCorrections: [Int: SIMD4<Float>]
 }
 
+/// Camera samples per pixel on each tier. Saving renders with the standard tier.
+func photoSampleOffsets(_ quality: PhotoPreviewQuality) -> [SIMD2<Double>] {
+    switch quality {
+    case .standard: PhotoOcclusionSampling.offsets
+    case .balanced: [[0.25, 0.25], [0.75, 0.75]]
+    case .fast: [[0.5, 0.5]]
+    }
+}
+
 func renderPhotoTransmission(
     _ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial], camera: WorkspaceCamera, photo: FixedCameraPhoto,
     depthScale: Float?, width: Int, height: Int, captureEvidence: Bool, lighting: PhotoLighting?,
@@ -1468,6 +1476,21 @@ func renderPhotoTransmission(
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
     let objects = photoObjectsWithOutlines(objects, frame: geometry)
+    // BX-41: trace on the GPU whenever the frame needs no per-ray evidence or PSD layers.
+    if let gpu = PhotoGPU.route(captureEvidence: captureEvidence, capturesLayers: layerCapture != nil, objects: objects) {
+        do {
+            return try await gpu.renderTransmission(
+                objects, membranes: membranes, camera: camera, geometry: geometry, photo: photo, depthScale: depthScale,
+                width: width, height: height, lighting: lighting, receiver: receiver, membraneShadows: membraneShadows,
+                keyLightArea: keyLightArea, captureDepth: captureDepth, intrinsics: intrinsics, editingQuality: editingQuality,
+                sceneCache: sceneCache, depthEdges: depthEdges, preparedBackground: preparedBackground,
+                occlusionMatte: occlusionMatte)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            PhotoGPU.log("CPU: the GPU frame failed: \(error.localizedDescription)")
+        }
+    }
     let scene = try sceneCache?.prepare(objects, membranes: membranes) ?? PhotoRayScene(objects, membranes: membranes)
     let tracer = PhotoRayTracer(scene: scene, camera: geometry,
                                 lighting: lighting.map { PhotoLighting.Shading($0, camera: geometry) }, receiver: receiver,
@@ -1483,12 +1506,7 @@ func renderPhotoTransmission(
     let columns = region?.columns ?? 0..<width
     let sampleRows = region?.rows ?? 0..<height
     let copiesPlate = columns.count < width || sampleRows.count < height
-    let offsets: [SIMD2<Double>]
-    switch editingQuality {
-    case .standard: offsets = PhotoOcclusionSampling.offsets
-    case .balanced: offsets = [[0.25, 0.25], [0.75, 0.75]]
-    case .fast: offsets = [[0.5, 0.5]]
-    }
+    let offsets = photoSampleOffsets(editingQuality)
     let workers = ProcessInfo.processInfo.activeProcessorCount
     let rowsPerWorker = max(1, (sampleRows.count + workers - 1) / workers)
     return try await withThrowingTaskGroup(of: PhotoRayRows.self) { group in

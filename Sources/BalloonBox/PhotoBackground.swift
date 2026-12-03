@@ -1097,6 +1097,7 @@ final class PhotoBackground {
                 editingPreviewSize = size
             }
         }
+        if isPhotorealistic { PhotoGPU.prewarm() }
         refresh()
     }
 
@@ -1239,6 +1240,7 @@ final class PhotoBackground {
 
     func setPhotorealistic(_ enabled: Bool) {
         isPhotorealistic = enabled
+        if enabled { PhotoGPU.prewarm() }
         refresh()
     }
 

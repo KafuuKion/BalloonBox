@@ -17,6 +17,18 @@ enum PhotoShadowSampling {
     /// radius equals the full pattern's, so the penumbra keeps its width.
     static let balancedIndices = [0, 4, 11, 15]
 
+    /// Equal-area unit-disk strata with a golden-angle offset, rotated per camera sample like the key disk.
+    /// Added lights with a size trace this pattern; the 32 rows are the rotations.
+    static let diskPattern: [[SIMD2<Double>]] = (0..<32).map { phase in
+        let goldenAngle = Double.pi * (3 - sqrt(5.0))
+        let rotation = 2 * Double.pi * Double(phase) / 32
+        return (0..<16).map { index in
+            let r = sqrt((Double(index) + 0.5) / 16)
+            let angle = rotation + Double(index) * goldenAngle
+            return SIMD2(r * cos(angle), r * sin(angle))
+        }
+    }
+
     /// All 16 points, the four above, or only the centre, which casts a hard shadow.
     static func subset<Point>(_ pattern: [Point], centre: Point, quality: PhotoPreviewQuality) -> [Point] {
         switch quality {
@@ -53,6 +65,9 @@ struct PhotoKeyLightDisk: Sendable {
             return PhotoShadowSampling.subset(pattern, centre: center, quality: quality)
         }
     }
+
+    /// Every rotation's points, in phase order, for the GPU tracer.
+    var phases: [[SIMD3<Double>]] { positions }
 
     func points(for sample: SIMD2<Double>) -> [SIMD3<Double>] {
         // The four camera samples of a pixel use independent deterministic rotations, avoiding fixed bands.

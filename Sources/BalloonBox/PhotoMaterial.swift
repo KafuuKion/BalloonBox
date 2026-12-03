@@ -136,6 +136,33 @@ final class PhotoTextureImage: Sendable, Equatable {
 
     static func == (lhs: PhotoTextureImage, rhs: PhotoTextureImage) -> Bool { lhs === rhs }
 
+    /// Tightly packed straight-alpha RGBA bytes with the same colour decode as `texel`, for a GPU texture.
+    func straightRGBABytes() -> [UInt8] {
+        let (width, height) = (self.width, self.height)
+        var output = [UInt8](repeating: 0, count: width * height * 4)
+        rgba.withUnsafeBytes { source in
+            let bytes = source.bindMemory(to: UInt8.self)
+            output.withUnsafeMutableBufferPointer { target in
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let i = y * stride + x * 4, o = (y * width + x) * 4
+                        let alpha = bytes[i + 3]
+                        var rgb = SIMD3(bytes[i], bytes[i + 1], bytes[i + 2])
+                        if premultiplied && alpha > 0 && alpha < 255 {
+                            let decoded = simd_min(.init(repeating: 255), SIMD3<Float>(rgb) * (255 / Float(alpha)))
+                            rgb = SIMD3<UInt8>(decoded.rounded(.toNearestOrAwayFromZero))
+                        }
+                        target[o] = rgb.x
+                        target[o + 1] = rgb.y
+                        target[o + 2] = rgb.z
+                        target[o + 3] = alpha
+                    }
+                }
+            }
+        }
+        return output
+    }
+
     fileprivate func texel(x: Int, y: Int) -> SIMD4<Float> {
         let i = y * stride + x * 4
         let rgb = straightRGB(at: i)

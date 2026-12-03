@@ -58,6 +58,11 @@ struct LinearPhotoImage: Equatable, Sendable {
         try pixels.withUnsafeMutableBufferPointer { try body($0) }
     }
 
+    /// The stored pixels, read-only, for an upload to the GPU.
+    func withUnsafeStorage<R>(_ body: (UnsafeBufferPointer<SIMD4<Float16>>) throws -> R) rethrows -> R {
+        try pixels.withUnsafeBufferPointer { try body($0) }
+    }
+
     mutating func copyRows(from image: Self, at row: Int) {
         precondition(image.width == width && row >= 0 && row + image.height <= height)
         let offset = row * width
