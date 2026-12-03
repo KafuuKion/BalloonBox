@@ -40,6 +40,7 @@
   - `--offscreen-workspace-navigation-check` 新增断言：聚焦的视口标签为「场景视口」，值含选中对象名。该检查与 `--offscreen-check`、`--offscreen-layout-check` 通过。
   - 待实机：VoiceOver 朗读顺序与措辞、视口选中变化的播报、焦点环外观、Esc 关闭导出结果表；照片与深度画布上的取点只能用指针，尚无键盘替代。
 - 2026-12-03 新增低优先级需求 BX-39（遮挡边缘随照片景深虚化、手绘遮挡蒙版并保留到 PSD），排在当前两项之后实现。
+- 待屏幕解锁时补跑：`BBOX_OFFSCREEN=1 BBOX_CONFIGURATION=release` 诊断版 `--onscreen-frame-rate <输出目录> --photo /private/tmp/claude-501/bbwork/iphone-test/openize-portrait/iphone_portrait_photo.heic`（可见窗口约 1 分钟），记录各预览档拖动时照片帧率、延迟与旧帧回退；修复（新姿态保留、并行合成）已合入，只差前台数字。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
   1. 未固定气球上的持续施力、塑形与锚点（BX-33、BX-07）——进行中（Opus）。
   2. 写实材质只给导入 USDZ，内置气球、球体、方块不可选，也没有可调参数（BX-05）。
