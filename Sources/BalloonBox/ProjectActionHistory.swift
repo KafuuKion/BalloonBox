@@ -160,6 +160,11 @@ final class ProjectActionHistory {
         self.limit = max(0, preferences?.object(forKey: Self.preferenceKey) as? Int ?? 32)
     }
 
+    #if BALLOONBOX_OFFSCREEN
+    /// The workspace's own photography, for the on-screen measurement that drives the real window.
+    var offscreenPhotography: PhotoBackground { photography }
+    #endif
+
     /// Hands a recorded failure to a caller that reports it in its own dialog, instead of the passing banner.
     func takeErrorMessage() -> String? {
         defer { lastErrorMessage = nil }

@@ -43,11 +43,19 @@ struct LinearPhotoImage: Equatable, Sendable {
 
     subscript(_ pixel: Int) -> SIMD4<Float> {
         get { SIMD4<Float>(pixels[pixel]) }
-        set {
-            // Keep extreme user lighting finite at the RGBAh storage boundary.
-            let maximum = SIMD4<Float>(repeating: Float(Float16.greatestFiniteMagnitude))
-            pixels[pixel] = SIMD4<Float16>(simd_clamp(newValue, -maximum, maximum))
-        }
+        set { pixels[pixel] = Self.stored(newValue) }
+    }
+
+    /// A pixel value as the image stores it.
+    static func stored(_ value: SIMD4<Float>) -> SIMD4<Float16> {
+        // Keep extreme user lighting finite at the RGBAh storage boundary.
+        let maximum = SIMD4<Float>(repeating: Float(Float16.greatestFiniteMagnitude))
+        return SIMD4<Float16>(simd_clamp(value, -maximum, maximum))
+    }
+
+    /// The stored pixels, for writers that fill disjoint pixels from several threads.
+    mutating func withUnsafeMutableStorage<R>(_ body: (UnsafeMutableBufferPointer<SIMD4<Float16>>) throws -> R) rethrows -> R {
+        try pixels.withUnsafeMutableBufferPointer { try body($0) }
     }
 
     mutating func copyRows(from image: Self, at row: Int) {

@@ -19,12 +19,14 @@ enum OnscreenFrameRate {
     private static let measuredSeconds: Double = 5
     private static let warmUpSeconds: Double = 1
 
-    static func run(output: URL, round: URL?, heart: URL?) async throws {
+    /// With `photo`, only the photography scenario runs: that depth photo as the fixed-camera
+    /// background, the 3D object editor beside it, and a balloon dragged at each preview tier.
+    static func run(output: URL, round: URL?, heart: URL?, photo: URL? = nil) async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         try OffscreenCheck.require(session?["CGSSessionScreenIsLocked"] as? Bool != true,
                                    "screen is unlocked (RealityKit does not present while it is locked)")
-        for url in [round, heart].compactMap(\.self) {
+        for url in [round, heart, photo].compactMap(\.self) {
             try OffscreenCheck.require(FileManager.default.isReadableFile(atPath: url.path), "read \(url.path)")
         }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -36,7 +38,7 @@ enum OnscreenFrameRate {
         let outcome = Outcome()
         Task { @MainActor in
             do {
-                try await measureWorkspace(app: app, output: output, round: round, heart: heart)
+                try await measureWorkspace(app: app, output: output, round: round, heart: heart, photo: photo)
             } catch {
                 outcome.error = error
             }
@@ -57,7 +59,8 @@ enum OnscreenFrameRate {
         var finished = false
     }
 
-    private static func measureWorkspace(app: NSApplication, output: URL, round: URL?, heart: URL?) async throws {
+    private static func measureWorkspace(app: NSApplication, output: URL, round: URL?, heart: URL?,
+                                         photo: URL?) async throws {
         // The same root view and minimum size as the app's workspace window.
         let controller = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
             .frame(minWidth: 850, minHeight: 560))
@@ -104,26 +107,34 @@ enum OnscreenFrameRate {
             try await Task.sleep(for: .milliseconds(100))
             viewport = window.contentView.flatMap { findViewport(in: $0) }
         }
-        let arView = try OffscreenCheck.value(viewport, "workspace viewport")
+        var arView = try OffscreenCheck.value(viewport, "workspace viewport")
         let state = try OffscreenCheck.value(arView.offscreenSceneState, "workspace scene")
 
         let frames = RenderLog()
-        arView.renderCallbacks.postProcess = { @Sendable context in
-            let now = CACurrentMediaTime()
-            let recording = frames.rendered(at: now, onMain: pthread_main_np() != 0)
-            if let blit = context.commandBuffer.makeBlitCommandEncoder() {
-                blit.copy(from: context.sourceColorTexture, to: context.targetColorTexture)
-                blit.endEncoding()
+        var updates: (any Cancellable)?
+        // The photography layout replaces the viewport; the frame log follows the one in the window.
+        func attach(_ view: WorkspaceARView) {
+            arView.renderCallbacks.postProcess = nil
+            updates?.cancel()
+            arView = view
+            view.renderCallbacks.postProcess = { @Sendable context in
+                let now = CACurrentMediaTime()
+                let recording = frames.rendered(at: now, onMain: pthread_main_np() != 0)
+                if let blit = context.commandBuffer.makeBlitCommandEncoder() {
+                    blit.copy(from: context.sourceColorTexture, to: context.targetColorTexture)
+                    blit.endEncoding()
+                }
+                if recording {
+                    context.commandBuffer.addCompletedHandler { buffer in frames.completed(at: buffer.gpuEndTime, encodedAt: now) }
+                }
             }
-            if recording {
-                context.commandBuffer.addCompletedHandler { buffer in frames.completed(at: buffer.gpuEndTime, encodedAt: now) }
+            updates = view.scene.subscribe(to: SceneEvents.Update.self) { @Sendable _ in
+                frames.updated(at: CACurrentMediaTime())
             }
         }
-        let updates = arView.scene.subscribe(to: SceneEvents.Update.self) { @Sendable _ in
-            frames.updated(at: CACurrentMediaTime())
-        }
+        attach(arView)
         defer {
-            updates.cancel()
+            updates?.cancel()
             arView.renderCallbacks.postProcess = nil
         }
 
@@ -174,6 +185,30 @@ enum OnscreenFrameRate {
                 checks: notes))
             report.environment.renderThreadIsMain = frames.renderThreadIsMain
             try write(report, to: output)
+        }
+
+        if let photo {
+            try await measurePhotoDrag(photo, state: state, window: window, measure: measure, viewport: {
+                var found: WorkspaceARView?
+                for _ in 0..<100 {
+                    found = window.contentView.flatMap { findViewport(in: $0) }
+                    if let found, found.offscreenSceneState === state, found.window === window { break }
+                    found = nil
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let view = try OffscreenCheck.value(found, "workspace viewport beside the photo")
+                if view !== arView {
+                    attach(view)
+                    report.environment = environment(screen: screen, window: window, viewport: view)
+                }
+                return view
+            }, annotate: { result in
+                report.scenarios[report.scenarios.count - 1].photoPreview = result
+                try write(report, to: output)
+            })
+            try write(report, to: output)
+            print("BalloonBox on-screen photography frame rate written to \(output.path)")
+            return
         }
 
         // 1. Idle: the workspace as it opens (built-in balloon selected, physics running, nothing moving).
@@ -312,6 +347,139 @@ enum OnscreenFrameRate {
                     "pressAtEndMillimetres": String(format: "%.1f", press * 1000), "paused": "\(state.isPaused)"]
         })
         state.isPaused = true
+    }
+
+    // MARK: Photography
+
+    /// The placement of the 2026-12-03 iPhone photo pipeline check, in normalized image coordinates
+    /// (top-left origin): relative depth registered on the near subject, the balloon behind its edge.
+    private static let photoReference = SIMD2<Float>(0.42, 0.62)
+    private static let photoReferenceMetres = 2.0
+    private static let photoBalloon = SIMD2<Double>(0.66, 0.58)
+    /// After the long drag, the balloon is grabbed again this soon, while the release render may still run.
+    private static let regrabDelay: Duration = .milliseconds(120)
+
+    /// A depth photo as the fixed-camera background with the 3D object editor beside it. At each
+    /// preview tier the balloon's body is dragged in the editor for the measured seconds, one event
+    /// per display refresh, released, grabbed again shortly after, moved for half a second and released.
+    private static func measurePhotoDrag(
+        _ url: URL, state: SceneState, window: NSWindow,
+        measure: @MainActor (String, String, ((Double) -> Void)?, () -> [String: String]) async throws -> Void,
+        viewport: @MainActor () async throws -> WorkspaceARView,
+        annotate: @MainActor (PhotoPreviewResult) throws -> Void
+    ) async throws {
+        let history = try OffscreenCheck.value(state.sceneHistory, "workspace history")
+        let photography = history.offscreenPhotography
+        let probe = PhotoPreviewProbe()
+        PhotoPreviewProbe.active = probe
+        defer { PhotoPreviewProbe.active = nil }
+
+        // Import as the open panel does, including the EXIF camera match.
+        var importError: Error?
+        let importStart = CACurrentMediaTime()
+        let task = try OffscreenCheck.value(history.startPhotoImport(from: url, applyCameraExif: true) { importError = $0 },
+                                            "start the photo import")
+        await task.value
+        if let importError { throw importError }
+        let importSeconds = CACurrentMediaTime() - importStart
+        let photo = try OffscreenCheck.value(photography.previewPhoto, "imported photo")
+        try OffscreenCheck.require(photo.depth != nil && photography.showsPreview, "a depth photo as the fixed-camera background")
+        let balloon = try OffscreenCheck.value(state.selectedObject, "selected built-in balloon")
+        if photography.needsDepthScale {
+            try OffscreenCheck.require(state.edit("选择深度参考点") { photography.selectReference(at: photoReference) } == true,
+                                       "pick the depth reference")
+            try OffscreenCheck.require(state.edit("对齐照片深度") {
+                photography.alignDepth(referenceMetres: photoReferenceMetres)
+            } == true, "align the photo depth")
+        }
+        let scale = try OffscreenCheck.value(photography.depthScale, "registered depth scale")
+        let behind = try OffscreenCheck.value(photography.sampleEditedDepth(at: SIMD2<Float>(photoBalloon)),
+                                              "photo depth behind the balloon") * scale
+        let balloonDepth = Float(photoReferenceMetres) + 0.5 * (behind - Float(photoReferenceMetres))
+        let plate = try await photography.render(objects: [], longestEdge: 640, workspaceCamera: state.editorCamera)
+        let geometry = try OffscreenCheck.value(plate.cameraGeometry, "photo camera geometry")
+        let direction = geometry.direction(for: photoBalloon * geometry.dimensions)
+        let world = SIMD3<Float>(geometry.eye + direction * (Double(balloonDepth) / simd_dot(direction, geometry.forward)))
+        try OffscreenCheck.require(state.edit("移动气球") { state.setPosition(world, for: balloon.id) } != nil,
+                                   "place the balloon behind the subject")
+        // The editor looks through the photo's camera, so the balloon sits where the photo shows it.
+        state.setViewCamera(photography.renderingCamera(workspaceCamera: state.editorCamera))
+        photography.showsObjectEditor = true
+        _ = try await viewport()
+
+        let native = PhotoPreviewSize(photo.color)
+        func settle(_ tier: PhotoPreviewQuality) async throws -> Double {
+            let start = CACurrentMediaTime()
+            let expected = native.limited(to: tier.editingLongestEdge)
+            while CACurrentMediaTime() - start < 60 {
+                if history.photoObjectDrag == nil, let tag = probe.lastShown?.tag, tag.kind == .complete,
+                   tag.pose == state.objectPoseRevision, tag.width == expected.width, tag.height == expected.height {
+                    return CACurrentMediaTime() - start
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw OffscreenCheck(step: "settle the \(tier.rawValue) photo frame at the current pose")
+        }
+        func grabPoint(in view: WorkspaceARView) throws -> CGPoint {
+            let object = try OffscreenCheck.value(state.workspaceObject(balloon.id), "the balloon")
+            let point = view.convert(try OffscreenCheck.value(bodyPoint(of: object, in: view), "a body point of the balloon"),
+                                     to: nil)
+            try OffscreenCheck.require(hits(view, at: point, in: window), "the grab point reaches the editor beside the photo")
+            return point
+        }
+
+        let radius: CGFloat = 60
+        for tier in PhotoPreviewQuality.allCases {
+            if photography.editingPreviewQuality != tier {
+                state.edit("调整编辑预览质量") { photography.editingPreviewQuality = tier }
+            }
+            let settleBefore = try await settle(tier)
+            try await Task.sleep(for: .milliseconds(400))
+            let view = try await viewport()
+            let log = PhotoDragLog(probe: probe, state: state)
+            let grab = try grabPoint(in: view)
+            log.grab = log.event()
+            mouse(.leftMouseDown, at: grab, in: window)
+            try OffscreenCheck.require(history.photoObjectDrag != nil, "the body drag starts a photo object drag")
+            var last = grab
+            var dragEvents = 0
+            log.dragStart = CACurrentMediaTime()
+            try await measure("photo-drag-\(tier.rawValue)",
+                              "\(tier.label) tier: left-drag the balloon in the 3D editor beside the depth photo, " +
+                                "a \(Int(radius)) pt circle every 2.5 s", { t in
+                let angle = 2 * Double.pi * t / 2.5
+                last = CGPoint(x: grab.x - radius + radius * cos(angle), y: grab.y + radius * sin(angle))
+                mouse(.leftMouseDragged, at: last, in: window)
+                dragEvents += 1
+                log.notePose()
+                log.sampleShownAge()
+            }, {
+                ["dragEvents": "\(dragEvents)", "paused": "\(state.isPaused)", "lensEnabled": "\(photography.lensSettings.isEnabled)",
+                 "hdr": "\(photography.isHDREnabled)", "photoPixels": "\(native.width)×\(native.height)",
+                 "importSeconds": String(format: "%.2f", importSeconds),
+                 "settleBeforeDragSeconds": String(format: "%.2f", settleBefore)]
+            })
+            log.dragEnd = CACurrentMediaTime()
+            mouse(.leftMouseUp, at: last, in: window)
+            log.release = log.event()
+            try await Task.sleep(for: regrabDelay)
+
+            let again = try grabPoint(in: view)
+            log.regrab = log.event()
+            mouse(.leftMouseDown, at: again, in: window)
+            var point = again
+            for step in 1...30 {
+                try await Task.sleep(for: .milliseconds(16))
+                point = CGPoint(x: again.x + CGFloat(step) * 1.5, y: again.y)
+                mouse(.leftMouseDragged, at: point, in: window)
+                log.notePose()
+            }
+            mouse(.leftMouseUp, at: point, in: window)
+            log.finalRelease = log.event()
+            _ = try await settle(tier)
+            log.end = CACurrentMediaTime()
+            try annotate(log.result(tier: tier))
+        }
     }
 
     private static func buildContactScene(_ state: SceneState, balloon: UUID) -> [UUID] {
@@ -472,6 +640,50 @@ enum OnscreenFrameRate {
         let mainThreadAwakeMs, mainThreadAwakeShare, longestMainThreadAwakeMs: Double
         let processCPUCores: Double
         var checks: [String: String]
+        var photoPreview: PhotoPreviewResult? = nil
+    }
+
+    /// The photo pane around one gesture edge: what it showed, and the first different frame after it.
+    struct PhotoEdge: Codable {
+        /// `SceneState.objectPoseRevision` at the event.
+        let pose: Int
+        let shownPoseBefore: Int?
+        let shownKindBefore: String?
+        let firstNewFramePose: Int?
+        let firstNewFrameKind: String?
+        let firstNewFrameMs: Double?
+        /// Grab: the first new frame is not older than the pose at the grab. Release: it shows the released pose.
+        let firstNewFrameCorrect: Bool?
+        /// Release: until the pane first shows the released pose (0 when it already did).
+        let msToCurrentPose: Double?
+    }
+
+    struct PhotoPreviewResult: Codable {
+        let tier: String
+        let dragFrameSize, settledFrameSize: [Int]?
+        let dragSeconds: Double
+        let poseChangesPerSecond: Double
+        /// Different drag frames the photo pane showed during the drag.
+        let photoFramesShown: Int
+        let photoFramesShownPerSecond: Double
+        /// From the drag event that made a pose to the pane showing a frame rendered from it.
+        let poseToShownMs: Stats?
+        /// At each display refresh during the drag, how long ago the pose the pane shows was current.
+        let shownPoseAgeMs: Stats?
+        let firstDragFrameMs: Double?
+        let dragRenderRequests, dragRendersShown: Int
+        let dragRenderMs: Stats?
+        /// Main-thread time to turn the scene into each render request.
+        let prepareOnMainMs: Stats?
+        let paneBodyEvaluationsPerSecond: Double
+        /// A frame from an older pose replaced a newer one, from the first grab until the final settle.
+        let staleFrameRegressions: Int
+        /// The pane fell back to the bare photo.
+        let untaggedFramesShown: Int
+        let regressions: [String]
+        let grab, release, regrab, finalRelease: PhotoEdge
+        let finalReleaseToSettledMs: Double?
+        let settledRenderMs: Stats?
     }
 
     struct Report: Codable {
@@ -509,6 +721,44 @@ enum OnscreenFrameRate {
                 let checks = s.checks.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
                 lines.append("- \(s.name): \(s.summary). \(checks)")
             }
+            let photo = scenarios.compactMap(\.photoPreview)
+            if !photo.isEmpty {
+                lines += [
+                    "", "## Photo preview during the drag", "",
+                    "Frames are tagged with the object pose revision they were rendered from. Shown = the photo pane " +
+                        "evaluated with a different image. Edges: the first different frame after the event, ✓ when it " +
+                        "is not older (grab) or shows the released pose (release).", "",
+                    "| Tier | Drag / settled px | Shown FPS (poses/s) | Pose→shown ms median / p95 / max | Shown pose age ms " +
+                        "median / p95 | Drag render ms median / p95 (shown/requested) | Main prepare ms median / max | " +
+                        "Stale | Grab / release / re-grab / final | Release→pose ms (final) | Final→settled ms | " +
+                        "Settled render ms median / max | Pane bodies/s |",
+                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+                ]
+                for p in photo {
+                    func mark(_ edge: PhotoEdge) -> String {
+                        guard let correct = edge.firstNewFrameCorrect else { return "–" }
+                        return (correct ? "✓ " : "✗ ") + (edge.firstNewFrameKind ?? "")
+                    }
+                    let sizes = [p.dragFrameSize, p.settledFrameSize].map { $0.map { "\($0[0])×\($0[1])" } ?? "–" }
+                    lines.append("| \(p.tier) | \(sizes.joined(separator: " / ")) | " +
+                                 "\(Self.number(p.photoFramesShownPerSecond)) (\(Self.number(p.poseChangesPerSecond))) | " +
+                                 "\(Self.stats(p.poseToShownMs)) | " +
+                                 (p.shownPoseAgeMs.map { String(format: "%.1f / %.1f", $0.median, $0.p95) } ?? "–") + " | " +
+                                 (p.dragRenderMs.map { String(format: "%.1f / %.1f", $0.median, $0.p95) } ?? "–") +
+                                 " (\(p.dragRendersShown)/\(p.dragRenderRequests)) | " +
+                                 (p.prepareOnMainMs.map { String(format: "%.2f / %.2f", $0.median, $0.max) } ?? "–") + " | " +
+                                 "\(p.staleFrameRegressions + p.untaggedFramesShown) | " +
+                                 [p.grab, p.release, p.regrab, p.finalRelease].map(mark).joined(separator: " / ") + " | " +
+                                 [p.release, p.finalRelease].map { $0.msToCurrentPose.map(Self.number) ?? "–" }
+                                    .joined(separator: " (") + ") | " +
+                                 (p.finalReleaseToSettledMs.map(Self.number) ?? "–") + " | " +
+                                 (p.settledRenderMs.map { String(format: "%.0f / %.0f", $0.median, $0.max) } ?? "–") + " | " +
+                                 "\(Self.number(p.paneBodyEvaluationsPerSecond)) |")
+                }
+                for p in photo where !p.regressions.isEmpty {
+                    lines.append("- \(p.tier) stale frames: " + p.regressions.joined(separator: "; "))
+                }
+            }
             return lines.joined(separator: "\n") + "\n"
         }
 
@@ -517,6 +767,124 @@ enum OnscreenFrameRate {
         private static func stats(_ stats: Stats?) -> String {
             stats.map { String(format: "%.1f / %.1f / %.1f", $0.median, $0.p95, $0.max) } ?? "–"
         }
+    }
+}
+
+/// One preview tier of the photography drag: the pose each drag event made, and the probe's record
+/// of rendered and shown photo frames, read back into a result.
+@MainActor
+private final class PhotoDragLog {
+    struct Event {
+        let time: Double
+        let pose: Int
+        let shownIndex: Int
+        let renderIndex: Int
+    }
+
+    private let probe: PhotoPreviewProbe
+    private let state: SceneState
+    private var poseTimes: [(pose: Int, time: Double)] = []
+    private var ages: [Double] = []
+    private var bodyEvaluations: (start: Int, end: Int) = (0, 0)
+    var grab, release, regrab, finalRelease: Event?
+    var dragStart = 0.0 { didSet { bodyEvaluations.start = probe.bodyEvaluations } }
+    var dragEnd = 0.0 { didSet { bodyEvaluations.end = probe.bodyEvaluations } }
+    var end = 0.0
+
+    init(probe: PhotoPreviewProbe, state: SceneState) {
+        self.probe = probe
+        self.state = state
+        notePose()
+    }
+
+    func event() -> Event {
+        notePose()
+        return Event(time: CACurrentMediaTime(), pose: state.objectPoseRevision, shownIndex: probe.shown.count,
+                     renderIndex: probe.renders.count)
+    }
+
+    func notePose() {
+        let pose = state.objectPoseRevision
+        if poseTimes.last?.pose != pose { poseTimes.append((pose, CACurrentMediaTime())) }
+    }
+
+    func sampleShownAge() {
+        guard let pose = probe.lastShown?.tag?.pose, let made = poseTime(pose) else { return }
+        ages.append((CACurrentMediaTime() - made) * 1000)
+    }
+
+    /// When the pose a frame was rendered from was made by a drag event (or the latest one before it).
+    private func poseTime(_ pose: Int) -> Double? { poseTimes.last { $0.pose <= pose }?.time }
+
+    private func edge(_ event: Event, until limit: Double, release: Bool) -> OnscreenFrameRate.PhotoEdge {
+        let before = event.shownIndex > 0 ? probe.shown[event.shownIndex - 1].tag : nil
+        let after = probe.shown[event.shownIndex...].filter { $0.time <= limit }
+        let first = after.first
+        let correct: Bool? = first.map { shown in
+            guard let pose = shown.tag?.pose else { return false }
+            return release ? pose == event.pose : pose >= event.pose
+        }
+        var current: Double?
+        if release {
+            current = before?.pose == event.pose ? 0
+                : after.first { $0.tag?.pose == event.pose }.map { ($0.time - event.time) * 1000 }
+        }
+        return .init(pose: event.pose, shownPoseBefore: before?.pose, shownKindBefore: before?.kind.rawValue,
+                     firstNewFramePose: first?.tag?.pose, firstNewFrameKind: first.map { $0.tag?.kind.rawValue ?? "photo" },
+                     firstNewFrameMs: first.map { ($0.time - event.time) * 1000 }, firstNewFrameCorrect: correct,
+                     msToCurrentPose: current)
+    }
+
+    func result(tier: PhotoPreviewQuality) -> OnscreenFrameRate.PhotoPreviewResult {
+        guard let grab, let release, let regrab, let finalRelease else { preconditionFailure("incomplete drag log") }
+        let shown = Array(probe.shown[grab.shownIndex...])
+        let seconds = dragEnd - dragStart
+        let dragShown = shown.filter { $0.time >= dragStart && $0.time <= dragEnd && $0.tag?.kind == .drag }
+        let latencies = dragShown.compactMap { shown -> Double? in
+            guard let pose = shown.tag?.pose, pose > grab.pose, let made = poseTime(pose) else { return nil }
+            return (shown.time - made) * 1000
+        }
+        let firstMove = poseTimes.first { $0.pose > grab.pose }?.time
+        let firstDrag = dragShown.first?.time
+        let dragRenders = probe.renders[grab.renderIndex..<release.renderIndex].filter { $0.kind == .drag }
+        let settledRenders = probe.renders[grab.renderIndex...].filter { $0.kind == .complete && $0.accepted }
+
+        var newest = grab.shownIndex > 0 ? probe.shown[grab.shownIndex - 1].tag?.pose ?? Int.min : Int.min
+        var stale: [String] = []
+        var untagged = 0
+        for frame in shown {
+            guard let tag = frame.tag else {
+                untagged += 1
+                continue
+            }
+            if tag.pose < newest {
+                stale.append(String(format: "+%.0f ms %@ pose %d after %d", (frame.time - grab.time) * 1000,
+                                    tag.kind.rawValue, tag.pose, newest))
+            }
+            newest = max(newest, tag.pose)
+        }
+        let settled = shown.first { $0.time > finalRelease.time && $0.tag?.kind == .complete && $0.tag?.pose == finalRelease.pose }
+        let dragTag = dragShown.last?.tag
+        let settledTag = settled?.tag
+        return .init(
+            tier: tier.rawValue, dragFrameSize: dragTag.map { [$0.width, $0.height] },
+            settledFrameSize: settledTag.map { [$0.width, $0.height] }, dragSeconds: seconds,
+            poseChangesPerSecond: Double(poseTimes.count { $0.time >= dragStart && $0.time <= dragEnd }) / seconds,
+            photoFramesShown: dragShown.count, photoFramesShownPerSecond: Double(dragShown.count) / seconds,
+            poseToShownMs: OnscreenFrameRate.Stats(latencies),
+            shownPoseAgeMs: OnscreenFrameRate.Stats(ages),
+            firstDragFrameMs: firstMove.flatMap { move in firstDrag.map { ($0 - move) * 1000 } },
+            dragRenderRequests: dragRenders.count, dragRendersShown: dragRenders.count { $0.accepted },
+            dragRenderMs: OnscreenFrameRate.Stats(dragRenders.compactMap { render in render.ready.map { ($0 - render.requested) * 1000 } }),
+            prepareOnMainMs: OnscreenFrameRate.Stats(dragRenders.map { $0.prepareSeconds * 1000 }),
+            paneBodyEvaluationsPerSecond: Double(bodyEvaluations.end - bodyEvaluations.start) / seconds,
+            staleFrameRegressions: stale.count, untaggedFramesShown: untagged, regressions: stale,
+            grab: edge(grab, until: release.time, release: false),
+            release: edge(release, until: regrab.time, release: true),
+            regrab: edge(regrab, until: finalRelease.time, release: false),
+            finalRelease: edge(finalRelease, until: end, release: true),
+            finalReleaseToSettledMs: settled.map { ($0.time - finalRelease.time) * 1000 },
+            settledRenderMs: OnscreenFrameRate.Stats(settledRenders.compactMap { render in render.ready.map { ($0 - render.requested) * 1000 } }))
     }
 }
 

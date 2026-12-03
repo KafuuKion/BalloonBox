@@ -1785,7 +1785,7 @@ func previewShadowedSurface(_ surface: ProjectedSurface, objects: [PhotoObject],
                             owners: surface.owners, layerSources: surface.layerSources)
 }
 
-private struct UncheckedSendableBuffer<Element>: @unchecked Sendable {
+struct UncheckedSendableBuffer<Element>: @unchecked Sendable {
     let buffer: UnsafeMutableBufferPointer<Element>
     init(_ buffer: UnsafeMutableBufferPointer<Element>) { self.buffer = buffer }
 }
