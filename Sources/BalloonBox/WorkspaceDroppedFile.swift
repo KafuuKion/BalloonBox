@@ -6,14 +6,14 @@ import UniformTypeIdentifiers
 
 struct WorkspaceDroppedFile {
     enum Kind: Sendable {
-        // Establish the project before adding assets, and resolve poses after importing characters.
-        case project, model, glb, vrm, pose
+        // Establish the project before adding assets, and resolve poses and motions after importing characters.
+        case project, model, glb, vrm, photo, pose, motion
 
         var batchOrder: Int {
             switch self {
             case .project: 0
-            case .model, .glb, .vrm: 1
-            case .pose: 2
+            case .model, .glb, .vrm, .photo: 1
+            case .pose, .motion: 2
             }
         }
     }
@@ -32,6 +32,11 @@ struct WorkspaceDroppedFile {
             kind = .glb
         } else if VRMAvatar.acceptsFilename(name) {
             kind = .vrm
+        } else if name.hasSuffix(".vrma") {
+            kind = .motion
+        } else if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
+            // The same types the photo background panel offers.
+            kind = .photo
         } else {
             throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")
         }
@@ -107,7 +112,7 @@ struct WorkspaceFileBatch {
     }
 
     var hasDependentFiles: Bool { remaining.contains { $0.kind != .project } }
-    var hasPendingPose: Bool { remaining.contains { $0.kind == .pose } }
+    var hasPendingCharacterEdit: Bool { remaining.contains { $0.kind == .pose || $0.kind == .motion } }
 
     mutating func next() -> WorkspaceDroppedFile? { remaining.popFirst() }
 
@@ -129,6 +134,32 @@ struct WorkspacePoseTarget: Identifiable {
     let id: UUID
     let name: String
     let choiceTitle: String
+}
+
+extension WorkspacePoseTarget {
+    /// A person as listed in a drop prompt. Positions tell apart people who share a name.
+    @MainActor
+    init(_ subject: VRMPhotoSubject, number: Int, showsPosition: Bool, selectedID: UUID?) {
+        let name = subject.avatar.name
+        var detail = "人物 \(number)"
+        if showsPosition {
+            let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
+                $0.formatted(.number.precision(.fractionLength(2)))
+            }
+            detail += " · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
+        }
+        if selectedID == subject.id { detail += " · 当前选中" }
+        self.init(id: subject.id, name: name, choiceTitle: "\(name)（\(detail)）")
+    }
+
+    @MainActor
+    static func choices(among subjects: [VRMPhotoSubject]) -> [WorkspacePoseTarget] {
+        let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
+        return subjects.enumerated().map { index, subject in
+            WorkspacePoseTarget(subject, number: index + 1, showsPosition: nameCounts[subject.avatar.name, default: 0] > 1,
+                                selectedID: nil)
+        }
+    }
 }
 
 struct WorkspacePoseDropPlan {
@@ -182,16 +213,9 @@ struct WorkspacePoseDropPlan {
         let checked: [(target: WorkspacePoseTarget, channels: Result<Void, Error>)] = subjects.enumerated().compactMap {
             index, subject in
             guard requiredIDs?.contains(subject.id) != false else { return nil }
-            let name = subject.avatar.name
-            var detail = "人物 \(index + 1)"
-            if needsSourceChoice || nameCounts[name, default: 0] > 1 {
-                let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
-                    $0.formatted(.number.precision(.fractionLength(2)))
-                }
-                detail += " · X \(coordinates[0]) Y \(coordinates[1]) Z \(coordinates[2]) 米"
-            }
-            if selectedID == subject.id { detail += " · 当前选中" }
-            let target = WorkspacePoseTarget(id: subject.id, name: name, choiceTitle: "\(name)（\(detail)）")
+            let target = WorkspacePoseTarget(subject, number: index + 1,
+                                             showsPosition: needsSourceChoice || nameCounts[subject.avatar.name, default: 0] > 1,
+                                             selectedID: selectedID)
             return (target: target, channels: Result { try preset.checkChannels(for: subject.avatar) })
         }
 
@@ -261,12 +285,12 @@ final class WorkspaceFileDrop {
     }
 
     func ask(_ title: String, message: String, buttons: [String],
-             picker: WorkspacePosePicker? = nil) async -> NSApplication.ModalResponse? {
+             picker: WorkspacePosePicker? = nil, option: NSButton? = nil) async -> NSApplication.ModalResponse? {
         guard let window, !Task.isCancelled else { return nil }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        alert.accessoryView = picker
+        alert.accessoryView = picker ?? option
         for name in buttons {
             let button = alert.addButton(withTitle: name)
             if name == "取消" { button.keyEquivalent = "\u{1b}" }

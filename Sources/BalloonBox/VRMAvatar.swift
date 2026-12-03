@@ -825,12 +825,30 @@ final class VRMPhotoStage {
     }
 
     struct Motion {
+        /// Playback rates offered in the controls. Documents may hold any rate in `speedRange`.
+        static let speeds: [Double] = [0.25, 0.5, 1, 1.5, 2]
+        static let speedRange: ClosedRange<Double> = 0.1...4
+
         let name: String
         fileprivate let resource: SceneDocument.Resource?
         fileprivate let clip: VRMAnimation
         fileprivate let joints: [String: VRMAvatar.MotionJoint]
+        /// One loaded clip. Observers that ignore the playing time compare this, not the clip.
+        private let identity = UUID()
         fileprivate(set) var time: Double
+        fileprivate(set) var loops = true
+        fileprivate(set) var speed = 1.0
         var duration: Double { clip.duration }
+        var canPlay: Bool { duration.isFinite && duration > 0 }
+
+        /// Everything the controls show except the time, which a playing motion changes every frame.
+        fileprivate func hasSameStructure(as other: Self) -> Bool {
+            identity == other.identity && loops == other.loops && speed == other.speed
+        }
+
+        fileprivate var documentRecord: SceneDocument.Avatar.Motion? {
+            resource.map { SceneDocument.Avatar.Motion(resource: $0, time: time, loops: loops, speed: speed) }
+        }
 
         fileprivate func localRotations() -> [Int: simd_quatf] {
             let values = clip.rotations(at: time)
@@ -972,7 +990,45 @@ final class VRMPhotoStage {
             return subjectStorage
         }
 
-        var motion: Motion?
+        @ObservationIgnored private var motionStorage: Motion?
+        /// Changes with the clip, its loop or its rate.
+        private(set) var motionStructureRevision = 0
+        /// Changes with the motion time: a scrub or each playing frame.
+        private(set) var motionTimeRevision = 0
+
+        /// Reading this observes the motion time too. Controls that show no time read `motionIgnoringTime`.
+        var motion: Motion? {
+            get {
+                _ = motionStructureRevision
+                _ = motionTimeRevision
+                return motionStorage
+            }
+            set {
+                let previous = motionStorage
+                motionStorage = newValue
+                switch (previous, newValue) {
+                case (nil, nil):
+                    break
+                case let (previous?, next?):
+                    if !previous.hasSameStructure(as: next) { motionStructureRevision &+= 1 }
+                    if previous.time != next.time { motionTimeRevision &+= 1 }
+                default:
+                    motionStructureRevision &+= 1
+                    motionTimeRevision &+= 1
+                }
+            }
+        }
+
+        /// The current motion, observing its clip and settings only. Its time is current but untracked.
+        var motionIgnoringTime: Motion? {
+            _ = motionStructureRevision
+            return motionStorage
+        }
+
+        /// Playback is not an edit. History, documents and relinking install new characters, so they open paused.
+        var isPlayingMotion = false
+        /// A held time slider owns the time; playback continues from the released time.
+        @ObservationIgnored var holdsMotionPlayback = false
         var unavailableMotion: UnavailableMotion?
         var springError: String?
         let unavailable: SceneDocument.Avatar?
@@ -988,7 +1044,7 @@ final class VRMPhotoStage {
         init(_ restored: DocumentAvatarRestore) {
             id = restored.id
             subjectStorage = restored.subject
-            motion = restored.motion
+            motionStorage = restored.motion
             unavailableMotion = restored.unavailableMotion
             spring = restored.spring
             springError = restored.springError
@@ -1018,10 +1074,10 @@ final class VRMPhotoStage {
             }
             var motionRecord = unavailableMotion?.record
             if let motion {
-                guard let reference = motion.resource else {
+                guard let record = motion.documentRecord else {
                     throw PhotoCheckError("无法保存「\(motion.name)」的原文件引用，请重新导入该VRM动作。")
                 }
-                motionRecord = SceneDocument.Avatar.Motion(resource: reference, time: motion.time)
+                motionRecord = record
             }
             let checkpoint = includingCheckpoint
                 ? (unavailableMotion == nil ? spring?.simulation.checkpoint : unavailableMotion?.checkpoint)
@@ -1050,6 +1106,15 @@ final class VRMPhotoStage {
     var subjectsIgnoringPose: [VRMPhotoSubject] { order.compactMap { characters[$0]?.subjectIgnoringPose } }
     var selectedPoseLimb: VRMLimbPose.Limb? { active?.selectedPoseLimb }
     var motion: Motion? { active?.motion }
+    /// Observes the motion time, which changes on every playing frame. Only views that show the time read this.
+    func motion(for id: UUID) -> Motion? { characters[id]?.motion }
+    /// The motion's clip and settings; its time is current but untracked.
+    func motionIgnoringTime(for id: UUID) -> Motion? { characters[id]?.motionIgnoringTime }
+    func isPlayingMotion(for id: UUID) -> Bool { characters[id]?.isPlayingMotion == true }
+    /// Characters whose motion is playing, in scene order.
+    var playingMotionIDs: [UUID] { order.filter { characters[$0]?.isPlayingMotion == true } }
+    /// Counts displayed playback frames, so photography can sample a playing motion as it does spring steps.
+    @ObservationIgnored private(set) var motionFrameCount = 0
     var unavailableDocumentMotion: SceneDocument.Avatar.Motion? { active?.unavailableMotion?.record }
     #if BALLOONBOX_OFFSCREEN
     var unavailableDocumentAvatar: SceneDocument.Avatar? { active?.unavailable ?? unavailableDocumentAvatars.first }
@@ -1110,7 +1175,10 @@ final class VRMPhotoStage {
     }
 
     func beginSpringTailEdit(for node: Int, actor id: UUID) throws -> SpringTailEdit? {
-        guard let entry = characters[id], let subject = entry.subject, let playback = entry.spring,
+        guard let entry = characters[id], entry.subject != nil, entry.spring != nil else { return nil }
+        // The drag restores this pose on every event. Grabbing a tail holds a playing motion's frame.
+        if entry.isPlayingMotion { entry.isPlayingMotion = false }
+        guard let subject = entry.subject, let playback = entry.spring,
               let frame = try playback.simulation.swingDragFrame(for: node, authored: playback.input.worldMatrices) else { return nil }
         return SpringTailEdit(actor: id, node: node, frame: frame, subject: subject,
                               playback: playback, penetratingAnchorIDs: entry.penetratingAnchorIDs,
@@ -1328,7 +1396,7 @@ final class VRMPhotoStage {
         if let record = saved.motion {
             do {
                 let loaded = try await readMotion(from: record.resource.resolve(), avatar: avatar,
-                                                  sceneResource: record.resource, time: record.time)
+                                                  sceneResource: record.resource, saved: record)
                 subject.motionRotations = loaded.localRotations()
                 motion = loaded
             } catch is CancellationError {
@@ -1398,15 +1466,18 @@ final class VRMPhotoStage {
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
+    /// A new import starts at 0, looping at 1×; a saved record restores its time, loop and rate.
     private static func readMotion(from url: URL, avatar: VRMAvatar, sceneResource: SceneDocument.Resource? = nil,
-                                   time: Double = 0) async throws -> Motion {
+                                   saved: SceneDocument.Avatar.Motion? = nil) async throws -> Motion {
         let worker = Task.detached(priority: .userInitiated) { try VRMAnimation.load(from: url, sceneResource: sceneResource) }
         let loaded = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
         try Task.checkCancellation()
+        let time = saved?.time ?? 0
         guard (0...loaded.clip.duration).contains(time) else { throw SceneDocument.DocumentError.invalidContents }
         let joints = try avatar.motionJoints(loaded.clip.boneNames)
         return Motion(name: loaded.resource?.filename ?? url.lastPathComponent, resource: loaded.resource,
-                      clip: loaded.clip, joints: joints, time: time)
+                      clip: loaded.clip, joints: joints, time: time, loops: saved?.isLooping ?? true,
+                      speed: saved?.playbackSpeed ?? 1)
     }
 
     private static func prepareSubject(_ snapshot: VRMPhotoSubject, paused: Bool,
@@ -1495,7 +1566,9 @@ final class VRMPhotoStage {
         }
     }
 
-    private func applyEdit(to target: Character? = nil, _ edit: (inout VRMPhotoSubject) -> Void) {
+    /// `recordsRevision: false` presents a playing motion frame. It changes the pose like a spring step and
+    /// leaves `revision`, which marks edits for photography and limb dragging, as it was.
+    private func applyEdit(to target: Character? = nil, recordsRevision: Bool = true, _ edit: (inout VRMPhotoSubject) -> Void) {
         guard let character = target ?? active, var snapshot = character.subject else { return }
         edit(&snapshot)
         // Write observed fields only when they change: each drag event comes through here, and
@@ -1517,6 +1590,7 @@ final class VRMPhotoStage {
             }
         }
         character.subject = snapshot
+        guard recordsRevision else { return }
         isApplyingSubjectEdit = true
         revision = UUID()
         isApplyingSubjectEdit = false
@@ -1595,8 +1669,10 @@ final class VRMPhotoStage {
 
     func supportsLimbPose(_ limb: VRMLimbPose.Limb) -> Bool { subjectIgnoringPose?.avatar.limbJointIndices(limb) != nil }
 
+    /// None while the active character's motion plays: its joints move every frame and playback frames
+    /// leave `revision` unchanged. The handles return at the held frame.
     func limbPoseSnapshot(_ limb: VRMLimbPose.Limb) -> VRMLimbPose.Snapshot? {
-        guard let subject, let indices = subject.avatar.limbJointIndices(limb), let input = try? subject.springInput() else { return nil }
+        guard active?.isPlayingMotion != true, let subject, let indices = subject.avatar.limbJointIndices(limb), let input = try? subject.springInput() else { return nil }
         func joint(_ index: Int, _ name: String, needsRotation: Bool = true) -> VRMLimbPose.Joint? {
             guard let matrix = input.worldMatrices[index] else { return nil }
             let rotation = needsRotation ? try? VRMAnimation.restOrientation(matrix) : workspaceOrientation(.zero)
@@ -1616,7 +1692,7 @@ final class VRMPhotoStage {
     @discardableResult
     func applyLimbPose(_ snapshot: VRMLimbPose.Snapshot, solution: VRMLimbPose.Solution) -> Bool {
         func finite(_ angles: SIMD3<Float>) -> Bool { angles.x.isFinite && angles.y.isFinite && angles.z.isFinite }
-        guard let subject, snapshot.subjectID == subject.id, snapshot.revision == revision,
+        guard active?.isPlayingMotion != true, let subject, snapshot.subjectID == subject.id, snapshot.revision == revision,
               finite(solution.rootAngles), finite(solution.bendAngles), solution.endpointAngles.map(finite) != false else { return false }
         let bones = snapshot.limb.bones
         var angles = subject.edit.angles
@@ -1744,6 +1820,8 @@ final class VRMPhotoStage {
         try Task.checkCancellation()
         guard characters[id] === character, character.motionLoadID == loadID else { throw CancellationError() }
         let rotations = clipMotion.localRotations()
+        // A new clip opens paused at its first frame, as the scrub-only import did.
+        if character.isPlayingMotion { character.isPlayingMotion = false }
         applyEdit(to: character) { $0.motionRotations = rotations }
         character.motion = clipMotion
         character.unavailableMotion = nil
@@ -1757,7 +1835,7 @@ final class VRMPhotoStage {
         let reference = try SceneDocument.Resource.capture(url, sha256: digest)
         let loadID = UUID()
         character.motionLoadID = loadID
-        let motion = try await Self.readMotion(from: url, avatar: subject.avatar, sceneResource: reference, time: saved.time)
+        let motion = try await Self.readMotion(from: url, avatar: subject.avatar, sceneResource: reference, saved: saved)
         try Task.checkCancellation()
         guard characters[id] === character, character.motionLoadID == loadID,
               let missing = character.unavailableMotion, missing.record == saved,
@@ -1773,18 +1851,77 @@ final class VRMPhotoStage {
     }
 
     func setMotionTime(_ time: Double, for id: UUID) {
-        guard let character = characters[id], var current = character.motion, time.isFinite else { return }
+        guard let character = characters[id] else { return }
+        showMotionFrame(at: time, on: character, recordsRevision: true)
+    }
+
+    private func showMotionFrame(at time: Double, on character: Character, recordsRevision: Bool) {
+        guard var current = character.motion, time.isFinite else { return }
         let bounded = min(current.duration, max(0, time))
         guard current.time != bounded else { return }
         current.time = bounded
         let rotations = current.localRotations()
-        applyEdit(to: character) { $0.motionRotations = rotations }
+        applyEdit(to: character, recordsRevision: recordsRevision) { $0.motionRotations = rotations }
         character.motion = current
+    }
+
+    /// Starting or stopping is not an edit. A one-shot motion that has finished starts over, as media players do.
+    func setMotionPlaying(_ playing: Bool, for id: UUID) {
+        guard let character = characters[id] else { return }
+        guard playing else {
+            if character.isPlayingMotion { character.isPlayingMotion = false }
+            return
+        }
+        guard !character.isPlayingMotion, character.subject != nil, let motion = character.motion, motion.canPlay else { return }
+        character.holdsMotionPlayback = false
+        if !motion.loops && motion.time >= motion.duration {
+            showMotionFrame(at: 0, on: character, recordsRevision: false)
+            motionFrameCount &+= 1
+        }
+        character.isPlayingMotion = true
+    }
+
+    func setMotionLoops(_ loops: Bool, for id: UUID) {
+        guard let character = characters[id], var motion = character.motion, motion.loops != loops else { return }
+        motion.loops = loops
+        character.motion = motion
+    }
+
+    func setMotionSpeed(_ speed: Double, for id: UUID) {
+        guard Motion.speedRange.contains(speed), let character = characters[id], var motion = character.motion,
+              motion.speed != speed else { return }
+        motion.speed = speed
+        character.motion = motion
+    }
+
+    /// While a time slider is held, the slider sets the time and playback waits.
+    func holdMotionPlayback(_ held: Bool, for id: UUID) {
+        characters[id]?.holdsMotionPlayback = held
+    }
+
+    /// Advances each playing motion by displayed time. A motion is not physics (BX-03): the global pause
+    /// leaves it playing. Spring bones follow each frame under their own global and per-character pause.
+    func advanceMotions(by elapsed: Double) {
+        guard elapsed.isFinite, elapsed > 0 else { return }
+        for id in order {
+            guard let character = characters[id], character.isPlayingMotion, !character.holdsMotionPlayback else { continue }
+            guard character.subject != nil, let motion = character.motion, motion.canPlay else {
+                character.isPlayingMotion = false
+                continue
+            }
+            var time = motion.time + elapsed * motion.speed
+            let finished = !motion.loops && time >= motion.duration
+            if motion.loops && time >= motion.duration { time = time.truncatingRemainder(dividingBy: motion.duration) }
+            showMotionFrame(at: time, on: character, recordsRevision: false)
+            motionFrameCount &+= 1
+            if finished { character.isPlayingMotion = false }
+        }
     }
 
     func clearMotion(for id: UUID) {
         guard let character = characters[id] else { return }
         character.motionLoadID = UUID()
+        if character.isPlayingMotion { character.isPlayingMotion = false }
         if character.motion != nil { applyEdit(to: character) { $0.motionRotations = [:] } }
         character.motion = nil
         character.unavailableMotion = nil
@@ -1803,7 +1940,7 @@ final class VRMPhotoStage {
     }
 
     func supportsHandPose(_ side: VRMHandPose.Side, for id: UUID) -> Bool {
-        guard let subject, subject.id == id else { return false }
+        guard let subject = subjectIgnoringPose, subject.id == id else { return false }
         return VRMHandPose.supports(side, bones: subject.avatar.bones)
     }
 

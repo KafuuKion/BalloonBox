@@ -11,11 +11,31 @@ extension SceneState {
         }
     }
 
+    /// Pausing is always possible; resuming waits until nothing blocks it.
+    var canTogglePhysicsPaused: Bool { !isPaused || physicsHold?.blocksResume != true }
+
+    func togglePhysicsPaused() {
+        guard canTogglePhysicsPaused else { return }
+        edit(isPaused ? "继续物理" : "暂停物理") { isPaused.toggle() }
+    }
+
     func setVRMSpringPaused(_ paused: Bool, for id: UUID) {
         guard vrm.hasSpringPlayback(for: id), vrm.isSpringPaused(for: id) != paused else { return }
         edit(paused ? "暂停人物发束" : "继续人物发束") {
             vrm.setSpringPaused(paused, for: id)
         }
+    }
+
+    // Loop and rate are saved with the project, like the hair pause, so each is one undoable step.
+    // Playing and pausing are not recorded.
+    func setVRMMotionLoops(_ loops: Bool, for id: UUID) {
+        guard let motion = vrm.motionIgnoringTime(for: id), motion.loops != loops else { return }
+        edit(loops ? "循环播放人物动作" : "单次播放人物动作") { vrm.setMotionLoops(loops, for: id) }
+    }
+
+    func setVRMMotionSpeed(_ speed: Double, for id: UUID) {
+        guard let motion = vrm.motionIgnoringTime(for: id), motion.speed != speed else { return }
+        edit("调整人物动作速度") { vrm.setMotionSpeed(speed, for: id) }
     }
 
     func editVRMAnchors(_ anchors: [VRMPhotoStage.SurfaceAnchor], for id: UUID, action: String) throws {
