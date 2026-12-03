@@ -2685,7 +2685,9 @@ final class SceneState {
         // Only the last step of a frame is shown, so displays are built once, here, after the steps.
         for id in Array(importedMembranes.keys) { importedMembranes[id]?.publishDisplay() }
         for id in Array(importedSurfaceForces.keys) where importedSurfaceForces[id]?.hasWork == true {
-            importedSurfaceForces[id]?.publishSurface()
+            importedSurfaceForces[id]?.publishSurface(unlessHidden: { bounds in
+                forceDisplayIsHidden(on: id, bounds: bounds, at: updated)
+            })
         }
         let importedSurfaces = currentImportedMembraneSurfaces(at: updated)
         var roundAnchorsNeedingValidation: Set<UUID> = []
@@ -2860,6 +2862,23 @@ final class SceneState {
             roundPad: support.refined?.composed(over: pinned?.edits ?? []))
     }
 
+    /// Whether a force display with these bounds is hidden under its balloon's press at these placements,
+    /// as `unanchoredImportedSurface` decides. A frame leaves such a display unbuilt.
+    private func forceDisplayIsHidden(on id: UUID, bounds: ImportedRigidContact.Bounds,
+                                      at placements: [SceneObject]) -> Bool {
+        if importedDoublePresses[id] != nil { return true }
+        guard let membrane = importedMembranes[id], let pressed = membrane.pressedExtent else { return false }
+        guard membrane.checkpoint.chamber == nil, let object = placements.first(where: { $0.id == id }) else { return true }
+        return !Self.openLayerIsSeparate(bounds, padding: .zero, from: pressed, on: object, obstacles: placements)
+    }
+
+    /// The force on a balloon, its display built: one left unbuilt while hidden is built once, here,
+    /// for a caller about to show it. The display does not depend on placements.
+    private func builtForce(on id: UUID) -> ImportedSurfaceForce? {
+        if importedSurfaceForces[id]?.hasUnbuiltDisplay == true { importedSurfaceForces[id]?.buildDisplay() }
+        return importedSurfaceForces[id]
+    }
+
     private func unanchoredImportedSurface(on id: UUID, at positions: [SceneObject]? = nil) -> ImportedMembraneSurface? {
         if let double = importedDoublePresses[id] { return double.surface }
         var force = importedSurfaceForces[id]
@@ -2872,8 +2891,10 @@ final class SceneState {
             var shownForce: ImportedMembraneSurface?
             var shownSculpt: ImportedMembraneSurface?
             var shownForceBounds: ImportedRigidContact.Bounds?
-            if let surface = force?.surface, let bounds = force?.displayedBounds,
-               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressed, on: object, obstacles: placements) {
+            // A force has bounds exactly when it has a display; the display is read only once shown.
+            if let bounds = force?.displayedBounds,
+               Self.openLayerIsSeparate(bounds, padding: .zero, from: pressed, on: object, obstacles: placements),
+               let surface = builtForce(on: id)?.surface {
                 shownForce = surface
                 shownForceBounds = bounds
             }
@@ -2913,6 +2934,7 @@ final class SceneState {
             if let object = placements.first(where: { $0.id == id }),
                !Self.roundForceAreaClear(visible, padding: .zero, on: object, among: placements) { force = nil }
         }
+        if force != nil { force = builtForce(on: id) }
         // Static authored shape is parked, not discarded, during incompatible
         // rigid pad or sealed membrane operation and while the object is free.
         guard let sculpt, canDisplayImportedSculpt(on: id) else { return force?.surface }
