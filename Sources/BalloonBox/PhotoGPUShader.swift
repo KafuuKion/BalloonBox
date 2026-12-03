@@ -28,6 +28,14 @@ constant uint QUERY_CAMERA = 0;
 constant uint QUERY_OPAQUE = 1;
 constant uint QUERY_MEMBRANE = 2;
 
+// Instance masks (PhotoGPU.cameraMask and the rest): an opaque shadow skips films and glass, which never block it,
+// and outline hulls, which cast no shadow; a membrane shadow also meets the films and glass.
+constant uint INSTANCE_OPAQUE_SHADOW = 2;
+constant uint INSTANCE_MEMBRANE = 4;
+constant uint MASK_CAMERA = 0xffu;
+constant uint MASK_OPAQUE_SHADOW = INSTANCE_OPAQUE_SHADOW;
+constant uint MASK_MEMBRANE_SHADOW = INSTANCE_OPAQUE_SHADOW | INSTANCE_MEMBRANE;
+
 constant uint MAT_DOUBLE_SIDED = 1u << 0;
 constant uint MAT_TOON = 1u << 1;
 constant uint MAT_OUTLINE_HULL = 1u << 2;
@@ -322,7 +330,8 @@ inline bool winsTie(thread const Scene& s, uint inst, uint prim, float2 bary, ui
     return inst != otherInst ? inst < otherInst : prim < otherPrim;
 }
 
-NOINLINE Hit nearest(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
+/// Inlined into its callers: about 8% faster on the iPhone portrait than a call, for 0.4 s more cold compile time.
+inline Hit nearest(instance_acceleration_structure accel, thread const Scene& s, float3 origin, float3 dir,
             float tmin, float tmax, uint2 previous, thread const uint2* passed, int passedCount, uint query) {
     Hit h;
     h.valid = false;
@@ -345,7 +354,8 @@ NOINLINE Hit nearest(instance_acceleration_structure accel, thread const Scene& 
     if (query == QUERY_OPAQUE) params.accept_any_intersection(true);
     else params.force_opacity(forced_opacity::non_opaque);
     intersection_query<triangle_data, instancing> q;
-    q.reset(r, accel, params);
+    uint mask = query == QUERY_CAMERA ? MASK_CAMERA : (query == QUERY_OPAQUE ? MASK_OPAQUE_SHADOW : MASK_MEMBRANE_SHADOW);
+    q.reset(r, accel, mask, params);
     float3 toward = query == QUERY_CAMERA ? -dir : dir;
     while (q.next()) {
         if (q.get_candidate_intersection_type() != intersection_type::triangle) continue;
@@ -611,7 +621,7 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
     intersection_params params;
     params.assume_geometry_type(geometry_type::triangle);
     intersection_query<triangle_data, instancing> q;
-    q.reset(r, accel, params);
+    q.reset(r, accel, MASK_MEMBRANE_SHADOW, params);
     while (q.next()) {
         if (q.get_candidate_intersection_type() != intersection_type::triangle) continue;
         uint inst = q.get_candidate_instance_id();
@@ -1086,313 +1096,500 @@ inline void absorbWall(thread Path& path, float distance, thread float4& lightCh
     lightChange += float4(path.weight * path.filter - before, 0) * base;
 }
 
-NOINLINE TraceResult trace(instance_acceleration_structure accel, thread const Scene& s, float2 sample, float4 base, float depth) {
+/// One camera sample in progress: the path being traced, the reflections waiting behind it (latest first) and the
+/// light they have changed so far. A thread advances it one segment at a time, so every thread of a SIMD group that
+/// still has work intersects together, whichever path, sample or pixel it is on.
+struct TraceState {
+    Path path;
+    PackedPath pending[MAX_PENDING];
+    int pendingCount;
+    float4 lightChange;
+    float firstSurfaceDepth;
+    float3 cameraDirection;
+    float2 sample;
+    float4 base;
+    float depth;
+    // Per path: whether it is the camera's own, transparent-depth writers and author queues met so far, and the
+    // coincident faces just passed.
+    bool primary;
+    uint writerSurface[MAX_WRITERS];
+    uint writerFace[MAX_WRITERS];
+    int writerCount;
+    uint queueOwner[MAX_WRITERS];
+    int queueValue[MAX_WRITERS];
+    int queueCount;
+    uint2 passed[MAX_PASSED];
+    int passedCount;
+    uint segments;
+    uint paths;
+};
+
+inline void startPath(thread TraceState& t) {
+    t.primary = t.path.firstReflection < 0;
+    t.writerCount = 0;
+    t.queueCount = 0;
+    t.passedCount = 0;
+}
+
+inline bool pathRuns(thread const Path& path) {
+    return path.interfaces < 24 && path.weight >= MIN_BRANCH_WEIGHT;
+}
+
+inline void beginTrace(thread const Scene& s, thread TraceState& t, float2 sample, float4 base, float depth) {
     constant FrameUniforms& f = *s.frame;
-    float3 eye = f.eye.xyz;
     float3 direction = cameraDirection(s, sample);
     float depthComponent = dot(direction, f.forward.xyz);
-    Path path;
-    path.origin = eye;
-    path.direction = direction;
-    path.minimum = NEAR_DEPTH / depthComponent;
-    path.maximum = depth / depthComponent;
-    path.previous = uint2(NONE);
-    path.interfaces = 0;
-    path.weight = 1;
-    path.filter = float3(1);
-    path.wallCount = 0;
-    path.wallAbsorption = float3(0);
-    path.firstReflection = -1;
-    path.highlight = float3(0);
-    path.hasHighlight = false;
-    PackedPath pending[MAX_PENDING];
-    int pendingCount = 0;
-    float4 lightChange = float4(0);
-    float firstSurfaceDepth = INFINITY;
-    TraceResult result;
-    result.segments = 0;
-    result.paths = 1;
+    t.path.origin = f.eye.xyz;
+    t.path.direction = direction;
+    t.path.minimum = NEAR_DEPTH / depthComponent;
+    t.path.maximum = depth / depthComponent;
+    t.path.previous = uint2(NONE);
+    t.path.interfaces = 0;
+    t.path.weight = 1;
+    t.path.filter = float3(1);
+    t.path.wallCount = 0;
+    t.path.wallAbsorption = float3(0);
+    t.path.firstReflection = -1;
+    t.path.highlight = float3(0);
+    t.path.hasHighlight = false;
+    t.pendingCount = 0;
+    t.lightChange = float4(0);
+    t.firstSurfaceDepth = INFINITY;
+    t.cameraDirection = direction;
+    t.sample = sample;
+    t.base = base;
+    t.depth = depth;
+    t.segments = 0;
+    t.paths = 1;
+    startPath(t);
+}
 
-    while (true) {
-        bool primary = path.firstReflection < 0;
-        uint writerSurface[MAX_WRITERS];
-        uint writerFace[MAX_WRITERS];
-        int writerCount = 0;
-        uint queueOwner[MAX_WRITERS];
-        int queueValue[MAX_WRITERS];
-        int queueCount = 0;
-        uint2 passed[MAX_PASSED];
-        int passedCount = 0;
-        while (path.interfaces < 24 && path.weight >= MIN_BRANCH_WEIGHT) {
-            result.segments += 1;
-            Hit hit = nearest(accel, s, path.origin, path.direction, path.minimum, path.maximum, path.previous,
-                              passed, passedCount, QUERY_CAMERA);
-            if (!hit.valid) {
-                if (isfinite(path.maximum)) absorbWall(path, path.maximum, lightChange, base);
-                if (primary && path.interfaces == 0) {
-                    float3 multiplier;
-                    if (receiverShadow(accel, s, sample, direction, depth, multiplier)) {
-                        lightChange += path.weight * float4(multiplier - 1, 0) * base;
-                    }
-                }
-                if (!isfinite(path.maximum) && path.interfaces == 1 && path.firstReflection == 0 && path.previous.x != NONE) {
-                    device const ObjectRecord& po = s.objects[path.previous.x];
-                    device const SurfaceRecord& ps = s.surfaces[surfaceIndex(po, path.previous.y)];
-                    if (ps.kind == SURFACE_OPTICS && s.optics[ps.optics].params.y >= 0) {
-                        float3 reflected = viewPoint(s, path.hasHighlight ? path.highlight : path.direction);
-                        float3 radiance = lightReflection(s, reflected, viewPoint(s, path.origin - eye), s.optics[ps.optics]);
-                        lightChange += float4(path.weight * path.filter * radiance * base.w, 0);
-                    }
-                }
-                break;
+constant int SEGMENT_CONTINUES = 0;  // the path goes on from the hit
+constant int SEGMENT_ENDS = 1;       // the path stops here
+constant int SEGMENT_FINISHES = 2;   // the sample's colour is decided; `result` holds it
+
+/// One segment of the current path, branch for branch as `PhotoRayTracer.trace`.
+inline int segment(instance_acceleration_structure accel, thread const Scene& s, thread TraceState& t,
+                   thread TraceResult& result) {
+    constant FrameUniforms& f = *s.frame;
+    float3 eye = f.eye.xyz;
+    thread Path& path = t.path;
+    thread float4& lightChange = t.lightChange;
+    float4 base = t.base;
+    float depth = t.depth;
+    float2 sample = t.sample;
+    t.segments += 1;
+    Hit hit = nearest(accel, s, path.origin, path.direction, path.minimum, path.maximum, path.previous,
+                      t.passed, t.passedCount, QUERY_CAMERA);
+    if (!hit.valid) {
+        if (isfinite(path.maximum)) absorbWall(path, path.maximum, lightChange, base);
+        if (t.primary && path.interfaces == 0) {
+            float3 multiplier;
+            if (receiverShadow(accel, s, sample, t.cameraDirection, depth, multiplier)) {
+                lightChange += path.weight * float4(multiplier - 1, 0) * base;
             }
-            device const ObjectRecord& o = s.objects[hit.inst];
-            uint surfaceSlot = surfaceIndex(o, hit.prim);
-            device const SurfaceRecord& sf = s.surfaces[surfaceSlot];
-            Tri t = loadTri(o, hit.prim);
-            float3 w = baryWeights(hit.bary);
-            float3 point = path.origin + path.direction * hit.distance;
-            float3 outward = sf.reversesWinding != 0 ? -t.normal : t.normal;
-            bool entering = dot(path.direction, outward) < 0;
-            float3 opposing = entering ? outward : -outward;
-            uint2 hitID = uint2(hit.inst, hit.prim);
-            absorbWall(path, max(0.0f, hit.distance), lightChange, base);
+        }
+        if (!isfinite(path.maximum) && path.interfaces == 1 && path.firstReflection == 0 && path.previous.x != NONE) {
+            device const ObjectRecord& po = s.objects[path.previous.x];
+            device const SurfaceRecord& ps = s.surfaces[surfaceIndex(po, path.previous.y)];
+            if (ps.kind == SURFACE_OPTICS && s.optics[ps.optics].params.y >= 0) {
+                float3 reflected = viewPoint(s, path.hasHighlight ? path.highlight : path.direction);
+                float3 radiance = lightReflection(s, reflected, viewPoint(s, path.origin - eye), s.optics[ps.optics]);
+                lightChange += float4(path.weight * path.filter * radiance * base.w, 0);
+            }
+        }
+        return SEGMENT_ENDS;
+    }
+    device const ObjectRecord& o = s.objects[hit.inst];
+    uint surfaceSlot = surfaceIndex(o, hit.prim);
+    device const SurfaceRecord& sf = s.surfaces[surfaceSlot];
+    Tri tri = loadTri(o, hit.prim);
+    float3 w = baryWeights(hit.bary);
+    float3 point = path.origin + path.direction * hit.distance;
+    float3 outward = sf.reversesWinding != 0 ? -tri.normal : tri.normal;
+    bool entering = dot(path.direction, outward) < 0;
+    float3 opposing = entering ? outward : -outward;
+    uint2 hitID = uint2(hit.inst, hit.prim);
+    absorbWall(path, max(0.0f, hit.distance), lightChange, base);
 
-            if (sf.kind != SURFACE_OPTICS) {
-                ShadowContext ctx = noShadows();
-                if (path.interfaces == 0) {
-                    ctx.point = point;
-                    ctx.normal = opposing;
-                    ctx.scale = max(1.0f, max(maxAbs(point), max(maxAbs(path.origin), hit.distance)));
-                    ctx.exclude = hitID;
-                    ctx.sample = sample;
-                }
-                if (sf.kind == SURFACE_MATERIAL) {
-                    device const MaterialRecord& m = s.materials[sf.material];
-                    uint flags = m.modes.x;
-                    bool visibleSide = entering || (flags & MAT_DOUBLE_SIDED) != 0;
-                    if (visibleSide && path.interfaces == 0 && (flags & MAT_TRANSPARENT_DEPTH) != 0) {
-                        // Hits arrive nearest first. A nearer face from the same draw blocks this face only
-                        // when its source order is earlier.
-                        int slot = -1;
-                        for (int i = 0; i < writerCount; i++) if (writerSurface[i] == surfaceSlot) slot = i;
-                        uint earlier = slot >= 0 ? writerFace[slot] : NONE;
-                        visibleSide = hit.prim <= earlier;
+    if (sf.kind != SURFACE_OPTICS) {
+        ShadowContext ctx = noShadows();
+        if (path.interfaces == 0) {
+            ctx.point = point;
+            ctx.normal = opposing;
+            ctx.scale = max(1.0f, max(maxAbs(point), max(maxAbs(path.origin), hit.distance)));
+            ctx.exclude = hitID;
+            ctx.sample = sample;
+        }
+        if (sf.kind == SURFACE_MATERIAL) {
+            device const MaterialRecord& m = s.materials[sf.material];
+            uint flags = m.modes.x;
+            bool visibleSide = entering || (flags & MAT_DOUBLE_SIDED) != 0;
+            if (visibleSide && path.interfaces == 0 && (flags & MAT_TRANSPARENT_DEPTH) != 0) {
+                // Hits arrive nearest first. A nearer face from the same draw blocks this face only
+                // when its source order is earlier.
+                int slot = -1;
+                for (int i = 0; i < t.writerCount; i++) if (t.writerSurface[i] == surfaceSlot) slot = i;
+                uint earlier = slot >= 0 ? t.writerFace[slot] : NONE;
+                visibleSide = hit.prim <= earlier;
+                if (visibleSide) {
+                    if (slot < 0 && t.writerCount < MAX_WRITERS) slot = t.writerCount++;
+                    if (slot >= 0) { t.writerSurface[slot] = surfaceSlot; t.writerFace[slot] = hit.prim; }
+                    if (sf.owner != 0 && (flags & MAT_AUTHOR_QUEUE) != 0) {
+                        int queue = as_type<int>(m.modes.z);
+                        int q = -1;
+                        for (int i = 0; i < t.queueCount; i++) if (t.queueOwner[i] == sf.owner) q = i;
+                        int nearer = q >= 0 ? t.queueValue[q] : queue;
+                        visibleSide = queue <= nearer;
                         if (visibleSide) {
-                            if (slot < 0 && writerCount < MAX_WRITERS) slot = writerCount++;
-                            if (slot >= 0) { writerSurface[slot] = surfaceSlot; writerFace[slot] = hit.prim; }
-                            if (sf.owner != 0 && (flags & MAT_AUTHOR_QUEUE) != 0) {
-                                int queue = as_type<int>(m.modes.z);
-                                int q = -1;
-                                for (int i = 0; i < queueCount; i++) if (queueOwner[i] == sf.owner) q = i;
-                                int nearer = q >= 0 ? queueValue[q] : queue;
-                                visibleSide = queue <= nearer;
-                                if (visibleSide) {
-                                    if (q < 0 && queueCount < MAX_WRITERS) q = queueCount++;
-                                    if (q >= 0) { queueOwner[q] = sf.owner; queueValue[q] = queue; }
-                                }
-                            }
+                            if (q < 0 && t.queueCount < MAX_WRITERS) q = t.queueCount++;
+                            if (q >= 0) { t.queueOwner[q] = sf.owner; t.queueValue[q] = queue; }
                         }
                     }
-                    ctx.enabled = visibleSide && path.interfaces == 0 && (flags & MAT_TOON) == 0 && m.modes.y != 2;
-                    if (visibleSide) {
-                        Sampled sampled = materialSample(accel, s, m, o, sf, t, w, point, opposing, ctx);
-                        if (sampled.valid) {
-                            float alpha = sampled.color.w;
-                            if (alpha > 0 && path.interfaces == 0 && isinf(firstSurfaceDepth)) {
-                                firstSurfaceDepth = dot(point - eye, f.forward.xyz);
-                            }
-                            if (alpha == 1 && path.weight == 1 && path.interfaces == 0) {
-                                result.color = sampled.color;
-                                result.depth = firstSurfaceDepth;
-                                result.touched = true;
-                                return result;
-                            }
-                            float4 light = float4(sampled.color.xyz, 1);
-                            lightChange += alpha * float4(path.weight * path.filter, path.weight) * (light - base);
-                            if (alpha == 1) break;
-                            path.weight *= 1 - alpha;
-                        }
-                    }
-                    // Two-sided cloth often pairs each face with a coincident reversed copy. Keep faces within
-                    // single-precision rounding behind this point eligible and skip faces already passed here.
-                    float contact = 8 * ulpOf(max(1.0f, maxAbs(point)));
-                    if (hit.distance > contact) passedCount = 0;
-                    if (passedCount < MAX_PASSED) {
-                        passed[passedCount++] = hitID;
-                    } else {
-                        for (int i = 1; i < MAX_PASSED; i++) passed[i - 1] = passed[i];
-                        passed[MAX_PASSED - 1] = hitID;
-                    }
-                    path.origin = point;
-                    path.minimum = -contact;
-                    path.maximum -= hit.distance;
-                    path.previous = hitID;
-                    continue;
                 }
-                ctx.enabled = path.interfaces == 0;
-                if (path.interfaces == 0 && isinf(firstSurfaceDepth)) firstSurfaceDepth = dot(point - eye, f.forward.xyz);
-                float3 viewNormal = viewPoint(s, opposing);
-                float4 pixel;
-                if (f.keyView.w != 0) {
-                    pixel = float4(linearColor(accel, s, sf.albedo.xyz, viewNormal, viewPoint(s, point - eye), ctx), 1);
-                } else {
-                    float brightness = 0.58f + 0.42f * min(1.0f, max(0.0f, dot(viewNormal, f.defaultLight.xyz)));
-                    pixel = float4(sf.albedo.xyz * brightness, 1);
-                }
-                if (path.interfaces == 0 && path.weight == 1) {
-                    result.color = pixel;
-                    result.depth = firstSurfaceDepth;
-                    result.touched = true;
-                    return result;
-                }
-                if (path.weight >= MIN_BRANCH_WEIGHT) {
-                    lightChange += float4(path.weight * path.filter, path.weight) * (pixel - base);
-                }
-                break;
             }
-
-            device const OpticsRecord& op = s.optics[sf.optics];
-            if (path.interfaces == 0 && isinf(firstSurfaceDepth)) firstSurfaceDepth = dot(point - eye, f.forward.xyz);
-            int role = hRole(o, sf, hit.prim);
-            if (role >= 0) {
-                float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
-                if (role != ROLE_INNER) {
-                    float3 normal = hNormal(o, sf, t, w, opposing);
-                    float cosine = dot(path.direction, normal);
-                    HLobes h = hLobes(cosine, role);
-                    float geometricCosine = dot(path.direction, opposing);
-                    float3 smooth = path.direction - 2 * cosine * normal;
-                    float3 reflectedDirection = dot(smooth, opposing) > 0
-                        ? normalize(smooth) : normalize(path.direction - 2 * geometricCosine * opposing);
-                    if (path.weight * h.gloss >= MIN_BRANCH_WEIGHT && pendingCount < MAX_PENDING) {
-                        Path reflected = path;
-                        reflected.origin = point;
-                        reflected.direction = reflectedDirection;
-                        reflected.minimum = roundoff;
-                        reflected.maximum = limitAtPhoto(s, point, reflectedDirection, depth, sample);
-                        reflected.previous = hitID;
-                        reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces;
-                        reflected.interfaces += 1;
-                        reflected.weight *= h.gloss;
-                        pending[pendingCount++] = pack(reflected);
+            ctx.enabled = visibleSide && path.interfaces == 0 && (flags & MAT_TOON) == 0 && m.modes.y != 2;
+            if (visibleSide) {
+                Sampled sampled = materialSample(accel, s, m, o, sf, tri, w, point, opposing, ctx);
+                if (sampled.valid) {
+                    float alpha = sampled.color.w;
+                    if (alpha > 0 && path.interfaces == 0 && isinf(t.firstSurfaceDepth)) {
+                        t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
                     }
-                    if (h.diffuse > 0) {
-                        float4 diffuse = float4(surfaceLight(accel, s, h.diffuseRGB, normal, point, 0.58f, 0.42f), 1);
-                        lightChange += float4(h.diffuse * path.weight * path.filter, h.diffuse * path.weight) * (diffuse - base);
+                    if (alpha == 1 && path.weight == 1 && path.interfaces == 0) {
+                        result.color = sampled.color;
+                        result.depth = t.firstSurfaceDepth;
+                        result.touched = true;
+                        return SEGMENT_FINISHES;
                     }
-                    path.weight *= h.through;
-                    float3 uncoloured = path.weight * path.filter;
-                    path.filter *= h.tint;
-                    lightChange += float4(path.weight * path.filter - uncoloured, 0) * base;
+                    float4 light = float4(sampled.color.xyz, 1);
+                    lightChange += alpha * float4(path.weight * path.filter, path.weight) * (light - base);
+                    if (alpha == 1) return SEGMENT_ENDS;
+                    path.weight *= 1 - alpha;
                 }
-                // Inner control keeps the original geometry and depth but adds no optical layer.
-                path.origin = point;
-                path.minimum = roundoff;
-                path.maximum -= hit.distance;
-                path.previous = hitID;
-                passedCount = 0;
-                path.interfaces += 1;
-                continue;
             }
-            float film = op.params.x;
-            float ior = op.absorption.w;
-            float alpha = op.params.z;
-            float share = op.albedo.w;
-            if (film >= 0) {
-                // A thin film bends the ray twice in opposite directions. It leaves parallel to the incident ray.
-                Dielectric scatter = dielectricDirections(o, sf, t, w, path.direction, opposing, 1 / ior);
-                float reflectance = slabReflectance(scatter.reflectance);
-                float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
-                passedCount = 0;
-                float reflectedWeight = path.weight * reflectance;
-                if (reflectedWeight >= MIN_BRANCH_WEIGHT && pendingCount < MAX_PENDING) {
-                    Path reflected = path;
-                    reflected.origin = point;
-                    reflected.direction = glossyReflection(path.direction, scatter.reflected, scatter.normal, alpha, sample,
-                                                           path.interfaces);
-                    reflected.minimum = roundoff;
-                    reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
-                    reflected.previous = hitID;
-                    reflected.weight = reflectedWeight;
-                    reflected.interfaces += 1;
-                    reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces;
-                    if (alpha > 0) { reflected.highlight = scatter.reflected; reflected.hasHighlight = true; }
-                    pending[pendingCount++] = pack(reflected);
-                }
-                path.weight -= reflectedWeight;
-                if (share > 0) {
-                    float surfaceWeight = path.weight * share;
-                    float4 diffuse = float4(surfaceLight(accel, s, op.albedo.xyz, scatter.normal, point, 0.68f, 0.32f), 1);
-                    lightChange += float4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base);
-                    path.weight -= surfaceWeight;
-                }
-                if (op.extra.y != 0) {
-                    float filmLength = film / filmCosine(scatter);
-                    float3 before = path.weight * path.filter;
-                    path.filter *= pathTransmission(filmLength, op.absorption.xyz);
-                    lightChange += float4(path.weight * path.filter - before, 0) * base;
-                }
-                path.origin = point;
-                path.minimum = roundoff;
-                path.maximum -= hit.distance;
-                path.previous = hitID;
-                path.interfaces += 1;
-                continue;
-            }
-            float from = entering ? 1.0f : ior;
-            float to = entering ? ior : 1.0f;
-            Dielectric scatter = dielectricDirections(o, sf, t, w, path.direction, opposing, from / to);
-            // Reject numerical re-hits without shifting either wall's physical intersection.
-            path.minimum = 64 * ulpOf(max(1.0f, maxAbs(point)));
-            path.previous = hitID;
-            passedCount = 0;
-            path.interfaces += 1;
-            float3 incident = path.direction;
-            if (scatter.hasTransmitted) {
-                float reflectedWeight = path.weight * scatter.reflectance;
-                if (reflectedWeight >= MIN_BRANCH_WEIGHT && pendingCount < MAX_PENDING) {
-                    Path reflected = path;
-                    reflected.origin = point;
-                    reflected.direction = glossyReflection(incident, scatter.reflected, scatter.normal, alpha, sample,
-                                                           path.interfaces);
-                    reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
-                    reflected.weight = reflectedWeight;
-                    reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces - 1;
-                    if (alpha > 0) { reflected.highlight = scatter.reflected; reflected.hasHighlight = true; }
-                    pending[pendingCount++] = pack(reflected);
-                }
-                path.weight -= reflectedWeight;
-                if (op.extra.x != 0) {
-                    path.wallCount = max(0, path.wallCount + (entering ? 1 : -1));
-                    if (entering) path.wallAbsorption = op.absorption.xyz;
-                }
-                if (entering && share > 0) {
-                    float surfaceWeight = path.weight * share;
-                    float4 diffuse = float4(surfaceLight(accel, s, op.albedo.xyz, scatter.normal, point, 0.68f, 0.32f), 1);
-                    lightChange += float4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base);
-                    path.weight -= surfaceWeight;
-                }
-                path.direction = scatter.transmitted;
+            // Two-sided cloth often pairs each face with a coincident reversed copy. Keep faces within
+            // single-precision rounding behind this point eligible and skip faces already passed here.
+            float contact = 8 * ulpOf(max(1.0f, maxAbs(point)));
+            if (hit.distance > contact) t.passedCount = 0;
+            if (t.passedCount < MAX_PASSED) {
+                t.passed[t.passedCount++] = hitID;
             } else {
-                path.direction = scatter.reflected;
+                for (int i = 1; i < MAX_PASSED; i++) t.passed[i - 1] = t.passed[i];
+                t.passed[MAX_PASSED - 1] = hitID;
             }
             path.origin = point;
-            path.maximum = limitAtPhoto(s, point, path.direction, depth, sample);
+            path.minimum = -contact;
+            path.maximum -= hit.distance;
+            path.previous = hitID;
+            return SEGMENT_CONTINUES;
         }
-        if (pendingCount == 0) break;
-        result.paths += 1;
-        pendingCount -= 1;
-        path = unpack(pending[pendingCount]);
+        ctx.enabled = path.interfaces == 0;
+        if (path.interfaces == 0 && isinf(t.firstSurfaceDepth)) t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
+        float3 viewNormal = viewPoint(s, opposing);
+        float4 pixel;
+        if (f.keyView.w != 0) {
+            pixel = float4(linearColor(accel, s, sf.albedo.xyz, viewNormal, viewPoint(s, point - eye), ctx), 1);
+        } else {
+            float brightness = 0.58f + 0.42f * min(1.0f, max(0.0f, dot(viewNormal, f.defaultLight.xyz)));
+            pixel = float4(sf.albedo.xyz * brightness, 1);
+        }
+        if (path.interfaces == 0 && path.weight == 1) {
+            result.color = pixel;
+            result.depth = t.firstSurfaceDepth;
+            result.touched = true;
+            return SEGMENT_FINISHES;
+        }
+        if (path.weight >= MIN_BRANCH_WEIGHT) {
+            lightChange += float4(path.weight * path.filter, path.weight) * (pixel - base);
+        }
+        return SEGMENT_ENDS;
     }
-    result.color = base + lightChange;
-    result.depth = firstSurfaceDepth;
-    result.touched = any(lightChange != float4(0));
-    return result;
+
+    device const OpticsRecord& op = s.optics[sf.optics];
+    if (path.interfaces == 0 && isinf(t.firstSurfaceDepth)) t.firstSurfaceDepth = dot(point - eye, f.forward.xyz);
+    int role = hRole(o, sf, hit.prim);
+    if (role >= 0) {
+        float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
+        if (role != ROLE_INNER) {
+            float3 normal = hNormal(o, sf, tri, w, opposing);
+            float cosine = dot(path.direction, normal);
+            HLobes h = hLobes(cosine, role);
+            float geometricCosine = dot(path.direction, opposing);
+            float3 smooth = path.direction - 2 * cosine * normal;
+            float3 reflectedDirection = dot(smooth, opposing) > 0
+                ? normalize(smooth) : normalize(path.direction - 2 * geometricCosine * opposing);
+            if (path.weight * h.gloss >= MIN_BRANCH_WEIGHT && t.pendingCount < MAX_PENDING) {
+                Path reflected = path;
+                reflected.origin = point;
+                reflected.direction = reflectedDirection;
+                reflected.minimum = roundoff;
+                reflected.maximum = limitAtPhoto(s, point, reflectedDirection, depth, sample);
+                reflected.previous = hitID;
+                reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces;
+                reflected.interfaces += 1;
+                reflected.weight *= h.gloss;
+                t.pending[t.pendingCount++] = pack(reflected);
+            }
+            if (h.diffuse > 0) {
+                float4 diffuse = float4(surfaceLight(accel, s, h.diffuseRGB, normal, point, 0.58f, 0.42f), 1);
+                lightChange += float4(h.diffuse * path.weight * path.filter, h.diffuse * path.weight) * (diffuse - base);
+            }
+            path.weight *= h.through;
+            float3 uncoloured = path.weight * path.filter;
+            path.filter *= h.tint;
+            lightChange += float4(path.weight * path.filter - uncoloured, 0) * base;
+        }
+        // Inner control keeps the original geometry and depth but adds no optical layer.
+        path.origin = point;
+        path.minimum = roundoff;
+        path.maximum -= hit.distance;
+        path.previous = hitID;
+        t.passedCount = 0;
+        path.interfaces += 1;
+        return SEGMENT_CONTINUES;
+    }
+    float film = op.params.x;
+    float ior = op.absorption.w;
+    float alpha = op.params.z;
+    float share = op.albedo.w;
+    if (film >= 0) {
+        // A thin film bends the ray twice in opposite directions. It leaves parallel to the incident ray.
+        Dielectric scatter = dielectricDirections(o, sf, tri, w, path.direction, opposing, 1 / ior);
+        float reflectance = slabReflectance(scatter.reflectance);
+        float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
+        t.passedCount = 0;
+        float reflectedWeight = path.weight * reflectance;
+        if (reflectedWeight >= MIN_BRANCH_WEIGHT && t.pendingCount < MAX_PENDING) {
+            Path reflected = path;
+            reflected.origin = point;
+            reflected.direction = glossyReflection(path.direction, scatter.reflected, scatter.normal, alpha, sample,
+                                                   path.interfaces);
+            reflected.minimum = roundoff;
+            reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
+            reflected.previous = hitID;
+            reflected.weight = reflectedWeight;
+            reflected.interfaces += 1;
+            reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces;
+            if (alpha > 0) { reflected.highlight = scatter.reflected; reflected.hasHighlight = true; }
+            t.pending[t.pendingCount++] = pack(reflected);
+        }
+        path.weight -= reflectedWeight;
+        if (share > 0) {
+            float surfaceWeight = path.weight * share;
+            float4 diffuse = float4(surfaceLight(accel, s, op.albedo.xyz, scatter.normal, point, 0.68f, 0.32f), 1);
+            lightChange += float4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base);
+            path.weight -= surfaceWeight;
+        }
+        if (op.extra.y != 0) {
+            float filmLength = film / filmCosine(scatter);
+            float3 before = path.weight * path.filter;
+            path.filter *= pathTransmission(filmLength, op.absorption.xyz);
+            lightChange += float4(path.weight * path.filter - before, 0) * base;
+        }
+        path.origin = point;
+        path.minimum = roundoff;
+        path.maximum -= hit.distance;
+        path.previous = hitID;
+        path.interfaces += 1;
+        return SEGMENT_CONTINUES;
+    }
+    float from = entering ? 1.0f : ior;
+    float to = entering ? ior : 1.0f;
+    Dielectric scatter = dielectricDirections(o, sf, tri, w, path.direction, opposing, from / to);
+    // Reject numerical re-hits without shifting either wall's physical intersection.
+    path.minimum = 64 * ulpOf(max(1.0f, maxAbs(point)));
+    path.previous = hitID;
+    t.passedCount = 0;
+    path.interfaces += 1;
+    float3 incident = path.direction;
+    if (scatter.hasTransmitted) {
+        float reflectedWeight = path.weight * scatter.reflectance;
+        if (reflectedWeight >= MIN_BRANCH_WEIGHT && t.pendingCount < MAX_PENDING) {
+            Path reflected = path;
+            reflected.origin = point;
+            reflected.direction = glossyReflection(incident, scatter.reflected, scatter.normal, alpha, sample,
+                                                   path.interfaces);
+            reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
+            reflected.weight = reflectedWeight;
+            reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces - 1;
+            if (alpha > 0) { reflected.highlight = scatter.reflected; reflected.hasHighlight = true; }
+            t.pending[t.pendingCount++] = pack(reflected);
+        }
+        path.weight -= reflectedWeight;
+        if (op.extra.x != 0) {
+            path.wallCount = max(0, path.wallCount + (entering ? 1 : -1));
+            if (entering) path.wallAbsorption = op.absorption.xyz;
+        }
+        if (entering && share > 0) {
+            float surfaceWeight = path.weight * share;
+            float4 diffuse = float4(surfaceLight(accel, s, op.albedo.xyz, scatter.normal, point, 0.68f, 0.32f), 1);
+            lightChange += float4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base);
+            path.weight -= surfaceWeight;
+        }
+        path.direction = scatter.transmitted;
+    } else {
+        path.direction = scatter.reflected;
+    }
+    path.origin = point;
+    path.maximum = limitAtPhoto(s, point, path.direction, depth, sample);
+    return SEGMENT_CONTINUES;
+}
+
+/// Traces one segment of the sample. Returns true when the sample is complete, with `result` set.
+NOINLINE bool stepTrace(instance_acceleration_structure accel, thread const Scene& s, thread TraceState& t,
+                        thread TraceResult& result) {
+    int outcome = segment(accel, s, t, result);
+    if (outcome != SEGMENT_FINISHES) {
+        if (outcome == SEGMENT_CONTINUES && pathRuns(t.path)) return false;
+        // The path stops. The latest reflection still waiting goes next.
+        while (t.pendingCount > 0) {
+            t.paths += 1;
+            t.pendingCount -= 1;
+            t.path = unpack(t.pending[t.pendingCount]);
+            startPath(t);
+            if (pathRuns(t.path)) return false;
+        }
+        result.color = t.base + t.lightChange;
+        result.depth = t.firstSurfaceDepth;
+        result.touched = any(t.lightChange != float4(0));
+    }
+    result.segments = t.segments;
+    result.paths = t.paths;
+    return true;
 }
 
 // MARK: - Kernel
 
+/// One pixel's camera samples in progress. A guided sample traces its near and then its far input.
+struct PixelState {
+    uint index;
+    uint k;
+    uint phase;  // guided sample: 0 near next, 1 far next, 2 both in
+    float4 plateValue;
+    float4 base;
+    float4 sum;
+    float4 combined;
+    float nearest;
+    float nearestPhoto;
+    bool touched;
+    uint segments;
+    uint paths;
+};
+
+inline float2 sampleOffset(constant FrameUniforms& frame, uint k) {
+    return k == 0 ? frame.offsets01.xy : (k == 1 ? frame.offsets01.zw : (k == 2 ? frame.offsets23.xy : frame.offsets23.zw));
+}
+
+inline void beginPixel(constant FrameUniforms& frame, thread PixelState& p, uint index, device const PixelRequest* requests,
+                       device const half4* plate) {
+    PixelRequest request = requests[index];
+    p.index = index;
+    p.k = 0;
+    p.phase = 0;
+    p.plateValue = float4(plate[request.y * frame.options.w + request.x]);
+    p.base = float4(toLinearSRGB(p.plateValue.xyz), p.plateValue.w);
+    p.sum = float4(0);
+    p.combined = p.base;
+    p.nearest = INFINITY;
+    p.nearestPhoto = INFINITY;
+    p.touched = false;
+    p.segments = 0;
+    p.paths = 0;
+}
+
+/// Starts the pixel's next traced sample. Returns false when every sample is in.
+inline bool nextTrace(thread const Scene& s, thread PixelState& p, thread TraceState& t, device const PixelRequest* requests,
+                      device const GuideRecord* guides) {
+    constant FrameUniforms& frame = *s.frame;
+    PixelRequest request = requests[p.index];
+    float2 point = float2(float(request.x), float(request.y));
+    while (p.k < frame.options.x) {
+        float2 sample = point + sampleOffset(frame, p.k);
+        if (request.guide < 0) {
+            beginTrace(s, t, sample, p.base, request.limits[p.k]);
+            return true;
+        }
+        GuideRecord g = guides[request.guide];
+        if (p.phase == 0) {
+            if (g.coverage.x > 0) {
+                beginTrace(s, t, sample, g.nearInput, g.depths.x);
+                return true;
+            }
+            p.phase = 1;
+        }
+        if (p.phase == 1) {
+            if (g.coverage.y > 0) {
+                beginTrace(s, t, sample, g.farInput, g.depths.y);
+                return true;
+            }
+            p.phase = 2;
+        }
+        p.sum += p.combined;
+        p.combined = p.base;
+        p.phase = 0;
+        p.k += 1;
+    }
+    return false;
+}
+
+/// Adds a finished trace to its pixel, in the order the samples were taken.
+inline void foldTrace(thread PixelState& p, TraceResult r, device const PixelRequest* requests,
+                      device const GuideRecord* guides) {
+    PixelRequest request = requests[p.index];
+    if (request.guide < 0) {
+        p.sum += r.color;
+        p.nearest = min(p.nearest, r.depth);
+        p.nearestPhoto = min(p.nearestPhoto, request.limits[p.k]);
+        p.k += 1;
+    } else {
+        GuideRecord g = guides[request.guide];
+        if (p.phase == 0) {
+            p.combined += g.coverage.x * (r.color - g.nearInput);
+            p.nearest = min(p.nearest, r.depth);
+            p.nearestPhoto = min(p.nearestPhoto, g.depths.z);
+            p.phase = 1;
+        } else {
+            p.combined += g.coverage.y * (r.color - g.farInput);
+            p.nearest = min(p.nearest, r.depth);
+            p.nearestPhoto = min(p.nearestPhoto, g.depths.w);
+            p.phase = 2;
+        }
+    }
+    p.touched = p.touched || r.touched;
+    p.segments += r.segments;
+    p.paths += r.paths;
+}
+
+inline void finishPixel(constant FrameUniforms& frame, thread const PixelState& p, device const PixelRequest* requests,
+                        device float4* outColor, device float* outDepth) {
+    uint count = frame.options.x;
+    float visible = frame.options.y != 0 ? (isfinite(p.nearest) ? min(p.nearest, p.nearestPhoto) : requests[p.index].photoDepth)
+                                         : p.nearest;
+    outDepth[p.index] = visible;
+    if (frame.request.z != 0) {
+        // Diagnostic heat map: red = segments per sample / 32, green = paths per sample / 8.
+        float n = float(max(1u, count));
+        outColor[p.index] = float4(min(1.0f, float(p.segments) / (32 * n)), min(1.0f, float(p.paths) / (8 * n)), 0, 1);
+        return;
+    }
+    if (!p.touched && frame.options.z != 0) {
+        outColor[p.index] = p.plateValue;
+        return;
+    }
+    float4 average = p.sum / float(count);
+    outColor[p.index] = float4(fromLinearSRGB(average.xyz), average.w);
+}
+
+/// Idle threads of a SIMD group wait until this many of them (or all that remain) are free, then take neighbouring
+/// pixels together. Taken one at a time, pixels drift apart, and a primary hit's shadow rays (up to 16 per light at
+/// the standard tier) no longer run beside its neighbours': the studio frame took 1.4 s instead of 0.83 s.
+constant uint FETCH_TOGETHER = 16;
+
+/// Each thread takes pixels from the slice until none are left; `work` counts the pixels handed out. Every loop
+/// turn traces one segment on each thread that has a pixel, and threads that finish a pixel take the next ones
+/// together, so a SIMD group stays busy while the slice lasts instead of waiting on its longest path. A pixel is
+/// traced by one thread in sample and path order, so where it runs never changes its value.
 kernel void photoTrace(instance_acceleration_structure accel [[buffer(0)]],
                        constant FrameUniforms& frame [[buffer(1)]],
                        device const ObjectRecord* objects [[buffer(2)]],
@@ -1409,11 +1606,7 @@ kernel void photoTrace(instance_acceleration_structure accel [[buffer(0)]],
                        device float4* outColor [[buffer(13)]],
                        device float* outDepth [[buffer(14)]],
                        device atomic_uint* cancelled [[buffer(15)]],
-                       uint tid [[thread_position_in_grid]]) {
-    if (tid >= frame.request.x) return;
-    // A cancelled frame's remaining slices end at once. Their outputs are never read.
-    if (atomic_load_explicit(cancelled, memory_order_relaxed) != 0) return;
-    uint index = frame.request.y + tid;
+                       device atomic_uint* work [[buffer(16)]]) {
     Scene s;
     s.frame = &frame;
     s.objects = objects;
@@ -1425,63 +1618,33 @@ kernel void photoTrace(instance_acceleration_structure accel [[buffer(0)]],
     s.pattern = pattern;
     s.textures = textures;
 
-    PixelRequest request = requests[index];
-    float4 plateValue = float4(plate[request.y * frame.options.w + request.x]);
-    float4 base = float4(toLinearSRGB(plateValue.xyz), plateValue.w);
-    float2 point = float2(float(request.x), float(request.y));
-    uint count = frame.options.x;
-    float4 sum = float4(0);
-    float nearest = INFINITY;
-    float nearestPhoto = INFINITY;
-    bool touched = false;
-    uint segments = 0, paths = 0;
-    for (uint k = 0; k < count; k++) {
-        float2 offset = k == 0 ? frame.offsets01.xy : (k == 1 ? frame.offsets01.zw : (k == 2 ? frame.offsets23.xy : frame.offsets23.zw));
-        float2 sample = point + offset;
-        if (request.guide >= 0) {
-            GuideRecord g = guides[request.guide];
-            float4 combined = base;
-            if (g.coverage.x > 0) {
-                TraceResult r = trace(accel, s, sample, g.nearInput, g.depths.x);
-                combined += g.coverage.x * (r.color - g.nearInput);
-                nearest = min(nearest, r.depth);
-                nearestPhoto = min(nearestPhoto, g.depths.z);
-                touched = touched || r.touched;
-                segments += r.segments; paths += r.paths;
+    PixelState p;
+    TraceState t;
+    bool tracing = false;
+    while (true) {
+        if (tracing) {
+            TraceResult r;
+            if (stepTrace(accel, s, t, r)) {
+                foldTrace(p, r, requests, guides);
+                tracing = nextTrace(s, p, t, requests, guides);
+                if (!tracing) finishPixel(frame, p, requests, outColor, outDepth);
             }
-            if (g.coverage.y > 0) {
-                TraceResult r = trace(accel, s, sample, g.farInput, g.depths.y);
-                combined += g.coverage.y * (r.color - g.farInput);
-                nearest = min(nearest, r.depth);
-                nearestPhoto = min(nearestPhoto, g.depths.w);
-                touched = touched || r.touched;
-                segments += r.segments; paths += r.paths;
-            }
-            sum += combined;
-        } else {
-            float limit = request.limits[k];
-            TraceResult r = trace(accel, s, sample, base, limit);
-            sum += r.color;
-            nearest = min(nearest, r.depth);
-            nearestPhoto = min(nearestPhoto, limit);
-            touched = touched || r.touched;
-            segments += r.segments; paths += r.paths;
         }
+        uint want = tracing ? 0u : 1u;
+        uint wanted = simd_sum(want);
+        if (wanted < min(FETCH_TOGETHER, simd_sum(1u))) continue;
+        uint offset = simd_prefix_exclusive_sum(want);
+        uint first = 0;
+        if (simd_is_first()) first = atomic_fetch_add_explicit(work, wanted, memory_order_relaxed);
+        first = simd_broadcast_first(first);
+        if (tracing) continue;
+        uint item = first + offset;
+        // A cancelled frame's remaining pixels are dropped. Their outputs are never read.
+        if (item >= frame.request.x || atomic_load_explicit(cancelled, memory_order_relaxed) != 0) break;
+        beginPixel(frame, p, frame.request.y + item, requests, plate);
+        tracing = nextTrace(s, p, t, requests, guides);
+        if (!tracing) finishPixel(frame, p, requests, outColor, outDepth);
     }
-    float visible = frame.options.y != 0 ? (isfinite(nearest) ? min(nearest, nearestPhoto) : request.photoDepth) : nearest;
-    outDepth[index] = visible;
-    if (frame.request.z != 0) {
-        // Diagnostic heat map: red = segments per sample / 32, green = paths per sample / 8.
-        float n = float(max(1u, count));
-        outColor[index] = float4(min(1.0f, float(segments) / (32 * n)), min(1.0f, float(paths) / (8 * n)), 0, 1);
-        return;
-    }
-    if (!touched && frame.options.z != 0) {
-        outColor[index] = plateValue;
-        return;
-    }
-    float4 average = sum / float(count);
-    outColor[index] = float4(fromLinearSRGB(average.xyz), average.w);
 }
 """#
 }
