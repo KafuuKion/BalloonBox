@@ -1095,12 +1095,21 @@ extension PhotoGPU {
         if let refinement = occlusionMatte, refinement.isActive {
             try Task.checkCancellation()
             let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
-            let occlusionMatte: PhotoOcclusionMatte?
+            var gpuMatte: PhotoOcclusionMatte??
             if let preview = PhotoGPUPreview.route(objects: objects, capturesLayers: false, needsSurface: false) {
-                // BX-41 stage 2: the lightweight raster and the matte on the GPU.
+                // BX-41 stage 2: the lightweight raster and the matte on the GPU. A failure computes it on the CPU.
                 let frame = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics, width: width, height: height)
-                occlusionMatte = try await preview.occlusionMatte(objects: objects, frame: frame, photo: photo, depthScale: depthScale,
-                                                                  plate: background, occlusion: refinement)
+                do {
+                    gpuMatte = .some(try await preview.occlusionMatte(objects: objects, frame: frame, photo: photo, depthScale: depthScale,
+                                                                      plate: background, occlusion: refinement))
+                } catch {
+                    if error is CancellationError || Task.isCancelled { throw error }
+                    Self.log("occlusion matte GPU failed, using the CPU: \(error)")
+                }
+            }
+            let occlusionMatte: PhotoOcclusionMatte?
+            if let gpuMatte {
+                occlusionMatte = gpuMatte
             } else {
                 let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
                                                       width: width, height: height)

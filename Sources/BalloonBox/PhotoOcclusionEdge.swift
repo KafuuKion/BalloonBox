@@ -64,6 +64,7 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
         let (bw, bh) = (grid.width, grid.height)
         let count = bw * bh
         // Channel-major lanes: guide rgb, hard, guide products rr rg rb gg gb bb, guide times hard r g b.
+        let t0 = ContinuousClock.now
         var channels = [Float](repeating: 0, count: Self.channelCount * count)
         channels.withUnsafeMutableBufferPointer { buffer in
             let output = UncheckedSendableBuffer(buffer)
@@ -93,7 +94,9 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                 }
             }
         }
+        let t1 = ContinuousClock.now
         Self.box(&channels, lanes: Self.channelCount, width: bw, height: bh, radius: blockRadius)
+        let t2 = ContinuousClock.now
         // Per window: a = (Σ + εU)⁻¹ cov(I, p), b = mean(p) − a · mean(I).
         var coefficients = [Float](repeating: 0, count: 4 * count)
         coefficients.withUnsafeMutableBufferPointer { buffer in
@@ -109,23 +112,31 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                 }
             }
         }
+        let t3 = ContinuousClock.now
         Self.box(&coefficients, lanes: 4, width: bw, height: bh, radius: blockRadius)
+        let t4 = ContinuousClock.now
 
         // Full resolution: q = mean(a) · I + mean(b), with the coefficients bilinear between block centres.
         var filtered = [Float](repeating: 0, count: hard.count)
         filtered.withUnsafeMutableBufferPointer { buffer in
             let output = UncheckedSendableBuffer(buffer)
-            let lanes = coefficients
-            DispatchQueue.concurrentPerform(iterations: rh) { row in
-                let y = region.top + row
-                for x in region.left..<region.right {
-                    let ab = Self.upsample(lanes, x: x, y: y, step: s, grid: grid)
-                    let guide = Self.guide(plate[y * plate.width + x])
-                    let q = ab.x * guide.x + ab.y * guide.y + ab.z * guide.z + ab.w
-                    output.buffer[row * rw + x - region.left] = min(1, max(0, q))
+            coefficients.withUnsafeMutableBufferPointer { lanesBuffer in
+                let lanes = UncheckedSendableBuffer(lanesBuffer)
+                plate.withUnsafeStorage { pixels in
+                    let stored = UncheckedSendablePointer(UnsafeMutablePointer(mutating: pixels.baseAddress!))
+                    DispatchQueue.concurrentPerform(iterations: rh) { row in
+                        let y = region.top + row
+                        for x in region.left..<region.right {
+                            let ab = Self.upsample(UnsafeBufferPointer(lanes.buffer), x: x, y: y, step: s, grid: grid)
+                            let guide = Self.guide(SIMD4<Float>(stored.pointer[y * plate.width + x]))
+                            let q = ab.x * guide.x + ab.y * guide.y + ab.z * guide.z + ab.w
+                            output.buffer[row * rw + x - region.left] = min(1, max(0, q))
+                        }
+                    }
                 }
             }
         }
+        let t5 = ContinuousClock.now
         // Narrow ramps wider than `ramp` around their 0.5 crossing; colour-located edges keep their own width.
         var refined = filtered
         refined.withUnsafeMutableBufferPointer { buffer in
@@ -136,6 +147,11 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                     output.buffer[row * rw + column] = Self.sharpen(input, column: column, row: row, width: rw, height: rh)
                 }
             }
+        }
+        if PhotoGPU.logsTimings {
+            func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+            PhotoGPU.log("refine blocks \(ms(t1 - t0)) box13 \(ms(t2 - t1)) coef \(ms(t3 - t2)) box4 \(ms(t4 - t3)) " +
+                         "filter \(ms(t5 - t4)) sharpen \(ms(ContinuousClock.now - t5))")
         }
         return refined
     }
@@ -158,7 +174,8 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
         return SIMD4(a, meanP - simd_dot(a, mean))
     }
 
-    @inline(__always) static func upsample(_ lanes: [Float], x: Int, y: Int, step: Int, grid: PhotoPixelBounds) -> SIMD4<Float> {
+    @inline(__always) static func upsample(_ lanes: UnsafeBufferPointer<Float>, x: Int, y: Int, step: Int,
+                                           grid: PhotoPixelBounds) -> SIMD4<Float> {
         let (bw, bh) = (grid.width, grid.height)
         let count = bw * bh
         let u = (Float(x) + 0.5) / Float(step) - 0.5 - Float(grid.left)
@@ -191,33 +208,39 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
         return min(1, max(0, 0.5 + (value - 0.5) / (ramp * gradient)))
     }
 
-    /// Mean over each clamped (2r + 1)² window, separable: rows, then columns.
+    /// Mean over each clamped (2r + 1)² window, separable: rows, then columns. Taps add in the GPU's order.
     private static func box(_ channels: inout [Float], lanes: Int, width: Int, height: Int, radius: Int) {
         let count = width * height
         var rows = [Float](repeating: 0, count: channels.count)
         rows.withUnsafeMutableBufferPointer { buffer in
             let output = UncheckedSendableBuffer(buffer)
-            let input = channels
-            DispatchQueue.concurrentPerform(iterations: lanes * height) { job in
-                let base = (job / height) * count, y = job % height
-                for x in 0..<width {
-                    let lo = max(0, x - radius), hi = min(width - 1, x + radius)
-                    var sum: Float = 0
-                    for k in lo...hi { sum += input[base + y * width + k] }
-                    output.buffer[base + y * width + x] = sum / Float(hi - lo + 1)
+            channels.withUnsafeMutableBufferPointer { source in
+                let input = UncheckedSendableBuffer(source)
+                DispatchQueue.concurrentPerform(iterations: lanes * height) { job in
+                    let row = (job / height) * count + (job % height) * width
+                    let values = input.buffer.baseAddress! + row, result = output.buffer.baseAddress! + row
+                    for x in 0..<width {
+                        let lo = max(0, x - radius), hi = min(width - 1, x + radius)
+                        var sum: Float = 0
+                        for k in lo...hi { sum += values[k] }
+                        result[x] = sum / Float(hi - lo + 1)
+                    }
                 }
             }
         }
         channels.withUnsafeMutableBufferPointer { buffer in
             let output = UncheckedSendableBuffer(buffer)
-            let source = rows
-            DispatchQueue.concurrentPerform(iterations: lanes * height) { job in
-                let base = (job / height) * count, y = job % height
-                let lo = max(0, y - radius), hi = min(height - 1, y + radius)
-                for x in 0..<width {
-                    var sum: Float = 0
-                    for k in lo...hi { sum += source[base + k * width + x] }
-                    output.buffer[base + y * width + x] = sum / Float(hi - lo + 1)
+            rows.withUnsafeMutableBufferPointer { source in
+                let input = UncheckedSendableBuffer(source)
+                DispatchQueue.concurrentPerform(iterations: lanes * height) { job in
+                    let base = (job / height) * count, y = job % height
+                    let lo = max(0, y - radius), hi = min(height - 1, y + radius)
+                    let values = input.buffer.baseAddress! + base, result = output.buffer.baseAddress! + base + y * width
+                    for x in 0..<width {
+                        var sum: Float = 0
+                        for k in lo...hi { sum += values[k * width + x] }
+                        result[x] = sum / Float(hi - lo + 1)
+                    }
                 }
             }
         }

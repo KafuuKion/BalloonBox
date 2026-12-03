@@ -226,14 +226,21 @@ final class PhotoBackground {
                     // BX-41: raster, shadows, composite and matte on the GPU (BB-D26).
                     if let gpu = PhotoGPUPreview.route(objects: renderObjects, capturesLayers: layerCapture != nil,
                                                        needsSurface: developsLens && !hasCommonLensDepth) {
-                        (image, depth) = try await gpu.render(.init(
-                            objects: renderObjects, frame: cameraGeometry, lighting: lighting,
-                            shadows: lighting != nil && editingQuality != .fast, sceneCache: previewInputs?.cache.rayScene,
-                            photo: photo, depthScale: depthScale, preparedPlate: background, occlusion: occlusion,
-                            recordsDepth: recordsDepth))
-                        evidence = nil
-                        break
+                        do {
+                            (image, depth) = try await gpu.render(.init(
+                                objects: renderObjects, frame: cameraGeometry, lighting: lighting,
+                                shadows: lighting != nil && editingQuality != .fast, sceneCache: previewInputs?.cache.rayScene,
+                                photo: photo, depthScale: depthScale, preparedPlate: background, occlusion: occlusion,
+                                recordsDepth: recordsDepth))
+                            evidence = nil
+                            break
+                        } catch {
+                            // As for photoreal frames, a GPU failure other than cancellation renders this frame on the CPU.
+                            if error is CancellationError || Task.isCancelled { throw error }
+                            PhotoGPU.log("preview GPU failed, this frame uses the CPU: \(error)")
+                        }
                     }
+                    let cpuStarted = ContinuousClock.now
                     var surface: ProjectedSurface
                     if let dragProjection, layerCapture == nil {
                         surface = try dragProjection.project(renderObjects, camera: camera, intrinsics: intrinsics,
@@ -258,6 +265,7 @@ final class PhotoBackground {
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: plate, depthEdges: depthEdges, layerCapture: layerCapture,
                                                           recordsVisibleDepth: recordsDepth, guidesEdges: !refinesEdges)
+                    let cpuComposited = ContinuousClock.now
                     if occlusion.isActive, let plate {
                         try Task.checkCancellation()
                         let objectDepth = try photoOcclusionObjectDepths(renderObjects, masks: occlusion.paintedMasks,
@@ -277,6 +285,11 @@ final class PhotoBackground {
                         }
                     }
                     if developsLens { lensSurface = surface }
+                    if PhotoGPU.logsTimings {
+                        func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
+                        PhotoGPU.log("CPU preview \(width)x\(height): raster+composite \(ms(cpuComposited - cpuStarted)) ms, " +
+                                     "matte \(ms(ContinuousClock.now - cpuComposited)) ms")
+                    }
                     evidence = nil
                 case .photorealistic(let membranes):
                     (image, evidence, depth) = try await renderPhotoTransmission(
