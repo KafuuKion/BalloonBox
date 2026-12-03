@@ -1462,7 +1462,8 @@ func renderPhotoTransmission(
     receiver: PhotoShadowReceiver? = nil, membraneShadows: Bool = false, keyLightArea: PhotoKeyLightArea = .init(),
     captureDepth: Bool = false, intrinsics: PhotoIntrinsics? = nil, editingQuality: PhotoPreviewQuality = .standard,
     sceneCache: PhotoRaySceneCache? = nil, depthEdges: PhotoOcclusionSampling.EdgeFlags? = nil,
-    layerCapture: PhotoLayerCapture? = nil, preparedBackground: LinearPhotoImage? = nil
+    layerCapture: PhotoLayerCapture? = nil, preparedBackground: LinearPhotoImage? = nil,
+    occlusionMatte: PhotoOcclusionRefinement? = nil
 ) async throws -> (LinearPhotoImage, PhotoTransmissionEvidence?, PhotoFrameDepth?) {
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
@@ -1622,6 +1623,43 @@ func renderPhotoTransmission(
                 virtualDepth.replaceSubrange(start..<(start + rows.virtualDepth.count), with: rows.virtualDepth)
             }
             if captureEvidence { rays.merge(rows.rays, uniquingKeysWith: { _, later in later }) }
+        }
+        // BX-39: soften the occlusion where the photo's occluder is out of focus, then apply painted masks.
+        // Only the changed pixels are traced again, without the photo's depth limit.
+        if let refinement = occlusionMatte, refinement.isActive {
+            try Task.checkCancellation()
+            let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
+            let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
+                                                  width: width, height: height)
+            let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
+                                                             intrinsics: projectionIntrinsics, width: width, height: height)
+            let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
+                                                                 depthScale: depthScale)
+            if let matte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
+                                            objectDepth: objectDepth) {
+                try Task.checkCancellation()
+                matte.apply(to: &result, plate: background, layers: &layers) { pixel in
+                    let plate = background[pixel]
+                    let rgb = LinearPhotoImage.toLinearSRGB(SIMD3(plate.x, plate.y, plate.z))
+                    let base = SIMD4(Point(rgb), Double(plate.w))
+                    let point = SIMD2(Double(pixel % width), Double(pixel / width))
+                    var sum = SIMD4<Double>.zero
+                    var contributions: [PhotoLayerContribution] = []
+                    for offset in offsets {
+                        var rayLayers: PhotoRayTracer.LayerSample? = layerCapture == nil ? nil : .init()
+                        let shading = tracer.trace(point + offset, background: base, depth: .infinity, layers: &rayLayers)
+                        if let layerCapture, let rayLayers {
+                            rayLayers.accumulate(color: shading.0, plate: base, referencePlate: base, capture: layerCapture,
+                                                 weight: 1 / Double(offsets.count), into: &contributions)
+                        }
+                        sum += shading.0
+                    }
+                    let average = sum / Double(offsets.count)
+                    let color = SIMD3(Float(average.x), Float(average.y), Float(average.z))
+                    return .init(color: SIMD4(LinearPhotoImage.fromLinearSRGB(color), Float(average.w)),
+                                 contributions: contributions)
+                }
+            }
         }
         let depth = captureDepth ? try PhotoFrameDepth.composited(photo: photo, depthScale: depthScale, width: width,
                                                                    height: height, virtualDepth: virtualDepth,
