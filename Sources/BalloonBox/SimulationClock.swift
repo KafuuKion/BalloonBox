@@ -81,9 +81,13 @@ final class SimulationClockView: NSView {
             return
         }
         guard frame > lastFrame else { return }
+        let elapsed = Float(min(frame - lastFrame, Self.longestUpdate))
+        // Motions play on display time, also while physics is paused. They pose the characters
+        // first, so this frame's spring step follows the new pose.
+        state.advanceMotionPlayback(by: elapsed)
         let currentRevision = state.simulationClockRevision
-        // A pause, resume or restore starts a new clock: its first frame does not advance.
-        if revision == currentRevision { state.advance(by: Float(min(frame - lastFrame, Self.longestUpdate))) }
+        // A pause, resume or restore starts a new physics clock: its first frame does not advance.
+        if revision == currentRevision { state.advance(by: elapsed) }
         revision = currentRevision
         self.lastFrame = frame
         lastStepEnd = CACurrentMediaTime()
