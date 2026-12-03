@@ -62,16 +62,7 @@ struct PhotoLightList: View {
                 .disabled(selection == .fill)
                 .help(selection == .key ? "把当前主光复制为独立灯光，不再跟随照片估光。" : "复制选中的灯光。")
                 Button("删除", systemImage: "minus") {
-                    guard case .light(let id) = selection else { return }
-                    let lights = photography.photoLighting?.lights ?? []
-                    let index = lights.firstIndex { $0.id == id }
-                    scene.edit("删除灯光") { photography.removeLight(id) }
-                    let remaining = photography.photoLighting?.lights ?? []
-                    if let index, !remaining.isEmpty {
-                        selection = .light(remaining[min(index, remaining.count - 1)].id)
-                    } else {
-                        selection = .key
-                    }
+                    if case .light(let id) = selection { remove(id) }
                 }
                 .labelStyle(.iconOnly)
                 .accessibilityLabel("删除灯光")
@@ -81,6 +72,19 @@ struct PhotoLightList: View {
         }
         .onChange(of: lighting?.lights.map(\.id)) { _, ids in
             if case .light(let id) = selection, ids?.contains(id) != true { selection = .key }
+        }
+    }
+
+    /// Removes an added light and selects the row that takes its place, as in an outliner.
+    private func remove(_ id: UUID) {
+        let lights = photography.photoLighting?.lights ?? []
+        let index = lights.firstIndex { $0.id == id }
+        scene.edit("删除灯光") { photography.removeLight(id) }
+        let remaining = photography.photoLighting?.lights ?? []
+        if let index, !remaining.isEmpty {
+            selection = .light(remaining[min(index, remaining.count - 1)].id)
+        } else {
+            selection = .key
         }
     }
 
@@ -106,6 +110,12 @@ struct PhotoLightList: View {
         .background(selection == value ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onTapGesture { selection = value }
+        // Delete acts on the focused row, as in the Finder: it removes an added light like the minus
+        // button and does nothing on the key and fill, which can only be switched off. Handling it here
+        // also keeps the key from reaching the scene list behind this popover.
+        .onDeleteCommand {
+            if case .light(let id) = value { remove(id) }
+        }
     }
 }
 
