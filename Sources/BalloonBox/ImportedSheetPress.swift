@@ -99,14 +99,28 @@ struct ImportedSheetPress {
     private var rimDistance: [Double] = []
     private var rimSource: [Int32] = []
     private var settled = false
+    // A step that changes the motions leaves both stale. Collision positions refresh when a step reads
+    // them; the display is built once, after the frame's last step (`publishDisplay`).
+    private var positionsStale = false
+    private var displayStale = false
+    /// The display as of the last `publishDisplay`.
     private(set) var surface: ImportedMembraneSurface?
-    /// The bounds of the surface's edited positions, kept with it for the layers tested against it every step.
+    /// The bounds of the edited positions, as of the last refresh of the collision positions.
     private(set) var editBounds = ImportedRigidContact.Bounds()
+    /// As of the last `publishDisplay`.
     private(set) var contactCenter: SIMD3<Double>?
 
-    /// Moved copies only, for the narrow-phase queries that take sparse positions.
+    /// Moved copies only, for the narrow-phase queries that take sparse positions. Current after
+    /// `publishDisplay`; a step reads `pressedBounds()` instead.
     var collisionPositions: [Int: SIMD3<Float>] {
         Dictionary(uniqueKeysWithValues: editedCopies.map { ($0, displaced[$0]) })
+    }
+
+    /// The bounds of the edited positions after the latest step, which open layers are tested against
+    /// every step; nil while the press moves nothing, when it also shows no surface.
+    mutating func pressedBounds() -> ImportedRigidContact.Bounds? {
+        refreshPositions()
+        return editedCopies.isEmpty ? nil : editBounds
     }
 
     /// `scale` is the balloon's surface scale in metres; rim and clearance follow it.
@@ -133,7 +147,9 @@ struct ImportedSheetPress {
             clearance[contact.tool] = contact.clearanceMetres
             followed.append(.init(tool: contact.tool, origin: contact.origin, rotation: contact.rotation, clearanceMetres: nil))
         }
-        publish()
+        positionsStale = true
+        displayStale = true
+        publishDisplay()
     }
 
     var state: State? {
@@ -201,13 +217,18 @@ struct ImportedSheetPress {
         }
         // A settled sheet under unmoved props has nothing to integrate.
         let changed = !moved && settled ? false : integrate(by: seconds, earlier: earlier)
-        if changed { publish() }
+        if changed {
+            positionsStale = true
+            displayStale = true
+        }
         settled = !changed
         // Once a prop stops and the sheet settles on it, confirm it clears the prop between
         // vertices too; otherwise grow that prop's clearance and press again on the next step.
         guard !moved, !changed else { return }
         var deformation: ImportedRigidContact.Deformation?
         for tool in touching where !verified.contains(tool.id) {
+            // The settled positions, which an earlier step of this frame may have left stale.
+            refreshPositions()
             // The displayed copy is the moved mesh itself; no sparse map to build.
             let deformed = deformation ??
                 (indexesMesh ? index.deformation(points: displaced, moved: editedCopies, marked: edited) : nil) ??
@@ -619,10 +640,12 @@ struct ImportedSheetPress {
         }
     }
 
-    /// Display and collision positions for every copy, with normals turned by the sheet's own change.
-    /// Each welded vertex owns its copies and each copy its own slots, so the per-copy work spreads
-    /// over the cores; only the contact centre, a sum in vertex order, stays serial.
-    private mutating func publish() {
+    /// Collision positions for every copy after the latest step, and their bounds, when a step changed
+    /// them since the last refresh. Each welded vertex owns its copies and each copy its own slots, so
+    /// the per-copy work spreads over the cores.
+    private mutating func refreshPositions() {
+        guard positionsStale else { return }
+        positionsStale = false
         let rest = mesh.positions
         // Restore the copies moved last time, then write this step's positions.
         // Both passes go by vertex number, so each core writes its own run of the arrays.
@@ -672,6 +695,34 @@ struct ImportedSheetPress {
         copies.reserveCapacity(runs.reduce(0) { $0 + $1.count })
         for run in runs { copies += run }
         editedCopies = copies
+        // The bounds per block of copies, then across blocks in order.
+        let positions = displaced, order = copies, boundsChunk = 256
+        let blocks = (order.count + boundsChunk - 1) / boundsChunk
+        var parts = [ImportedRigidContact.Bounds](repeating: .init(), count: blocks)
+        parts.withUnsafeMutableBufferPointer { output in
+            guard let parts = SlotWriter(output) else { return }
+            DispatchQueue.concurrentPerform(iterations: blocks) { block in
+                var bounds = ImportedRigidContact.Bounds()
+                for slot in block * boundsChunk..<min(order.count, (block + 1) * boundsChunk) {
+                    bounds.include(.init(lower: positions[order[slot]], upper: positions[order[slot]]))
+                }
+                parts.write(bounds, at: block)
+            }
+        }
+        var bounds = ImportedRigidContact.Bounds()
+        for part in parts { bounds.include(part) }
+        editBounds = bounds
+    }
+
+    /// Build the display from the collision positions, with normals turned by the sheet's own change,
+    /// when a step changed them since the last build. Only the last step of a frame is ever shown,
+    /// so a frame builds once, after its steps. The contact centre, a sum in vertex order, stays serial.
+    mutating func publishDisplay() {
+        guard displayStale else { return }
+        displayStale = false
+        refreshPositions()
+        let rest = mesh.positions, slots = self.slots, offsets = self.offsets, sheet = self.sheet
+        let copies = editedCopies
         // The contact centre weighs each moved welded vertex by its motion, in vertex order.
         var centre = SIMD3<Double>.zero
         var weight = 0.0
@@ -680,16 +731,17 @@ struct ImportedSheetPress {
             centre += length * SIMD3<Double>(rest[copy])
             weight += length
         }
+        // Every edited copy's welded vertex is edited too and has moved, so an edited press always
+        // has weight: `pressedBounds()` gives bounds exactly when this shows a surface.
         guard !copies.isEmpty, weight > 0 else {
             surface = nil
-            editBounds = .init()
             contactCenter = nil
             return
         }
         let anchor = centre / weight
         contactCenter = anchor
         // Each normal reads only the displayed and rest corners around its own vertex. The largest
-        // reach and motion and the bounds are taken per block, then across blocks.
+        // reach and motion are taken per block, then across blocks.
         // Bound once here: unwrapping per vertex would retain the shared array on every core.
         let normals = mesh.normals ?? [], turns = mesh.normals != nil
         let (second, third) = mesh.reversesWinding ? (2, 1) : (1, 2)
@@ -714,7 +766,6 @@ struct ImportedSheetPress {
                         let origin = SIMD3<Double>(rest[copy])
                         extent.support = max(extent.support, simd_distance(origin, anchor))
                         extent.amplitude = max(extent.amplitude, simd_distance(SIMD3<Double>(shown[copy]), origin))
-                        extent.bounds.include(.init(lower: shown[copy], upper: shown[copy]))
                         var turned: SIMD3<Float>?
                         if turns {
                             let star = sheet.star(of: sheet.shared(copy))
@@ -734,18 +785,15 @@ struct ImportedSheetPress {
         for part in extents {
             extent.support = max(extent.support, part.support)
             extent.amplitude = max(extent.amplitude, part.amplitude)
-            extent.bounds.include(part.bounds)
         }
-        editBounds = extent.bounds
         surface = ImportedMembraneSurface(anchor: anchor, amplitude: extent.amplitude, supportRadius: extent.support,
                                           edits: edits)
     }
 
-    /// How far a published press reaches from its centre and moves at most, and its edited bounds.
+    /// How far a published press reaches from its centre and moves at most.
     private struct Extent {
         var support = 0.0
         var amplitude = 0.0
-        var bounds = ImportedRigidContact.Bounds()
     }
 }
 

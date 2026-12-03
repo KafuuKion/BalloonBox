@@ -269,8 +269,32 @@ struct ImportedLocalMembrane {
         sheetPress?.follows(id, origin: origin, rotation: rotation) ?? false
     }
 
-    /// The bounds of a conforming press's edited positions; nil for the single-patch press.
-    var pressedBounds: ImportedRigidContact.Bounds? { sheetPress?.editBounds }
+    /// What an open force or sculpt layer must stay clear of: a conforming press's edited bounds, or the
+    /// single-patch press's support sphere.
+    enum PressedExtent {
+        case edited(ImportedRigidContact.Bounds)
+        case patch(ImportedMembraneSurface)
+    }
+
+    /// The press as of its published display; nil while it shows nothing.
+    var pressedExtent: PressedExtent? {
+        guard let surface else { return nil }
+        return sheetPress.map { .edited($0.editBounds) } ?? .patch(surface)
+    }
+
+    /// The press after the latest step, for a layer tested within the same frame: a conforming press
+    /// gives its current edited bounds without building its display. Nil while it shows nothing.
+    mutating func steppedExtent() -> PressedExtent? {
+        guard sheetPress != nil else { return surface.map { .patch($0) } }
+        return sheetPress?.pressedBounds().map { .edited($0) }
+    }
+
+    /// Build a conforming press's display after a frame's steps; only the last step of a frame is shown.
+    mutating func publishDisplay() {
+        guard sheetPress != nil else { return }
+        sheetPress?.publishDisplay()
+        surface = sheetPress?.surface
+    }
 
     /// What a project saves. A conforming press keeps its single-patch fields at rest.
     var persistentCheckpoint: Checkpoint {
@@ -285,11 +309,11 @@ struct ImportedLocalMembrane {
         return checkpoint.anchor.map { ($0, checkpoint.displacement) }
     }
 
+    /// A conforming press's step. Its display (`surface`) waits for `publishDisplay` after the frame's steps.
     mutating func advance(tools: [ImportedSheetPress.Tool], by seconds: Double) {
         guard sheetPress != nil else { return }
         // In place, so the press's per-vertex arrays are not copied every step.
         sheetPress?.advance(tools: tools, by: seconds)
-        surface = sheetPress?.surface
         staticBearing = nil
     }
 
