@@ -334,8 +334,10 @@ final class PhotoPreviewDelivery {
         let projection = PhotoDragProjection(movingID: objectID)
         let token = drag.token
         // Grabbed again before the release's frame arrived, the pane still shows an older drag frame.
-        // Show the grabbed pose now instead of when the pointer first moves.
-        if let shown = displayed, shown.revision.forMovingObject(drag.initialObject) == revision, isCurrent(),
+        // Show the grabbed pose now instead of when the pointer first moves. A person's root move also
+        // changes the avatar revision, so their frame would never match the pane; skip that render.
+        if drag.initialObject.kind != .vrm,
+           let shown = displayed, shown.revision.forMovingObject(drag.initialObject) == revision, isCurrent(),
            let object = scene.workspaceObject(objectID), Self.samePose(object, drag.initialObject) {
             try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
                                         projection: projection, isCurrent: isCurrent)
@@ -495,9 +497,11 @@ final class PhotoPreviewDelivery {
         let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
         // Before a complete frame larger than a drag frame, show the released pose at drag size,
         // then refine it, as photo editors swap a quick preview for the full-resolution one.
+        var showsQuickFrame = false
         if !useOutputSize, displayed?.revision == revision, size != Self.dragSize(revision, native: request.nativeSize) {
             try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
                                         isCurrent: isCurrent)
+            if displayed?.revision == revision, case .objectPreview = displayed?.presentation { showsQuickFrame = true }
         }
         #if BALLOONBOX_OFFSCREEN
         // Time the complete render from its own start, after any quick frame.
@@ -508,7 +512,8 @@ final class PhotoPreviewDelivery {
         // complete. An explicit revision change should show the new composition early.
         var onLensInput: PhotoBackground.LensInputHandler?
         let needsCommittedPose = displayed?.presentation.isPendingObjectPose == true
-        if displayed?.revision != revision || needsCommittedPose {
+        // The quick frame has no lens, so the full-size sharp composite still replaces it early.
+        if displayed?.revision != revision || needsCommittedPose || showsQuickFrame {
             onLensInput = { input in
                 guard isCurrent() else { return }
                 #if BALLOONBOX_OFFSCREEN
