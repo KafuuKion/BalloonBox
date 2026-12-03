@@ -608,6 +608,31 @@ private struct VRMSource: Decodable {
                 let shadeMultiplyTexture: TextureReference?
                 let shadingShiftFactor: Float?
                 let shadingToonyFactor: Float?
+                let outlineWidthMode: String?
+                let outlineWidthFactor: Float?
+                let outlineWidthMultiplyTexture: TextureReference?
+                let outlineColorFactor: [Float]?
+                let outlineLightingMixFactor: Float?
+
+                private enum CodingKeys: String, CodingKey {
+                    case shadeColorFactor, shadeMultiplyTexture, shadingShiftFactor, shadingToonyFactor
+                    case outlineWidthMode, outlineWidthFactor, outlineWidthMultiplyTexture, outlineColorFactor
+                    case outlineLightingMixFactor
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    shadeColorFactor = try c.decodeIfPresent([Float].self, forKey: .shadeColorFactor)
+                    shadeMultiplyTexture = try c.decodeIfPresent(TextureReference.self, forKey: .shadeMultiplyTexture)
+                    shadingShiftFactor = try c.decodeIfPresent(Float.self, forKey: .shadingShiftFactor)
+                    shadingToonyFactor = try c.decodeIfPresent(Float.self, forKey: .shadingToonyFactor)
+                    // A malformed outline only loses the outline, not the character.
+                    outlineWidthMode = try? c.decode(String.self, forKey: .outlineWidthMode)
+                    outlineWidthFactor = try? c.decode(Float.self, forKey: .outlineWidthFactor)
+                    outlineWidthMultiplyTexture = try? c.decode(TextureReference.self, forKey: .outlineWidthMultiplyTexture)
+                    outlineColorFactor = try? c.decode([Float].self, forKey: .outlineColorFactor)
+                    outlineLightingMixFactor = try? c.decode(Float.self, forKey: .outlineLightingMixFactor)
+                }
             }
             let VRMC_materials_mtoon: Toon?
         }
@@ -1215,19 +1240,92 @@ private struct VRMGeometryReader {
            color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
             emission = .init(factor: SIMD3(color[0], color[1], color[2]),
                              texture: try texture(definition.emissiveTexture))
+        } else if modernToon == nil, let legacy = legacyMToon(at: index) {
+            emission = legacyEmission(legacy)
+        }
+        var outline: PhotoMaterial.Outline?
+        if let modern = definition.extensions?.VRMC_materials_mtoon {
+            outline = modernOutline(modern)
+        } else if let legacy = legacyMToon(at: index) {
+            outline = legacyOutline(legacy)
         }
         let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
-                                   doubleSided: definition.doubleSided ?? false, toon: toon, emission: emission)
+                                   doubleSided: definition.doubleSided ?? false, toon: toon, emission: emission,
+                                   outline: outline)
         materials[index] = result
         return result
     }
 
-    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?,
-                                     alphaMode: PhotoMaterial.AlphaMode) -> PhotoMaterial.Toon? {
+    /// The MToon 0.x properties of a material, when the file is VRM 0.x and the material uses MToon.
+    private func legacyMToon(at index: Int) -> VRMSource.Extensions.Legacy.MaterialProperties? {
         guard source.extensions?.VRMC_vrm == nil,
               let materials = source.extensions?.VRM?.materialProperties, materials.indices.contains(index),
               let properties = materials[index], properties.shader == "VRM/MToon" else { return nil }
+        return properties
+    }
+
+    private mutating func modernOutline(_ properties: VRMSource.Material.Extensions.Toon) -> PhotoMaterial.Outline? {
+        let factor = properties.outlineWidthFactor ?? 0
+        guard factor.isFinite, factor > 0 else { return nil }
+        let width: PhotoMaterial.Outline.Width
+        switch properties.outlineWidthMode ?? "none" {
+        case "worldCoordinates": width = .world(factor)
+        case "screenCoordinates": width = .screen(factor, scaledMaxDistance: nil)
+        default: return nil
+        }
+        let color = properties.outlineColorFactor ?? [0, 0, 0]
+        let mix = properties.outlineLightingMixFactor ?? 1
+        guard color.count == 3, color.allSatisfy({ $0.isFinite && $0 >= 0 }), mix.isFinite else { return nil }
+        // VRM 1.0 multiplies the width by the texture's green channel.
+        let mask = properties.outlineWidthMultiplyTexture.flatMap { try? texture($0) }
+        return .init(width: width, widthTexture: mask, widthChannel: 1,
+                     color: SIMD3(color[0], color[1], color[2]), lightingMix: min(1, max(0, mix)))
+    }
+
+    private mutating func legacyOutline(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Outline? {
+        let floats = properties.floatProperties ?? [:]
+        let value = floats["_OutlineWidth"] ?? 0.5
+        guard value.isFinite, value > 0 else { return nil }
+        let width: PhotoMaterial.Outline.Width
+        switch floats["_OutlineWidthMode"] ?? 0 {
+        case 1:
+            // Centimetres along the normal.
+            width = .world(value * 0.01)
+        case 2:
+            // The 0.x shader offsets clip space by 0.01 × width, which is half that fraction of the screen height,
+            // and stops widening the outline beyond the scaled maximum distance.
+            let limit = floats["_OutlineScaledMaxDistance"] ?? 1
+            width = .screen(value * 0.005, scaledMaxDistance: limit.isFinite && limit > 0 ? limit : 1)
+        default:
+            return nil
+        }
+        let color = properties.vectorProperties?["_OutlineColor"] ?? [0, 0, 0, 1]
+        guard color.count >= 3, color.prefix(3).allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
+        // 0.x colors are stored in sRGB, as with _ShadeColor. Fixed color mode ignores lighting.
+        let linear = SIMD3((0..<3).map { Float(PhotoLighting.linear(Double(color[$0]))) })
+        let mix = floats["_OutlineColorMode"] == 1 ? floats["_OutlineLightingMix"] ?? 1 : 0
+        guard mix.isFinite else { return nil }
+        // The 0.x shader reads the red channel of the width texture with the main texture coordinates.
+        let mask = properties.textureProperties?["_OutlineWidthTexture"].flatMap {
+            try? texture(.init(index: $0, texCoord: 0))
+        }
+        return .init(width: width, widthTexture: mask, widthChannel: 0, color: linear, lightingMix: min(1, max(0, mix)))
+    }
+
+    /// MToon 0.x emission, used as VRM 1.0 uses emissiveFactor and emissiveTexture.
+    private mutating func legacyEmission(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Emission? {
+        // UniVRM reads the HDR _EmissionColor as linear when it migrates 0.x MToon to 1.0 emissiveFactor.
+        let color = properties.vectorProperties?["_EmissionColor"] ?? [0, 0, 0, 1]
+        guard color.count >= 3, color.prefix(3).allSatisfy({ $0.isFinite && $0 >= 0 }),
+              color.prefix(3).contains(where: { $0 > 0 }) else { return nil }
+        let map = properties.textureProperties?["_EmissionMap"].flatMap { try? texture(.init(index: $0, texCoord: 0)) }
+        return .init(factor: SIMD3(color[0], color[1], color[2]), texture: map)
+    }
+
+    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?,
+                                     alphaMode: PhotoMaterial.AlphaMode) -> PhotoMaterial.Toon? {
+        guard let properties = legacyMToon(at: index) else { return nil }
         let shade = properties.vectorProperties?["_ShadeColor"] ?? [0.97, 0.81, 0.86, 1]
         let shadeLimit = properties.floatProperties?["_ShadeShift"] ?? 0
         let legacyToony = properties.floatProperties?["_ShadeToony"] ?? 0.9

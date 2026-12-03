@@ -144,6 +144,11 @@
     - 耗时（同机另有进程）：debug 诊断版整套 61 分钟，480×320 的三灯写实静帧约 6 分钟；release 诊断版整套约 3 分钟。
     - 本轮修正：「透明玻璃」起点原带每毫米吸收，72 cm 实心球几乎全黑，现改为无吸收。吸收强度可直接输入小数。轻量预览阴影原按 3 像素网格插值，边缘呈阶梯，现改为边缘格逐像素追踪。
     - 未验：真实窗口中的灯光列表与材质编辑器操作；照片背景（含深度、接收面）下的多灯；透明膜投影开启时的彩灯；VRM 与多灯同框；HDR 导出回读。
+- MToon 描边与 0.x 自发光（BX-07，2026-12-03，`4360f5e`、`94a0bca`）：补上上文「材质对照」未做的两项。
+  - 两种摄影为带描边的 MToon 材质在原网格后追加一份外壳：沿顶点法线外推、只画背面（inverted hull）。外壳沿用原网格的纹理坐标、透明模式和所属人物，照片深度、其他物体的遮挡、PSD 物体图层与蒙版及深度输出都把描边算作人物；外壳不投影，不加自发光和 MatCap。三个角宽度都为 0 的面（宽度贴图清零的脸内）不生成外壳，免得与两面材质的背面重合。工作区仍用 RealityKit PBR，不画描边。
+  - 1.0 读 `outlineWidthMode`（`worldCoordinates` 为米，`screenCoordinates` 为画面高度的比例）、`outlineWidthFactor`、`outlineWidthMultiplyTexture`（G 通道）、`outlineColorFactor`、`outlineLightingMixFactor`；0.x 读 `_OutlineWidthMode`（1 为厘米，2 为画面高度的 0.5%×宽度，远于 `_OutlineScaledMaxDistance` 不再加宽）、`_OutlineWidth`、`_OutlineWidthTexture`（R 通道）、`_OutlineColor`（sRGB）、`_OutlineColorMode`、`_OutlineLightingMix`。描边色 = 描边颜色 × lerp(1, 表面受光色, 混合系数)。0.x 的 `_EmissionColor`（按 UniVRM 迁移规则视为线性）与 `_EmissionMap` 按 1.0 自发光接入两种摄影和工作区。本机打不开规范网页，公式按 UniVRM 着色器的已知写法实现，未逐行对照原文。
+  - 离屏核对（debug 诊断版，临时探针未入库）：两件原件各渲正面、3/4、头部近景和脸部特写，两种摄影都渲。与改前同机位相比，变化只在轮廓、发束边缘、下颌、领口和袖口的细线上（每帧 0.2–1.8% 像素），脸内、眼、口和衣面不变；深度覆盖每帧只多出描边一圈（约 1.2k–3k 像素），没有像素失去深度。Twist 脸部特写的下颌是约 2.4 像素（0.8 mm）的深红线，与自带缩略图一致；发束之间也出线（头发声明了同样的描边），缩略图的头发没有，可能是作者截图时关了头发描边。Alicia 耳、鼻、脸颊为暖棕细线，与缩略图相符。全身取景时 0.5–0.8 mm 不到半个像素，只让边缘略暗。前方方块在两种摄影、人物 PNG 图层和 PSD 人物层里都挡住描边。给 Alicia 头发设 `_EmissionColor` 与 `_EmissionMap` 的临时副本在两种摄影里都发光。
+  - 最终诊断版：`--offscreen-vrm-photo-check`（重叠 7,787／7,270，与原记录相同）、`--offscreen-object-png-check` 通过；`--offscreen-vrm-spring-photo`（Alicia）通过，可见像素 11,008（原记录 10,893），12 步变化像素 7,395（原记录 1,471，属另查的已知漂移，未追）。
 
 ### 窗口拖放导入
 
