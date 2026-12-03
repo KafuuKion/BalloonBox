@@ -57,7 +57,25 @@ struct PhotoDepthEditorView: View {
     @GestureState private var gestureActive = false
     @State private var canvasKeyboard = PhotoDepthCanvasKeyView()
     @State private var canvasViewport = PhotoDepthCanvasViewport()
+    /// The keyboard pick cursor in normalized photo coordinates; nil until an arrow key or Return shows it.
+    @State private var keyboardCursor: SIMD2<Float>?
+    @State private var keyboardCursorValue = ""
     @Environment(\.appearsActive) private var appearsActive
+
+    /// The tap picks the canvas offers now, in the order `canvasGestures` checks them.
+    private enum KeyboardPick {
+        case vertex, sample, gradient
+    }
+
+    private var keyboardPick: KeyboardPick? {
+        guard !isComparingOriginalOcclusion, !isDrawingLasso else { return nil }
+        if draftVertices != nil { return .vertex }
+        switch tools.tool {
+        case .sample: return .sample
+        case .gradient: return tools.gradientEnd == nil ? .gradient : nil
+        case .paint, .restore, .soften: return nil
+        }
+    }
 
     private struct DisplayRequest: Equatable {
         let mode: DisplayMode
@@ -170,21 +188,98 @@ struct PhotoDepthEditorView: View {
         .coordinateSpace(name: Self.canvasSpace)
         .background(.black)
         .background(PhotoDepthCanvasKeyboard(view: canvasKeyboard, label: tools.displayMode.accessibilityLabel,
-                                            hint: toolInstruction, handleKey: handleCanvasKey,
+                                            hint: canvasHint, value: shownKeyboardCursorValue, handleKey: handleCanvasKey,
                                             onFocusLost: { loseCanvasFocus(keepingPausedLasso: true) },
                                             onNavigationStart: interruptForNavigation,
                                             navigate: moveCanvas, fit: fitCanvas, samplePoint: temporarySamplePoint,
-                                            sampleDepth: sampleBrushDepth, invertSelection: invertSelection))
+                                            sampleDepth: sampleBrushDepth, invertSelection: invertSelection,
+                                            moveCursor: moveKeyboardCursor, pickAtCursor: pickAtKeyboardCursor))
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
             if !canvasKeyboard.suppressesEditing { canvasKeyboard.takeFocus() }
         })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(tools.displayMode.accessibilityLabel)
-        .accessibilityHint(toolInstruction)
+        .accessibilityValue(shownKeyboardCursorValue)
+        .accessibilityHint(canvasHint)
         .onChange(of: snapshot, initial: true) { projectPreview.show(snapshot, from: previewOwner) }
         .onDisappear { projectPreview.clearPhotograph(from: previewOwner) }
-        .help("滚轮或捏合缩放。放大后可按住空格拖动或双指滑动平移。按⌘0回到整张照片。")
+        .help("滚轮或捏合缩放。放大后可按住空格拖动或双指滑动平移。按⌘0回到整张照片。" +
+              (keyboardPick == nil ? "" : "\n" + PhotoKeyboardPickCommand.hint))
+    }
+
+    private var canvasHint: String {
+        keyboardPick == nil ? toolInstruction : toolInstruction + " " + PhotoKeyboardPickCommand.hint
+    }
+
+    private var shownKeyboardCursorValue: String {
+        keyboardPick != nil && keyboardCursor != nil ? keyboardCursorValue : ""
+    }
+
+    /// Moves the keyboard cursor in canvas points, kept on the visible photo. The first move only shows it,
+    /// in the middle of the visible photo, so the key that reveals it does not also move it.
+    private func moveKeyboardCursor(by delta: CGSize, viewport: CGSize) -> Bool {
+        guard keyboardPick != nil, let layout = canvasViewport.layout(imageSize: imageSize, viewport: viewport) else {
+            return false
+        }
+        let visible = layout.visibleFrame
+        var location = keyboardCursor.map(layout.viewportPoint) ?? CGPoint(x: visible.midX, y: visible.midY)
+        if keyboardCursor != nil, visible.contains(location) {
+            location.x += delta.width
+            location.y += delta.height
+        }
+        // Stay on the visible photo, half a point inside its far edges, where a click still lands.
+        location.x = min(max(location.x, visible.minX), visible.maxX - 0.5)
+        location.y = min(max(location.y, visible.minY), visible.maxY - 0.5)
+        guard let point = layout.normalized(viewportPoint: location) else { return false }
+        keyboardCursor = point
+        keyboardCursorValue = describeKeyboardCursor(point, using: layout)
+        return true
+    }
+
+    /// Picks at the keyboard cursor exactly as a click at the cursor's canvas location would. Without a
+    /// visible cursor, `reveal` shows it first instead of picking at a point the user has not seen.
+    private func pickAtKeyboardCursor(viewport: CGSize, reveal: Bool) -> Bool {
+        guard let pick = keyboardPick, let layout = canvasViewport.layout(imageSize: imageSize, viewport: viewport) else {
+            return false
+        }
+        guard let cursor = keyboardCursor, case let location = layout.viewportPoint(for: cursor),
+              layout.visibleFrame.contains(location) else {
+            return reveal && moveKeyboardCursor(by: .zero, viewport: viewport)
+        }
+        let before = (tools: tools, rejected: rejectedSample)
+        switch pick {
+        case .vertex: addSelectionVertex(at: location, using: layout)
+        case .sample: takeSample(at: location, using: layout)
+        case .gradient: takeGradientSample(at: location, using: layout)
+        }
+        keyboardCursorValue = describeKeyboardCursor(cursor, using: layout)
+        PhotoKeyboardPickCommand.announce(keyboardPickResult(pick, changed: tools != before.tools || rejectedSample != before.rejected))
+        return true
+    }
+
+    private func keyboardPickResult(_ pick: KeyboardPick, changed: Bool) -> String {
+        switch pick {
+        case .sample:
+            if rejectedSample { return "此处没有有效深度，请换一处取样。" }
+            return tools.sample.map { "已取样：" + depthDescription($0) } ?? "未取样"
+        case .gradient:
+            if let editMessage { return editMessage }
+            if let end = tools.gradientEnd { return "已选取渐变终点：" + depthDescription(end) }
+            return tools.gradientStart.map { "已选取渐变起点：" + depthDescription($0) } ?? "未取点"
+        case .vertex:
+            guard changed else { return "未添加顶点" }
+            return "已添加第 \(draftVertices?.count ?? 0) 个顶点"
+        }
+    }
+
+    private func describeKeyboardCursor(_ point: SIMD2<Float>, using layout: PhotoDepthCanvasLayout) -> String {
+        var text = PhotoKeyboardPickCommand.position(SIMD2(Double(point.x), Double(point.y)))
+        if let sample = depthSamplePoint(at: layout.viewportPoint(for: point), using: layout) {
+            text += photography.sampleEditedDepth(at: sample).map { "，此处深度 " + depthDescription(Sample(point: sample, value: $0)) }
+                ?? "，此处没有有效深度"
+        }
+        return text
     }
 
     private func fittedImage(using layout: PhotoDepthCanvasLayout) -> some View {
@@ -221,6 +316,10 @@ struct PhotoDepthEditorView: View {
                     .frame(width: diameter, height: diameter)
                     .shadow(color: .black, radius: 2)
                     .position(x: pointer.x - layout.imageFrame.minX, y: pointer.y - layout.imageFrame.minY)
+            }
+            if keyboardPick != nil, let keyboardCursor {
+                PhotoKeyboardPickMark()
+                    .position(x: CGFloat(keyboardCursor.x) * size.width, y: CGFloat(keyboardCursor.y) * size.height)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -648,6 +747,7 @@ struct PhotoDepthEditorView: View {
 
     private func loseCanvasFocus(keepingPausedLasso: Bool = false) {
         canvasKeyboard.releaseSpace()
+        keyboardCursor = nil
         cancelStroke()
         if !keepingPausedLasso || lassoDraft?.isPaused != true { cancelTransientSelection() }
     }
@@ -821,6 +921,10 @@ struct PhotoDepthEditorView: View {
     private func handleCanvasKey(_ key: String) -> Bool {
         if key == "\u{1b}", strokeActive || isDrawingLasso || isSubtractingSelection {
             cancelTransientEdit()
+            return true
+        }
+        if key == "\u{1b}", keyboardPick != nil, keyboardCursor != nil {
+            keyboardCursor = nil
             return true
         }
         guard !isComparingOriginalOcclusion, !canvasKeyboard.isNavigating else { return false }
@@ -1114,6 +1218,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     /// What VoiceOver reads when Tab or a click gives the canvas keyboard focus, as for the SwiftUI canvas.
     let label: String
     let hint: String
+    /// The keyboard pick cursor's position and the depth under it; empty while no cursor shows.
+    let value: String
     let handleKey: (String) -> Bool
     let onFocusLost: () -> Void
     let onNavigationStart: () -> Void
@@ -1122,12 +1228,18 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
     let samplePoint: (CGPoint, CGSize) -> SIMD2<Float>?
     let sampleDepth: (SIMD2<Float>) -> Void
     let invertSelection: () -> Bool
+    let moveCursor: (CGSize, CGSize) -> Bool
+    let pickAtCursor: (CGSize, Bool) -> Bool
 
     func makeNSView(context: Context) -> PhotoDepthCanvasKeyView { view }
 
     func updateNSView(_ view: PhotoDepthCanvasKeyView, context: Context) {
         view.setAccessibilityLabel("深度编辑画布：" + label)
         view.setAccessibilityHelp(hint)
+        if (view.accessibilityValue() as? String ?? "") != value {
+            view.setAccessibilityValue(value)
+            NSAccessibility.post(element: view, notification: .valueChanged)
+        }
         view.handleKey = handleKey
         view.onFocusLost = onFocusLost
         view.onNavigationStart = onNavigationStart
@@ -1136,6 +1248,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.samplePoint = samplePoint
         view.sampleDepth = sampleDepth
         view.invertSelection = invertSelection
+        view.moveCursor = moveCursor
+        view.pickAtCursor = pickAtCursor
     }
 
     static func dismantleNSView(_ view: PhotoDepthCanvasKeyView, coordinator: ()) {
@@ -1147,6 +1261,8 @@ private struct PhotoDepthCanvasKeyboard: NSViewRepresentable {
         view.samplePoint = nil
         view.sampleDepth = nil
         view.invertSelection = nil
+        view.moveCursor = nil
+        view.pickAtCursor = nil
     }
 }
 
@@ -1168,8 +1284,14 @@ final class PhotoDepthCanvasKeyView: NSView {
     fileprivate var samplePoint: ((CGPoint, CGSize) -> SIMD2<Float>?)?
     fileprivate var sampleDepth: ((SIMD2<Float>) -> Void)?
     fileprivate var invertSelection: (() -> Bool)?
+    /// Moves the keyboard pick cursor by a canvas-point delta in a canvas of the given size.
+    fileprivate var moveCursor: ((CGSize, CGSize) -> Bool)?
+    /// Picks at the keyboard cursor; the flag lets Return show a hidden cursor first.
+    fileprivate var pickAtCursor: ((CGSize, Bool) -> Bool)?
     private var monitor: Any?
     private var holdsSpace = false
+    /// Whether the held Space panned or zoomed. A Space tap that did neither picks at the keyboard cursor.
+    private var spaceNavigated = false
     private var press: PointerPress?
     private(set) var suppressesEditing = false
 
@@ -1179,6 +1301,17 @@ final class PhotoDepthCanvasKeyView: NSView {
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
+
+    // As the 3D viewport does: with Full Keyboard Access, keyboard focus shows the system focus ring.
+    override var focusRingMaskBounds: NSRect { NSApp?.isFullKeyboardAccessEnabled == true ? bounds : .zero }
+    override func drawFocusRingMask() { bounds.fill() }
+
+    /// A keyboard pick is not part of any pointer press, so a finished press no longer suppresses editing.
+    private func pickWithKeyboard(reveal: Bool) -> Bool {
+        guard press == nil, !holdsSpace, let pickAtCursor else { return false }
+        suppressesEditing = false
+        return pickAtCursor(bounds.size, reveal)
+    }
 
     // The SwiftUI canvas owns all pointer input, including the click that gives this view focus.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1237,6 +1370,16 @@ final class PhotoDepthCanvasKeyView: NSView {
             press?.sampleOrigin = nil
             return
         }
+        if window?.firstResponder === self, let command = PhotoKeyboardPickCommand(event, spacePicks: false) {
+            switch command {
+            case .move(let delta):
+                if press == nil, !holdsSpace, moveCursor?(delta, bounds.size) == true { return }
+            case .pick:
+                if !event.isARepeat, pickWithKeyboard(reveal: true) { return }
+            case .cancel:
+                break // The canvas's Esc handling below cancels a stroke or selection first, then hides the cursor.
+            }
+        }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection(Self.shortcutModifiers).isEmpty,
               let characters = event.charactersIgnoringModifiers else {
@@ -1246,6 +1389,7 @@ final class PhotoDepthCanvasKeyView: NSView {
         if characters == " " {
             if !holdsSpace, !event.isARepeat {
                 holdsSpace = true
+                spaceNavigated = false
                 interruptPress()
                 window?.invalidateCursorRects(for: self)
             }
@@ -1264,6 +1408,8 @@ final class PhotoDepthCanvasKeyView: NSView {
         if holdsSpace, event.charactersIgnoringModifiers == " " {
             holdsSpace = false
             window?.invalidateCursorRects(for: self)
+            // Holding Space pans with the pointer; tapping it picks at a cursor already shown, as Return does.
+            if !spaceNavigated, window?.firstResponder === self { _ = pickWithKeyboard(reveal: false) }
         } else {
             super.keyUp(with: event)
         }
@@ -1285,6 +1431,7 @@ final class PhotoDepthCanvasKeyView: NSView {
     func routePointerEvent(_ event: NSEvent) -> NSEvent? {
         guard let window, event.window === window, let navigate else { return event }
         let point = convert(event.locationInWindow, from: nil)
+        if holdsSpace, [.leftMouseDown, .scrollWheel, .magnify].contains(event.type) { spaceNavigated = true }
         switch event.type {
         case .leftMouseDown:
             press = nil
