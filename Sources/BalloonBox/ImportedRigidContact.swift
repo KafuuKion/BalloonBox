@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import Synchronization
 
 /// Rigid queries on the centered import mesh. The same local index serves every pose.
 struct ImportedRigidContact: Sendable {
@@ -210,11 +211,35 @@ struct ImportedRigidContact: Sendable {
     /// press still prunes the rest of the shell; padding every node by the largest motion instead
     /// admits nearly all of them.
     struct Deformation: Sendable {
-        fileprivate let positions: [Int: SIMD3<Float>]
+        // The sparse moved vertices it was made from; nil when made from a full copy, whose moved
+        // vertices are listed instead.
+        private let sparse: [Int: SIMD3<Float>]?
+        private let movedVertices: [Int]
         fileprivate let points: [SIMD3<Float>]
         fileprivate let nodeBounds: [Bounds]
         // The largest per-axis motion. The placement tolerance scales with it, as with a padding.
         fileprivate let motion: Point
+
+        fileprivate init(positions: [Int: SIMD3<Float>], points: [SIMD3<Float>], nodeBounds: [Bounds], motion: Point) {
+            sparse = positions
+            movedVertices = []
+            self.points = points
+            self.nodeBounds = nodeBounds
+            self.motion = motion
+        }
+
+        fileprivate init(points: [SIMD3<Float>], moved: [Int], nodeBounds: [Bounds], motion: Point) {
+            sparse = nil
+            movedVertices = moved
+            self.points = points
+            self.nodeBounds = nodeBounds
+            self.motion = motion
+        }
+
+        /// The moved vertices as sparse positions, for a query on another mesh.
+        fileprivate var positions: [Int: SIMD3<Float>] {
+            sparse ?? Dictionary(uniqueKeysWithValues: movedVertices.map { ($0, points[$0]) })
+        }
     }
 
     /// The vertices a query reads: the rest mesh, sparse moved vertices with every bound padded
@@ -641,6 +666,50 @@ struct ImportedRigidContact: Sendable {
         return Deformation(positions: positions, points: points, nodeBounds: bounds, motion: motion)
     }
 
+    /// Whether this surface's rest vertices are exactly `positions`, in order.
+    func hasVertices(_ positions: [SIMD3<Float>]) -> Bool { vertices == positions }
+
+    /// The same deformation from a full copy of this mesh's vertices: `moved` lists the vertices
+    /// that differ from rest and `marked` flags them by vertex. Nil for a copy of another mesh. A
+    /// leaf's refit reads only its own faces, so the leaves refit over the cores; their parents
+    /// then join them in the same reverse pass.
+    func deformation(points: [SIMD3<Float>], moved: [Int], marked: [Bool]) -> Deformation? {
+        guard points.count == vertices.count, marked.count == vertices.count else { return nil }
+        var motion = Point.zero
+        for index in moved { motion = simd_max(motion, simd_abs(Point(points[index]) - Point(vertices[index]))) }
+        let nodes = self.nodes, triangles = self.triangles
+        var bounds = nodes.map(\.bounds)
+        var refit = [Bool](repeating: false, count: nodes.count)
+        bounds.withUnsafeMutableBufferPointer { boundsBuffer in
+            refit.withUnsafeMutableBufferPointer { refitBuffer in
+                guard let bounds = SlotWriter(boundsBuffer), let refit = SlotWriter(refitBuffer) else { return }
+                let chunk = 1024
+                DispatchQueue.concurrentPerform(iterations: (nodes.count + chunk - 1) / chunk) { block in
+                    for index in block * chunk..<min(nodes.count, (block + 1) * chunk) {
+                        let node = nodes[index]
+                        guard node.children == nil, node.range.contains(where: { face in
+                            let corners = triangles[face].corners
+                            return marked[corners.x] || marked[corners.y] || marked[corners.z]
+                        }) else { continue }
+                        var box = Bounds()
+                        for face in node.range { box.include(Self.bounds(of: triangles[face].corners, in: points)) }
+                        bounds.write(box, at: index)
+                        refit.write(true, at: index)
+                    }
+                }
+            }
+        }
+        // Children follow their parent in the array, so a reverse pass joins them first.
+        for index in nodes.indices.reversed() {
+            guard let children = nodes[index].children, refit[children.x] || refit[children.y] else { continue }
+            var box = bounds[children.x]
+            box.include(bounds[children.y])
+            bounds[index] = box
+            refit[index] = true
+        }
+        return Deformation(points: points, moved: moved, nodeBounds: bounds, motion: motion)
+    }
+
     private static func bounds(of corners: SIMD3<Int>, in points: [SIMD3<Float>]) -> Bounds {
         let p = points[corners.x], q = points[corners.y], r = points[corners.z]
         return Bounds(lower: simd_min(p, simd_min(q, r)), upper: simd_max(p, simd_max(q, r)))
@@ -878,10 +947,10 @@ struct ImportedRigidContact: Sendable {
                         Double(simd_reduce_max(simd_max(simd_abs(otherRoot.lower), simd_abs(otherRoot.upper)))),
                         simd_reduce_max(motion))
         let tolerance = Self.placementTolerance(at: scale)
-        func inObstacle(_ point: Point) -> Bool {
+        @Sendable func inObstacle(_ point: Point) -> Bool {
             obstacle.strictlyEncloses(inverse * (point - pose.position), clearance: tolerance)
         }
-        func inSurface(_ point: Point) -> Bool {
+        @Sendable func inSurface(_ point: Point) -> Bool {
             strictlyEncloses(point, clearance: tolerance, in: view)
         }
 
@@ -895,30 +964,33 @@ struct ImportedRigidContact: Sendable {
         let reverse = view.deformation == nil ? nil :
             Pose(position: obstacleRotation.inverse.act(-obstacleOrigin), orientation: obstacleRotation.inverse)
         let slack = Point(repeating: tolerance)
-        var stack = [SIMD2(0, 0)]
-        // Faces already probed for containment, allocated on first use.
-        var examinedSurfaceFaces: [Bool] = []
-        var examinedObstacleFaces: [Bool] = []
-        func firstExamination(of face: Int, in examined: inout [Bool], count: Int) -> Bool {
-            if examined.isEmpty { examined = [Bool](repeating: false, count: count) }
-            guard !examined[face] else { return false }
-            examined[face] = true
-            return true
+        @Sendable func meets(_ pair: SIMD2<Int>) -> Bool {
+            let surfaceBounds = nodeBounds(pair.x, in: view), obstacleBounds = obstacle.nodes[pair.y].bounds
+            return surfaceBounds.overlaps(obstacleBounds, transformedBy: pose, padding: padding) &&
+                reverse.map({ obstacleBounds.overlaps(surfaceBounds, transformedBy: $0, padding: slack) }) != false
         }
-        while let pair = stack.popLast() {
-            let a = nodes[pair.x]
-            let b = obstacle.nodes[pair.y]
-            let surfaceBounds = nodeBounds(pair.x, in: view)
-            guard surfaceBounds.overlaps(b.bounds, transformedBy: pose, padding: padding),
-                  reverse.map({ b.bounds.overlaps(surfaceBounds, transformedBy: $0, padding: slack) }) != false
-            else { continue }
+        // The larger group splits first; the other group's bounds still prune those pairs. Nil for two leaves.
+        @Sendable func split(_ pair: SIMD2<Int>) -> (SIMD2<Int>, SIMD2<Int>)? {
+            let a = nodes[pair.x], b = obstacle.nodes[pair.y]
             if let children = a.children, b.children == nil || a.range.count >= b.range.count {
-                stack.append([children.x, pair.y])
-                stack.append([children.y, pair.y])
-            } else if let children = b.children {
-                stack.append([pair.x, children.x])
-                stack.append([pair.x, children.y])
-            } else {
+                return ([children.x, pair.y], [children.y, pair.y])
+            }
+            if let children = b.children { return ([pair.x, children.x], [pair.x, children.y]) }
+            return nil
+        }
+        // Whether anything below `start` crosses; `stop` ends the search early.
+        @Sendable func crosses(below start: SIMD2<Int>, scratch: inout CrossingScratch, stop: () -> Bool) -> Bool {
+            scratch.stack.removeAll(keepingCapacity: true)
+            scratch.stack.append(start)
+            while let pair = scratch.stack.popLast() {
+                if stop() { return false }
+                guard meets(pair) else { continue }
+                if let (first, second) = split(pair) {
+                    scratch.stack.append(first)
+                    scratch.stack.append(second)
+                    continue
+                }
+                let a = nodes[pair.x], b = obstacle.nodes[pair.y]
                 for aFace in a.range {
                     let first = triangle(aFace, in: view)
                     let firstBounds = faceBounds(aFace, in: view)
@@ -936,11 +1008,11 @@ struct ImportedRigidContact: Sendable {
                         // A crossing can align exactly with a triangulation edge.
                         // Confirm strict interior on a source face in this case.
                         if obstacle.hasClosedPlacementComponents,
-                           firstExamination(of: aFace, in: &examinedSurfaceFaces, count: triangles.count),
+                           scratch.firstExamination(ofSurfaceFace: aFace, among: triangles.count),
                            inObstacle(first.a) || inObstacle(first.b) || inObstacle(first.c) ||
                             inObstacle(first.center) { return true }
                         if hasClosedPlacementComponents,
-                           firstExamination(of: bFace, in: &examinedObstacleFaces, count: obstacle.triangles.count),
+                           scratch.firstExamination(ofObstacleFace: bFace, among: obstacle.triangles.count),
                            inSurface(second.a) || inSurface(second.b) || inSurface(second.c) ||
                             inSurface(second.center) { return true }
                         guard !apart else { continue }
@@ -965,8 +1037,44 @@ struct ImportedRigidContact: Sendable {
                     }
                 }
             }
+            return false
         }
-        return false
+
+        // Every pair splits the same way wherever it is judged, and each leaf pair's tests and each
+        // face's probes depend on that pair or face alone. So the pairs may be judged in any order and
+        // on any core, a face probed more than once: a crossing anywhere is the same answer. A large
+        // query shares out the pairs below its top levels; a small one stays on this thread.
+        var level = [SIMD2(0, 0)]
+        var work: [SIMD2<Int>] = []
+        while !level.isEmpty, level.count < 64 {
+            var next: [SIMD2<Int>] = []
+            for pair in level where meets(pair) {
+                if let (first, second) = split(pair) {
+                    next.append(first)
+                    next.append(second)
+                } else {
+                    work.append(pair)
+                }
+            }
+            level = next
+        }
+        work += level
+        guard work.count >= 16 else {
+            var scratch = CrossingScratch()
+            return work.contains { crosses(below: $0, scratch: &scratch, stop: { false }) }
+        }
+        let pairs = work, progress = CrossingProgress()
+        DispatchQueue.concurrentPerform(iterations: min(pairs.count, ProcessInfo.processInfo.activeProcessorCount)) { _ in
+            var scratch = CrossingScratch()
+            while !progress.found.load(ordering: .relaxed) {
+                let item = progress.next.wrappingAdd(1, ordering: .relaxed).oldValue
+                guard item < pairs.count else { return }
+                if crosses(below: pairs[item], scratch: &scratch, stop: { progress.found.load(ordering: .relaxed) }) {
+                    progress.found.store(true, ordering: .relaxed)
+                }
+            }
+        }
+        return progress.found.load(ordering: .relaxed)
     }
 
     private func placementSample(_ corners: SIMD3<Int>, in view: View = .rest) -> Point {
@@ -1404,4 +1512,33 @@ enum CoincidentVertices {
         mixed ^= mixed >> 29
         return mixed
     }
+}
+
+/// One thread's traversal stack and the faces it has already probed for containment, the latter
+/// allocated on first use.
+private struct CrossingScratch {
+    var stack: [SIMD2<Int>] = []
+    private var surfaceFaces: [Bool] = []
+    private var obstacleFaces: [Bool] = []
+
+    mutating func firstExamination(ofSurfaceFace face: Int, among count: Int) -> Bool {
+        Self.first(face, in: &surfaceFaces, count: count)
+    }
+
+    mutating func firstExamination(ofObstacleFace face: Int, among count: Int) -> Bool {
+        Self.first(face, in: &obstacleFaces, count: count)
+    }
+
+    private static func first(_ face: Int, in examined: inout [Bool], count: Int) -> Bool {
+        if examined.isEmpty { examined = [Bool](repeating: false, count: count) }
+        guard !examined[face] else { return false }
+        examined[face] = true
+        return true
+    }
+}
+
+/// The next pair to judge and whether any thread has found a crossing.
+private final class CrossingProgress: Sendable {
+    let next = Atomic<Int>(0)
+    let found = Atomic<Bool>(false)
 }
