@@ -94,17 +94,18 @@ struct ImportedRigidContact: Sendable {
     struct IndexedTriangle: Sendable {
         // Keep the source face ordinal and placement flag in the reserved
         // fourth lane so both follow BVH partitioning without increasing stride.
-        private var cornerStorage: SIMD4<Int>
+        // 32-bit lanes: `init(meshes:)` admits at most `UInt32.max` vertices and `Int32.max` source faces.
+        private var cornerStorage: SIMD4<UInt32>
         let bounds: Bounds
 
         init(corners: SIMD3<Int>, bounds: Bounds, sourceFace: Int) {
-            cornerStorage = SIMD4(corners.x, corners.y, corners.z, sourceFace << 1)
+            cornerStorage = SIMD4(UInt32(corners.x), UInt32(corners.y), UInt32(corners.z), UInt32(sourceFace) << 1)
             self.bounds = bounds
         }
 
-        var corners: SIMD3<Int> { SIMD3(cornerStorage.x, cornerStorage.y, cornerStorage.z) }
+        var corners: SIMD3<Int> { SIMD3(Int(cornerStorage.x), Int(cornerStorage.y), Int(cornerStorage.z)) }
 
-        var sourceFace: Int { cornerStorage.w >> 1 }
+        var sourceFace: Int { Int(cornerStorage.w >> 1) }
 
         var isClosedPlacementFace: Bool {
             get { cornerStorage.w & 1 != 0 }
@@ -114,9 +115,27 @@ struct ImportedRigidContact: Sendable {
 
     struct Node: Sendable {
         let bounds: Bounds
-        let range: Range<Int>
+        // 32-bit lanes, as for faces: a node holds face ranges and node indices under `Int32.max`.
+        private let lower: Int32
+        private let upper: Int32
+        private let first: Int32
+        private let second: Int32
+
+        init(bounds: Bounds, range: Range<Int>, children: SIMD2<Int>?) {
+            self.bounds = bounds
+            lower = Int32(range.lowerBound)
+            upper = Int32(range.upperBound)
+            first = children.map { Int32($0.x) } ?? -1
+            second = children.map { Int32($0.y) } ?? -1
+        }
+
+        var range: Range<Int> { Int(lower)..<Int(upper) }
         // A leaf stores its triangles; an internal node stores its two child indices.
-        let children: SIMD2<Int>?
+        var children: SIMD2<Int>? { first < 0 ? nil : SIMD2(Int(first), Int(second)) }
+
+        fileprivate func offset(by base: Int) -> Self {
+            Self(bounds: bounds, range: range, children: children.map { $0 &+ base })
+        }
     }
 
     struct Triangle {
@@ -218,13 +237,22 @@ struct ImportedRigidContact: Sendable {
     private var hasClosedPlacementComponents = false
 
     init(meshes: [PhotoMesh]) {
-        vertices.reserveCapacity(meshes.reduce(0) { $0 + $1.positions.count })
-        triangles.reserveCapacity(meshes.reduce(0) { $0 + $1.indices.count / 3 })
+        let vertexCount = meshes.reduce(0) { $0 + $1.positions.count }
+        let faceCount = meshes.reduce(0) { $0 + $1.indices.count / 3 }
+        // Faces and nodes store 32-bit lanes. No loadable mesh comes near either limit.
+        guard vertexCount <= Int(UInt32.max), faceCount < 1 << 30 else { return }
+        if meshes.count == 1 {
+            // Share the single part's storage instead of copying it.
+            vertices = meshes[0].positions
+        } else {
+            vertices.reserveCapacity(vertexCount)
+        }
+        triangles.reserveCapacity(faceCount)
         var sourceFaceStart = 0
+        var vertexStart = 0
         for mesh in meshes {
-            let vertexStart = vertices.count
             let faceStart = triangles.count
-            vertices.append(contentsOf: mesh.positions)
+            if meshes.count > 1 { vertices.append(contentsOf: mesh.positions) }
             for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
                 let a = Int(mesh.indices[face])
                 let b = Int(mesh.indices[face + 1])
@@ -242,6 +270,7 @@ struct ImportedRigidContact: Sendable {
                                                  sourceFace: sourceFaceStart + face / 3))
             }
             sourceFaceStart += mesh.indices.count / 3
+            vertexStart += mesh.positions.count
             if faceStart < triangles.count {
                 let corners = triangles[faceStart].corners
                 samples.append(Point(vertices[corners.x]))
@@ -249,8 +278,7 @@ struct ImportedRigidContact: Sendable {
         }
         if !triangles.isEmpty {
             classifyPlacementTopology()
-            nodes.reserveCapacity(triangles.count / 3 + 1)
-            _ = build(0..<triangles.count)
+            nodes = Self.buildHierarchy(&triangles)
         }
     }
 
@@ -282,39 +310,43 @@ struct ImportedRigidContact: Sendable {
     }
 
     private mutating func classifyPlacementTopology() {
-        guard vertices.count <= Int(UInt32.max) else { return }
+        guard vertices.count <= Int(UInt32.max), triangles.count <= Int(UInt32.max) else { return }
         // Exact welding crosses authored material and UV seams. Faces only
         // join by a shared edge, so shells touching at a single vertex stay distinct.
-        let welded: [UInt32] = {
-            var indicesByPosition: [SIMD3<Float>: UInt32] = [:]
-            indicesByPosition.reserveCapacity(vertices.count)
-            return vertices.enumerated().map { index, point in
-                if let previous = indicesByPosition[point] { return previous }
-                let id = UInt32(index)
-                indicesByPosition[point] = id
-                return id
-            }
-        }()
+        let welded = CoincidentVertices.firstCopies(of: vertices, as: UInt32.self)
 
-        struct EdgeIncidence {
-            let edge: UInt64
-            let face: Int
+        // Each face edge, filed under its lower welded corner as (upper corner, face). Sorting a
+        // corner's few entries gives every edge's faces together, in face order, in the same
+        // sequence as sorting all edges by (lower, upper) and then face.
+        var edgeEnds = [Int](repeating: 0, count: vertices.count + 1)
+        var edges = [UInt64](repeating: 0, count: triangles.count * 3)
+        triangles.withUnsafeBufferPointer { faces in
+            welded.withUnsafeBufferPointer { welded in
+                edgeEnds.withUnsafeMutableBufferPointer { ends in
+                    for face in faces {
+                        let a = welded[face.corners.x], b = welded[face.corners.y], c = welded[face.corners.z]
+                        ends[Int(min(a, b)) + 1] += 1
+                        ends[Int(min(b, c)) + 1] += 1
+                        ends[Int(min(c, a)) + 1] += 1
+                    }
+                    for vertex in 1..<ends.count { ends[vertex] += ends[vertex - 1] }
+                    // Filling advances each corner's start to its end, the next corner's start.
+                    edges.withUnsafeMutableBufferPointer { edges in
+                        func file(_ a: UInt32, _ b: UInt32, face: Int) {
+                            let lower = Int(min(a, b))
+                            edges[ends[lower]] = (UInt64(max(a, b)) << 32) | UInt64(face)
+                            ends[lower] += 1
+                        }
+                        for (face, triangle) in faces.enumerated() {
+                            let a = welded[triangle.corners.x], b = welded[triangle.corners.y], c = welded[triangle.corners.z]
+                            file(a, b, face: face)
+                            file(b, c, face: face)
+                            file(c, a, face: face)
+                        }
+                    }
+                }
+            }
         }
-        var edges: [EdgeIncidence] = []
-        edges.reserveCapacity(triangles.count * 3)
-        func addEdge(_ a: UInt32, _ b: UInt32, face: Int) {
-            let edge = (UInt64(min(a, b)) << 32) | UInt64(max(a, b))
-            edges.append(EdgeIncidence(edge: edge, face: face))
-        }
-        for (face, triangle) in triangles.enumerated() {
-            let a = welded[triangle.corners.x]
-            let b = welded[triangle.corners.y]
-            let c = welded[triangle.corners.z]
-            addEdge(a, b, face: face)
-            addEdge(b, c, face: face)
-            addEdge(c, a, face: face)
-        }
-        edges.sort { $0.edge < $1.edge }
 
         // A root stores its negative component size; other entries store
         // their parent. One array is enough for path compression and union by size.
@@ -344,21 +376,44 @@ struct ImportedRigidContact: Sendable {
         }
 
         var allEdgesPaired = true
-        var start = 0
-        while start < edges.count {
-            let incidence = edges[start]
-            var end = start + 1
-            while end < edges.count && edges[end].edge == incidence.edge {
-                join(incidence.face, edges[end].face)
-                end += 1
+        edges.withUnsafeMutableBufferPointer { edges in
+            var groupStart = 0
+            for groupEnd in edgeEnds.dropLast() {
+                var group = UnsafeMutableBufferPointer(rebasing: edges[groupStart..<groupEnd])
+                groupStart = groupEnd
+                // Corners rarely file more than a handful of edges.
+                if group.count <= 16 {
+                    for slot in group.indices.dropFirst() {
+                        let entry = group[slot]
+                        var hole = slot
+                        while hole > 0 && group[hole - 1] > entry {
+                            group[hole] = group[hole - 1]
+                            hole -= 1
+                        }
+                        group[hole] = entry
+                    }
+                } else {
+                    group.sort()
+                }
+                var start = 0
+                while start < group.count {
+                    let edge = group[start] >> 32
+                    let face = Int(group[start] & 0xFFFF_FFFF)
+                    var end = start + 1
+                    while end < group.count && group[end] >> 32 == edge {
+                        join(face, Int(group[end] & 0xFFFF_FFFF))
+                        end += 1
+                    }
+                    if end - start != 2 {
+                        hasUnpairedEdge[face] = true
+                        allEdgesPaired = false
+                    }
+                    start = end
+                }
             }
-            if end - start != 2 {
-                hasUnpairedEdge[incidence.face] = true
-                allEdgesPaired = false
-            }
-            start = end
         }
-        edges.removeAll()
+        edges = []
+        edgeEnds = []
         // Retain the aggregate closure policy for the existing running solver.
         isClosed = triangles.count >= 4 && allEdgesPaired
 
@@ -379,30 +434,140 @@ struct ImportedRigidContact: Sendable {
         }
     }
 
-    private mutating func build(_ range: Range<Int>) -> Int {
-        var bounds = Bounds()
-        for index in range { bounds.include(triangles[index].bounds) }
-        let index = nodes.count
-        nodes.append(Node(bounds: bounds, range: range, children: nil))
-        guard range.count > 8 else { return index }
-        let side = bounds.upper - bounds.lower
-        let axis = side.x >= side.y && side.x >= side.z ? 0 : side.y >= side.z ? 1 : 2
-        let split = bounds.lower[axis] * 0.5 + bounds.upper[axis] * 0.5
-        var next = range.lowerBound
-        for current in range {
-            let box = triangles[current].bounds
-            if box.lower[axis] * 0.5 + box.upper[axis] * 0.5 < split {
-                triangles.swapAt(next, current)
-                next += 1
+    /// The bounding hierarchy over `faces`, which it reorders in place, with nodes in preorder.
+    /// A node over more than eight faces splits the longest axis of its bounds at the midpoint
+    /// by a forward in-place partition, or at its middle face when either side would hold under
+    /// a sixteenth. Large subtrees cover disjoint face ranges, so they build on separate cores
+    /// and are joined in the same order: the result does not depend on scheduling.
+    private static func buildHierarchy(_ faces: inout [IndexedTriangle]) -> [Node] {
+        faces.withUnsafeMutableBufferPointer { faces in
+            let builder = HierarchyBuilder(faces: faces)
+            var bounds = Bounds()
+            for face in faces { bounds.include(face.bounds) }
+            let root = builder.piece(0..<faces.count, bounds: bounds, depth: 0)
+            var nodes: [Node] = []
+            nodes.reserveCapacity(root.nodeCount)
+            root.append(to: &nodes)
+            return nodes
+        }
+    }
+
+    private struct HierarchyBuilder: @unchecked Sendable {
+        // Concurrent subtrees partition disjoint ranges of this buffer.
+        let faces: UnsafeMutableBufferPointer<IndexedTriangle>
+
+        // The two halves of a split this shallow and this large build concurrently.
+        private static let concurrentDepth = 6
+        private static let concurrentFaces = 1 << 14
+
+        /// A whole subtree with indices local to its array, root first, or a node whose halves built separately.
+        indirect enum Piece: Sendable {
+            case subtree([Node])
+            case split(Bounds, Range<Int>, Piece, Piece)
+
+            var nodeCount: Int {
+                switch self {
+                case .subtree(let nodes): nodes.count
+                case .split(_, _, let first, let second): 1 + first.nodeCount + second.nodeCount
+                }
+            }
+
+            /// Appends this piece in preorder and returns the index of its root.
+            @discardableResult
+            func append(to nodes: inout [Node]) -> Int {
+                switch self {
+                case .subtree(let local):
+                    let base = nodes.count
+                    for node in local { nodes.append(node.offset(by: base)) }
+                    return base
+                case .split(let bounds, let range, let first, let second):
+                    let index = nodes.count
+                    nodes.append(Node(bounds: bounds, range: range, children: nil))
+                    let left = first.append(to: &nodes)
+                    let right = second.append(to: &nodes)
+                    nodes[index] = Node(bounds: bounds, range: range, children: [left, right])
+                    return index
+                }
             }
         }
-        if min(next - range.lowerBound, range.upperBound - next) < max(1, range.count / 16) {
-            next = range.lowerBound + range.count / 2
+
+        func piece(_ range: Range<Int>, bounds: Bounds, depth: Int) -> Piece {
+            guard depth < Self.concurrentDepth, range.count >= Self.concurrentFaces,
+                  let (middle, first, second) = split(range, bounds: bounds) else {
+                var nodes: [Node] = []
+                // Untouched capacity costs address space only; a subtree rarely needs half of it.
+                nodes.reserveCapacity(range.count)
+                build(range, bounds: bounds, into: &nodes)
+                return .subtree(nodes)
+            }
+            var halves: [Piece?] = [nil, nil]
+            halves.withUnsafeMutableBufferPointer { slots in
+                guard let results = SlotWriter(slots) else { return }
+                DispatchQueue.concurrentPerform(iterations: 2) { half in
+                    results.write(half == 0 ? piece(range.lowerBound..<middle, bounds: first, depth: depth + 1)
+                                            : piece(middle..<range.upperBound, bounds: second, depth: depth + 1),
+                                  at: half)
+                }
+            }
+            guard let left = halves[0], let right = halves[1] else { preconditionFailure("unbuilt half") }
+            return .split(bounds, range, left, right)
         }
-        let first = build(range.lowerBound..<next)
-        let second = build(next..<range.upperBound)
-        nodes[index] = Node(bounds: bounds, range: range, children: [first, second])
-        return index
+
+        @discardableResult
+        private func build(_ range: Range<Int>, bounds: Bounds, into nodes: inout [Node]) -> Int {
+            let index = nodes.count
+            nodes.append(Node(bounds: bounds, range: range, children: nil))
+            guard let (middle, first, second) = split(range, bounds: bounds) else { return index }
+            let left = build(range.lowerBound..<middle, bounds: first, into: &nodes)
+            let right = build(middle..<range.upperBound, bounds: second, into: &nodes)
+            nodes[index] = Node(bounds: bounds, range: range, children: [left, right])
+            return index
+        }
+
+        /// Partitions a node over more than eight faces; the split face and both halves' bounds.
+        private func split(_ range: Range<Int>, bounds: Bounds) -> (Int, Bounds, Bounds)? {
+            guard range.count > 8 else { return nil }
+            let side = bounds.upper - bounds.lower
+            let axis = side.x >= side.y && side.x >= side.z ? 0 : side.y >= side.z ? 1 : 2
+            let threshold = bounds.lower[axis] * 0.5 + bounds.upper[axis] * 0.5
+            var (middle, first, second) = switch axis {
+            case 0: partition(range, below: threshold) { $0.x }
+            case 1: partition(range, below: threshold) { $0.y }
+            default: partition(range, below: threshold) { $0.z }
+            }
+            if min(middle - range.lowerBound, range.upperBound - middle) < max(1, range.count / 16) {
+                middle = range.lowerBound + range.count / 2
+                first = self.bounds(range.lowerBound..<middle)
+                second = self.bounds(middle..<range.upperBound)
+            }
+            return (middle, first, second)
+        }
+
+        /// Moves faces whose box centre lies below `threshold` to the front, keeping their order.
+        @inline(__always)
+        private func partition(_ range: Range<Int>, below threshold: Float,
+                               along coordinate: (SIMD3<Float>) -> Float) -> (Int, Bounds, Bounds) {
+            var middle = range.lowerBound
+            var first = Bounds()
+            var second = Bounds()
+            for current in range {
+                let box = faces[current].bounds
+                if coordinate(box.lower) * 0.5 + coordinate(box.upper) * 0.5 < threshold {
+                    faces.swapAt(middle, current)
+                    middle += 1
+                    first.include(box)
+                } else {
+                    second.include(box)
+                }
+            }
+            return (middle, first, second)
+        }
+
+        private func bounds(_ range: Range<Int>) -> Bounds {
+            var bounds = Bounds()
+            for face in range { bounds.include(faces[face].bounds) }
+            return bounds
+        }
     }
 
     /// Visit rest-mesh faces in the forward ray segment. The ordinal addresses
@@ -1181,5 +1346,62 @@ private extension ImportedRigidContact.Triangle {
             }
         }
         return strictlyContains(self) && strictlyContains(other) ? point : nil
+    }
+}
+
+/// Vertices at exactly the same position: UV and material seams of one surface.
+enum CoincidentVertices {
+    /// For every vertex, the first vertex in index order at its position, as a dictionary keyed
+    /// by the position would return. Positions compare by `==`: -0 matches +0 and a NaN lane
+    /// matches nothing. `T` must hold every index; it is `UInt32` or `Int32` for these meshes.
+    static func firstCopies<T: FixedWidthInteger>(of positions: [SIMD3<Float>], as _: T.Type) -> [T] {
+        let count = positions.count
+        precondition(count <= Int(UInt32.max) && count <= Int(T.max))
+        // An open-addressed table of first copies, at most half full. `UInt32.max` marks an empty slot.
+        var capacity = 16
+        while capacity < 2 * count { capacity <<= 1 }
+        let mask = capacity - 1
+        var table = [UInt32](repeating: .max, count: capacity)
+        return [T](unsafeUninitializedCapacity: count) { owners, initialized in
+            positions.withUnsafeBufferPointer { points in
+                table.withUnsafeMutableBufferPointer { table in
+                    for index in 0..<count {
+                        let point = points[index]
+                        guard point == point else {
+                            owners[index] = T(index)
+                            continue
+                        }
+                        var slot = Int(truncatingIfNeeded: hash(point)) & mask
+                        while true {
+                            let stored = table[slot]
+                            if stored == .max {
+                                table[slot] = UInt32(index)
+                                owners[index] = T(index)
+                                break
+                            }
+                            if points[Int(stored)] == point {
+                                owners[index] = T(stored)
+                                break
+                            }
+                            slot = (slot + 1) & mask
+                        }
+                    }
+                }
+            }
+            initialized = count
+        }
+    }
+
+    /// Equal positions hash alike: a zero lane hashes as +0.
+    @inline(__always)
+    private static func hash(_ point: SIMD3<Float>) -> UInt64 {
+        func lane(_ value: Float) -> UInt64 { UInt64(value == 0 ? 0 : value.bitPattern) }
+        var mixed = lane(point.x) &* 0x9E37_79B9_7F4A_7C15
+        mixed ^= lane(point.y) &* 0xC2B2_AE3D_27D4_EB4F
+        mixed ^= lane(point.z) &* 0x1656_67B1_9E37_79F9
+        mixed ^= mixed >> 31
+        mixed &*= 0xBF58_476D_1CE4_E5B9
+        mixed ^= mixed >> 29
+        return mixed
     }
 }

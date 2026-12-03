@@ -55,25 +55,37 @@ struct ImportedSurfaceForce {
             var header = [UInt64(mesh.positions.count), UInt64(mesh.indices.count),
                           mesh.reversesWinding ? 1 : 0, mesh.normals == nil ? 0 : 1].map(\.littleEndian)
             header.withUnsafeMutableBytes { hash.update(bufferPointer: UnsafeRawBufferPointer($0)) }
-            // Hash each Float bit pattern, not SIMD3 padding.
-            var chunk: [UInt32] = []
-            chunk.reserveCapacity(16_384)
-            func append(_ bits: UInt32) {
-                chunk.append(bits.littleEndian)
-                if chunk.count == 16_384 {
-                    chunk.withUnsafeBytes { hash.update(bufferPointer: $0) }
-                    chunk.removeAll(keepingCapacity: true)
-                }
+            // Hash each Float bit pattern, not SIMD3 padding. The digest only sees the byte stream,
+            // so the chunk size is free.
+            let chunk = UnsafeMutableBufferPointer<UInt32>.allocate(capacity: 3 * 16_384)
+            defer { chunk.deallocate() }
+            var filled = 0
+            func flush() {
+                hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(chunk)[..<(4 * filled)]))
+                filled = 0
             }
             func append(_ vertices: [SIMD3<Float>]) {
                 for vertex in vertices {
-                    append(vertex.x.bitPattern); append(vertex.y.bitPattern); append(vertex.z.bitPattern)
+                    chunk[filled] = vertex.x.bitPattern.littleEndian
+                    chunk[filled + 1] = vertex.y.bitPattern.littleEndian
+                    chunk[filled + 2] = vertex.z.bitPattern.littleEndian
+                    filled += 3
+                    if filled == chunk.count { flush() }
                 }
+                flush()
             }
             append(mesh.positions)
-            for index in mesh.indices { append(index) }
+            #if _endian(little)
+            mesh.indices.withUnsafeBytes { hash.update(bufferPointer: $0) }
+            #else
+            for index in mesh.indices {
+                chunk[filled] = index.littleEndian
+                filled += 1
+                if filled == chunk.count { flush() }
+            }
+            flush()
+            #endif
             if let normals = mesh.normals { append(normals) }
-            chunk.withUnsafeBytes { hash.update(bufferPointer: $0) }
             let signature = hash.finalize().map { String(format: "%02x", $0) }.joined()
             return Self(assetSHA256: assetSHA256, meshSHA256: signature,
                         vertexCount: mesh.positions.count, faceCount: mesh.indices.count / 3)
@@ -88,28 +100,19 @@ struct ImportedSurfaceForce {
     /// Coincident source vertices. A patch accumulates, solves and moves each shared
     /// point once and writes every copy, so UV or material seams neither stop nor crack it.
     struct Weld: Sendable {
-        private let shared: [Int32]
+        fileprivate let shared: [Int32]
         private let copies: [Int32: [Int32]]
         // Whether a vertex owns copies, so the many that own none skip the dictionary.
         private let ownsCopies: [Bool]
 
         init?(_ positions: [SIMD3<Float>]) {
             guard positions.count < Int(Int32.max) else { return nil }
-            var first: [SIMD3<Float>: Int32] = [:]
-            first.reserveCapacity(positions.count)
-            var shared = [Int32](repeating: 0, count: positions.count)
+            let shared = CoincidentVertices.firstCopies(of: positions, as: Int32.self)
             var copies: [Int32: [Int32]] = [:]
             var ownsCopies = [Bool](repeating: false, count: positions.count)
-            for (index, point) in positions.enumerated() {
-                let id = Int32(index)
-                if let owner = first[point] {
-                    shared[index] = owner
-                    copies[owner, default: [owner]].append(id)
-                    ownsCopies[Int(owner)] = true
-                } else {
-                    first[point] = id
-                    shared[index] = id
-                }
+            for (index, owner) in shared.enumerated() where Int(owner) != index {
+                copies[owner, default: [owner]].append(Int32(index))
+                ownsCopies[Int(owner)] = true
             }
             guard !copies.isEmpty else { return nil }
             self.shared = shared
@@ -138,40 +141,75 @@ struct ImportedSurfaceForce {
 
         init?(mesh: PhotoMesh, weld: Weld?) {
             let count = mesh.positions.count
-            guard count < Int(Int32.max), mesh.indices.count / 3 * 6 < Int(Int32.max) else { return nil }
-            func id(_ index: UInt32) -> Int { weld?.shared(Int(index)) ?? Int(index) }
-            var degree = [Int32](repeating: 0, count: count + 1)
-            for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
-                let a = id(mesh.indices[face]), b = id(mesh.indices[face + 1]), c = id(mesh.indices[face + 2])
-                guard max(a, b, c) < count else { return nil }
-                degree[a] += 2; degree[b] += 2; degree[c] += 2
-            }
+            guard count < Int(Int32.max), mesh.indices.count / 3 * 6 < Int(Int32.max),
+                  weld.map({ $0.shared.count == count }) ?? true else { return nil }
+            let faceCount = mesh.indices.count / 3
+            // Corner slots of each welded vertex, at `count` + 1 so the running sums below become starts.
             var offsets = [Int32](repeating: 0, count: count + 1)
             var faceOffsets = [Int32](repeating: 0, count: count + 1)
-            for vertex in 0..<count {
-                offsets[vertex + 1] = offsets[vertex] + degree[vertex]
-                faceOffsets[vertex + 1] = faceOffsets[vertex] + degree[vertex] / 2
-            }
-            var cursor = offsets
-            var faceCursor = faceOffsets
-            var neighbours = [Int32](repeating: 0, count: Int(offsets[count]))
-            var incident = [Int32](repeating: 0, count: Int(faceOffsets[count]))
+            var neighbours: [Int32] = []
+            var incident: [Int32] = []
             var dualAreas = [Float](repeating: 0, count: count)
-            func link(_ from: Int, _ to: Int) {
-                neighbours[Int(cursor[from])] = Int32(to)
-                cursor[from] += 1
-            }
-            for face in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
-                let a = id(mesh.indices[face]), b = id(mesh.indices[face + 1]), c = id(mesh.indices[face + 2])
-                link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b)
-                let p = mesh.positions[a], q = mesh.positions[b], r = mesh.positions[c]
-                let share = simd_length(simd_cross(q - p, r - p)) / 6
-                for vertex in [a, b, c] {
-                    incident[Int(faceCursor[vertex])] = Int32(face / 3)
-                    faceCursor[vertex] += 1
-                    dualAreas[vertex] += share.isFinite ? share : 0
+            let complete = mesh.indices.withUnsafeBufferPointer { indices in
+                (weld?.shared ?? []).withUnsafeBufferPointer { shared in
+                    // The welded vertex of a corner, as `shared(_:)` returns it; nil outside the mesh.
+                    func id(_ corner: Int) -> Int? {
+                        let index = Int(indices[corner])
+                        guard index < count else { return nil }
+                        return shared.isEmpty ? index : Int(shared[index])
+                    }
+                    let corners = faceOffsets.withUnsafeMutableBufferPointer { slots in
+                        for corner in 0..<faceCount * 3 {
+                            guard let vertex = id(corner) else { return false }
+                            slots[vertex + 1] += 1
+                        }
+                        return true
+                    }
+                    guard corners else { return false }
+                    // Two neighbours per face slot, in the same order of faces.
+                    for vertex in 0..<count {
+                        offsets[vertex + 1] = offsets[vertex] + 2 * faceOffsets[vertex + 1]
+                        faceOffsets[vertex + 1] += faceOffsets[vertex]
+                    }
+                    var cursor = offsets
+                    var faceCursor = faceOffsets
+                    neighbours = [Int32](repeating: 0, count: Int(offsets[count]))
+                    incident = [Int32](repeating: 0, count: Int(faceOffsets[count]))
+                    mesh.positions.withUnsafeBufferPointer { positions in
+                        neighbours.withUnsafeMutableBufferPointer { neighbours in
+                            incident.withUnsafeMutableBufferPointer { incident in
+                                dualAreas.withUnsafeMutableBufferPointer { dualAreas in
+                                    cursor.withUnsafeMutableBufferPointer { cursor in
+                                        faceCursor.withUnsafeMutableBufferPointer { faceCursor in
+                                            func link(_ from: Int, _ to: Int) {
+                                                neighbours[Int(cursor[from])] = Int32(to)
+                                                cursor[from] += 1
+                                            }
+                                            func touch(_ vertex: Int, face: Int, share: Float) {
+                                                incident[Int(faceCursor[vertex])] = Int32(face)
+                                                faceCursor[vertex] += 1
+                                                dualAreas[vertex] += share.isFinite ? share : 0
+                                            }
+                                            for face in 0..<faceCount {
+                                                // Every corner was checked above.
+                                                let a = id(3 * face)!, b = id(3 * face + 1)!, c = id(3 * face + 2)!
+                                                link(a, b); link(a, c); link(b, a); link(b, c); link(c, a); link(c, b)
+                                                let p = positions[a], q = positions[b], r = positions[c]
+                                                let share = simd_length(simd_cross(q - p, r - p)) / 6
+                                                touch(a, face: face, share: share)
+                                                touch(b, face: face, share: share)
+                                                touch(c, face: face, share: share)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return true
                 }
             }
+            guard complete else { return nil }
             self.weld = weld
             self.offsets = offsets
             self.neighbours = neighbours
