@@ -111,7 +111,7 @@ struct PhotoLayerPixels: Sendable {
 
 final class PhotoLayerCapture: Sendable {
     struct Result: Sendable {
-        let pixels: PhotoLayerPixels
+        var pixels: PhotoLayerPixels
         let background: LinearPhotoImage?
         let depth: PhotoFrameDepth?
         var sources: PhotoLayerSources? = nil

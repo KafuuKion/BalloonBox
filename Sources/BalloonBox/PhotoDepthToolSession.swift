@@ -14,7 +14,8 @@ struct PhotoDepthToolSession: Equatable {
         }
     }
 
-    enum Tool { case sample, paint, restore, gradient, soften }
+    /// `occlusionMask` paints the BX-39 per-object override over the automatic depth occlusion.
+    enum Tool { case sample, paint, restore, gradient, soften, occlusionMask }
 
     enum SelectionTool { case lasso, polygon }
 
@@ -33,6 +34,11 @@ struct PhotoDepthToolSession: Equatable {
     var edgeSoftness = 0.0
     var softenWidth = 3.0
     var preservesGradient = false
+    // Occlusion mask brush, Photoshop-style: hide (black), reveal (white) or back to automatic.
+    var maskMode = PhotoOcclusionMask.Mode.hide
+    var maskObjectID: UUID?
+    var maskHardness = 50.0
+    var maskOpacity = 100.0
     var selectionTool = SelectionTool.lasso
     var selectionHistory = PhotoDepthSelectionHistory()
     var selection: PhotoDepthSelection? {

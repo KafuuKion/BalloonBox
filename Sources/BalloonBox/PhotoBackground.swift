@@ -81,6 +81,16 @@ final class PhotoBackground {
         fileprivate let useProjectionScale: Bool
         // The studio's plate is a flat color. Its output frame comes from the user or the window.
         fileprivate var studioOutputSize: PhotoPreviewSize? = nil
+        // BX-39: occlusion blur strength and painted masks, and the original depth the blur is measured against.
+        fileprivate var occlusion = PhotoOcclusionSettings()
+        fileprivate var originalDepth: ScreenDepth? = nil
+
+        /// The fluid tier keeps hard depth edges, like its sharp lens. Painted masks apply on every tier.
+        private func occlusionRefinement(editingQuality: PhotoPreviewQuality, depthScale: Float?) -> PhotoOcclusionRefinement {
+            let measures = fixedPhoto && occlusion.blurStrength > 0 && editingQuality != .fast && depthScale != nil
+            let model = measures ? originalDepth.flatMap { PhotoDefocusModel.cached(color: photo.color, depth: $0) } : nil
+            return PhotoOcclusionRefinement(settings: fixedPhoto ? occlusion : PhotoOcclusionSettings(), model: model)
+        }
 
         var nativeSize: PhotoPreviewSize { studioOutputSize ?? PhotoPreviewSize(photo.color) }
         var hasCaptureMetadata: Bool { photo.captureMetadata != nil }
@@ -203,10 +213,11 @@ final class PhotoBackground {
                 } else {
                     nil
                 }
-                let image: LinearPhotoImage
+                var image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
                 var lensSurface: ProjectedSurface?
+                let occlusion = occlusionRefinement(editingQuality: editingQuality, depthScale: depthScale)
                 switch mode {
                 case .preview:
                     var surface: ProjectedSurface
@@ -226,10 +237,30 @@ final class PhotoBackground {
                                                              lighting: lighting, sceneCache: previewInputs?.cache.rayScene)
                         try Task.checkCancellation()
                     }
+                    let plate = occlusion.isActive ? try background ?? LinearPhotoImage(photo.color, width: width, height: height)
+                        : background
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
-                                                          background: background, depthEdges: depthEdges, layerCapture: layerCapture,
+                                                          background: plate, depthEdges: depthEdges, layerCapture: layerCapture,
                                                           recordsVisibleDepth: recordsPreviewDepth ||
                                                               (developsLens && hasCommonLensDepth))
+                    if occlusion.isActive, let plate {
+                        try Task.checkCancellation()
+                        let objectDepth = try photoOcclusionObjectDepths(renderObjects, masks: occlusion.paintedMasks,
+                                                                         camera: camera, intrinsics: intrinsics,
+                                                                         width: width, height: height)
+                        let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
+                                                                             depthScale: depthScale)
+                        if let matte = occlusion.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
+                                                       objectDepth: objectDepth) {
+                            var layers = layerCapture?.result.withLock { $0?.pixels }
+                            let indices = layerCapture?.indices
+                            let projected = surface
+                            matte.apply(to: &image, plate: plate, layers: &layers) { pixel in
+                                projected.unoccludedPreview(pixel, plate: plate, indices: indices)
+                            }
+                            if let layers { layerCapture?.result.withLock { $0?.pixels = layers } }
+                        }
+                    }
                     if developsLens { lensSurface = surface }
                     evidence = nil
                 case .photorealistic(let membranes):
@@ -238,7 +269,8 @@ final class PhotoBackground {
                         width: width, height: height, captureEvidence: captureEvidence, lighting: lighting,
                         receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea, captureDepth: true,
                         intrinsics: intrinsics, editingQuality: editingQuality, sceneCache: previewInputs?.cache.rayScene,
-                        depthEdges: depthEdges, layerCapture: layerCapture, preparedBackground: background
+                        depthEdges: depthEdges, layerCapture: layerCapture, preparedBackground: background,
+                        occlusionMatte: occlusion.isActive ? occlusion : nil
                     )
                 }
                 try Task.checkCancellation()
@@ -331,6 +363,9 @@ final class PhotoBackground {
     @ObservationIgnored private var savedDepthEdits: (revision: UUID, edits: PhotoDepthEdits?)?
     var depthTools = PhotoDepthToolSession()
     var activeStrokeChangesDepth: Bool { depthEditing.strokeChangesDepth }
+    /// BX-39: the photo's occlusion blur strength and per-object painted masks. Saved with the photo record.
+    private(set) var occlusionSettings = PhotoOcclusionSettings()
+    @ObservationIgnored private var occlusionStroke: (objectID: UUID, startsNewPath: Bool)?
 
     var showsObjectEditor = false
 
@@ -512,6 +547,89 @@ final class PhotoBackground {
         refresh()
     }
 
+    // MARK: BX-39 occlusion blur and painted masks
+
+    func occlusionMask(for objectID: UUID) -> PhotoOcclusionMask? { occlusionSettings.masks[objectID] }
+
+    func setOcclusionBlurStrength(_ value: Float) {
+        let range = PhotoOcclusionSettings.strengthRange
+        let strength = min(range.upperBound, max(range.lowerBound, value))
+        guard photo != nil, strength.isFinite, strength != occlusionSettings.blurStrength else { return }
+        occlusionSettings.blurStrength = strength
+        refresh()
+    }
+
+    func setOcclusionFeather(_ fraction: Float, for objectID: UUID) {
+        guard photo != nil, fraction.isFinite else { return }
+        var mask = occlusionSettings.masks[objectID] ?? PhotoOcclusionMask(objectID: objectID)
+        let previous = mask.featherFraction
+        mask.featherFraction = fraction
+        guard mask.featherFraction != previous else { return }
+        storeOcclusionMask(mask)
+    }
+
+    @discardableResult
+    func clearOcclusionMask(for objectID: UUID) -> Bool {
+        guard occlusionSettings.masks[objectID]?.strokes.isEmpty == false else { return false }
+        var mask = occlusionSettings.masks[objectID]!
+        mask.strokes = []
+        storeOcclusionMask(mask)
+        return true
+    }
+
+    @discardableResult
+    func beginOcclusionStroke(on objectID: UUID, mode: PhotoOcclusionMask.Mode, diameter: Float, hardness: Float,
+                              opacity: Float, at point: SIMD2<Float>) -> Bool {
+        occlusionStroke = nil
+        let stroke = PhotoOcclusionMask.Stroke(mode: mode, diameter: diameter, hardness: hardness, opacity: opacity,
+                                               points: [point])
+        guard photo != nil, PhotoDepthEditing.contains(point), stroke.isValid else { return false }
+        var mask = occlusionSettings.masks[objectID] ?? PhotoOcclusionMask(objectID: objectID)
+        mask.strokes.append(stroke)
+        occlusionStroke = (objectID, false)
+        storeOcclusionMask(mask)
+        return true
+    }
+
+    func moveOcclusionStroke(to point: SIMD2<Float>) {
+        guard let active = occlusionStroke, let photo, PhotoDepthEditing.contains(point),
+              var mask = occlusionSettings.masks[active.objectID], var stroke = mask.strokes.last else { return }
+        if active.startsNewPath {
+            // Leaving the photo ends the drawn path. The stroke goes on where the pointer returns.
+            stroke.points = [point]
+            mask.strokes.append(stroke)
+            occlusionStroke = (active.objectID, false)
+        } else {
+            // Points closer than a twentieth of the brush diameter add nothing visible.
+            let size = SIMD2(Float(photo.color.width), Float(photo.color.height))
+            let short = min(size.x, size.y)
+            guard let last = stroke.points.last,
+                  simd_distance(last * size, point * size) >= max(0.5, 0.05 * stroke.diameter * short) else { return }
+            stroke.points.append(point)
+            mask.strokes[mask.strokes.count - 1] = stroke
+        }
+        storeOcclusionMask(mask)
+    }
+
+    func breakOcclusionStrokePath() {
+        if let active = occlusionStroke { occlusionStroke = (active.objectID, true) }
+    }
+
+    func finishOcclusionStroke() { occlusionStroke = nil }
+
+    /// Removes the paths the active stroke added.
+    func cancelOcclusionStroke(strokeCount: Int) {
+        guard let active = occlusionStroke, var mask = occlusionSettings.masks[active.objectID] else { return }
+        occlusionStroke = nil
+        mask.strokes.removeLast(max(0, min(mask.strokes.count, mask.strokes.count - strokeCount)))
+        storeOcclusionMask(mask)
+    }
+
+    private func storeOcclusionMask(_ mask: PhotoOcclusionMask) {
+        occlusionSettings.masks[mask.objectID] = mask.isEmpty ? nil : mask
+        refresh()
+    }
+
     var alignedReferenceMetres: Double? {
         guard let reference, let registeredScale else { return nil }
         return Double(reference.depth) * Double(registeredScale)
@@ -613,6 +731,8 @@ final class PhotoBackground {
             }
             savedDepthEdits = (depthEditRevision, depthEdits)
         }
+        let occlusionMasks = occlusionSettings.masks.values.filter { !$0.isEmpty }
+            .sorted { $0.objectID.uuidString < $1.objectID.uuidString }
         let referenceDepth: Float? = reference.flatMap { sample in
             Self.originalReference(in: photo, at: sample.point)?.depth == sample.depth ? nil : sample.depth
         }
@@ -627,7 +747,9 @@ final class PhotoBackground {
                                          showsPreview: showsPreview, isPhotorealistic: isPhotorealistic,
                                          lighting: lighting, receiver: receiver, depthEdits: depthEdits,
                                          referenceDepth: referenceDepth,
-                                         matchingRenderedProjection: matchingRenderedProjection ? true : nil)
+                                         matchingRenderedProjection: matchingRenderedProjection ? true : nil,
+                                         occlusionMasks: occlusionMasks.isEmpty ? nil : occlusionMasks,
+                                         occlusionBlur: occlusionSettings.blurStrength == 1 ? nil : occlusionSettings.blurStrength)
     }
 
     private func documentLighting() -> SceneDocument.Photography.Lighting? {
@@ -932,6 +1054,8 @@ final class PhotoBackground {
         case .available(let saved, let loaded, let reference, let receiver, let editedDepth):
             install(loaded, camera: saved.camera.value)
             depthEditing = PhotoDepthEditing(edited: editedDepth)
+            occlusionSettings = PhotoOcclusionSettings(blurStrength: saved.occlusionBlur ?? 1,
+                masks: Dictionary((saved.occlusionMasks ?? []).map { ($0.objectID, $0) }, uniquingKeysWith: { first, _ in first }))
             matchingRenderedProjection = saved.resource.sha256 != nil && saved.matchingRenderedProjection == true &&
                 loaded.photo.renderedProjection != nil
             self.reference = reference
@@ -998,6 +1122,8 @@ final class PhotoBackground {
         registeredScale = nil
         depthEditing = PhotoDepthEditing()
         depthEditRevision = UUID()
+        occlusionSettings = PhotoOcclusionSettings()
+        occlusionStroke = nil
         shadowReceiver = nil
         keyLightArea = PhotoKeyLightArea()
         initialPhotoLighting = loaded?.lighting
@@ -1351,6 +1477,10 @@ final class PhotoBackground {
                              fixedPhoto: fixedPhoto, recordedIntrinsics: recordedIntrinsics,
                              useProjectionScale: useProjectionScale)
         request.studioOutputSize = studioOutputSize
+        if fixedPhoto {
+            request.occlusion = occlusionSettings
+            request.originalDepth = source.depth
+        }
         return request
     }
 

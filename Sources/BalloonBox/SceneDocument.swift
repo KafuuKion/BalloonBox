@@ -219,10 +219,17 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let depthEdits: PhotoDepthEdits?
         let referenceDepth: Float?
         let matchingRenderedProjection: Bool?
+        /// BX-39 painted occlusion masks, one per object. Written only when painted; older apps ignore the key.
+        let occlusionMasks: [PhotoOcclusionMask]?
+        /// BX-39 「遮挡虚化」 strength. Absent means the automatic estimate (1×).
+        let occlusionBlur: Float?
 
         init(resource: Resource, camera: Camera, referencePoint: SIMD2<Float>?, registeredScale: Float?,
              showsPreview: Bool, isPhotorealistic: Bool, lighting: Lighting? = nil, receiver: Receiver? = nil,
-             depthEdits: PhotoDepthEdits? = nil, referenceDepth: Float? = nil, matchingRenderedProjection: Bool? = nil) {
+             depthEdits: PhotoDepthEdits? = nil, referenceDepth: Float? = nil, matchingRenderedProjection: Bool? = nil,
+             occlusionMasks: [PhotoOcclusionMask]? = nil, occlusionBlur: Float? = nil) {
+            self.occlusionMasks = occlusionMasks
+            self.occlusionBlur = occlusionBlur
             self.resource = resource
             self.camera = camera
             self.referencePoint = referencePoint
@@ -239,7 +246,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
         fileprivate var isValid: Bool {
             guard resource.isValid, camera.isValid, lighting?.isValid != false, receiver?.isValid != false,
                   depthEdits?.isValid != false,
-                  (lighting == nil && receiver == nil && depthEdits == nil && referenceDepth == nil) || resource.sha256 != nil
+                  (lighting == nil && receiver == nil && depthEdits == nil && referenceDepth == nil) || resource.sha256 != nil,
+                  (occlusionMasks ?? []).allSatisfy(\.isValid),
+                  Set((occlusionMasks ?? []).map(\.objectID)).count == (occlusionMasks ?? []).count,
+                  occlusionBlur.map { $0.isFinite && PhotoOcclusionSettings.strengthRange.contains($0) } != false
             else { return false }
             if let referencePoint {
                 guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }

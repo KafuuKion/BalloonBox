@@ -226,7 +226,9 @@ private struct PhotoPreviewView: View {
         let request = try photography.prepareRender(objects: scene.objects, avatars: vrm.subjects,
             workspaceCamera: scene.editorCamera, membraneSurfaces: scene.membraneSurfaces,
             importedMembranes: scene.importedMembraneSurfaces, useOriginalDepth: useOriginalDepth)
-        return try await request.render(longestEdge: 576).displayImage
+        // Painting an occlusion mask needs the edge detail the brush works on.
+        let edge = photography.depthTools.tool == .occlusionMask ? 1280 : 576
+        return try await request.render(longestEdge: edge).displayImage
     }
 
     @ViewBuilder
