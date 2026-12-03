@@ -371,6 +371,11 @@ private struct PhotoGPUScene {
 extension PhotoGPU {
     /// Refit an object's structure at most this many times in a row before rebuilding it for traversal quality.
     private static let refitLimit = 24
+    /// Instance masks, matching INSTANCE_* in the shader: every instance meets camera rays; opaque-shadow rays see
+    /// only instances that can block them; membrane shadows also see the films and glass.
+    private static let cameraMask: UInt32 = 1
+    private static let opaqueShadowMask: UInt32 = 2
+    private static let membraneMask: UInt32 = 4
 
     private struct PendingBuild {
         let descriptor: MTLPrimitiveAccelerationStructureDescriptor
@@ -451,6 +456,7 @@ extension PhotoGPU {
         var geometries: [PhotoGPUGeometry] = []
         // Plain objects never need a callback from the traversal: no material, no optics, no excluded face.
         var opaque: [Bool] = []
+        var masks: [UInt32] = []
         var builds: [PendingBuild] = []
         var scratchSize = 0
         var objectRecords: [GPUObjectRecord] = []
@@ -584,6 +590,10 @@ extension PhotoGPU {
             next[key] = geometry
             geometries.append(geometry)
             opaque.append(resolved == nil && object.material == nil)
+            // Shadow rays skip instances that can never change their answer: films and glass never block an opaque
+            // shadow, except a Round P roll's opaque faces, and an outline hull casts no shadow at all.
+            let blocks = resolved == nil ? object.material?.isOutlineHull != true : opaqueRoll
+            masks.append(Self.cameraMask | (blocks ? Self.opaqueShadowMask : 0) | (resolved != nil ? Self.membraneMask : 0))
             if geometry.bounds.lower.x <= geometry.bounds.upper.x {
                 if bounds == nil { bounds = RayBounds() }
                 bounds?.include(geometry.bounds)
@@ -690,7 +700,7 @@ extension PhotoGPU {
             for index in geometries.indices {
                 var instance = MTLAccelerationStructureInstanceDescriptor()
                 instance.options = opaque[index] ? .opaque : .nonOpaque
-                instance.mask = 0xff
+                instance.mask = masks[index]
                 instance.intersectionFunctionTableOffset = 0
                 instance.accelerationStructureIndex = UInt32(index)
                 withUnsafeMutableBytes(of: &instance.transformationMatrix) { matrix in
@@ -857,13 +867,18 @@ extension PhotoGPU {
                            pattern: try makeBuffer(flatPattern), plate: plate)
     }
 
+    /// Threads per slice. Each takes the slice's requests in turn until none are left, so a thread that finishes a
+    /// cheap pixel goes on with the next one instead of idling beside the longest path in its SIMD group. On M1 Pro
+    /// 8192 already fill the GPU and 65536 cost no more; the headroom is for GPUs with more cores.
+    private static let threadsPerSlice = 32_768
+
     /// Traces `count` requests in slices of about 100 ms of GPU time each, measured as the frame goes, with about
     /// 400 ms of work queued so the GPU never waits on a busy CPU. Slices run one after another, so the window
     /// server and the viewport get the GPU in between; macOS stops a slice that holds it too long, and such a slice
     /// is traced again in halves. A slice keeps at least 32768 requests: intersection without ray-tracing hardware
     /// (M1, M2) needs many threads per core to hide memory latency, and on M1 Pro a full-size export took 72 s in
-    /// 49152-request slices but 258 s in 7700-request ones. Cancelling the task raises a flag every queued thread
-    /// checks first. Returns the number of slices and of retried slices.
+    /// 49152-request slices but 258 s in 7700-request ones. Cancelling the task raises a flag every thread checks
+    /// before it takes another request. Returns the number of slices and of retried slices.
     @discardableResult
     private func trace(_ inputs: FrameInputs, requests: MTLBuffer, guides: MTLBuffer, count: Int, plateWhenUntouched: Bool,
                        colors: MTLBuffer, depths: MTLBuffer) async throws -> (slices: Int, retried: Int) {
@@ -903,8 +918,12 @@ extension PhotoGPU {
             encoder.setBuffer(colors, offset: 0, index: 13)
             encoder.setBuffer(depths, offset: 0, index: 14)
             encoder.setBuffer(cancel, offset: 0, index: 15)
+            // Counts the requests the slice's threads have taken.
+            let work = try makeBuffer(length: 16)
+            memset(work.contents(), 0, 16)
+            encoder.setBuffer(work, offset: 0, index: 16)
             encoder.useResources(resources, usage: .read)
-            encoder.dispatchThreads(MTLSize(width: range.count, height: 1, depth: 1), threadsPerThreadgroup: group)
+            encoder.dispatchThreads(MTLSize(width: min(range.count, Self.threadsPerSlice), height: 1, depth: 1), threadsPerThreadgroup: group)
             encoder.endEncoding()
             let completion = Completion(count: 1)
             completion.attach(commands)
