@@ -1508,6 +1508,60 @@ private struct ObjectInspector: View {
               : "固定中心时，导入道具或预设球体、方块压住气球，原网格局部随之凹陷，移开后回弹。3D视口和摄影使用同一形变。")
     }
 
+    /// The balloon's anchors as a list, like the actor anchors in 人物设置: each row enables its anchor,
+    /// and expands to its world target and removal. Anchors are added from the viewport's context menu.
+    private func surfaceAnchorSection(for object: SceneObject) -> some View {
+        let anchors = state.importedSurfaceAnchors(on: object.id)
+        let live = state.workspaceObjectIgnoringPose(object.id) ?? object
+        return Section("局部锚点（试验）") {
+            ForEach(Array(anchors.enumerated()), id: \.offset) { index, anchor in
+                DisclosureGroup {
+                    ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                        ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
+                            guard state.selection == object.id,
+                                  let current = state.importedSurfaceAnchor(on: object.id, at: index) else { return }
+                            var target = current.worldTargetMetres
+                            target[axis] = value
+                            guard target != current.worldTargetMetres else { return }
+                            state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, at: index, to: target) }
+                        }
+                        .accessibilityLabel("锚点\(index + 1)世界位置 \(name)（米）")
+                    }
+                    Button("移除锚点", role: .destructive) {
+                        state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id, at: index) }
+                    }
+                } label: {
+                    Toggle("锚点 \(index + 1)", isOn: Binding(
+                        get: { state.importedSurfaceAnchor(on: object.id, at: index)?.isEnabled ?? false },
+                        set: { enabled in
+                            state.edit(enabled ? "启用局部锚点" : "禁用局部锚点") {
+                                state.setSurfaceAnchorEnabled(enabled, on: object.id, at: index)
+                            }
+                        }
+                    ))
+                    .help("勾选即启用。在视口拖动锚点，或展开后输入世界坐标、移除。")
+                }
+            }
+            .id(object.id)
+            if !state.canSolveSurfaceAnchor(on: object.id) {
+                Text("封闭气室或双压具试验期间保留锚点，切回单压具开放膜后恢复固定。")
+                    .foregroundStyle(.secondary)
+            } else if anchors.isEmpty {
+                Text("右键点按气球表面，选择「在此添加局部锚点」。")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("拖动启用的锚点会带动固定的局部膜；拖动停用的锚点只移动标记，再次启用时把同一块局部膜固定到新位置。右键点按表面可再添加锚点。")
+                    .foregroundStyle(.secondary)
+                if !live.fixed {
+                    Text(live.physicsEnabled
+                         ? "自由气球由启用的锚点牵住：一个锚点时可绕它摆动，两个以上时朝向也被稳住。全部停用后气球照常下落。"
+                         : "已退出物理：锚点只保持局部形状，不牵动气球。")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private func chamberFailureMessage(for id: UUID) -> String {
         let tools = state.doublePressTrialToolIDs(for: id)
         if tools.contains(where: { state.workspaceObjectIgnoringPose($0) == nil }) {
@@ -1624,54 +1678,33 @@ private struct ObjectInspector: View {
                 if state.canEditImportedSurfaceForce(on: object.id) {
                     Section("局部持续施力（试验）") {
                         ImportedSurfaceForceEditor(scene: state, objectID: object.id)
+                        if let live = state.workspaceObjectIgnoringPose(object.id), !live.fixed {
+                            Text(live.physicsEnabled
+                                 ? "自由气球：持续力照常使局部变形，并以合力推动、以偏心力矩转动整个气球，遇空气阻力。作用点和方向随气球转动。约 0.05 N 已能让气球缓慢漂移。"
+                                 : "已退出物理：保留设置，不变形也不推动气球。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .id(InspectorDraftID.force(object.id))
                 } else if state.parkedImportedSurfaceForces[object.id] != nil {
                     Section("局部持续施力（试验）") {
-                        Label("已停放，暂不作用。重新固定气球，或关闭整体试验膜，即恢复原设置。",
-                              systemImage: "parkingsign.circle")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if state.supportsSurfaceAnchor(on: object.id) {
-                    Section("局部锚点（试验）") {
-                        if let anchor = state.importedSurfaceAnchor(on: object.id) {
-                            Toggle("启用锚点", isOn: Binding(
-                                get: { state.importedSurfaceAnchor(on: object.id)?.isEnabled ?? false },
-                                set: { enabled in
-                                    state.edit(enabled ? "启用局部锚点" : "禁用局部锚点") {
-                                        state.setSurfaceAnchorEnabled(enabled, on: object.id)
-                                    }
-                                }
-                            ))
-                            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
-                                ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
-                                    guard state.selection == object.id,
-                                          let live = state.importedSurfaceAnchor(on: object.id) else { return }
-                                    var target = live.worldTargetMetres
-                                    target[axis] = value
-                                    guard target != live.worldTargetMetres else { return }
-                                    state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, to: target) }
-                                }
-                                .accessibilityLabel("锚点世界位置 \(name)（米）")
+                        if state.canResumeParkedImportedSurfaceForce(on: object.id) {
+                            Label("已停放，暂不作用。旧版在解除固定时停放了施力。", systemImage: "parkingsign.circle")
+                                .foregroundStyle(.secondary)
+                            Button("恢复施力") {
+                                state.edit("恢复局部持续施力") { state.resumeParkedImportedSurfaceForce(on: object.id) }
                             }
-                            .id(object.id)
-                            if !state.canSolveSurfaceAnchor(on: object.id) {
-                                Text("封闭气室或双压具试验期间保留锚点，切回单压具开放膜后恢复固定。")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(anchor.isEnabled ? "拖动锚点可移动固定的局部膜。"
-                                     : "拖动锚点只移动标记。再次启用会把同一块局部膜固定到新位置。")
-                                    .foregroundStyle(.secondary)
-                            }
-                            Button("移除锚点", role: .destructive) {
-                                state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id) }
-                            }
-                        } else if state.canSolveSurfaceAnchor(on: object.id) {
-                            Text("右键点按气球表面，选择「在此添加局部锚点」。")
+                            .help("恢复后，持续力照常使局部变形，并以合力和力矩推动这个自由气球。也可重新固定气球再恢复。")
+                        } else {
+                            Label("已停放，暂不作用。关闭整体试验膜即恢复原设置。",
+                                  systemImage: "parkingsign.circle")
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+                if state.supportsSurfaceAnchor(on: object.id) {
+                    surfaceAnchorSection(for: object)
                 }
                 Section("位置（米）") {
                     ObjectPoseFields(state: state, objectID: object.id, rotation: false)

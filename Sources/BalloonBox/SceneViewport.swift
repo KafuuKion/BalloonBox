@@ -357,7 +357,8 @@ final class WorkspaceARView: ARView {
     private var vrmForceArrowActive: Bool?
     private enum SurfaceMarkerKind: CaseIterable, Hashable { case force, sculpt }
     private var surfaceMarkers: [SurfaceMarkerKind: ModelEntity] = [:]
-    private var fixedPointMarker: ModelEntity?
+    /// One marker per anchor of the selected balloon, in its list order.
+    private var fixedPointMarkers: [ModelEntity] = []
     private var tool: TransformTool = .move
     private var combinesMoveAndRotate = false
     private var framingRequest = 0
@@ -1033,12 +1034,12 @@ final class WorkspaceARView: ARView {
             }
         }
         guard let object = selectedObject, entities[object.id]?.isEnabledInHierarchy == true, bounds.height > 0 else {
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             for marker in surfaceMarkers.values { marker.isEnabled = false }
             return
         }
         if object.kind == .vrm {
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             let actor = state?.vrm.subject(withID: object.id)
             if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
                let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
@@ -1065,10 +1066,10 @@ final class WorkspaceARView: ARView {
         }
         guard let anchors = authoringAnchors, object.id == anchors.objectID else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
-            fixedPointMarker?.isEnabled = false
+            hideFixedPointMarkers()
             return
         }
-        updateFixedPointMarker(anchors.fixedPoint, on: object)
+        updateFixedPointMarkers(anchors.fixedPoints, on: object)
         guard anchors.force != nil || anchors.sculpt != nil,
               let basis = Self.authoringSurface(for: object).map({ (mesh: $0.surface.mesh, modelID: $0.modelID) }) else {
             for marker in surfaceMarkers.values { marker.isEnabled = false }
@@ -1206,12 +1207,22 @@ final class WorkspaceARView: ARView {
         if !arrow.isEnabled { arrow.isEnabled = true }
     }
 
-    private func updateFixedPointMarker(_ point: ImportedSurfaceAnchor.Checkpoint?, on object: SceneObject) {
-        guard let point else { fixedPointMarker?.isEnabled = false; return }
-        let marker = fixedPointMarker ?? newAnchorMarker()
-        fixedPointMarker = marker
-        showAnchorMarker(marker, at: SIMD3<Float>(point.worldTargetMetres),
-                         active: point.isEnabled && state?.canSolveSurfaceAnchor(on: object.id) == true, object: object)
+    private func updateFixedPointMarkers(_ points: [ImportedSurfaceAnchor.Checkpoint], on object: SceneObject) {
+        while fixedPointMarkers.count < points.count { fixedPointMarkers.append(newAnchorMarker()) }
+        let solvable = state?.canSolveSurfaceAnchor(on: object.id) == true
+        for (index, marker) in fixedPointMarkers.enumerated() {
+            guard points.indices.contains(index) else {
+                if marker.isEnabled { marker.isEnabled = false }
+                continue
+            }
+            let point = points[index]
+            showAnchorMarker(marker, at: SIMD3<Float>(point.worldTargetMetres), active: point.isEnabled && solvable,
+                             object: object)
+        }
+    }
+
+    private func hideFixedPointMarkers() {
+        for marker in fixedPointMarkers where marker.isEnabled { marker.isEnabled = false }
     }
 
     private func newAnchorMarker() -> ModelEntity {
@@ -1241,16 +1252,25 @@ final class WorkspaceARView: ARView {
         if !marker.isEnabled { marker.isEnabled = true }
     }
 
+    /// The shown anchor marker nearest the pointer, within 10 points, unless another object is in front.
     private func fixedPointDrag(at point: CGPoint, hit: (object: SceneObject, position: SIMD3<Float>)?) -> FixedPointDrag? {
-        guard fixedPointMarker?.isEnabled == true, let object = selectedObject, state?.selection == object.id,
-              let fixedPoint = state?.importedSurfaceAnchor(on: object.id) else { return nil }
-        let target = SIMD3<Float>(fixedPoint.worldTargetMetres)
-        guard let screen = project(target), hypot(point.x - screen.x, point.y - screen.y) <= 10 else { return nil }
+        guard let object = selectedObject, let state, state.selection == object.id else { return nil }
+        var nearest: (index: Int, target: SIMD3<Double>, distance: CGFloat)?
+        for (index, fixedPoint) in state.importedSurfaceAnchors(on: object.id).enumerated()
+            where fixedPointMarkers.indices.contains(index) && fixedPointMarkers[index].isEnabled {
+            guard let screen = project(SIMD3<Float>(fixedPoint.worldTargetMetres)) else { continue }
+            let distance = hypot(point.x - screen.x, point.y - screen.y)
+            if distance <= 10, distance < (nearest?.distance ?? .infinity) {
+                nearest = (index, fixedPoint.worldTargetMetres, distance)
+            }
+        }
+        guard let nearest else { return nil }
+        let target = SIMD3<Float>(nearest.target)
         if let hit, hit.object.id != object.id,
            simd_distance_squared(hit.position, pose.eye) < simd_distance_squared(target, pose.eye) { return nil }
         let normal = camera.orientation.act([0, 0, 1])
         guard let grab = planePoint(at: point, center: target, normal: normal) else { return nil }
-        return FixedPointDrag(objectID: object.id, original: fixedPoint.worldTargetMetres, grab: grab, normal: normal)
+        return FixedPointDrag(objectID: object.id, index: nearest.index, original: nearest.target, grab: grab, normal: normal)
     }
 
     private static func surfaceMarkerPoint(_ anchor: ImportedSurfaceForce.Anchor, mesh: PhotoMesh,
@@ -1706,7 +1726,8 @@ final class WorkspaceARView: ARView {
         case .fixedPoint(let drag):
             guard state?.selection == drag.objectID else { finishDrag(); return }
             if let destination = planePoint(at: point, center: SIMD3<Float>(drag.original), normal: drag.normal) {
-                state?.moveSurfaceAnchor(on: drag.objectID, to: drag.original + SIMD3<Double>(destination - drag.grab))
+                state?.moveSurfaceAnchor(on: drag.objectID, at: drag.index,
+                                         to: drag.original + SIMD3<Double>(destination - drag.grab))
             }
         case .handle(var handle):
             apply(&handle, at: point, previous: previous, offset: offset)
@@ -1871,7 +1892,7 @@ final class WorkspaceARView: ARView {
         }
         var anchorMoved = false
         if case .fixedPoint(let drag) = pointerAction {
-            anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID)?.worldTargetMetres != drag.original
+            anchorMoved = state?.importedSurfaceAnchor(on: drag.objectID, at: drag.index)?.worldTargetMetres != drag.original
         } else if case .vrmAnchor(let drag) = pointerAction,
                   let target = state?.vrm.anchors(for: drag.actor).first(where: { $0.id == drag.anchor.id }) {
             anchorMoved = target.targetInModel != drag.anchor.targetInModel
@@ -2599,6 +2620,7 @@ final class WorkspaceARView: ARView {
 
     private struct FixedPointDrag {
         let objectID: UUID
+        let index: Int
         let original: SIMD3<Double>
         let grab: SIMD3<Float>
         let normal: SIMD3<Float>
