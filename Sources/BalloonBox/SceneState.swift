@@ -1431,8 +1431,10 @@ final class SceneState {
         let unitAxis = simd_normalize(axis / axisScale)
         let start = MembranePose(object)
         var firstContact: Double?
-        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
-            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+        // Objects out of physics (BX-38) neither stop a running turn nor are stopped by one.
+        if !isPaused, object.participatesInPhysics, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon &&
+                obstacle.participatesInPhysics {
                 guard case .imported(let obstacleModel) = obstacle.kind,
                       let stationary = obstacleModel.rigidContact else { continue }
 
@@ -1494,9 +1496,10 @@ final class SceneState {
         var firstContact: Double?
         var indexedObstacles: [(mesh: ImportedRigidContact, frame: MembranePose)] = []
         var movingMesh: ImportedRigidContact?
-        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+        if !isPaused, object.participatesInPhysics, case .imported(let model) = object.kind, let moving = model.rigidContact {
             movingMesh = moving
-            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon &&
+                obstacle.participatesInPhysics {
                 let balloonID = object.isBalloon ? id : obstacle.id
                 guard importedMembranes[balloonID] == nil, case .imported(let model) = obstacle.kind,
                       let stationary = model.rigidContact else { continue }
