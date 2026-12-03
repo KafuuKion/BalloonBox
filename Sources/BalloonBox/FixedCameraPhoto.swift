@@ -877,8 +877,11 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
     var visibleDepth = alignedDepthSurface?.cameraDepth ?? []
     var hasDepth = false
 
-    for y in 0..<height {
-        try Task.checkCancellation()
+    // One row, written into the whole-frame color and depth. A pixel reads the inputs and only its own
+    // earlier color and depth, so rows give the same values on any thread and in any order.
+    @Sendable func compositeRow(_ y: Int, color: UncheckedSendableBuffer<SIMD4<Float16>>,
+                                visibleDepth: UncheckedSendableBuffer<Float>, layerPixels: inout PhotoLayerPixels?) -> Bool {
+        var hasDepth = false
         for x in 0..<width {
             let pixel = y * width + x
             // Without virtual geometry the plate already has the correct color.
@@ -897,25 +900,25 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                                         raster: plateRaster, surfaces: surfaces, layers: layers,
                                         layerCapture: layerCapture) {
                 layerPixels?.record(pixel, contributions: edge.contributions)
-                color[pixel] = edge.color
+                color.buffer[pixel] = LinearPhotoImage.stored(edge.color)
                 if recordsDepth {
-                    visibleDepth[pixel] = edge.depth
+                    visibleDepth.buffer[pixel] = edge.depth
                     hasDepth = true
                 }
                 continue
             }
             if recordsDepth {
                 // Preserve the first surface with positive coverage for the depth image.
-                var virtual = visibleDepth[pixel]
+                var virtual = visibleDepth.buffer[pixel]
                 for fragment in layers where fragment.color.w > 0 && fragment.depth > 0 {
                     virtual = min(virtual, fragment.depth)
                 }
                 var visible = virtual.isFinite && virtual > 0 ? virtual : .infinity
                 if nearest.isFinite, nearest > 0 { visible = min(visible, nearest) }
-                if visibleDepth[pixel] != visible { visibleDepth[pixel] = visible }
+                if visibleDepth.buffer[pixel] != visible { visibleDepth.buffer[pixel] = visible }
                 hasDepth = hasDepth || visible.isFinite
             }
-            var destination = color[pixel]
+            var destination = SIMD4<Float>(color.buffer[pixel])
             var opaqueOwner = PhotoLayerPixels.plate
             for surface in surfaces {
                 let objectColor = surface.color[pixel]
@@ -928,7 +931,7 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 }
             }
             guard !layers.isEmpty else {
-                color[pixel] = destination
+                color.buffer[pixel] = LinearPhotoImage.stored(destination)
                 if opaqueOwner >= 0 { layerPixels?.owners[pixel] = opaqueOwner }
                 continue
             }
@@ -945,7 +948,39 @@ private func compositeLinear(_ photo: FixedCameraPhoto, surfaces: [ProjectedSurf
                 let source = PhotoMaterial.premultiplied(LinearPhotoImage.fromLinearSRGBA(fragment.color))
                 destination = source + destination * (1 - source.w)
             }
-            color[pixel] = destination
+            color.buffer[pixel] = LinearPhotoImage.stored(destination)
+        }
+        return hasDepth
+    }
+
+    try color.withUnsafeMutableStorage { colorStorage in
+        try visibleDepth.withUnsafeMutableBufferPointer { depthStorage in
+            let color = UncheckedSendableBuffer(colorStorage), visibleDepth = UncheckedSendableBuffer(depthStorage)
+            if layerPixels != nil {
+                // Layer capture keeps per-pixel mixtures in shared storage, so it goes row by row.
+                for y in 0..<height {
+                    try Task.checkCancellation()
+                    hasDepth = compositeRow(y, color: color, visibleDepth: visibleDepth, layerPixels: &layerPixels) || hasDepth
+                }
+                return
+            }
+            // Virtual objects usually cover a few rows; small bands keep every core busy.
+            try Task.checkCancellation()
+            let bandRows = 8
+            var bandHasDepth = [Bool](repeating: false, count: (height + bandRows - 1) / bandRows)
+            bandHasDepth.withUnsafeMutableBufferPointer { flags in
+                let flags = UncheckedSendableBuffer(flags)
+                DispatchQueue.concurrentPerform(iterations: flags.buffer.count) { band in
+                    var noLayers: PhotoLayerPixels?
+                    var found = false
+                    for y in (band * bandRows)..<min(height, (band + 1) * bandRows) {
+                        found = compositeRow(y, color: color, visibleDepth: visibleDepth, layerPixels: &noLayers) || found
+                    }
+                    flags.buffer[band] = found
+                }
+            }
+            hasDepth = bandHasDepth.contains(true)
+            try Task.checkCancellation()
         }
     }
     let isRelative = photo.depth?.accuracy == .relative
