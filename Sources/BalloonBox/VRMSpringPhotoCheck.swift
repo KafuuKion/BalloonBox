@@ -94,13 +94,17 @@ enum VRMSpringPhotoCheck {
         let advancedFrame = try await capture(advanced)
         let visiblePixels = changed(empty, pausedFrame)
         let changedPixels = changed(pausedFrame, advancedFrame)
+        // MatCap shading (d000736) turns micrometre normal changes on the resting body into 1/255 rounding
+        // flips across the whole figure; the second count shows the actual spring motion.
+        let movedPixels = changed(pausedFrame, advancedFrame, beyond: 1)
         try write(pausedFrame, to: output.appendingPathComponent("spring-import-paused.png"))
         try write(advancedFrame, to: output.appendingPathComponent("spring-import-advanced.png"))
         report["size"] = [pausedFrame.width, pausedFrame.height]
         report["visiblePixels"] = visiblePixels
         report["changedPixels"] = changedPixels
+        report["changedPixelsBeyondRounding"] = movedPixels
         try writeReport()
-        print("Imported VRM \(avatar.avatar.version.rawValue): \(visiblePixels) visible pixels, \(changedPixels) pixels changed after 12 spring steps")
+        print("Imported VRM \(avatar.avatar.version.rawValue): \(visiblePixels) visible pixels, \(changedPixels) pixels changed after 12 spring steps (\(movedPixels) by more than 1/255)")
     }
 
     static func run(modelURL: URL, output: URL) async throws {
@@ -323,8 +327,12 @@ enum VRMSpringPhotoCheck {
 
     private static func xyz(_ vector: SIMD3<Float>) -> [Float] { [vector.x, vector.y, vector.z] }
 
-    private static func changed(_ a: RGBAImage, _ b: RGBAImage) -> Int {
-        (0..<(a.width * a.height)).count { a[$0] != b[$0] }
+    /// Pixels whose largest channel difference exceeds `beyond` (in 1/255 steps).
+    private static func changed(_ a: RGBAImage, _ b: RGBAImage, beyond tolerance: Int = 0) -> Int {
+        (0..<(a.width * a.height)).count { pixel in
+            let (p, q) = (a[pixel], b[pixel])
+            return (0..<4).contains { abs(Int(p[$0]) - Int(q[$0])) > tolerance }
+        }
     }
 
     private static func write(_ image: RGBAImage, to url: URL) throws {
