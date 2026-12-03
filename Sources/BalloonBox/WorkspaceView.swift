@@ -616,9 +616,11 @@ struct BalloonWorkspaceView: View {
     }
 
     /// Compared with the last open or save, or with the starting scene of a window that has never had a file.
+    /// A playing motion is not a change; pausing it on another frame or scrubbing is.
     private func hasUnsavedProjectChanges() -> Bool {
         state.sceneHistory?.finishGesture()
-        let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
+        let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout,
+                                                     holdingPlayback: true)
         let saved = state.projectSession.savedDocument ?? (projectFile == nil ? initialDocument : nil)
         return current == nil || current != saved || !state.projectSession.modelsNeedingRole.isEmpty
     }
@@ -655,6 +657,7 @@ struct BalloonWorkspaceView: View {
                                      document: SceneDocument, preview: Data?) {
         state.retainSavedProjectPreview(preview)
         state.projectSession.rememberSave(selection, document: document)
+        state.rememberSavedPlayback(of: document)
     }
 
     private func canEmbedProjectPhoto(_ document: SceneDocument) -> Bool {
@@ -713,7 +716,9 @@ struct BalloonWorkspaceView: View {
 
     private func prepareProjectReload() async throws -> Bool {
         let current = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
-        let edited = state.projectSession.savedDocument != current
+        // A saved copy keeps the frame on screen; whether anything changed ignores a playing motion.
+        let edited = try state.projectSession.savedDocument != state.makeProjectDocument(
+            photography: photography, panelLayout: panelActions.layout, holdingPlayback: true)
         let hasRedo = state.sceneHistory?.canRedo == true
         guard edited || hasRedo else { return true }
 
