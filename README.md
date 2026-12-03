@@ -151,16 +151,17 @@ cp Tests/Fixtures/ContactPads.usda "$sample_dir/"
 "$app/Contents/MacOS/BalloonBox" --offscreen-import-check "$sample_dir/ContactPads.usdz" "$sample_dir/contact.png"
 ```
 
-静态USDZ气球可单件无窗口复验。将诊断版路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有独立的非网格 `MouthAnchor`（与网格同级，或作为网格的父节点），局部+Y朝内。
+静态USDZ气球可单件无窗口复验。将诊断版路径赋给 `app`，用待验USDZ、同源JSON收据和输出目录运行。收据包含 `dst_sha`（SHA-256）、`dst_bytes`（字节数）、`bbox_world_extent`（XYZ米制尺寸）和 `relative_mouth`（相对包围盒中心的气嘴XYZ米制坐标）。模型需有独立的非网格 `MouthAnchor`（与网格同级，或作为网格的父节点），局部+Y朝内。`Scripts/make_balloon_receipt.py` 用系统 `usdcat` 独立读出这些值并写成 `<名称>.json`；单个三角网格且带逐顶点法线时还写入 `--offscreen-imported-balloon-check` 所需的网格哈希。
 
 ```sh
+python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 "$app/Contents/MacOS/BalloonBox" --offscreen-static-balloon-import-check \
-  "$asset" "$reference" "$out"
+  "$asset" "$receipts/$(basename "$asset" .usdz).json" "$out"
 ```
 
 该入口调用「导入USDZ气球…」使用的产品导入路径，核对米制尺寸、居中枢轴、自动选中、默认固定和气嘴锚位姿，成功后写出 `static-balloon-import.json` 并退出。检查不创建窗口、不渲染、不推进模拟。产品导入仍会构建碰撞索引。
 
-其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。
+其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。照片类命令所需的深度HEIC由[`make_fixtures.swift`](Experiments/FixedCameraDepth/README.md#复跑)生成，VRM类命令的合成人物由`Experiments/VRMProbe/make_*.py`生成。
 
 ## 现场验收清单
 

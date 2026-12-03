@@ -8,11 +8,12 @@
 
 ```sh
 depth_run="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-depth.XXXXXXXX")"
-swiftc -swift-version 6 -warnings-as-errors -module-cache-path "$depth_run/modules" \
-  Sources/BalloonBox/{FixedCameraPhoto,PhotoCaptureMetadata,PhotoCameraExif,PhotoCompositionMetadata,LinearPhotoImage,PhotoProjection,PhotoMaterial,PhotoLighting}.swift \
-  Experiments/FixedCameraDepth/main.swift -o "$depth_run/fixed-camera-depth"
-"$depth_run/fixed-camera-depth" "$depth_run/outputs"
+swiftc -swift-version 6 -O -module-cache-path "$depth_run/modules" \
+  Experiments/FixedCameraDepth/make_fixtures.swift -o "$depth_run/make-fixtures"
+"$depth_run/make-fixtures" "$depth_run/outputs"
 ```
+
+`make_fixtures.swift`不链接应用源码，按下文同一像素与深度布局写出`rgb.heic`、`depth.heic`、`disparity.heic`和`depth-source.png`，供下文各诊断命令使用。`main.swift`是2026-11-25的原始试验，已不能与现行源码一同编译，仅作记录。`--offscreen-photo-exif-check`需要同时带HDR增益图、拍摄EXIF和深度的照片：第二个参数传入一张带增益图的实拍HDR HEIC（无深度也可），会另写`hdr-depth.heic`，保留原图EXIF和增益图并加入合成的相对视差（左半1.5米、右半3米）。
 
 ## 结果
 
