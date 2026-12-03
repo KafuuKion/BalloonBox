@@ -1349,6 +1349,8 @@ private struct PhotoRayTracer: Sendable {
                             fresnelReflectance: reflectance, reflectedDirection: scatter.reflected))
                     }
                     let roundoff = 64 * max(1, simd_reduce_max(simd_abs(point))).ulp
+                    // Faces passed at an earlier point stay behind the film; its reflection may still meet them.
+                    path.passed = []
                     let reflectedWeight = path.weight * reflectance
                     if reflectedWeight >= Self.minimumBranchWeight {
                         var reflected = path

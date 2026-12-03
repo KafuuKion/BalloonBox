@@ -1431,8 +1431,10 @@ final class SceneState {
         let unitAxis = simd_normalize(axis / axisScale)
         let start = MembranePose(object)
         var firstContact: Double?
-        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
-            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+        // Objects out of physics (BX-38) neither stop a running turn nor are stopped by one.
+        if !isPaused, object.participatesInPhysics, case .imported(let model) = object.kind, let moving = model.rigidContact {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon &&
+                obstacle.participatesInPhysics {
                 guard case .imported(let obstacleModel) = obstacle.kind,
                       let stationary = obstacleModel.rigidContact else { continue }
 
@@ -1494,9 +1496,10 @@ final class SceneState {
         var firstContact: Double?
         var indexedObstacles: [(mesh: ImportedRigidContact, frame: MembranePose)] = []
         var movingMesh: ImportedRigidContact?
-        if !isPaused, case .imported(let model) = object.kind, let moving = model.rigidContact {
+        if !isPaused, object.participatesInPhysics, case .imported(let model) = object.kind, let moving = model.rigidContact {
             movingMesh = moving
-            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon {
+            for obstacle in objects where obstacle.id != id && obstacle.isBalloon != object.isBalloon &&
+                obstacle.participatesInPhysics {
                 let balloonID = object.isBalloon ? id : obstacle.id
                 guard importedMembranes[balloonID] == nil, case .imported(let model) = obstacle.kind,
                       let stationary = model.rigidContact else { continue }
@@ -2733,7 +2736,8 @@ final class SceneState {
             guard footprint.distanceSquared(to: pressure.anchor, padding: padding) > radius * radius else { return false }
         }
         let frame = MembranePose(object)
-        for obstacle in obstacles where !obstacle.isBalloon {
+        // A prop out of physics (BX-38) is no obstacle, wherever a caller's placements come from.
+        for obstacle in obstacles where !obstacle.isBalloon && obstacle.participatesInPhysics {
             guard case .imported(let model) = obstacle.kind, let root = model.rigidContact?.nodes.first else { continue }
             let tool = MembranePose(obstacle)
             let pose = ImportedRigidContact.Pose(position: frame.local(tool.origin),
@@ -2751,7 +2755,8 @@ final class SceneState {
         let low = SIMD3<Double>(area.lower), high = SIMD3<Double>(area.upper)
         let floorRadius = simd_dot(simd_abs(frame.rotation.inverse.act([0, 1, 0])), (high - low) / 2 + padding)
         guard frame.world((low + high) / 2).y > floorRadius else { return false }
-        for other in placements where other.id != object.id {
+        // Objects out of physics (BX-38) stop nothing.
+        for other in placements where other.id != object.id && other.participatesInPhysics {
             let half = other.size / 2
             var bounds = ImportedRigidContact.Bounds(lower: -half, upper: half)
             if case .imported(let model) = other.kind, let actual = model.rigidContact?.nodes.first?.bounds { bounds = actual }
