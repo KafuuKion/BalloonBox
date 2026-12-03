@@ -215,6 +215,11 @@ final class PhotoPreviewDelivery {
             if case .developingLens = self { return true }
             return false
         }
+
+        var isPendingObjectPose: Bool {
+            if case .pendingObjectPose = self { return true }
+            return false
+        }
     }
 
     private struct DragFrame {
@@ -334,15 +339,11 @@ final class PhotoPreviewDelivery {
             #if BALLOONBOX_OFFSCREEN
             let probeStart = CACurrentMediaTime()
             #endif
-            let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
-                avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
-                importedMembranes: scene.importedMembraneSurfaces)
+            let (request, size) = try lightweightRequest(scene: scene, photography: photography, vrm: vrm, revision: revision)
             #if BALLOONBOX_OFFSCREEN
             let probe = PhotoPreviewProbe.active?.requested(.drag, pose: scene.objectPoseRevision, at: probeStart,
                                                             prepareSeconds: CACurrentMediaTime() - probeStart)
             #endif
-            // Keep the lightweight photo canvas and depth projection. Skip costly optics while moving.
-            let size = (revision.previewSize ?? request.nativeSize).limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
             let frame = try await request.render(previewSize: size, editingQuality: .fast,
                                                  previewInputs: inputs, recordsPreviewDepth: false, dragProjection: projection)
             #if BALLOONBOX_OFFSCREEN
@@ -361,6 +362,51 @@ final class PhotoPreviewDelivery {
             if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: true) }
             #endif
         }
+    }
+
+    private static func dragSize(_ revision: Revision, native: PhotoPreviewSize) -> PhotoPreviewSize {
+        (revision.previewSize ?? native).limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
+    }
+
+    /// The drag pipeline: the lightweight photo canvas and depth projection at drag size, without costly optics.
+    private func lightweightRequest(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                                    revision: Revision) throws -> (PhotoBackground.RenderRequest, PhotoPreviewSize) {
+        let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
+            avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
+            importedMembranes: scene.importedMembraneSurfaces)
+        return (request, Self.dragSize(revision, native: request.nativeSize))
+    }
+
+    /// A release can leave its last drag frame on screen, a pose behind the committed one. Render the
+    /// committed pose through the drag pipeline and show it until a complete frame replaces it.
+    private func showCommittedPose(scene: SceneState, photography: PhotoBackground, vrm: VRMPhotoStage,
+                                   revision: Revision, projection: PhotoDragProjection? = nil,
+                                   isCurrent: () -> Bool) async throws {
+        guard let shown = displayed, shown.presentation.isPendingObjectPose else { return }
+        #if BALLOONBOX_OFFSCREEN
+        let probeStart = CACurrentMediaTime()
+        #endif
+        let (request, size) = try lightweightRequest(scene: scene, photography: photography, vrm: vrm, revision: revision)
+        #if BALLOONBOX_OFFSCREEN
+        let probe = PhotoPreviewProbe.active?.requested(.quick, pose: scene.objectPoseRevision, at: probeStart,
+                                                        prepareSeconds: CACurrentMediaTime() - probeStart)
+        #endif
+        let inputs = PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
+        let frame: PhotoBackground.Frame
+        do {
+            frame = try await request.render(previewSize: size, editingQuality: .fast, previewInputs: inputs,
+                                             recordsPreviewDepth: false, dragProjection: projection)
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw error }
+            return // Failure to present the interim cannot fail the complete frame.
+        }
+        // A newer grab, pose or frame supersedes this one.
+        let shows = isCurrent() && displayed?.revision == shown.revision && displayed?.presentation.isPendingObjectPose == true
+        if shows { displayed = (shown.revision, .objectPreview(frame)) }
+        #if BALLOONBOX_OFFSCREEN
+        if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: shows) }
+        #endif
+        guard isCurrent() else { throw CancellationError() }
     }
 
     func previewSize(forDrag token: UUID?) -> PhotoPreviewSize? {
@@ -413,17 +459,31 @@ final class PhotoPreviewDelivery {
         }
         #if BALLOONBOX_OFFSCREEN
         let probeStart = CACurrentMediaTime()
+        let probePose = scene.objectPoseRevision
         #endif
         let renderedSample = SimulationSample(scene: scene, vrm: vrm)
         let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
         #if BALLOONBOX_OFFSCREEN
-        let probe = PhotoPreviewProbe.active?.requested(.complete, pose: scene.objectPoseRevision, at: probeStart,
-                                                        prepareSeconds: CACurrentMediaTime() - probeStart)
+        let prepareSeconds = CACurrentMediaTime() - probeStart
+        #endif
+        let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
+        let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
+        let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
+        // Before a complete frame larger than a drag frame, show the released pose at drag size,
+        // then refine it, as photo editors swap a quick preview for the full-resolution one.
+        if !useOutputSize, displayed?.revision == revision, size != Self.dragSize(revision, native: request.nativeSize) {
+            try await showCommittedPose(scene: scene, photography: photography, vrm: vrm, revision: revision,
+                                        isCurrent: isCurrent)
+        }
+        #if BALLOONBOX_OFFSCREEN
+        // Time the complete render from its own start, after any quick frame.
+        let probe = PhotoPreviewProbe.active?.requested(.complete, pose: probePose, at: CACurrentMediaTime() - prepareSeconds,
+                                                        prepareSeconds: prepareSeconds)
         #endif
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
         var onLensInput: PhotoBackground.LensInputHandler?
-        let needsCommittedPose = if case .pendingObjectPose = displayed?.presentation { true } else { false }
+        let needsCommittedPose = displayed?.presentation.isPendingObjectPose == true
         if displayed?.revision != revision || needsCommittedPose {
             onLensInput = { input in
                 guard isCurrent() else { return }
@@ -435,9 +495,6 @@ final class PhotoPreviewDelivery {
                 self.displayed = (revision, .developingLens(input))
             }
         }
-        let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
-        let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
-        let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
         let frame: PhotoBackground.Frame
         do {
             frame = try await request.render(previewSize: size, editingQuality: quality, previewInputs: inputs,
