@@ -839,6 +839,8 @@ final class VRMPhotoStage {
         fileprivate let joints: [String: VRMAvatar.MotionJoint]
         /// One loaded clip. Observers that ignore the playing time compare this, not the clip.
         private let identity = UUID()
+        /// Renewed when an edit (a scrub) sets the time; playback frames keep it.
+        fileprivate var timeEdit = UUID()
         fileprivate(set) var time: Double
         fileprivate(set) var loops = true
         fileprivate(set) var speed = 1.0
@@ -848,6 +850,11 @@ final class VRMPhotoStage {
         /// Everything the controls show except the time, which a playing motion changes every frame.
         fileprivate func hasSameStructure(as other: Self) -> Bool {
             identity == other.identity && loops == other.loops && speed == other.speed
+        }
+
+        /// The same clip, with no scrub between the two: only playback moved its time. Loop and rate may differ.
+        fileprivate func sharesTimeline(with other: Self) -> Bool {
+            identity == other.identity && timeEdit == other.timeEdit
         }
 
         /// `time` replaces the current time, as the unsaved-changes check does for a playing motion.
@@ -952,6 +959,8 @@ final class VRMPhotoStage {
         fileprivate var anchors: [SurfaceAnchor] = []
         fileprivate var penetratingAnchorIDs: Set<UUID> = []
         fileprivate var localForce: VRMLocalSpringForce?
+        /// History only: the baseline of a motion that was playing at this boundary.
+        fileprivate var playbackBaseline: PlaybackBaseline?
     }
 
     struct HistoryState {
@@ -1039,7 +1048,8 @@ final class VRMPhotoStage {
             return motionStorage
         }
 
-        /// Playback is not an edit. History, documents and relinking install new characters, so they open paused.
+        /// Playback is not an edit. Documents and relinking install new characters, so they open paused.
+        /// History carries it over when the restored state keeps the clip and no scrub intervenes (BX-40).
         var isPlayingMotion = false
         /// A held time slider owns the time; playback continues from the released time.
         @ObservationIgnored var holdsMotionPlayback = false
@@ -1077,7 +1087,8 @@ final class VRMPhotoStage {
             DocumentAvatarRestore(id: id, subject: subject?.historyCopy(), motion: motion, unavailableMotion: unavailableMotion,
                                   spring: spring, springError: springError, unavailable: unavailable,
                                   selectedPoseLimb: selectedPoseLimb, anchors: anchors,
-                                  penetratingAnchorIDs: penetratingAnchorIDs, localForce: localForce)
+                                  penetratingAnchorIDs: penetratingAnchorIDs, localForce: localForce,
+                                  playbackBaseline: isPlayingMotion ? playbackBaseline : nil)
         }
 
         var documentSpringCheckpoint: VRMSpringBone.Checkpoint? {
@@ -1493,13 +1504,28 @@ final class VRMPhotoStage {
         HistoryState(avatars: order.compactMap { characters[$0]?.historyState() }, activeID: activeID)
     }
 
+    /// Playback is transport, not an edit (BX-40). A person keeps the current time and playing state when the
+    /// restored state has the same clip and no scrub lies between; everything else, loop and rate included,
+    /// is restored, and the springs follow the restored physics. A changed or cleared clip, a scrub, or a person
+    /// who leaves or returns restores the recorded time, paused.
     func applyHistory(_ state: HistoryState) {
+        let live = characters
         let restored = state.avatars.map { record in
             var record = record
             record.subject = record.subject?.historyCopy()
             return record
         }
         applyDocumentAvatars(restored, activeID: state.activeID, paused: true)
+        for record in state.avatars {
+            guard let previous = live[record.id], let character = characters[record.id],
+                  let current = previous.motionIgnoringTime, let target = character.motionIgnoringTime,
+                  current.sharesTimeline(with: target) else { continue }
+            showMotionFrame(at: current.time, on: character, recordsRevision: false)
+            character.holdsMotionPlayback = previous.holdsMotionPlayback
+            character.isPlayingMotion = previous.isPlayingMotion
+            // A restored edit to this person had dropped the live baseline; the boundary's applies again.
+            character.playbackBaseline = previous.isPlayingMotion ? previous.playbackBaseline ?? record.playbackBaseline : nil
+        }
     }
 
     func applyDocumentAvatars(_ restored: [DocumentAvatarRestore], activeID: UUID?, paused: Bool) {
@@ -1984,6 +2010,7 @@ final class VRMPhotoStage {
         let bounded = min(current.duration, max(0, time))
         guard current.time != bounded else { return }
         current.time = bounded
+        if recordsRevision { current.timeEdit = UUID() }
         let rotations = current.localRotations()
         applyEdit(to: character, recordsRevision: recordsRevision) { $0.motionRotations = rotations }
         character.motion = current
