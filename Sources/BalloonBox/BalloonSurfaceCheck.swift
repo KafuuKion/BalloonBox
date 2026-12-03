@@ -29,14 +29,192 @@ enum BalloonSurfaceCheck {
         try OffscreenCheck.require(application.activationPolicy() == .prohibited ||
                                    application.setActivationPolicy(.prohibited), "activation policy")
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
-        var (scene, shells, rowEnd) = try await layout(balloons, report: true)
-        let heartID = shells[0].id
+        let (scene, shells, rowEnd) = try await authored(balloons, pressProp: pressProp)
         let overview = WorkspaceCamera(focus: [rowEnd / 2, 1.2, 0], yaw: 0.32, tilt: 0.2,
                                        distance: max(2.4, 1.25 * rowEnd + 1.4))
         func closeUp(_ shell: Shell) -> WorkspaceCamera {
             WorkspaceCamera(focus: shell.center + [0, 0.05, 0], yaw: 0.5, tilt: 0.18,
                             distance: 3.4 * max(shell.halfSize.x, shell.halfSize.y))
         }
+
+        scene.isPaused = false
+        try OffscreenCheck.require(!scene.isPaused, "clear placement lets physics continue")
+        // Lower each tool until its balloon reports a press, then push a further 3 cm and hold.
+        var descent: [UUID: Float] = [:]
+        var pressing: [UUID: Float] = [:]
+        var stepTimes: [Double] = []
+        var contactSteps: [String] = []
+        for _ in 1...260 {
+            for shell in shells {
+                guard let tool = shell.tool else { continue }
+                if pressing[shell.id] == nil, scene.importedPress(for: shell.id) != nil {
+                    pressing[shell.id] = 0
+                    contactSteps.append("\(shell.name) #\(stepTimes.count)")
+                }
+                if let pushed = pressing[shell.id] {
+                    pressing[shell.id] = min(0.03, pushed + 0.001)
+                } else {
+                    descent[shell.id] = min(0.2, (descent[shell.id] ?? 0) + 0.002)
+                }
+                let travel = (descent[shell.id] ?? 0) + (pressing[shell.id] ?? 0)
+                scene.setPosition(shell.toolStart - [0, travel, 0], for: tool)
+            }
+            let started = Date()
+            scene.advance(by: step)
+            stepTimes.append(Date().timeIntervalSince(started) * 1000)
+        }
+        scene.isPaused = true
+        try OffscreenCheck.require(pressing.count == shells.count, "every tool reaches its balloon")
+        try await finish(scene, shells: shells, stepTimes: stepTimes, contactSteps: contactSteps, balloons: balloons,
+                         overview: overview, closeUp: closeUp, outputDirectory: outputDirectory)
+    }
+
+    /// The same press in display frames of `stepsPerFrame` fixed steps. Two scenes reopen one saved
+    /// project: one steps each frame as single-step `advance` calls, the other as one call, as the
+    /// display link does. Both must agree after every frame and at the end: displayed surfaces,
+    /// placements, press summaries, the saved project and the paused crossing judgements (BX-23).
+    /// The one-call frames are timed against the single-step calls.
+    static func runFrames(outputDirectory: URL, balloons: [URL], pressProp: URL, stepsPerFrame: Int = 4) async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
+        let application = NSApplication.shared
+        try OffscreenCheck.require(application.activationPolicy() == .prohibited ||
+                                   application.setActivationPolicy(.prohibited), "activation policy")
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        let (authoredScene, shells, _) = try await authored(balloons, pressProp: pressProp)
+        let start = try JSONDecoder().decode(SceneDocument.self,
+            from: try authoredScene.makeProjectDocument(photography: PhotoBackground()).encodedJSON())
+        let single = SceneState(), framed = SceneState()
+        try await single.open(start)
+        try await framed.open(start)
+        let scenes = [single, framed]
+        for scene in scenes {
+            scene.isPaused = false
+            try OffscreenCheck.require(!scene.isPaused, "clear placement lets physics continue")
+        }
+        func requireSame(_ label: String) throws {
+            // Each scene loads its own imported models, so placements compare by their physical state.
+            try OffscreenCheck.require(single.objects.count == framed.objects.count && zip(single.objects, framed.objects)
+                .allSatisfy { a, b in
+                    a.id == b.id && a.position == b.position && a.rotationDegrees == b.rotationDegrees &&
+                        a.velocity == b.velocity && a.angularVelocity == b.angularVelocity && a.fixed == b.fixed
+                }, "\(label): same placements")
+            try OffscreenCheck.require(single.importedMembraneSurfaces == framed.importedMembraneSurfaces,
+                                       "\(label): same displayed surfaces")
+            for shell in shells {
+                let a = single.importedPress(for: shell.id), b = framed.importedPress(for: shell.id)
+                try OffscreenCheck.require(a?.anchor == b?.anchor && a?.displacement == b?.displacement,
+                                           "\(label): \(shell.name) same press summary")
+            }
+        }
+        // The single-step pass's tool schedule, advanced once per frame; then each pressed tool rocks
+        // 2 mm about its depth, so every frame's press works, and last holds still while it settles.
+        let substeps = Float(stepsPerFrame)
+        var descent: [UUID: Float] = [:]
+        var pressing: [UUID: Float] = [:]
+        var singleTimes: [Double] = [], framedTimes: [Double] = []
+        var singleWork: [Double] = [], framedWork: [Double] = []
+        let pressFrames = 260 / stepsPerFrame, workFrames = 240 / stepsPerFrame, holdFrames = 240 / stepsPerFrame
+        for frame in 0..<(pressFrames + workFrames + holdFrames) {
+            for shell in shells {
+                guard let tool = shell.tool else { continue }
+                if frame < pressFrames {
+                    if pressing[shell.id] == nil, framed.importedPress(for: shell.id) != nil { pressing[shell.id] = 0 }
+                    if let pushed = pressing[shell.id] {
+                        pressing[shell.id] = min(0.03, pushed + 0.001 * substeps)
+                    } else {
+                        descent[shell.id] = min(0.2, (descent[shell.id] ?? 0) + 0.002 * substeps)
+                    }
+                }
+                let rocking = frame < pressFrames + workFrames ? max(0, frame - pressFrames) : 0
+                let travel = (descent[shell.id] ?? 0) + (pressing[shell.id] ?? 0) +
+                    0.002 * sin(Float(rocking) * .pi / 8)
+                for scene in scenes { scene.setPosition(shell.toolStart - [0, travel, 0], for: tool) }
+            }
+            // Alternate which scene runs first, so neither always meets the warmer caches. The process's
+            // CPU time, over all its threads, is the work itself, apart from other processes' load.
+            for order in frame.isMultiple(of: 2) ? [0, 1] : [1, 0] {
+                let started = Date(), cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+                if order == 0 {
+                    for _ in 0..<stepsPerFrame { single.advance(by: step) }
+                } else {
+                    framed.advance(by: substeps * step)
+                }
+                let wall = Date().timeIntervalSince(started) * 1000
+                let work = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu) / 1e6
+                if order == 0 {
+                    singleTimes.append(wall)
+                    singleWork.append(work)
+                } else {
+                    framedTimes.append(wall)
+                    framedWork.append(work)
+                }
+            }
+            try requireSame("frame \(frame)")
+        }
+        try OffscreenCheck.require(pressing.count == shells.count, "every tool reaches its balloon")
+        func summary(_ times: ArraySlice<Double>) -> String {
+            let sorted = times.sorted()
+            return String(format: "mean %.2f ms, median %.2f ms, p95 %.2f ms, max %.2f ms",
+                          sorted.reduce(0, +) / Double(sorted.count), sorted[sorted.count / 2],
+                          sorted[sorted.count * 95 / 100], sorted.last ?? 0)
+        }
+        // The first frames descend through open air and are not reported.
+        let phases = [("pressing", pressFrames / 2..<pressFrames), ("rocking", pressFrames..<pressFrames + workFrames),
+                      ("holding", pressFrames + workFrames..<framedTimes.count)]
+        for (name, frames) in phases {
+            print("\(stepsPerFrame) steps per frame, \(name) frames \(frames.lowerBound)..<\(frames.upperBound): " +
+                  "one call \(summary(framedTimes[frames])); " +
+                  "\(stepsPerFrame) single-step calls \(summary(singleTimes[frames]))")
+            print("  CPU time over all threads: one call \(summary(framedWork[frames])); " +
+                  "\(stepsPerFrame) single-step calls \(summary(singleWork[frames]))")
+        }
+        for shell in shells {
+            let layers = framed.importedMembraneSurfaces[shell.id]?.authoringLayers ?? []
+            print("\(shell.name): force \(layers.contains(.force) ? "shown" : "hidden under the press") after holding")
+        }
+
+        // Paused: the same saved project and the same crossing judgements (BX-23).
+        var saved: [Data] = []
+        for scene in scenes {
+            scene.isPaused = true
+            scene.recheckPlacementWithoutReuse()
+            saved.append(try scene.makeProjectDocument(photography: PhotoBackground()).encodedJSON())
+        }
+        try OffscreenCheck.require(saved[0] == saved[1], "one-call frames save the same project as single steps")
+        try saved[1].write(to: outputDirectory.appendingPathComponent("frames-\(stepsPerFrame).bbproj"), options: .atomic)
+        func flagged(_ scene: SceneState) -> [String] {
+            scene.penetrationHighlightIDs.compactMap { scene.workspaceObject($0)?.name }.sorted()
+        }
+        print("BX-23 after pausing: flagged \(flagged(single)) / \(flagged(framed))")
+        try OffscreenCheck.require(single.penetrationHighlightIDs == framed.penetrationHighlightIDs &&
+                                   single.penetrationHighlightIDs.isEmpty && framed.physicsHold == nil,
+                                   "pressed shells clear their props after pausing in both")
+        if let shell = shells.last, let tool = shell.tool, let settled = framed.workspaceObject(tool)?.position {
+            for scene in scenes {
+                scene.setPosition(settled - [0, 0.003, 0], for: tool)
+                scene.isPaused = false
+            }
+            print("BX-23 \(shell.name) prop 3 mm deeper: flagged \(flagged(single)) / \(flagged(framed))")
+            try OffscreenCheck.require(scenes.allSatisfy { $0.isPaused && $0.penetrationHighlightIDs.contains(tool) },
+                                       "\(shell.name) a paused prop pushed into the press is flagged in both")
+            for scene in scenes {
+                scene.setPosition(settled, for: tool)
+                scene.recheckPlacementWithoutReuse()
+            }
+            print("BX-23 \(shell.name) prop back at its settled pose: flagged \(flagged(single)) / \(flagged(framed))")
+            try OffscreenCheck.require(scenes.allSatisfy {
+                $0.isPaused && $0.penetrationHighlightIDs.isEmpty && $0.physicsHold == nil
+            }, "\(shell.name) the prop back at its settled pose is clear in both")
+        }
+        print("BalloonBox balloon surface frame check passed: \(framedTimes.count) frames of " +
+              "\(stepsPerFrame) steps match single steps (\(saved[1].count) bytes saved)")
+    }
+
+    /// The row of balloons with every layer authored while paused and a tilted prop above each.
+    private static func authored(_ balloons: [URL], pressProp: URL) async throws
+        -> (scene: SceneState, shells: [Shell], rowEnd: Float) {
+        var (scene, shells, rowEnd) = try await layout(balloons, report: true)
+        let heartID = shells[0].id
 
         // Author on each shell while paused: an outward sculpt, an outward force, a dragged anchor.
         for index in shells.indices {
@@ -103,35 +281,14 @@ enum BalloonSurfaceCheck {
             shells[index].toolStart = start
         }
         scene.selection = nil
+        return (scene, shells, rowEnd)
+    }
 
-        scene.isPaused = false
-        try OffscreenCheck.require(!scene.isPaused, "clear placement lets physics continue")
-        // Lower each tool until its balloon reports a press, then push a further 3 cm and hold.
-        var descent: [UUID: Float] = [:]
-        var pressing: [UUID: Float] = [:]
-        var stepTimes: [Double] = []
-        var contactSteps: [String] = []
-        for _ in 1...260 {
-            for shell in shells {
-                guard let tool = shell.tool else { continue }
-                if pressing[shell.id] == nil, scene.importedPress(for: shell.id) != nil {
-                    pressing[shell.id] = 0
-                    contactSteps.append("\(shell.name) #\(stepTimes.count)")
-                }
-                if let pushed = pressing[shell.id] {
-                    pressing[shell.id] = min(0.03, pushed + 0.001)
-                } else {
-                    descent[shell.id] = min(0.2, (descent[shell.id] ?? 0) + 0.002)
-                }
-                let travel = (descent[shell.id] ?? 0) + (pressing[shell.id] ?? 0)
-                scene.setPosition(shell.toolStart - [0, travel, 0], for: tool)
-            }
-            let started = Date()
-            scene.advance(by: step)
-            stepTimes.append(Date().timeIntervalSince(started) * 1000)
-        }
-        scene.isPaused = true
-        try OffscreenCheck.require(pressing.count == shells.count, "every tool reaches its balloon")
+    /// The single-step pass's checks after its press: timings, paused crossings, layers, photography,
+    /// save and reopen, and the images.
+    private static func finish(_ scene: SceneState, shells: [Shell], stepTimes: [Double], contactSteps: [String],
+                               balloons: [URL], overview: WorkspaceCamera, closeUp: (Shell) -> WorkspaceCamera,
+                               outputDirectory: URL) async throws {
         let sorted = stepTimes.sorted()
         let late = stepTimes.suffix(200).sorted()
         print(String(format: "physics step with %d deformed shells: median %.2f ms, p95 %.2f ms, max %.2f ms " +
