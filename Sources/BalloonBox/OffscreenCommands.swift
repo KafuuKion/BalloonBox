@@ -3,7 +3,8 @@ import AppKit
 import Foundation
 
 /// Command-line diagnostics for the separate offscreen build (`BBOX_OFFSCREEN=1 bash Scripts/build_app.sh`).
-/// Every mode runs without an activated application or a visible window, so it never takes focus.
+/// Every mode runs without an activated application or a visible window, so it never takes focus,
+/// except `--onscreen-frame-rate`, which shows the workspace in front for about a minute.
 @MainActor
 enum OffscreenCommands {
     /// Returns false when the first argument is not an offscreen command, so the normal app starts.
@@ -21,7 +22,7 @@ enum OffscreenCommands {
     private static let commands: Set<String> = [
         "--self-check", "--check-packaged-resources",
         "--offscreen-check", "--offscreen-import-check", "--offscreen-layout-check",
-        "--offscreen-workspace-navigation-check", "--offscreen-action-history-check",
+        "--offscreen-workspace-navigation-check", "--offscreen-action-history-check", "--onscreen-frame-rate",
         "--offscreen-named-camera-view-selection", "--offscreen-object-png-check",
         "--offscreen-fixed-photo-object-edit-check", "--offscreen-prop-rigid-interaction-check",
         "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
@@ -69,6 +70,10 @@ enum OffscreenCommands {
             let photo = arguments.count == 4 ? url(3) : nil
             try await ProjectActionHistoryCheck.run(modelURL: arguments.count >= 3 ? url(2) : nil, photoURL: photo)
             if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
+        case "--onscreen-frame-rate":
+            guard (3...5).contains(arguments.count) else { usage("--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz]") }
+            try await OnscreenFrameRate.run(output: url(2), round: arguments.count >= 4 ? url(3) : nil,
+                                            heart: arguments.count == 5 ? url(4) : nil)
         case "--offscreen-named-camera-view-selection":
             try await ProjectActionHistoryCheck.checkNamedCameraViewSelection()
         case "--offscreen-object-png-check":
