@@ -894,8 +894,17 @@ extension PhotoGPUPreview {
             return Int32(masks.firstIndex { $0.objectID == id } ?? -1)
         })
         let capacity: Int
+        #if BALLOONBOX_OFFSCREEN
+        // Diagnostic builds only: BBOX_PHOTO_FRAGMENT_CAPACITY starts every frame's list that small, to exercise the
+        // overflow that renders the frame again.
+        let forced = ProcessInfo.processInfo.environment["BBOX_PHOTO_FRAGMENT_CAPACITY"].flatMap(Int.init)
+        #else
+        let forced: Int? = nil
+        #endif
         if let fragmentCapacity {
             capacity = fragmentCapacity
+        } else if let forced {
+            capacity = max(1, forced)
         } else if let hint = fragmentHints.withLock({ $0[count] }) {
             capacity = max(1 << 16, hint + hint / 4)
         } else {
