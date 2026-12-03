@@ -28,12 +28,16 @@ final class SimulationClockView: NSView {
     private var lastFrame: CFTimeInterval?
     private var revision: UUID?
     private var lastStepEnd: CFTimeInterval = 0
+    private var lastStepDuration: CFTimeInterval = 0
+    /// The last time the display link was seen alive: its last callback, or the end of the step it ran.
     private var lastDisplayFrame: CFTimeInterval = 0
 
     /// The former timer's cap on one update's elapsed time.
     private static let longestUpdate: CFTimeInterval = 0.05
-    /// After a step, the main actor keeps this long for input and drawing, as the former timer did.
+    /// After a step longer than a refresh, the main actor keeps this long for input and drawing,
+    /// as the former timer did. Shorter steps run on every refresh.
     private static let idleAfterStep: CFTimeInterval = 0.008
+    private static let refreshBudget: CFTimeInterval = 1.0 / 60
     /// While no display frame arrives (an occluded or minimised window), keep the former 60 Hz timer.
     private static let fallbackInterval: Duration = .nanoseconds(16_666_667)
     private static let displaySilence: CFTimeInterval = 0.05
@@ -55,7 +59,11 @@ final class SimulationClockView: NSView {
                 try? await Task.sleep(for: Self.fallbackInterval, tolerance: .milliseconds(1))
                 guard let self, !Task.isCancelled else { return }
                 let now = CACurrentMediaTime()
-                if now - self.lastDisplayFrame > Self.displaySilence { self.step(at: now) }
+                // Only when no refresh arrives at all: a long step delays the next refresh, it does not stop it.
+                if now - self.lastDisplayFrame > Self.displaySilence,
+                   now - self.lastStepEnd >= Self.idleAfterStep {
+                    self.step(at: now)
+                }
             }
         }
     }
@@ -68,13 +76,18 @@ final class SimulationClockView: NSView {
     }
 
     @objc private func displayFrame(_ link: CADisplayLink) {
-        lastDisplayFrame = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        lastDisplayFrame = now
+        if lastStepDuration > Self.refreshBudget, now - lastStepEnd < Self.idleAfterStep { return }
         // Successive target times differ by whole display frames, so the fixed substeps divide evenly.
         step(at: link.targetTimestamp)
+        // A long step only delays the next refresh; the fallback timer must not take it for silence.
+        lastDisplayFrame = CACurrentMediaTime()
     }
 
     private func step(at frame: CFTimeInterval) {
-        guard let state, CACurrentMediaTime() - lastStepEnd >= Self.idleAfterStep else { return }
+        let start = CACurrentMediaTime()
+        guard let state else { return }
         guard let lastFrame else {
             self.lastFrame = frame
             revision = state.simulationClockRevision
@@ -91,5 +104,6 @@ final class SimulationClockView: NSView {
         revision = currentRevision
         self.lastFrame = frame
         lastStepEnd = CACurrentMediaTime()
+        lastStepDuration = lastStepEnd - start
     }
 }
