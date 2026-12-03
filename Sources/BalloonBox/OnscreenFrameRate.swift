@@ -139,6 +139,7 @@ enum OnscreenFrameRate {
             let start = CACurrentMediaTime()
             let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let process = processCPUSeconds()
+            let fieldTexts = LiveCoordinateTextField.shownTextChanges
             frames.begin()
             busy.begin(at: start)
             driver.begin(at: start, step: step)
@@ -150,6 +151,9 @@ enum OnscreenFrameRate {
             let seconds = end - start
             let mainCPU = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpu) / 1e6
             var notes = checks()
+            // How often the inspector's live position and rotation fields showed a new rounded value.
+            notes["inspectorFieldTextChangesPerSecond"] =
+                String(format: "%.1f", Double(LiveCoordinateTextField.shownTextChanges - fieldTexts) / seconds)
             notes["windowVisible"] = "\(window.occlusionState.contains(.visible))"
             notes["windowKey"] = "\(window.isKeyWindow)"
             notes["appActive"] = "\(app.isActive)"
@@ -281,8 +285,15 @@ enum OnscreenFrameRate {
         try OffscreenCheck.require(!state.isPaused, "\(name) physics resumes without a placement hold")
         var travel: Float = 0
         var contact: (travel: Float, time: Double)?
+        // Display refreshes that found a newly published membrane shape: the press content rate.
+        var membraneChanges = 0
+        var membraneRevision = state.membraneGeometryRevision
         try await measure(name, "Running: \(url.lastPathComponent) fixed with the local trial membrane; a box lowered " +
                           "at 10 cm/s until it presses, then pushed 0-3 cm in and out every 2 s", { t in
+            if state.membraneGeometryRevision != membraneRevision {
+                membraneChanges += 1
+                membraneRevision = state.membraneGeometryRevision
+            }
             if let contact {
                 travel = contact.travel + 0.015 * (1 - Float(cos(2 * Double.pi * (t - contact.time) / 2)))
             } else if state.importedPress(for: id) != nil {
@@ -297,6 +308,7 @@ enum OnscreenFrameRate {
                     "sizeMillimetres": String(format: "%.0f×%.0f×%.0f", object.size.x * 1000, object.size.y * 1000,
                                               object.size.z * 1000),
                     "firstPressAtSeconds": contact.map { String(format: "%.2f", $0.time) } ?? "none",
+                    "displayFramesWithMembraneChange": "\(membraneChanges)",
                     "pressAtEndMillimetres": String(format: "%.1f", press * 1000), "paused": "\(state.isPaused)"]
         })
         state.isPaused = true
