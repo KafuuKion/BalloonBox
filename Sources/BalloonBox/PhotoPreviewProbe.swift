@@ -13,6 +13,8 @@ final class PhotoPreviewProbe {
     enum Kind: String, Codable {
         /// A lightweight drag frame from `renderObjectDrag`, also when retained after release.
         case drag
+        /// A drag-pipeline frame of the released pose, shown after a release (or an early grab) until the next frame.
+        case quick
         /// The sharp composite a lens render shows before its depth of field is ready.
         case lensInput
         /// A finished editing (or full-size) frame.
