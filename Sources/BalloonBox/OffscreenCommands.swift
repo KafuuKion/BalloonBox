@@ -135,11 +135,13 @@ enum OffscreenCommands {
             })
 
         case "--offscreen-carrier-regression-check":
-            guard (5...6).contains(arguments.count) else {
-                usage("--offscreen-carrier-regression-check <output-directory> <donut.usdz> <rod.usdz> [round_normal.usdz]")
+            guard (5...7).contains(arguments.count) else {
+                usage("--offscreen-carrier-regression-check <output-directory> <donut.usdz> <rod.usdz> " +
+                      "[round_normal.usdz [WidePad.usdz]]")
             }
             try await CarrierRegressionCheck.run(output: url(2), donut: url(3), rod: url(4),
-                                                 roundNormal: arguments.count == 6 ? url(5) : nil)
+                                                 roundNormal: arguments.count >= 6 ? url(5) : nil,
+                                                 widePad: arguments.count == 7 ? url(6) : nil)
 
         // Project save and reopen in separate processes.
         case "--offscreen-project-checkpoint-save":

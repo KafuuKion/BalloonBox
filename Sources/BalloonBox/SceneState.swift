@@ -422,10 +422,12 @@ final class SceneState {
     private func finishDeferredRoundPadCheck(on roundID: UUID) {
         guard deferredRoundPadChecks.remove(roundID) != nil,
               let item = roundPadPreparations[roundID], let basis = item.basis,
-              let round = workspaceObject(roundID), round.fixed, case .imported(let model) = round.kind,
+              let round = workspaceObject(roundID), round.fixed, round.participatesInPhysics,
+              case .imported(let model) = round.kind,
               model.id == item.key.balloonModel, let shell = model.rigidContact,
               let anchor = soleSurfaceAnchor(on: roundID), canSolveSurfaceAnchor(on: roundID),
-              let tool = workspaceObject(item.key.toolID), tool.fixed, case .imported(let toolModel) = tool.kind,
+              let tool = workspaceObject(item.key.toolID), tool.fixed, tool.participatesInPhysics,
+              case .imported(let toolModel) = tool.kind,
               toolModel.id == item.key.toolModel, let padMesh = toolModel.rigidContact else { return }
         let held = roundPadSupports[roundID]
         guard held == nil || held?.toolID == tool.id else { return }
@@ -1212,10 +1214,11 @@ final class SceneState {
 
     /// The existing viewport starts manipulation before a drag. Plain coordinate
     /// edits and all paused placement still use the ordinary penetration gate.
+    /// A pad or Round out of physics (BX-38) neither presses nor is pressed.
     private func prepareRoundPadTranslation(from previous: SceneObject, to moved: SceneObject,
                                             at toolIndex: Int) -> [UUID] {
         guard !paused, manipulatedID == previous.id, moved.position != previous.position,
-              previous.fixed, !previous.isBalloon, case .imported(let tool) = previous.kind,
+              previous.fixed, !previous.isBalloon, previous.participatesInPhysics, case .imported(let tool) = previous.kind,
               tool.sceneResource?.sha256 == RoundPadRefinement.widePadSHA256,
               let padMesh = tool.rigidContact else { return [] }
         let candidates = activeRoundAnchorIDs
@@ -1225,7 +1228,7 @@ final class SceneState {
         let oldPad = MembranePose(previous)
         let newPad = MembranePose(moved)
         var changed: [UUID] = []
-        for round in objects where round.fixed && candidates.contains(round.id) {
+        for round in objects where round.fixed && round.participatesInPhysics && candidates.contains(round.id) {
             guard canSolveSurfaceAnchor(on: round.id), let anchor = soleSurfaceAnchor(on: round.id),
                   case .imported(let model) = round.kind, let shell = model.rigidContact else { continue }
             let held = roundPadSupports[round.id]
@@ -1308,12 +1311,12 @@ final class SceneState {
     /// Returns the Rounds this pad is placed against, whether their preparation is kept or started.
     @discardableResult
     private func prepareRoundPadRefinement(for tool: SceneObject, only balloonID: UUID? = nil) -> Set<UUID> {
-        guard tool.fixed, !tool.isBalloon, case .imported(let padModel) = tool.kind,
+        guard tool.fixed, !tool.isBalloon, tool.participatesInPhysics, case .imported(let padModel) = tool.kind,
               padModel.sceneResource?.sha256 == RoundPadRefinement.widePadSHA256,
               let bounds = padModel.rigidContact?.nodes.first?.bounds else { return [] }
         var placed: Set<UUID> = []
         let pose = MembranePose(tool)
-        for ball in objects where ball.fixed && (balloonID == nil || ball.id == balloonID) {
+        for ball in objects where ball.fixed && ball.participatesInPhysics && (balloonID == nil || ball.id == balloonID) {
             guard let anchor = soleSurfaceAnchor(on: ball.id), anchor.checkpoint.isEnabled,
                   canSolveSurfaceAnchor(on: ball.id), case .imported(let model) = ball.kind,
                   model.isExactRoundNormalCarrier else { continue }
@@ -1382,13 +1385,14 @@ final class SceneState {
     /// Paused placement leaves the existing membrane snapshot frozen. On
     /// resume, or after moving a tool outside a normal drag, drop its former
     /// contact only when the uncompressed anchored surface is actually clear.
+    /// BX-38: a pad out of physics no longer holds its press; a Round out of physics keeps its shape.
     private func releaseClearRoundPadSupports(toolID: UUID?) {
         for (id, support) in roundPadSupports where toolID == nil || support.toolID == toolID {
-            guard let round = workspaceObject(id), case .imported(let balloon) = round.kind,
+            guard let round = workspaceObject(id), round.participatesInPhysics, case .imported(let balloon) = round.kind,
                   let shell = balloon.rigidContact, let anchor = soleSurfaceAnchor(on: id),
                   canSolveSurfaceAnchor(on: id) else { continue }
             let frame = MembranePose(round)
-            if let tool = workspaceObject(support.toolID), case .imported(let model) = tool.kind,
+            if let tool = workspaceObject(support.toolID), tool.participatesInPhysics, case .imported(let model) = tool.kind,
                let pad = model.rigidContact {
                 let pose = MembranePose(tool)
                 let pinned = anchor.surface(over: unanchoredImportedSurface(on: id),
@@ -1710,6 +1714,10 @@ final class SceneState {
         objects[index].physicsEnabled = enabled
         objects[index].velocity = .zero
         objects[index].angularVelocity = .zero
+        // A WidePad held press follows the same rule as a stepped press: running, a pad leaving physics lets
+        // go at once (paused, on resume). Back in physics, a pad or Round prepares its refinement again.
+        if enabled { for object in objects { prepareRoundPadRefinement(for: object) } }
+        if !paused { releaseClearRoundPadSupports(toolID: nil) }
         refreshMissingPhysicsResources()
         if !paused && !physicsResumeBlockers.isEmpty { isPaused = true }
     }
