@@ -171,7 +171,15 @@ private struct PhotoMaterialEditor: View {
             .help("未被镜面反射的光在每层膜表面散射的份额。0 为完全透明，1 只显示表面颜色。")
         ColorPicker("吸收颜色（每毫米）", selection: color(\.absorptionColor), supportsOpacity: false)
             .help("白光在材质内走过 1 毫米后保留的颜色。")
-        slider("吸收强度", value: $draft.absorptionDensity, in: 0...10)
+        LabeledContent("吸收强度") {
+            HStack {
+                Slider(value: $draft.absorptionDensity, in: 0...10)
+                TextField("吸收强度", value: $draft.absorptionDensity, format: .number.precision(.significantDigits(1...3)))
+                    .labelsHidden()
+                    .frame(width: 56)
+            }
+        }
+        .help("吸收颜色按每毫米计算。实心道具较厚时可输入 0.01 以下的小值，例如 0.002。")
         Picker("膜厚", selection: Binding(
             get: { draft.filmThicknessMM != nil },
             set: { film in draft.filmThicknessMM = film ? parsedThickness ?? PhotoMaterialParameters.defaultFilmMM : nil }

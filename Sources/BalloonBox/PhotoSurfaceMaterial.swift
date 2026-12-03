@@ -98,7 +98,9 @@ enum PhotoMaterialStart: String, CaseIterable, Identifiable, Sendable {
                          absorptionColor: SIMD3(0.95, 0.18, 0.24), absorptionDensity: 1,
                          filmThicknessMM: singleSurface ? 0.1 : nil, refractiveIndex: 1.52, roughness: 0.35)
         case .glass:
-            return .init(surfaceColor: .one, opacity: 0, absorptionColor: SIMD3(0.985, 0.995, 0.99), absorptionDensity: 1,
+            // Clear, like a plain glass shader. Absorption is per millimetre, so even a faint tint at density 1
+            // would turn a solid prop tens of centimetres across black. Tint it with a small density instead.
+            return .init(surfaceColor: .one, opacity: 0, absorptionColor: .one, absorptionDensity: 0,
                          filmThicknessMM: nil, refractiveIndex: 1.5, roughness: 0)
         }
     }
