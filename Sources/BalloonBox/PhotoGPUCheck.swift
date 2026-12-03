@@ -313,7 +313,7 @@ enum PhotoGPUCheck {
         var name = "vrm-photo-" + url.deletingPathExtension().lastPathComponent
         if let lens {
             photography.setLensSettings(lens.settings)
-            name += lens == .round ? "-lens-round" : "-lens-bladed"
+            name = (lens == .round ? "lens-round-" : "lens-bladed-") + name
         }
         let request = try photography.prepareRender(objects: [], avatars: [subject])
         var scenario = Scenario(name: name, request: request, depthRevision: photography.depthEditRevision)

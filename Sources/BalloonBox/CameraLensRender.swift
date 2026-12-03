@@ -1,7 +1,7 @@
 import Foundation
 
 enum CameraLensRender {
-    private static let previewBandLimit = 21
+    static let previewBandLimit = 21
 
     // Constant-weight horizontal spans cover one row at full quality and can
     // cover a band of adjacent rows in the editing preview.
@@ -81,7 +81,8 @@ enum CameraLensRender {
     /// inverse depth (1 nearest). An invalid depth sample retains its input pixel.
     static func apply(_ source: [SIMD4<Float>], depth: [Float], relative: Bool,
                       width: Int, height: Int, lens: CameraLensSettings,
-                      radii override: [Float]? = nil, cancelled: () -> Bool = { false }) -> [SIMD4<Float>]? {
+                      radii override: [Float]? = nil, gpu: CameraLensGPU? = nil,
+                      cancelled: () -> Bool = { false }) -> [SIMD4<Float>]? {
         guard width > 0, height > 0, width <= Int.max / height,
               source.count == width * height, depth.count == source.count,
               override == nil || override?.count == source.count, !cancelled() else { return nil }
@@ -113,6 +114,9 @@ enum CameraLensRender {
                 radii[index] = radius
                 if radius != invalid { halo = max(halo, abs(Int(radius))) }
             }
+        }
+        if let gpu {
+            return try? gpu.blur(source, radii: radii, halo: halo, width: width, height: height, lens: lens, simplified: false)
         }
         return scatter(source, radii: radii, halo: halo, width: width, height: height, lens: lens, cancelled: cancelled)
     }
@@ -233,6 +237,59 @@ enum CameraLensRender {
             }
         }
         return output
+    }
+
+    /// The scatter's kernels for the GPU gather (BX-41): every (radius, field) the frame uses, its spans expanded to
+    /// a dense (2R + 1) × (2R + 1) table of weights, and an index of 81 radii × 9 × 9 fields giving each table's
+    /// offset (-1 where unused). The spans and their weights are this file's own `kernel`.
+    static func denseKernels(radii: [Int8], width: Int, height: Int, lens: CameraLensSettings, preview: Bool)
+        -> (index: [Int32], tables: [Float], fieldX: [Int8], fieldY: [Int8]) {
+        let diagonal = hypot(Double(width), Double(height))
+        let useField = lens.catsEye != 0 || lens.rotationRadians != 0
+        func field(_ coordinate: Int, dimension: Int) -> Int {
+            useField ? Int(((Double(2 * coordinate + 1 - dimension) / diagonal) * 4).rounded()) : 0
+        }
+        let fieldX = (0..<width).map { Int8(field($0, dimension: width)) }
+        let fieldY = (0..<height).map { Int8(field($0, dimension: height)) }
+        // The keys in use, gathered per band of rows.
+        let words = (81 * 81 + 63) / 64
+        let bands = min(height, 64)
+        var used = [UInt64](repeating: 0, count: bands * words)
+        used.withUnsafeMutableBufferPointer { storage in
+            let bits = UncheckedSendableBuffer(storage)
+            DispatchQueue.concurrentPerform(iterations: bands) { band in
+                let base = band * words
+                for y in (band * height / bands)..<((band + 1) * height / bands) {
+                    let fy = Int(fieldY[y])
+                    for x in 0..<width {
+                        let r = Int(radii[y * width + x])
+                        guard r != 0, r != Int(Int8.min) else { continue }
+                        let key = ((r + 40) * 9 + Int(fieldX[x]) + 4) * 9 + fy + 4
+                        bits.buffer[base + key / 64] |= 1 << UInt64(key % 64)
+                    }
+                }
+            }
+        }
+        var index = [Int32](repeating: -1, count: 81 * 81)
+        var tables: [Float] = []
+        for key in 0..<(81 * 81) {
+            let word = key / 64, bit = UInt64(1) << UInt64(key % 64)
+            guard (0..<bands).contains(where: { used[$0 * words + word] & bit != 0 }) else { continue }
+            let radius = key / 81 - 40, fx = (key / 9) % 9 - 4, fy = key % 9 - 4
+            let spans = kernel(Key(radius: radius, fieldX: fx, fieldY: fy), lens, preview: preview)
+            let r = abs(radius), size = 2 * r + 1
+            index[key] = Int32(tables.count)
+            var table = [Float](repeating: 0, count: size * size)
+            for span in spans {
+                for row in span.rows where (-r...r).contains(row) {
+                    for column in max(-r, span.first)..<min(r + 1, span.end) {
+                        table[(row + r) * size + column + r] = Float(span.weight)
+                    }
+                }
+            }
+            tables += table
+        }
+        return (index, tables, fieldX, fieldY)
     }
 
     static func sharpBackdrop(_ x: Int, _ y: Int, _ radius: Int, _ width: Int, _ height: Int,
