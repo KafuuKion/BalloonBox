@@ -11,7 +11,7 @@ using namespace metal;
 using namespace metal::raytracing;
 
 constant uint NONE = 0xffffffffu;
-constant float MIN_BRANCH_WEIGHT = 1.0f / 65536.0f;
+constant float MIN_BRANCH_WEIGHT = 1.0f / 4096.0f; // same cutoff as PhotoRayTracer.minimumBranchWeight
 constant float NEAR_DEPTH = 0.01f;
 #define MAX_PENDING 12
 #define MAX_PASSED 8

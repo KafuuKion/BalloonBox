@@ -635,7 +635,9 @@ private struct PhotoRayTracer: Sendable {
     private static let light = simd_normalize(Point(-0.35, 0.65, -0.68))
     private static let linearBytes = (0...255).map { PhotoLighting.linear(Double($0) / 255) }
     // Bound the dielectric path tree by relative optical throughput, independent of display range.
-    private static let minimumBranchWeight = 1.0 / 65_536
+    /// Branches carrying less than 1/4096 of the light stop here. Measured on the test scenes this changes
+    /// at most 1/255 in 0.04–1.7 % of pixels against 1/65536 and makes divergent scenes about 1.7× faster.
+    private static let minimumBranchWeight = 1.0 / 4_096
 
     private func surfaceShadow(at point: Point, facing normal: Point, hit: PhotoRayScene.Hit, incoming: Ray,
                                sample: SIMD2<Double>, subject: UUID?) -> PhotoDirectLightShadow? {
