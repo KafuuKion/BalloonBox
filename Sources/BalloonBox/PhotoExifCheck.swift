@@ -12,6 +12,9 @@ enum PhotoExifCheck {
     // specific to this test folder exercises the app's preferences without editing the user's.
     static func run(phase: String, photoURL: URL, output: URL) async throws {
         guard ["first", "off", "on"].contains(phase) else { throw PhotoCheckError("EXIF检查阶段应为first、off或on。") }
+        // Create the folder first: standardizing drops /private from /private/tmp paths only once they exist,
+        // so the first phase would otherwise name a different preferences domain than the later ones.
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let id = SHA256.hash(data: Data(output.standardizedFileURL.path.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
         let domain = "local.balloonbox.exif-check." + id
         let defaults = try OffscreenCheck.value(UserDefaults(suiteName: domain), "test preferences domain")
