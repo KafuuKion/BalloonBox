@@ -26,7 +26,7 @@ enum OffscreenCommands {
         "--offscreen-fixed-photo-object-edit-check", "--offscreen-prop-rigid-interaction-check",
         "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
         "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check",
-        "--offscreen-balloon-surface-check",
+        "--offscreen-balloon-surface-check", "--offscreen-free-balloon-check",
         "--offscreen-project-checkpoint-save", "--offscreen-project-checkpoint-reopen",
         "--offscreen-photo-check", "--offscreen-photo-set-check", "--offscreen-camera-lens-check",
         "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
@@ -104,6 +104,14 @@ enum OffscreenCommands {
             try await BalloonSurfaceCheck.run(outputDirectory: url(2), balloons: arguments.dropFirst(4).map {
                 URL(fileURLWithPath: $0)
             }, pressProp: url(3))
+
+        case "--offscreen-free-balloon-check":
+            guard arguments.count >= 4 else {
+                usage("--offscreen-free-balloon-check <output-directory> <balloon.usdz> [balloon.usdz ...]")
+            }
+            try await FreeBalloonCheck.run(outputDirectory: url(2), balloons: arguments.dropFirst(3).map {
+                URL(fileURLWithPath: $0)
+            })
 
         // Project save and reopen in separate processes.
         case "--offscreen-project-checkpoint-save":
