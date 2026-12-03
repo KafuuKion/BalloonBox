@@ -23,7 +23,6 @@ enum PhotoExifCheck {
         let include = option.state == .on
         try OffscreenCheck.require(option.isEnabled && include == (phase != "off") &&
                                    include == PhotoExportPreferences.includesCaptureMetadata(in: defaults), "restore EXIF choice in process \(ProcessInfo.processInfo.processIdentifier)")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         // Any camera photo with depth works: exported capture fields must equal the source's own.
         let sourceInfo = try properties(photoURL)
         let sourceExif = sourceInfo[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
@@ -67,7 +66,7 @@ enum PhotoExifCheck {
                                        (info[kCGImagePropertyGPSDictionary as String] != nil) == (include && sourceGPS),
                                        "discard source focus coordinates; GPS follows the source and the EXIF choice")
         }
-        try PhotoHDRCheck.readExport(url: heic)
+        try PhotoHDRCheck.readExport(url: heic, masterHasHighlights: frame.image.calculatedContentHeadroom > 1.05)
         let depth = try depthMap(heic)
         if phase != "first" {
             let initial = try depthMap(output.appendingPathComponent("first.heic"))

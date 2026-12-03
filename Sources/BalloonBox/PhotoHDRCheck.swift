@@ -48,12 +48,14 @@ enum PhotoHDRCheck {
         return (decoded, bits)
     }
 
-    static func readExport(url: URL) throws {
+    /// A master without highlights, such as a night photo whose gain map adds none, only needs the HDR container.
+    static func readExport(url: URL, masterHasHighlights: Bool = true) throws {
         let (decoded, bits) = try decodeHDRFile(url)
         let samples = pixels(decoded, longestEdge: 576)
         let peak = maximumLuminance(samples)
         let wide = widePixels(samples)
-        try OffscreenCheck.require(peak > 1.05 && wide > 50, "independent system HDR decode retains highlights and colors outside sRGB")
+        try OffscreenCheck.require(!masterHasHighlights || peak > 1.05 && wide > 50,
+                                   "independent system HDR decode retains highlights and colors outside sRGB")
         print("\(url.lastPathComponent): \(decoded.width)x\(decoded.height), \(bits)-bit; \(samples.count) independently sampled pixels, peak Y \(peak), \(wide) outside-sRGB pixels, reader PID \(ProcessInfo.processInfo.processIdentifier)")
     }
 }
