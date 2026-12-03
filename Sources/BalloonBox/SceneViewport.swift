@@ -2829,6 +2829,17 @@ extension WorkspaceARView {
         state?.selection = object.id
         return object.id
     }
+
+    /// The scene this viewport shows inside the real workspace.
+    var offscreenSceneState: SceneState? { state }
+
+    var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
+
+    /// The object whose body a left press at this view point would drag, not one of its handles.
+    func offscreenBodyGrab(at point: CGPoint) -> UUID? {
+        guard let hit = objectHit(at: point), handle(at: point, objectHit: hit) == nil else { return nil }
+        return hit.object.id
+    }
 }
 
 extension SceneViewport {
