@@ -288,6 +288,23 @@ enum SceneDocumentPanels {
         return await selectedURL(from: panel)
     }
 
+    /// One entry relinks everyone missing this motion file; it names who uses it.
+    static func relinkMotionTitle(_ file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject]) -> String {
+        var names: [String] = []
+        for name in people.map(\.name) where !names.contains(name) { names.append(name) }
+        let listed = names.prefix(3).joined(separator: "、")
+        let users = names.count == people.count && names.count <= 3 ? listed : listed + " 等 \(people.count) 人"
+        return "重新关联动作「\(file.resource.filename)」（\(users)）…"
+    }
+
+    static func chooseMotionResource(for file: SceneDocument.Avatar.Motion) async -> URL? {
+        let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
+        let panel = openPanel(title: "重新关联「\(file.resource.filename)」", types: [type])
+        panel.prompt = "重新关联"
+        panel.message = "请选择与原件内容相同的VRM动作。各人物保存的时点、循环和速度不会重置。"
+        return await selectedURL(from: panel)
+    }
+
     static func choosePhotoResource(for record: SceneDocument.Photography) async -> URL? {
         let panel = openPanel(title: "重新关联「\(record.resource.filename)」", types: [.image])
         panel.prompt = "重新关联"

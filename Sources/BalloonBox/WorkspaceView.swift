@@ -213,6 +213,12 @@ struct BalloonWorkspaceView: View {
                         Task { await relinkAvatar(missing) }
                     }
                 }
+                // One entry per missing motion file: relinking it restores everyone who saved that file.
+                ForEach(vrm.unavailableMotionGroups, id: \.people[0].id) { group in
+                    Button(SceneDocumentPanels.relinkMotionTitle(group.file, people: group.people), systemImage: "link") {
+                        Task { await relinkMotion(group.file, for: group.people[0].id) }
+                    }
+                }
                 if let avatarID = vrm.activeID {
                     Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
                         state.sceneHistory?.removeSceneObject(avatarID)
@@ -310,6 +316,8 @@ struct BalloonWorkspaceView: View {
                 Task { await relinkResource(record) }
             }, relinkAvatar: { record in
                 Task { await relinkAvatar(record) }
+            }, relinkMotion: { file, id in
+                Task { await relinkMotion(file, for: id) }
             }, canExport: objectExportTask == nil && !editingBusy, export: exportObjects),
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
                                         navigationEnabled: !editingBusy && !filePickerVisible, exporting: $photoExporting)
@@ -1126,6 +1134,29 @@ struct BalloonWorkspaceView: View {
         }
     }
 
+    /// The same exact-content relink as 人物设置 offers; other people missing the same file come back in this step.
+    private func relinkMotion(_ file: SceneDocument.Avatar.Motion, for id: UUID) async {
+        guard !editingBusy, !filePickerVisible, vrm.unavailableMotion(for: id) == file else { return }
+        sceneFileBusy = true
+        state.beginDocumentOperation()
+        defer {
+            state.endDocumentOperation()
+            sceneFileBusy = false
+        }
+        guard let url = await SceneDocumentPanels.chooseMotionResource(for: file),
+              vrm.unavailableMotion(for: id) == file else { return }
+        do {
+            try await state.asyncEdit("重新关联人物动作") {
+                try await vrm.relinkMotion(from: url, for: id)
+                if photography.showsPreview { photography.refresh() }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            sceneFileMessage = "无法重新关联「\(file.resource.filename)」。\n\(error.localizedDescription)"
+        }
+    }
+
     private func exportObjects(_ ids: Set<UUID>, layout: ObjectExportLayout,
                                framing: ObjectExportFraming, format: ObjectExportFormat) {
         guard objectExportTask == nil, !editingBusy, !ids.isEmpty else { return }
@@ -1278,6 +1309,7 @@ private struct SceneObjectList: View {
     let state: SceneState
     let relink: (SceneDocument.Object) -> Void
     let relinkAvatar: (SceneDocument.Avatar) -> Void
+    let relinkMotion: (SceneDocument.Avatar.Motion, UUID) -> Void
     let canExport: Bool
     let export: (Set<UUID>, ObjectExportLayout, ObjectExportFraming, ObjectExportFormat) -> Void
 
@@ -1422,6 +1454,12 @@ private struct SceneObjectList: View {
                     Button(paused ? "继续此人物发束" : "暂停此人物发束",
                            systemImage: paused ? "play" : "pause") {
                         state.setVRMSpringPaused(!paused, for: id)
+                    }
+                }
+                if ids.count == 1, let id = ids.first, let motion = state.vrm.unavailableMotion(for: id),
+                   motion.resource.sha256 != nil {
+                    Button("重新关联动作「\(motion.resource.filename)」…", systemImage: "link") {
+                        relinkMotion(motion, id)
                     }
                 }
                 Menu("导出物体", systemImage: "square.and.arrow.up") {

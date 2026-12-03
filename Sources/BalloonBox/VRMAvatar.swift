@@ -1951,6 +1951,29 @@ final class VRMPhotoStage {
         for entry in restored { applyRelinkedAvatar(entry) }
     }
 
+    /// The saved motion this person cannot read, if any.
+    func unavailableMotion(for id: UUID) -> SceneDocument.Avatar.Motion? {
+        guard let character = characters[id], character.subjectIgnoringPose != nil else { return nil }
+        return character.unavailableMotion?.record
+    }
+
+    /// Available people whose saved motion is missing, grouped by the motion file's content. Relinking one
+    /// person restores the others in the same group, so each group needs one relink entry.
+    var unavailableMotionGroups: [(file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject])] {
+        var groups: [(file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject])] = []
+        for id in order {
+            guard let character = characters[id], let subject = character.subjectIgnoringPose,
+                  let record = character.unavailableMotion?.record,
+                  let digest = record.resource.sha256?.lowercased() else { continue }
+            if let index = groups.firstIndex(where: { $0.file.resource.sha256?.lowercased() == digest }) {
+                groups[index].people.append(subject)
+            } else {
+                groups.append((record, [subject]))
+            }
+        }
+        return groups
+    }
+
     func setMotionTime(_ time: Double, for id: UUID) {
         guard let character = characters[id] else { return }
         showMotionFrame(at: time, on: character, recordsRevision: true)
