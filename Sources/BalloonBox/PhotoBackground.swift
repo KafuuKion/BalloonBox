@@ -223,8 +223,7 @@ final class PhotoBackground {
                 case .preview:
                     let recordsDepth = recordsPreviewDepth || (developsLens && hasCommonLensDepth)
                     // BX-41: raster, shadows, composite and matte on the GPU (BB-D26).
-                    if let gpu = PhotoGPUPreview.route(objects: renderObjects, occlusion: occlusion,
-                                                       capturesLayers: layerCapture != nil,
+                    if let gpu = PhotoGPUPreview.route(objects: renderObjects, capturesLayers: layerCapture != nil,
                                                        needsSurface: developsLens && !hasCommonLensDepth) {
                         (image, depth) = try await gpu.render(.init(
                             objects: renderObjects, frame: cameraGeometry, lighting: lighting,

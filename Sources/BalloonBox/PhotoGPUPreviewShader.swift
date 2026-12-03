@@ -893,6 +893,71 @@ kernel void matteBlurFinish(constant MatteFrame& m [[buffer(0)]],
     output[local] = sigma[local] >= 0.5f ? min(1.0f, max(0.0f, twice[local])) : input[local];
 }
 
+/// A painted mask belongs to its object where that object is the nearest virtual surface (in mask order).
+kernel void matteMaskOwner(constant MatteFrame& m [[buffer(0)]],
+                           device const float* virtualDepth [[buffer(1)]],
+                           device int* owner [[buffer(2)]],
+                           constant int& index [[buffer(3)]],
+                           texture2d<float, access::read> objectDepth [[texture(0)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    int rw = matteWidth(m), rh = matteHeight(m);
+    if (int(gid.x) >= rw || int(gid.y) >= rh) return;
+    int local = int(gid.y) * rw + int(gid.x);
+    uint2 frame = uint2(uint(m.region.y) + gid.x, uint(m.region.x) + gid.y);
+    if (index == 0) owner[local] = -1;
+    float virtualValue = virtualDepth[frame.y * m.size.x + frame.x];
+    if (!isfinite(virtualValue) || owner[local] >= 0) return;
+    float own = objectDepth.read(frame).x;
+    if (isfinite(own) && own > 0 && own <= virtualValue * (1 + 1e-5f)) owner[local] = index;
+}
+
+/// Around the silhouette a pixel takes the owner of its nearest virtual pixel.
+kernel void matteMaskSpread(constant MatteFrame& m [[buffer(0)]],
+                            device const float* virtualDepth [[buffer(1)]],
+                            device const int* sites [[buffer(2)]],
+                            device int* owner [[buffer(3)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    int rw = matteWidth(m), rh = matteHeight(m);
+    int x = int(gid.x), y = int(gid.y);
+    if (x >= rw || y >= rh) return;
+    int local = y * rw + x;
+    uint pixel = uint(m.region.x + y) * m.size.x + uint(m.region.y + x);
+    if (isfinite(virtualDepth[pixel])) return;
+    int site = sites[local];
+    int value = -1;
+    if (site >= 0) {
+        int dx = x - site % rw, dy = y - site / rw;
+        float limit = m.depth.y;
+        if (dx * dx + dy * dy <= int(ceil(limit * limit))) value = owner[site];
+    }
+    owner[local] = value;
+}
+
+/// The painted override replaces the automatic matte by its weight; the owner's feather becomes the blur sigma.
+kernel void matteMaskCombine(constant MatteFrame& m [[buffer(0)]],
+                             device const float* automatic [[buffer(1)]],
+                             device const int* owner [[buffer(2)]],
+                             device const float* paint [[buffer(3)]],   // per mask: value lane, weight lane
+                             constant float* feather [[buffer(4)]],      // per mask, in pixels
+                             device float* combined [[buffer(5)]],
+                             device float* sigma [[buffer(6)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    int rw = matteWidth(m), rh = matteHeight(m);
+    if (int(gid.x) >= rw || int(gid.y) >= rh) return;
+    int local = int(gid.y) * rw + int(gid.x);
+    int count = rw * rh;
+    int o = owner[local];
+    float value = automatic[local];
+    float s = 0;
+    if (o >= 0) {
+        float weight = paint[(2 * o + 1) * count + local];
+        if (weight > 0) value = automatic[local] * (1 - weight) + paint[2 * o * count + local];
+        s = feather[o];
+    }
+    combined[local] = value;
+    sigma[local] = s;
+}
+
 /// `PhotoOcclusionMatte.apply`: each present pixel whose matte differs from the hard test moves along the
 /// object-versus-plate axis to the soft occlusion.
 kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
