@@ -522,7 +522,16 @@ struct ImportedSurfaceForce {
     private var preparedPatch: (key: PatchKey, patch: Patch?)?
     private var motions: [Int: Motion] = [:]
     private(set) var control: Control?
-    private(set) var surface: ImportedMembraneSurface?
+    private var builtSurface: ImportedMembraneSurface?
+    // The stars of a display a frame left unbuilt while it was hidden under a press. The visible
+    // positions and published frame still hold it; `surface` builds it from them when read.
+    private var unbuiltStars: OrdinalTable<Vertex>?
+    /// The published display. One left unbuilt while hidden is built on reading; `buildDisplay` keeps it.
+    var surface: ImportedMembraneSurface? {
+        guard let stars = unbuiltStars, let frame = publishedFrame else { return builtSurface }
+        return makeDisplay(visiblePositions, origin: frame.origin, reach: frame.reach, vertexFor: { stars[$0] })
+    }
+    var hasUnbuiltDisplay: Bool { unbuiltStars != nil }
     private(set) var appliedLoad: AppliedLoad?
     /// The resultant this force passes to a free balloon's body (BX-33), in the balloon's frame: the
     /// load's application point (its patch centre on the rest shell) and its total newtons. Nil while
@@ -591,7 +600,8 @@ struct ImportedSurfaceForce {
                           lastFootprint: attemptedSourceFootprint, motions: states)
     }
 
-    var hasWork: Bool { (control?.load.value ?? 0) > 0 || !motions.isEmpty || surface != nil }
+    // An unbuilt display is never empty, so it counts as a display without being built.
+    var hasWork: Bool { (control?.load.value ?? 0) > 0 || !motions.isEmpty || builtSurface != nil || unbuiltStars != nil }
 
     mutating func setControl(_ candidate: Control?) -> Bool {
         if let candidate {
@@ -735,7 +745,10 @@ struct ImportedSurfaceForce {
     func pick(localOrigin: Point, localDirection: Point) -> Anchor? {
         guard let direction = Control.unit(localDirection),
               (0..<3).allSatisfy({ localOrigin[$0].isFinite }) else { return nil }
-        let radius = surface?.amplitude ?? 0
+        // The display's amplitude: its largest move, read without building an unbuilt display.
+        let radius = unbuiltStars == nil ? builtSurface?.amplitude ?? 0 : visiblePositions.reduce(0.0) {
+            max($0, simd_length(Point($1.value) - Point(mesh.positions[$1.key])))
+        }
         let padding = Point(repeating: radius + Double(Float(radius).ulp))
         var nearest = Double.infinity
         var result: Anchor?
@@ -960,9 +973,12 @@ struct ImportedSurfaceForce {
 
     /// Materialize only once after the frame's fixed steps. The originals and the
     /// rigid pose are never edited; these are the existing photo/viewport sparse edits.
-    mutating func publishSurface() {
+    /// A display whose bounds `unlessHidden` finds hidden keeps its positions and bounds but is left
+    /// unbuilt: a force decaying under a press is not shown, and `surface` builds it if it is read.
+    mutating func publishSurface(unlessHidden hidden: (ImportedRigidContact.Bounds) -> Bool = { _ in false }) {
         guard let patch, !motions.isEmpty else {
-            surface = nil
+            builtSurface = nil
+            unbuiltStars = nil
             visiblePositions.removeAll(keepingCapacity: true)
             visibleInnerNormals.removeAll(keepingCapacity: true)
             publishedFrame = nil
@@ -1015,8 +1031,23 @@ struct ImportedSurfaceForce {
         visibleInnerNormals = innerNormals
         publishedFrame = (patch.origin, patch.reach)
         let stars = vertices
-        surface = makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { stars[$0] })
-        publishedBounds = surface.map { displayedBounds(of: $0) { stars[$0] } }
+        // The display's edits are its moved vertices with a star, in vertex order; none, no display.
+        publishedBounds = displayedBounds(of: positions, vertexFor: { stars[$0] })
+        if let bounds = publishedBounds, hidden(bounds) {
+            builtSurface = nil
+            unbuiltStars = stars
+        } else {
+            builtSurface = publishedBounds == nil ? nil :
+                makeDisplay(positions, origin: patch.origin, reach: patch.reach, vertexFor: { stars[$0] })
+            unbuiltStars = nil
+        }
+    }
+
+    /// Build a display a frame left unbuilt while hidden, and keep it.
+    mutating func buildDisplay() {
+        guard unbuiltStars != nil else { return }
+        builtSurface = surface
+        unbuiltStars = nil
     }
 
     // Include both the original incident triangles and the displaced vertices.
@@ -1034,6 +1065,21 @@ struct ImportedSurfaceForce {
             }
         }
         return bounds
+    }
+
+    /// The same bounds for the display `makeDisplay` would build from these positions, in the same
+    /// order, without building it; nil when it would have no edits.
+    private func displayedBounds(of positions: [Int: SIMD3<Float>], vertexFor: (Int) -> Vertex?)
+        -> ImportedRigidContact.Bounds? {
+        var bounds = ImportedRigidContact.Bounds()
+        var shown = false
+        for id in Self.ascending(positions.keys, below: mesh.positions.count) {
+            guard let position = positions[id], let vertex = vertexFor(id) else { continue }
+            shown = true
+            bounds.include(.init(lower: position, upper: position))
+            for face in vertex.incidentFaces { bounds.include(index.triangles[face].bounds) }
+        }
+        return shown ? bounds : nil
     }
 
     /// Vertex numbers below `count` in ascending order, as `sorted()` gives them. Marking each in a
