@@ -46,6 +46,9 @@ struct PhotoDepthEditorView: View {
     @State private var occlusionError: String?
     @State private var strokeActive = false
     @State private var strokeHistoryToken: UUID?
+    /// While an occlusion mask stroke is active: the object's stroke count before it began.
+    @State private var maskStrokeBase: Int?
+    @State private var maskDabMessage: String?
     @State private var ignoresRestOfStroke = false
     @State private var isDrawingLasso = false
     @State private var isSubtractingSelection = false
@@ -64,7 +67,7 @@ struct PhotoDepthEditorView: View {
 
     /// The tap picks the canvas offers now, in the order `canvasGestures` checks them.
     private enum KeyboardPick {
-        case vertex, sample, gradient
+        case vertex, sample, gradient, maskDab
     }
 
     private var keyboardPick: KeyboardPick? {
@@ -73,6 +76,7 @@ struct PhotoDepthEditorView: View {
         switch tools.tool {
         case .sample: return .sample
         case .gradient: return tools.gradientEnd == nil ? .gradient : nil
+        case .occlusionMask: return maskTarget == nil ? nil : .maskDab
         case .paint, .restore, .soften: return nil
         }
     }
@@ -106,7 +110,7 @@ struct PhotoDepthEditorView: View {
     private var brush: PhotoDepthBrush? {
         let radius = Float(tools.brushDiameter / 200)
         switch tools.tool {
-        case .sample, .gradient, .soften:
+        case .sample, .gradient, .soften, .occlusionMask:
             return nil
         case .paint:
             return tools.sample.map { .paint(value: $0.value, radius: radius) }
@@ -252,6 +256,7 @@ struct PhotoDepthEditorView: View {
         case .vertex: addSelectionVertex(at: location, using: layout)
         case .sample: takeSample(at: location, using: layout)
         case .gradient: takeGradientSample(at: location, using: layout)
+        case .maskDab: paintMaskDab(at: location, using: layout)
         }
         keyboardCursorValue = describeKeyboardCursor(cursor, using: layout)
         PhotoKeyboardPickCommand.announce(keyboardPickResult(pick, changed: tools != before.tools || rejectedSample != before.rejected))
@@ -270,6 +275,8 @@ struct PhotoDepthEditorView: View {
         case .vertex:
             guard changed else { return "未添加顶点" }
             return "已添加第 \(draftVertices?.count ?? 0) 个顶点"
+        case .maskDab:
+            return maskDabMessage ?? "遮挡蒙版没有变化"
         }
     }
 
@@ -308,7 +315,8 @@ struct PhotoDepthEditorView: View {
                     .shadow(color: .black, radius: 2)
                     .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
             }
-            if !isComparingOriginalOcclusion, let pointer, layout.visibleFrame.contains(pointer), brush != nil, !isDrawingSelection,
+            if !isComparingOriginalOcclusion, let pointer, layout.visibleFrame.contains(pointer),
+               brush != nil || (tools.tool == .occlusionMask && maskTarget != nil), !isDrawingSelection,
                !canvasKeyboard.isNavigating {
                 let diameter = min(size.width, size.height) * tools.brushDiameter / 100
                 Circle()
@@ -511,29 +519,36 @@ struct PhotoDepthEditorView: View {
                         depthToolPicker.controlSize(.small)
                     }
                     Spacer()
-                    Button("撤销一笔", systemImage: "arrow.uturn.backward") {
-                        cancelStroke()
-                        guard photography.canUndoDepthStroke, scene.sceneHistory?.isBusy != true else { return }
-                        let token = scene.sceneHistory?.begin("撤销一笔深度修正")
-                        guard canEdit(with: token) else { return }
-                        photography.undoDepthStroke()
-                        scene.sceneHistory?.end(token, changed: true)
-                        editMessage = nil
+                    // Mask strokes undo through the project history (⌘Z), like any other edit.
+                    if tools.tool != .occlusionMask {
+                        Button("撤销一笔", systemImage: "arrow.uturn.backward") {
+                            cancelStroke()
+                            guard photography.canUndoDepthStroke, scene.sceneHistory?.isBusy != true else { return }
+                            let token = scene.sceneHistory?.begin("撤销一笔深度修正")
+                            guard canEdit(with: token) else { return }
+                            photography.undoDepthStroke()
+                            scene.sceneHistory?.end(token, changed: true)
+                            editMessage = nil
+                        }
+                        .disabled(strokeActive || !photography.canUndoDepthStroke)
+                        .fixedSize()
                     }
-                    .disabled(strokeActive || !photography.canUndoDepthStroke)
-                    .fixedSize()
                 }
                 if photography.mergedEarlierDepthStrokes {
                     Text("较早的深度修正已合并，不能再逐笔撤销。可在「操作历史」中回到更早的步骤。")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                selectionControls
-                if tools.tool == .gradient { gradientControls }
-                if tools.tool == .soften {
-                    softenControls
+                if tools.tool == .occlusionMask {
+                    maskControls
                 } else {
-                    brushControls
+                    selectionControls
+                    if tools.tool == .gradient { gradientControls }
+                    if tools.tool == .soften {
+                        softenControls
+                    } else {
+                        brushControls
+                    }
                 }
             }
             .disabled(isComparingOriginalOcclusion)
@@ -567,19 +582,29 @@ struct PhotoDepthEditorView: View {
     }
 
     private var depthToolPicker: some View {
-        Picker("深度编辑工具", selection: setting(\.tool, action: "选择深度工具")) {
+        Picker("深度编辑工具", selection: Binding(get: { tools.tool }, set: selectTool)) {
             Text("取样").tag(Tool.sample)
             Text("涂写深度").tag(Tool.paint)
                 .disabled(tools.sample == nil)
             Text("恢复原深度").tag(Tool.restore)
             Text("两点渐变").tag(Tool.gradient)
             Text("柔化深度").tag(Tool.soften)
+            Text("遮挡蒙版").tag(Tool.occlusionMask)
+                .disabled(photography.depthScale == nil)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
         .disabled(isDrawingSelection)
-        .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。")
+        .help("照片画布获得焦点时，按I切到取样，按B切到涂写深度。「遮挡蒙版」在对齐深度后可用。")
+    }
+
+    private func selectTool(_ tool: Tool) {
+        editTools("选择深度工具") { session in
+            session.tool = tool
+            // Paint the mask on the composite it changes, as on a Photoshop layer mask.
+            if tool == .occlusionMask, photography.depthScale != nil { session.displayMode = .occlusion }
+        }
     }
 
     @ViewBuilder
@@ -868,6 +893,14 @@ struct PhotoDepthEditorView: View {
             if let editMessage { return editMessage }
             if tools.selection == nil { return "应用柔化前须先绘制选区。" }
             return "按照片颜色柔化选区内的深度过渡。"
+        case .occlusionMask:
+            guard let target = maskTarget else { return "场景中没有可绘制遮挡蒙版的物体。" }
+            let name = scene.objects.first { $0.id == target }?.name ?? ""
+            switch tools.maskMode {
+            case .hide: return "拖动让照片挡住「\(name)」。按X切换隐藏与显示，每一笔可用⌘Z撤销。"
+            case .reveal: return "拖动让「\(name)」露在照片前。按X切换隐藏与显示，每一笔可用⌘Z撤销。"
+            case .restore: return "拖过要恢复深度自动遮挡的区域。每一笔可用⌘Z撤销。"
+            }
         }
     }
 
@@ -942,6 +975,9 @@ struct PhotoDepthEditorView: View {
             editTools("选择深度工具") { $0.tool = .sample }
         case "b" where tools.sample != nil:
             editTools("选择深度工具") { $0.tool = .paint }
+        case "x" where tools.tool == .occlusionMask && tools.maskMode != .restore:
+            // Photoshop's X swaps black and white while painting a layer mask.
+            editTools("切换遮挡蒙版画笔") { $0.maskMode = $0.maskMode == .hide ? .reveal : .hide }
         case "\r", "\u{3}":
             guard tools.tool == .paint, tools.sample != nil, tools.selection != nil else { return false }
             fillSelectedDepth()
@@ -1102,7 +1138,8 @@ struct PhotoDepthEditorView: View {
             .onEnded { event in
                 if strokeActive, canEdit(with: strokeHistoryToken), photography.photoSourceRevision == photoID,
                    let point = layout.normalized(viewportPoint: event.location, clampOutside: false) {
-                    photography.moveDepthStroke(to: point)
+                    if maskStrokeBase != nil { photography.moveOcclusionStroke(to: point) }
+                    else { photography.moveDepthStroke(to: point) }
                 }
                 finishStroke()
                 ignoresRestOfStroke = false
@@ -1110,6 +1147,10 @@ struct PhotoDepthEditorView: View {
     }
 
     private func continueStroke(_ event: DragGesture.Value, using layout: PhotoDepthCanvasLayout) {
+        if tools.tool == .occlusionMask {
+            continueMaskStroke(event, using: layout)
+            return
+        }
         guard !isComparingOriginalOcclusion, !canvasKeyboard.suppressesEditing, !ignoresRestOfStroke, tools.isEditing, !isDrawingSelection, photography.photoSourceRevision == photoID,
               let brush else { return }
         if !strokeActive {
@@ -1152,6 +1193,12 @@ struct PhotoDepthEditorView: View {
         strokeActive = false
         defer { strokeHistoryToken = nil }
         guard canEdit(with: strokeHistoryToken) else { return }
+        if maskStrokeBase != nil {
+            maskStrokeBase = nil
+            photography.finishOcclusionStroke()
+            scene.sceneHistory?.end(strokeHistoryToken, changed: true)
+            return
+        }
         let changed = photography.activeStrokeChangesDepth
         photography.finishDepthStroke()
         scene.sceneHistory?.end(strokeHistoryToken, changed: changed)
@@ -1161,9 +1208,164 @@ struct PhotoDepthEditorView: View {
         guard strokeActive else { return }
         strokeActive = false
         ignoresRestOfStroke = true
-        photography.cancelDepthStroke(in: scene, photoID: photoID, historyToken: strokeHistoryToken)
+        if let base = maskStrokeBase {
+            maskStrokeBase = nil
+            if canEdit(with: strokeHistoryToken), photography.photoSourceRevision == photoID {
+                photography.cancelOcclusionStroke(strokeCount: base)
+            }
+            scene.sceneHistory?.end(strokeHistoryToken, changed: false)
+        } else {
+            photography.cancelDepthStroke(in: scene, photoID: photoID, historyToken: strokeHistoryToken)
+        }
         strokeHistoryToken = nil
     }
+
+    // MARK: BX-39 occlusion mask
+
+    /// The object whose mask the brush paints: the chosen one, else the selected object, else the first.
+    private var maskTarget: UUID? {
+        if let id = tools.maskObjectID, scene.objects.contains(where: { $0.id == id }) { return id }
+        if let id = scene.selection, scene.objects.contains(where: { $0.id == id }) { return id }
+        return scene.objects.first?.id
+    }
+
+    private func maskStroke(at point: SIMD2<Float>, on target: UUID) -> Bool {
+        photography.beginOcclusionStroke(on: target, mode: tools.maskMode, diameter: Float(tools.brushDiameter / 100),
+                                         hardness: Float(tools.maskHardness / 100),
+                                         opacity: Float(tools.maskOpacity / 100), at: point)
+    }
+
+    private func continueMaskStroke(_ event: DragGesture.Value, using layout: PhotoDepthCanvasLayout) {
+        guard !isComparingOriginalOcclusion, !canvasKeyboard.suppressesEditing, !ignoresRestOfStroke, tools.isEditing,
+              !isDrawingSelection, photography.photoSourceRevision == photoID, let target = maskTarget else { return }
+        if !strokeActive {
+            guard let start = layout.normalized(viewportPoint: event.startLocation, clampOutside: false) else { return }
+            canvasKeyboard.takeFocus()
+            strokeHistoryToken = scene.sceneHistory?.begin("涂写遮挡蒙版", onInterrupt: cancelStroke)
+            guard canEdit(with: strokeHistoryToken) else {
+                ignoresRestOfStroke = true
+                return
+            }
+            let base = photography.occlusionMask(for: target)?.strokes.count ?? 0
+            strokeActive = maskStroke(at: start, on: target)
+            if strokeActive {
+                maskStrokeBase = base
+            } else {
+                scene.sceneHistory?.end(strokeHistoryToken, changed: false)
+                strokeHistoryToken = nil
+            }
+        }
+        guard strokeActive, canEdit(with: strokeHistoryToken) else { return }
+        if let point = layout.normalized(viewportPoint: event.location, clampOutside: false) {
+            photography.moveOcclusionStroke(to: point)
+        } else {
+            photography.breakOcclusionStrokePath()
+        }
+    }
+
+    /// A keyboard pick paints one dab, the same as a click with the brush at the cursor.
+    private func paintMaskDab(at location: CGPoint, using layout: PhotoDepthCanvasLayout) {
+        maskDabMessage = nil
+        guard !canvasKeyboard.suppressesEditing, canApplySelectionDepthEdit, let target = maskTarget,
+              let point = layout.normalized(viewportPoint: location) else { return }
+        let token = scene.sceneHistory?.begin("涂写遮挡蒙版")
+        guard canEdit(with: token) else { return }
+        let painted = maskStroke(at: point, on: target)
+        photography.finishOcclusionStroke()
+        scene.sceneHistory?.end(token, changed: painted)
+        guard painted else { return }
+        maskDabMessage = switch tools.maskMode {
+        case .hide: "已在光标处隐藏物体"
+        case .reveal: "已在光标处显示物体"
+        case .restore: "已在光标处恢复自动遮挡"
+        }
+    }
+
+    private var maskControls: some View {
+        let target = maskTarget
+        let mask = target.flatMap { photography.occlusionMask(for: $0) }
+        let short = Double(min(photo.color.width, photo.color.height))
+        let feather = Double(mask?.featherFraction ?? 0) * 100
+        let featherLabel = feather == 0 ? "关" : String(format: "%.1f%%（约%.0f像素）", feather, feather / 100 * short)
+        let strength = Double(photography.occlusionSettings.blurStrength) * 100
+        let strengthLabel = strength == 100 ? "自动" : strength == 0 ? "关" : "\(Int(strength.rounded()))%"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("蒙版物体", selection: Binding(get: { target }, set: { id in
+                    editTools("选择遮挡蒙版物体") { $0.maskObjectID = id }
+                })) {
+                    ForEach(scene.objects, id: \.id) { object in
+                        Text(object.name).tag(Optional(object.id))
+                    }
+                }
+                .fixedSize()
+                .help("遮挡蒙版按物体保存。导出PSD时，它与自动遮挡一起写入该物体图层的蒙版。")
+                Picker("蒙版画笔", selection: setting(\.maskMode, action: "选择遮挡蒙版画笔")) {
+                    Text("隐藏").tag(PhotoOcclusionMask.Mode.hide)
+                    Text("显示").tag(PhotoOcclusionMask.Mode.reveal)
+                    Text("自动").tag(PhotoOcclusionMask.Mode.restore)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel("蒙版画笔")
+                .help("隐藏：照片挡住物体。显示：物体露在照片前。自动：恢复按深度遮挡。画布有焦点时按X切换隐藏与显示。")
+                Spacer()
+                Button("清除蒙版") {
+                    guard let target, !strokeActive else { return }
+                    _ = scene.edit("清除遮挡蒙版") { photography.clearOcclusionMask(for: target) }
+                }
+                .disabled(mask?.strokes.isEmpty != false || strokeActive || scene.sceneHistory?.isBusy == true)
+                .help("移除此物体涂写的全部笔画，回到按深度自动遮挡。可撤销。")
+            }
+            HStack(spacing: 8) {
+                WorkspaceHistorySlider(scene: scene, value: sliderValue(\.brushDiameter), range: 1...20,
+                                       title: "笔刷直径", action: "调整遮挡蒙版笔刷直径", step: 1)
+                .frame(maxWidth: 160)
+                .accessibilityValue("\(Int(tools.brushDiameter))%")
+                .help("直径占照片短边的百分比。")
+                Text("\(Int(tools.brushDiameter))%").monospacedDigit().accessibilityHidden(true)
+                WorkspaceHistorySlider(scene: scene, value: sliderValue(\.maskHardness), range: 0...100,
+                                       title: "硬度", action: "调整遮挡蒙版笔刷硬度", step: 1)
+                .frame(maxWidth: 160)
+                .accessibilityValue("\(Int(tools.maskHardness))%")
+                .help("笔刷中心不衰减部分占半径的比例。0%边缘最柔和。")
+                Text("\(Int(tools.maskHardness))%").monospacedDigit().accessibilityHidden(true)
+                WorkspaceHistorySlider(scene: scene, value: sliderValue(\.maskOpacity), range: 1...100,
+                                       title: "不透明度", action: "调整遮挡蒙版笔刷不透明度", step: 1)
+                .frame(maxWidth: 160)
+                .accessibilityValue("\(Int(tools.maskOpacity))%")
+                .help("一笔能达到的最大强度。同一笔内来回涂不会叠加。")
+                Text("\(Int(tools.maskOpacity))%").monospacedDigit().accessibilityHidden(true)
+            }
+            HStack(spacing: 8) {
+                WorkspaceHistorySlider(scene: scene, value: Binding(get: { feather }, set: { value in
+                    guard let target else { return }
+                    photography.setOcclusionFeather(Float(value / 100), for: target)
+                }), range: 0...5, title: "蒙版羽化", action: "调整遮挡蒙版羽化", step: 0.1)
+                .frame(maxWidth: 160)
+                .disabled(target == nil)
+                .accessibilityValue(featherLabel)
+                .help("对此物体的整个遮挡蒙版（含自动遮挡和涂写）做高斯柔化，随时可改。占照片短边的百分比。")
+                Text(featherLabel).monospacedDigit().accessibilityHidden(true)
+                Spacer()
+                WorkspaceHistorySlider(scene: scene, value: Binding(get: { strength }, set: { value in
+                    photography.setOcclusionBlurStrength(Float(value / 100))
+                }), range: 0...300, title: "遮挡虚化", action: "调整遮挡虚化", step: 5)
+                .frame(maxWidth: 160)
+                .accessibilityValue(strength == 100 ? "自动，100%" : strengthLabel)
+                .help("按照片本身的景深虚化遮挡边缘：照片中已失焦的部分挡住物体时，边缘随之变柔，对焦清晰处保持锐利。自动为100%，0%关闭。")
+                Text(strengthLabel).monospacedDigit().accessibilityHidden(true)
+                Button("自动") {
+                    _ = scene.edit("恢复自动遮挡虚化") { photography.setOcclusionBlurStrength(1) }
+                }
+                .disabled(strength == 100)
+                .help("恢复按照片测得的遮挡虚化。")
+            }
+        }
+        .disabled(isDrawingSelection)
+    }
+
 
     private func updateOverlay(highlightingEdits: Bool) async {
         guard tools.displayMode == .overlay, let source = photo.depth else { return }
