@@ -33,6 +33,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
     // V21 carries surface states on any balloon shell, keyed by source fingerprint rather than an
     // asset list. Earlier readers would reject them as invalid contents; they now see a newer version.
     private static let genericBalloonSurfaceVersion = 21
+    // V22 lets a free balloon carry its sustained force and turn under it, and a balloon carry several
+    // anchors (BX-33, BX-07). Earlier readers rejected these as invalid contents; they now see a newer
+    // version. A scene without them keeps its earlier version and bytes.
+    private static let freeBalloonDynamicsVersion = 22
 
     private struct ObliquePayloadPresence: Decodable {
         struct Press: Decodable {
@@ -443,6 +447,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let sculptIDs = Set(sculpts.map(\.objectID))
             let sources = Self.balloonSources(in: objects)
             let fixedBalloons = Set(objects.filter { $0.fixed && sources[$0.id] != nil }.map(\.id))
+            let balloons = Set(sources.keys)
             // Only the Donut's own faces bound its sealed chamber and two-pad trial.
             let fixedDonuts = Set(objects.filter {
                 $0.kind == .usdBalloon && $0.fixed &&
@@ -458,9 +463,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let platformIDs = platforms.map(\.objectID)
             return (0..<(Float(1) / 120)).contains(remainder) &&
                 bodyIDs.count == freeBodies.count && Set(bodyIDs) == freeBodies &&
+                // Since V22 a free balloon may save the spin its force or anchors gave it.
                 bodies.allSatisfy { body in
                     body.velocity.allFinite && (body.angularVelocity.map {
-                        $0.allFinite && kinds[body.objectID]?.isBalloon == false
+                        $0.allFinite && kinds[body.objectID] != nil
                     } ?? true)
                 } &&
                 Set(membraneIDs).count == membraneIDs.count && membranes.allSatisfy {
@@ -485,10 +491,10 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     entry.state.isValid && entry.state.definition != nil && entry.state.motions.isEmpty &&
                         entry.state.lastFootprint == nil && Self.matches(entry.state.geometry, sources[entry.objectID])
                 } &&
-                // A fixed balloon carries a force on its own shell, with or without the local press,
-                // but not during the Donut's sealed chamber or two-pad trial.
+                // A balloon carries a force on its own shell, with or without the local press, fixed or
+                // (since V22) free, but not during the Donut's sealed chamber or two-pad trial.
                 forceIDs.count == surfaceForces.count && surfaceForces.allSatisfy { entry in
-                    entry.state.isValid && fixedBalloons.contains(entry.objectID) &&
+                    entry.state.isValid && balloons.contains(entry.objectID) &&
                         !sealedOrTrial.contains(entry.objectID) && Self.matches(entry.state.geometry, sources[entry.objectID])
                 } &&
                 // An authored shape is allowed to remain parked while its object is temporarily free.
@@ -504,11 +510,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
         private func heldPadsMatchSources(in objects: [Object]) -> Bool {
             guard let held = roundHeldPads, !held.isEmpty else { return true }
             let records = Dictionary(uniqueKeysWithValues: objects.map { ($0.id,$0) })
-            let anchors = Dictionary(uniqueKeysWithValues: (importedSurfaceAnchors ?? []).map { ($0.objectID,$0.state) })
+            let anchors = Dictionary(grouping: importedSurfaceAnchors ?? [], by: \.objectID).mapValues { $0.map(\.state) }
             var balloonIDs: Set<UUID> = []
+            // A held pad follows its balloon's one and only anchor.
             return held.allSatisfy { item in
                 item.isValid && balloonIDs.insert(item.balloonID).inserted &&
-                    anchors[item.balloonID] == item.anchor &&
+                    anchors[item.balloonID] == [item.anchor] &&
                     records[item.balloonID]?.kind == .usdBalloon &&
                     records[item.balloonID]?.fixed == true &&
                     records[item.balloonID]?.resource?.sha256 == item.anchor.geometry.assetSHA256 &&
@@ -520,7 +527,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
         private func anchorsMatchSources(in objects: [Object]) -> Bool {
             guard let anchors = importedSurfaceAnchors, !anchors.isEmpty else { return true }
             let sources = Self.balloonSources(in: objects)
-            return Set(anchors.map(\.objectID)).count == anchors.count && anchors.allSatisfy {
+            // Several records may name one balloon since V22, one per anchor in list order.
+            return anchors.allSatisfy {
                 $0.state.isValid && Self.matches($0.state.geometry, sources[$0.objectID])
             }
         }
@@ -742,7 +750,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 version == Self.roundPeakForceVersion || version == Self.jointSealedWithSurfaceAuthoringVersion ||
                 version == Self.multipleAvatarsVersion || version == Self.avatarSpringPauseVersion ||
                 version == Self.avatarSurfaceAnchorsVersion || version == Self.combinedCheckpointVersion ||
-                version == Self.genericBalloonSurfaceVersion else {
+                version == Self.genericBalloonSurfaceVersion || version == Self.freeBalloonDynamicsVersion else {
             throw DocumentError.unsupportedVersion(version)
         }
         objects = try values.decode([Object].self, forKey: .objects)
@@ -867,8 +875,21 @@ struct SceneDocument: Codable, Equatable, Sendable {
             }
     }
 
+    /// Free-balloon dynamics an earlier reader rejected: a sustained force on a free balloon, a saved
+    /// balloon spin, or more than one anchor on a balloon.
+    private static func usesFreeBalloonDynamics(objects: [Object], checkpoint: Checkpoint?) -> Bool {
+        guard let checkpoint else { return false }
+        let freeIDs = Set(objects.filter { !$0.fixed }.map(\.id))
+        let balloonIDs = Set(objects.filter(\.kind.isBalloon).map(\.id))
+        let anchorIDs = (checkpoint.importedSurfaceAnchors ?? []).map(\.objectID)
+        return (checkpoint.importedSurfaceForces ?? []).contains { freeIDs.contains($0.objectID) } ||
+            checkpoint.bodies.contains { $0.angularVelocity != nil && balloonIDs.contains($0.objectID) } ||
+            Set(anchorIDs).count != anchorIDs.count
+    }
+
     private static func requiredVersion(objects: [Object], photography: Photography?, avatars: [Avatar],
                                         checkpoint: Checkpoint?) -> Int {
+        if usesFreeBalloonDynamics(objects: objects, checkpoint: checkpoint) { return freeBalloonDynamicsVersion }
         if usesGenericBalloonSurface(objects: objects, checkpoint: checkpoint) { return genericBalloonSurfaceVersion }
         let actor = actorVersion(for: avatars)
         if hasObliqueWall(checkpoint) || (hasPairedWall(checkpoint) && actor != nil) ||
