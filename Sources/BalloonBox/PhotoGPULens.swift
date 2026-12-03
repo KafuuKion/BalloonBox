@@ -11,7 +11,8 @@ final class CameraLensGPU: @unchecked Sendable {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let kernels: [String: MTLComputePipelineState]
-    private static let kernelNames = ["lensBoost", "lensBlockReach", "lensScatter", "lensRowSpread", "lensColumnSpread"]
+    private static let kernelNames = ["lensBoost", "lensBlockReach", "lensSourceKeys", "lensScatter", "lensRowSpread",
+                                      "lensColumnSpread"]
 
     private init(gpu: PhotoGPU) throws {
         device = gpu.device
@@ -101,18 +102,15 @@ final class CameraLensGPU: @unchecked Sendable {
             throw PhotoGPUError("无法编码镜头")
         }
         commands.label = "BalloonBox lens"
-        var boosted = sourceBuffer
-        if lens.highlightBoost > 0 {
-            guard let lit = device.makeBuffer(length: count * 16, options: .storageModePrivate) else {
-                throw PhotoGPUError("无法分配镜头高光")
-            }
-            boosted = lit
-            frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(halo), 0)
-            dispatch(encoder, "lensBoost", width: count) { encoder in
-                encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
-                encoder.setBuffer(sourceBuffer, offset: 0, index: 1)
-                encoder.setBuffer(lit, offset: 0, index: 2)
-            }
+        // The gather's copy of the source, highlight gain applied, in half precision.
+        guard let boosted = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
+            throw PhotoGPUError("无法分配镜头高光")
+        }
+        frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(halo), 0)
+        dispatch(encoder, "lensBoost", width: count) { encoder in
+            encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
+            encoder.setBuffer(sourceBuffer, offset: 0, index: 1)
+            encoder.setBuffer(boosted, offset: 0, index: 2)
         }
         var retained: [MTLBuffer] = []
         if separable {
@@ -150,14 +148,23 @@ final class CameraLensGPU: @unchecked Sendable {
             let preview = simplified && halo * 2 + 1 > CameraLensRender.previewBandLimit
             let kernels = CameraLensRender.denseKernels(radii: radii, width: width, height: height, lens: lens, preview: preview)
             try Task.checkCancellation()
-            frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(halo), 0)
+            frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(halo), preview ? 1 : 0)
             let keys = try buffer(kernels.index), tables = try buffer(kernels.tables)
             let fieldX = try buffer(kernels.fieldX), fieldY = try buffer(kernels.fieldY)
             let blocks = (width + 31) / 32
-            guard let reach = device.makeBuffer(length: max(16, blocks * height), options: .storageModePrivate) else {
+            guard let reach = device.makeBuffer(length: max(16, blocks * height), options: .storageModePrivate),
+                  let packed = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
                 throw PhotoGPUError("无法分配镜头范围")
             }
-            retained = [keys, tables, fieldX, fieldY, reach]
+            retained = [keys, tables, fieldX, fieldY, reach, packed]
+            dispatch(encoder, "lensSourceKeys", width: width, height: height) { encoder in
+                encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
+                encoder.setBuffer(radiiBuffer, offset: 0, index: 1)
+                encoder.setBuffer(keys, offset: 0, index: 2)
+                encoder.setBuffer(fieldX, offset: 0, index: 3)
+                encoder.setBuffer(fieldY, offset: 0, index: 4)
+                encoder.setBuffer(packed, offset: 0, index: 5)
+            }
             dispatch(encoder, "lensBlockReach", width: blocks, height: height) { encoder in
                 encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
                 encoder.setBuffer(radiiBuffer, offset: 0, index: 1)
@@ -168,10 +175,8 @@ final class CameraLensGPU: @unchecked Sendable {
                 encoder.setBuffer(sourceBuffer, offset: 0, index: 1)
                 encoder.setBuffer(boosted, offset: 0, index: 2)
                 encoder.setBuffer(radiiBuffer, offset: 0, index: 3)
-                encoder.setBuffer(keys, offset: 0, index: 4)
+                encoder.setBuffer(packed, offset: 0, index: 4)
                 encoder.setBuffer(tables, offset: 0, index: 5)
-                encoder.setBuffer(fieldX, offset: 0, index: 6)
-                encoder.setBuffer(fieldY, offset: 0, index: 7)
                 encoder.setBuffer(reach, offset: 0, index: 8)
                 encoder.setBuffer(output, offset: 0, index: 9)
             }

@@ -63,7 +63,7 @@ enum PhotoGPUCheck {
         var report: [Comparison] = []
         for scenario in scenarios {
             if lightweight {
-                report += try await lightweightComparisons(scenario, output: output, previewsOnly: previewsOnly)
+                report += try await lightweightComparisons(scenario, output: output, previewsOnly: previewsOnly, gpuOnly: gpuOnly)
                 continue
             }
             let size = scenario.request.nativeSize.limited(to: 960)
@@ -399,20 +399,25 @@ enum PhotoGPUCheck {
 
     /// CPU against GPU for the lightweight preview: each tier at 960, a drag, the full-size frame, the export and,
     /// on an occluding edge, crops of both devices.
-    private static func lightweightComparisons(_ scenario: Scenario, output: URL, previewsOnly: Bool) async throws -> [Comparison] {
+    private static func lightweightComparisons(_ scenario: Scenario, output: URL, previewsOnly: Bool,
+                                               gpuOnly: Bool = false) async throws -> [Comparison] {
         var report: [Comparison] = []
         let size = scenario.request.nativeSize.limited(to: 960)
+        func measure(_ tier: String, _ size: PhotoPreviewSize?, _ quality: PhotoPreviewQuality) async throws -> Comparison {
+            gpuOnly ? try await timeGPU(scenario, tier: tier, size: size, quality: quality, output: output)
+                : try await compare(scenario, tier: tier, size: size, quality: quality, output: output)
+        }
         for quality in [PhotoPreviewQuality.fast, .balanced, .standard] {
-            report.append(try await compare(scenario, tier: quality.rawValue, size: size, quality: quality, output: output))
+            report.append(try await measure(quality.rawValue, size, quality))
         }
         if let drag = scenario.drag {
-            report.append(try await timeDrag(scenario, drag: drag, size: size))
+            report.append(try await timeDrag(scenario, drag: drag, size: size, devices: gpuOnly ? [.gpu] : [.gpu, .cpu]))
         }
         guard !previewsOnly else { return report }
         // The complete frame at full size on the standard tier, and the saved export.
-        report.append(try await compare(scenario, tier: "full-size", size: scenario.request.nativeSize, quality: .standard,
-                                        output: output))
-        report.append(try await compare(scenario, tier: "export", size: nil, quality: .standard, output: output))
+        report.append(try await measure("full-size", scenario.request.nativeSize, .standard))
+        report.append(try await measure("export", nil, .standard))
+        if gpuOnly { return report }
         if let edge = scenario.edge {
             let suffix = PhotoOcclusionRefinement.diagnosticEdgeRefinement ? "" : "-before"
             for device in [PhotoRenderDevicePreference.cpu, .gpu] {
@@ -431,12 +436,13 @@ enum PhotoGPUCheck {
     }
 
     /// A drag on the fluid tier: one object moves a little for every frame, through the drag projection.
-    private static func timeDrag(_ scenario: Scenario, drag: Drag, size: PhotoPreviewSize) async throws -> Comparison {
+    private static func timeDrag(_ scenario: Scenario, drag: Drag, size: PhotoPreviewSize,
+                                 devices: [PhotoRenderDevicePreference] = [.gpu, .cpu]) async throws -> Comparison {
         var result = Comparison()
         result.scene = scenario.name
         result.tier = "drag"
         result.size = [size.width, size.height]
-        for device in [PhotoRenderDevicePreference.gpu, .cpu] {
+        for device in devices {
             PhotoGPU.diagnosticPreference.withLock { $0 = device }
             let inputs = PhotoPreviewCache.Inputs(cache: PhotoPreviewCache(), depthRevision: scenario.depthRevision)
             let projection = PhotoDragProjection(movingID: drag.moving)

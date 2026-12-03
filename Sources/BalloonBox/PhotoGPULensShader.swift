@@ -17,14 +17,14 @@ constant int MAX_RADIUS = 40;
 constant int REACH_BLOCK = 32;
 
 struct LensFrame {
-    uint4 size;      // width, height, halo, field count per axis (9 or 1)
+    uint4 size;      // width, height, halo, banded preview kernel (1) or one kernel row per pixel row (0)
     float4 params;   // highlight gain, minimum coverage
 };
 
 /// `CameraBokehPupil.boosted` on straight colour, before the contribution is weighted by coverage.
 kernel void lensBoost(constant LensFrame& f [[buffer(0)]],
                       device const float4* source [[buffer(1)]],
-                      device float4* boosted [[buffer(2)]],
+                      device half4* boosted [[buffer(2)]],
                       uint gid [[thread_position_in_grid]]) {
     if (gid >= f.size.x * f.size.y) return;
     float4 pixel = source[gid];
@@ -37,7 +37,8 @@ kernel void lensBoost(constant LensFrame& f [[buffer(0)]],
         float gain = 1 + strength * (excess / (0.75f + excess));
         pixel = float4(rgb * gain * pixel.w, pixel.w);
     }
-    boosted[gid] = pixel;
+    // The gather reads half precision: the frame's own storage precision, and half the memory traffic.
+    boosted[gid] = half4(clamp(pixel, -65504.0f, 65504.0f));
 }
 
 /// The largest |radius| in each row's blocks of 32 columns.
@@ -54,6 +55,26 @@ kernel void lensBlockReach(constant LensFrame& f [[buffer(0)]],
         if (r != INVALID_RADIUS) widest = max(widest, abs(r));
     }
     reach[gid.y * blocks + gid.x] = uchar(widest);
+}
+
+/// Each source's kernel for the gather in one load: the table offset, and |radius| · 2 + near, or -1 where the
+/// source spreads nothing (in focus, invalid, or no table).
+kernel void lensSourceKeys(constant LensFrame& f [[buffer(0)]],
+                           device const char* radii [[buffer(1)]],
+                           device const int* keys [[buffer(2)]],
+                           device const char* fieldX [[buffer(3)]],
+                           device const char* fieldY [[buffer(4)]],
+                           device int2* packed [[buffer(5)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= f.size.x || gid.y >= f.size.y) return;
+    uint index = gid.y * f.size.x + gid.x;
+    int r = radii[index];
+    int2 value = int2(0, -1);
+    if (r != 0 && r != INVALID_RADIUS) {
+        int key = keys[((r + MAX_RADIUS) * 9 + int(fieldX[gid.x]) + 4) * 9 + int(fieldY[gid.y]) + 4];
+        if (key >= 0) value = int2(key, abs(r) * 2 + (r > 0 ? 1 : 0));
+    }
+    packed[index] = value;
 }
 
 /// `CameraLensRender.sharpBackdrop`: the nearest ring of sharp pixels around a near edge, averaged.
@@ -86,12 +107,10 @@ inline bool sharpBackdrop(int x, int y, int radius, int width, int height, devic
 /// fixed order. `tables` holds each used kernel (radius, field) densely, (2R + 1) rows by (2R + 1) columns.
 kernel void lensScatter(constant LensFrame& f [[buffer(0)]],
                         device const float4* source [[buffer(1)]],
-                        device const float4* boosted [[buffer(2)]],
+                        device const half4* boosted [[buffer(2)]],
                         device const char* radii [[buffer(3)]],
-                        device const int* keys [[buffer(4)]],
+                        device const int2* packed [[buffer(4)]],
                         device const float* tables [[buffer(5)]],
-                        device const char* fieldX [[buffer(6)]],
-                        device const char* fieldY [[buffer(7)]],
                         device const uchar* reach [[buffer(8)]],
                         device float4* output [[buffer(9)]],
                         uint2 gid [[thread_position_in_grid]]) {
@@ -114,20 +133,23 @@ kernel void lensScatter(constant LensFrame& f [[buffer(0)]],
         int rowReach = 0;
         for (int b = firstBlock; b <= lastBlock; b++) rowReach = max(rowReach, int(reach[iy * blocks + b]));
         if (rowReach < abs(dy)) continue;
-        int fy = fieldY[iy];
         int span = min(halo, rowReach);
+        if (f.size.w == 0) {
+            // Every pupil lies inside its circle of radius R + 0.5 (squeeze, cat's eye and blades only cut it), so
+            // this row's weights sit within |dx| < sqrt((R + 0.5)^2 - dy^2). A banded preview row uses its band's centre.
+            float extent = float(rowReach) + 0.5f;
+            span = min(span, int(sqrt(max(0.0f, extent * extent - float(dy * dy)))) + 1);
+        }
         for (int dx = -span; dx <= span; dx++) {
             int ix = clamp(x - dx, 0, width - 1);
-            int r = radii[iy * width + ix];
-            if (r == 0 || r == INVALID_RADIUS) continue;
-            int R = abs(r);
+            int2 source = packed[iy * width + ix];
+            if (source.y < 0) continue;
+            int R = source.y >> 1;
             if (abs(dy) > R || abs(dx) > R) continue;
-            int key = keys[((r + MAX_RADIUS) * 9 + int(fieldX[ix]) + 4) * 9 + fy + 4];
-            if (key < 0) continue;
-            float w = tables[key + (dy + R) * (2 * R + 1) + dx + R];
+            float w = tables[source.x + (dy + R) * (2 * R + 1) + dx + R];
             if (w == 0) continue;
-            float4 color = boosted[iy * width + ix];
-            if (r > 0) {
+            float4 color = float4(boosted[iy * width + ix]);
+            if ((source.y & 1) != 0) {
                 nearColor += color * w;
                 nearWeight += w;
             } else {
@@ -161,7 +183,7 @@ struct SpreadSample {
 };
 
 kernel void lensRowSpread(constant LensFrame& f [[buffer(0)]],
-                          device const float4* boosted [[buffer(1)]],
+                          device const half4* boosted [[buffer(1)]],
                           device const char* radii [[buffer(2)]],
                           device const int2* pupils [[buffer(3)]],
                           device const int* horizontalField [[buffer(4)]],
@@ -186,7 +208,7 @@ kernel void lensRowSpread(constant LensFrame& f [[buffer(0)]],
         if (abs(o) > pupil.x) continue;
         float w = profiles[pupil.x * columns + o + halo];
         if (w == 0) continue;
-        float4 pixel = boosted[row * width + ix];
+        float4 pixel = float4(boosted[row * width + ix]);
         if (r > 0) {
             n.color += pixel * w;
             n.weight += w;
