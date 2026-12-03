@@ -243,6 +243,9 @@ private struct PhotoPreviewView: View {
             let visible = delivery.visible(for: previewRevision, preferCompleted: editing, dragToken: drag?.token)
             let frame = delivery.finished(for: revision)
             let image = isSelectingOnPhoto ? photo.color : visible?.image(hdrEnabled: photography.isHDREnabled) ?? photo.color
+            #if BALLOONBOX_OFFSCREEN
+            let _ = PhotoPreviewProbe.active?.evaluated(image)
+            #endif
             let source: ProjectPreviewSnapshot.Source = if isSelectingOnPhoto || visible == nil {
                 .photography
             } else if visible?.isDevelopingLens == true {

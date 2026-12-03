@@ -2,6 +2,9 @@ import CoreGraphics
 import Foundation
 import Observation
 import Synchronization
+#if BALLOONBOX_OFFSCREEN
+import QuartzCore
+#endif
 
 /// Retains prepared photographic inputs for automatic previews.
 final class PhotoPreviewCache: Sendable {
@@ -324,13 +327,23 @@ final class PhotoPreviewDelivery {
         for await _ in changes {
             guard isCurrent(), let object = scene.workspaceObject(objectID) else { return }
             guard !Self.samePose(sampledObject, object) else { continue }
+            #if BALLOONBOX_OFFSCREEN
+            let probeStart = CACurrentMediaTime()
+            #endif
             let request = try photography.prepareRender(objects: scene.objects, mode: .preview,
                 avatars: vrm.subjects, workspaceCamera: revision.camera, membraneSurfaces: scene.membraneSurfaces,
                 importedMembranes: scene.importedMembraneSurfaces)
+            #if BALLOONBOX_OFFSCREEN
+            let probe = PhotoPreviewProbe.active?.requested(.drag, pose: scene.objectPoseRevision, at: probeStart,
+                                                            prepareSeconds: CACurrentMediaTime() - probeStart)
+            #endif
             // Keep the lightweight photo canvas and depth projection. Skip costly optics while moving.
             let size = (revision.previewSize ?? request.nativeSize).limited(to: PhotoPreviewQuality.fast.editingLongestEdge)
             let frame = try await request.render(previewSize: size, editingQuality: .fast,
                                                  previewInputs: inputs, recordsPreviewDepth: false, dragProjection: projection)
+            #if BALLOONBOX_OFFSCREEN
+            if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: false) }
+            #endif
             guard isCurrent() else { throw CancellationError() }
             // If the pointer returned to the displayed pose, do not replace it
             // with the intervening pose or render the displayed pose again.
@@ -340,6 +353,9 @@ final class PhotoPreviewDelivery {
             }
             dragFrame = DragFrame(token: drag.token, revision: revision, object: object, frame: frame)
             sampledObject = object
+            #if BALLOONBOX_OFFSCREEN
+            if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: true) }
+            #endif
         }
     }
 
@@ -391,6 +407,15 @@ final class PhotoPreviewDelivery {
             lastRenderedContent = nil
             previewCache = PhotoPreviewCache()
         }
+        #if BALLOONBOX_OFFSCREEN
+        let probeStart = CACurrentMediaTime()
+        #endif
+        let renderedSample = SimulationSample(scene: scene, vrm: vrm)
+        let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
+        #if BALLOONBOX_OFFSCREEN
+        let probe = PhotoPreviewProbe.active?.requested(.complete, pose: scene.objectPoseRevision, at: probeStart,
+                                                        prepareSeconds: CACurrentMediaTime() - probeStart)
+        #endif
         // On simulation ticks keep the finished lens image until its replacement is
         // complete. An explicit revision change should show the new composition early.
         var onLensInput: PhotoBackground.LensInputHandler?
@@ -398,11 +423,14 @@ final class PhotoPreviewDelivery {
         if displayed?.revision != revision || needsCommittedPose {
             onLensInput = { input in
                 guard isCurrent() else { return }
+                #if BALLOONBOX_OFFSCREEN
+                if let probe {
+                    PhotoPreviewProbe.active?.finished(probe, images: [input.hdr, input.sdr], accepted: true, kind: .lensInput)
+                }
+                #endif
                 self.displayed = (revision, .developingLens(input))
             }
         }
-        let renderedSample = SimulationSample(scene: scene, vrm: vrm)
-        let request = try makeRequest(scene: scene, photography: photography, vrm: vrm, camera: revision.camera)
         let quality: PhotoPreviewQuality = useOutputSize ? .standard : revision.quality
         let inputs = useOutputSize ? nil : PhotoPreviewCache.Inputs(cache: previewCache, depthRevision: photography.depthEditRevision)
         let size = useOutputSize ? request.nativeSize : revision.previewSize ?? request.nativeSize.limited(to: quality.editingLongestEdge)
@@ -425,5 +453,8 @@ final class PhotoPreviewDelivery {
         lastRenderedContent = (renderedSample, useOutputSize)
         lastCompleted = completed
         displayed = completed
+        #if BALLOONBOX_OFFSCREEN
+        if let probe { PhotoPreviewProbe.active?.finished(probe, images: [frame.image, frame.sdrImage], accepted: true) }
+        #endif
     }
 }

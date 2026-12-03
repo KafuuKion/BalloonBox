@@ -72,7 +72,13 @@ enum OffscreenCommands {
             try await ProjectActionHistoryCheck.run(modelURL: arguments.count >= 3 ? url(2) : nil, photoURL: photo)
             if let photo { try await WorkspaceEditorHistoryCheck.run(depthPhoto: photo) }
         case "--onscreen-frame-rate":
-            guard (3...5).contains(arguments.count) else { usage("--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz]") }
+            if arguments.count == 5, arguments[3] == "--photo" {
+                try await OnscreenFrameRate.run(output: url(2), round: nil, heart: nil, photo: url(4))
+                break
+            }
+            guard (3...5).contains(arguments.count) else {
+                usage("--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz] | <output-directory> --photo <depth-photo>")
+            }
             try await OnscreenFrameRate.run(output: url(2), round: arguments.count >= 4 ? url(3) : nil,
                                             heart: arguments.count == 5 ? url(4) : nil)
         case "--offscreen-named-camera-view-selection":
