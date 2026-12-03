@@ -28,6 +28,7 @@ enum OffscreenCommands {
         "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
         "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check",
         "--offscreen-balloon-surface-check", "--offscreen-balloon-surface-frame-check", "--offscreen-free-balloon-check",
+        "--offscreen-carrier-regression-check",
         "--offscreen-project-checkpoint-save", "--offscreen-project-checkpoint-reopen",
         "--offscreen-photo-check", "--offscreen-photo-set-check", "--offscreen-camera-lens-check",
         "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
@@ -132,6 +133,13 @@ enum OffscreenCommands {
             try await FreeBalloonCheck.run(outputDirectory: url(2), balloons: arguments.dropFirst(3).map {
                 URL(fileURLWithPath: $0)
             })
+
+        case "--offscreen-carrier-regression-check":
+            guard (5...6).contains(arguments.count) else {
+                usage("--offscreen-carrier-regression-check <output-directory> <donut.usdz> <rod.usdz> [round_normal.usdz]")
+            }
+            try await CarrierRegressionCheck.run(output: url(2), donut: url(3), rod: url(4),
+                                                 roundNormal: arguments.count == 6 ? url(5) : nil)
 
         // Project save and reopen in separate processes.
         case "--offscreen-project-checkpoint-save":
