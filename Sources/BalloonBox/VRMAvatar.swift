@@ -973,6 +973,12 @@ final class VRMPhotoStage {
                 avatars.map { $0.unavailableMotion?.record } == other.avatars.map { $0.unavailableMotion?.record } &&
                 avatars.map(\.springError) == other.avatars.map(\.springError)
         }
+
+        /// A scrub renews the timeline token even when it ends where it began, so a boundary taken before
+        /// it must not stand in for one taken after (BX-40 keeps playback only on a shared timeline).
+        func sharesMotionTimelines(with other: Self) -> Bool {
+            avatars.map { $0.motion?.timeEdit } == other.avatars.map { $0.motion?.timeEdit }
+        }
     }
 
     @Observable
@@ -1520,11 +1526,15 @@ final class VRMPhotoStage {
             guard let previous = live[record.id], let character = characters[record.id],
                   let current = previous.motionIgnoringTime, let target = character.motionIgnoringTime,
                   current.sharesTimeline(with: target) else { continue }
+            // The unsaved-changes baseline stands for the restored state, never for a later live one: the
+            // boundary's own baseline if it was playing, otherwise the restored time and springs before the
+            // kept frame re-poses them.
+            let restoredBaseline = record.playbackBaseline ??
+                PlaybackBaseline(time: target.time, springCheckpoint: character.documentSpringCheckpoint, holdsSpring: true)
             showMotionFrame(at: current.time, on: character, recordsRevision: false)
             character.holdsMotionPlayback = previous.holdsMotionPlayback
             character.isPlayingMotion = previous.isPlayingMotion
-            // A restored edit to this person had dropped the live baseline; the boundary's applies again.
-            character.playbackBaseline = previous.isPlayingMotion ? previous.playbackBaseline ?? record.playbackBaseline : nil
+            character.playbackBaseline = previous.isPlayingMotion ? restoredBaseline : nil
         }
     }
 

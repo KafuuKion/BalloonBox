@@ -3113,6 +3113,10 @@ extension SceneState {
         fileprivate let remainder: Float
 
         // The document handles solver values, editable poses, camera and configuration.
+        func sharesMotionTimelines(with other: Self) -> Bool {
+            avatars.sharesMotionTimelines(with: other.avatars)
+        }
+
         func hasSameRuntimeDisposition(as other: Self) -> Bool {
             (projectPreview === other.projectPreview || projectPreview.bytes == other.projectPreview.bytes) &&
                 missing == other.missing && requiredResources == other.requiredResources &&

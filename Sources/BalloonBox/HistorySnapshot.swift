@@ -38,7 +38,8 @@ struct ProjectHistorySnapshot {
 
     func canShareBoundary(as other: Self) -> Bool {
         // Keep the view mode of each source available when history crosses a photo import.
-        photoState.depthDisplayMode == other.photoState.depthDisplayMode && hasSameState(as: other)
+        photoState.depthDisplayMode == other.photoState.depthDisplayMode && hasSameState(as: other) &&
+            sceneState.sharesMotionTimelines(with: other.sceneState)
     }
 
     /// Everything is already resident. There is no suspension, live-file reread
