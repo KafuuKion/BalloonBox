@@ -117,7 +117,191 @@ struct BalloonWorkspaceView: View {
             }
     }
 
-    var body: some View {
+    @ToolbarContentBuilder private var workspaceToolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            if let history = state.sceneHistory {
+                ProjectHistoryButton(history: history, workspaceBusy: workspaceCommandsBusy || filePickerVisible)
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            if let history = state.sceneHistory, history.isLoadingImport {
+                Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
+                    .help("正在载入文件。点按或使用⌘Z取消。")
+            }
+        }
+        ToolbarItem(placement: .navigation) {
+            Button {
+                panelActions.toggle(.scene)
+            } label: {
+                Label("场景层级", systemImage: "sidebar.left")
+            }
+            .help("显示或隐藏场景层级")
+            .disabled(editingBusy)
+        }
+        ToolbarItem(placement: .navigation) {
+            Menu {
+                Button { state.edit("添加气球") { state.add(.balloon) } } label: {
+                    BalloonIcon.label("气球")
+                }
+                Button { state.edit("添加球体") { state.add(.sphere) } } label: {
+                    Label("球体", systemImage: SceneObject.Kind.sphere.symbol)
+                }
+                Button { state.edit("添加方块") { state.add(.box) } } label: {
+                    Label("方块", systemImage: SceneObject.Kind.box.symbol)
+                }
+                Divider()
+                Button { chooseFile(.model) } label: {
+                    Label("导入3D物体…", systemImage: "square.and.arrow.down")
+                }
+                Button { chooseFile(.balloon) } label: {
+                    BalloonIcon.label("导入USDZ气球…")
+                }
+                Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
+                Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
+                } label: {
+                Label("添加对象", systemImage: "plus")
+            }
+            .disabled(editingBusy)
+        }
+        ToolbarItem(placement: .primaryAction) { projectFileMenu }
+        ToolbarItem(placement: .primaryAction) {
+            WorkspaceCameraViewsMenu(scene: state)
+                .disabled(editingBusy || filePickerVisible || (photography.showsPreview && !photography.isStudio))
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button("导入照片背景…", systemImage: "photo.badge.plus") { choosePhoto() }
+                Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
+                Toggle(photography.isStudio ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
+                    get: { photography.showsPreview },
+                    set: { visible in
+                        state.edit("切换摄影预览") {
+                            if visible { photography.presentScene(camera: state.editorCamera) }
+                            else { photography.showsPreview = false }
+                        }
+                    }
+                ))
+                Toggle("HDR渲染", isOn: Binding(
+                    get: { photography.isHDREnabled },
+                    set: { value in state.edit("HDR渲染") { photography.setHDREnabled(value) } }
+                ))
+                Toggle("写实静帧", isOn: Binding(
+                    get: { photography.isPhotorealistic },
+                    set: { value in state.edit("写实静帧") { photography.setPhotorealistic(value) } }
+                ))
+                if let selected = state.selectedWorkspaceObjectRow, PhotoMaterialChoice.supports(selected.kind) {
+                    PhotoMaterialMenuPicker(scene: state, photography: photography, objectID: selected.id, kind: selected.kind)
+                }
+                if let missing = photography.unavailableDocumentPhotography, missing.resource.sha256 != nil {
+                    Button("重新关联照片原件…", systemImage: "link") {
+                        Task { await relinkPhoto(missing) }
+                    }
+                }
+                if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
+                    Button("移除照片背景", systemImage: "xmark") {
+                        state.edit("移除照片背景") {
+                            let continueScene = photography.showsPreview && (state.hasPhotographySet || !vrm.subjects.isEmpty)
+                            photography.remove()
+                            if continueScene { photography.presentScene(camera: state.editorCamera) }
+                        }
+                    }
+                }
+                ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
+                    Button(SceneDocumentPanels.relinkAvatarTitle(missing, in: vrm), systemImage: "link") {
+                        Task { await relinkAvatar(missing) }
+                    }
+                }
+                if let avatarID = vrm.activeID {
+                    Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
+                        state.sceneHistory?.removeSceneObject(avatarID)
+                    }
+                }
+            } label: {
+                Label("摄影", systemImage: "camera")
+            }
+            .disabled(editingBusy)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            physicsToolbar
+        }
+        ToolbarItem(placement: .primaryAction) {
+            WorkspaceLayoutMenu(actions: panelActions, presets: .shared)
+                .disabled(editingBusy || filePickerVisible)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                panelActions.toggle(.inspector)
+            } label: {
+                Label("检查器", systemImage: "sidebar.right")
+            }
+            .help("显示或隐藏检查器")
+            .disabled(editingBusy)
+        }
+    }
+
+    // The top status messages, solved separately from the body's long modifier chain.
+    @ViewBuilder private var workspaceStatusOverlay: some View {
+        let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
+        let affectedIDs = vrm.anchorPenetrationActorIDs
+        let affected = affectedIDs.isEmpty ? [] : vrm.subjects.filter { affectedIDs.contains($0.id) }
+        let missingNames: String = missing.joined(separator: "、")
+        let missingNote: String = photography.unavailableDocumentPhotography == nil
+            ? "暂时无法读取「\(missingNames)」。可继续编辑、保存项目和导出，导出中不含缺失的内容。"
+            : "暂时无法读取「\(missingNames)」。可继续编辑并保存项目。恢复背景照片后可导出照片。"
+        VStack(spacing: 4) {
+            if !missing.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(missingNote)
+                    if let photo = photography.unavailableDocumentPhotography, let reason = photography.unavailablePhotoReason {
+                        Text("照片「\(photo.resource.filename)」：\(reason)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.callout)
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                .allowsHitTesting(false)
+            }
+            if state.isPaused, let hold = state.physicsHold {
+                HStack {
+                    Label(hold.message, systemImage: "pause.circle")
+                        .allowsHitTesting(false)
+                    if !state.placementPenetrationIDs.isEmpty {
+                        Menu("选择穿模物体") {
+                            ForEach(penetratingPlacementChoices, id: \.id) { choice in
+                                Button(choice.title) { selectPenetratingPlacement(choice.id) }
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .disabled(editingBusy)
+                    }
+                }
+                .font(.callout)
+                .padding(8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                .allowsHitTesting(!state.placementPenetrationIDs.isEmpty)
+            }
+            if !affected.isEmpty {
+                let names = affected.map { $0.avatar.name }.joined(separator: "、")
+                Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(8)
+    }
+
+    // Kept out of the body expression so the type checker solves the panel tree in reasonable time.
+    private var inspectorPanel: some View {
+        ObjectInspector(state: state, photography: photography)
+            .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // The body is split into stages so each modifier chain type-checks in reasonable time.
+    private var workspaceStage: some View {
         WorkspacePanels(
             actions: panelActions,
             sceneList: SceneObjectList(state: state, relink: { record in
@@ -128,8 +312,7 @@ struct BalloonWorkspaceView: View {
             viewport: WorkspaceViewport(scene: state, photography: photography, vrm: vrm, projectPreview: projectPreview,
                                         navigationEnabled: !editingBusy && !filePickerVisible, exporting: $photoExporting)
                 .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity),
-            inspector: ObjectInspector(state: state)
-                .frame(idealWidth: 274, maxWidth: .infinity, maxHeight: .infinity)
+            inspector: inspectorPanel
         )
         .focusedSceneValue(\.workspaceEditScene, workspaceCommandsBusy || filePickerVisible ? nil : state)
         .focusedSceneValue(\.workspaceFocusPanels, editingBusy || filePickerVisible ? nil : panelActions)
@@ -144,57 +327,7 @@ struct BalloonWorkspaceView: View {
                     .allowsHitTesting(false)
             }
         }
-        .overlay(alignment: .top) {
-            let missing = state.unavailableResourceNames(photography: photography, avatarStage: vrm)
-            let affectedIDs = vrm.anchorPenetrationActorIDs
-            let affected = affectedIDs.isEmpty ? [] : vrm.subjects.filter { affectedIDs.contains($0.id) }
-            VStack(spacing: 4) {
-                if !missing.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(photography.unavailableDocumentPhotography == nil
-                             ? "暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑、保存项目和导出，导出中不含缺失的内容。"
-                             : "暂时无法读取「\(missing.joined(separator: "、"))」。可继续编辑并保存项目。恢复背景照片后可导出照片。")
-                        if let photo = photography.unavailableDocumentPhotography, let reason = photography.unavailablePhotoReason {
-                            Text("照片「\(photo.resource.filename)」：\(reason)")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.callout)
-                    .padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                    .allowsHitTesting(false)
-                }
-                if state.isPaused, let hold = state.physicsHold {
-                    HStack {
-                        Label(hold.message, systemImage: "pause.circle")
-                            .allowsHitTesting(false)
-                        if !state.placementPenetrationIDs.isEmpty {
-                            Menu("选择穿模物体") {
-                                ForEach(penetratingPlacementChoices, id: \.id) { choice in
-                                    Button(choice.title) { selectPenetratingPlacement(choice.id) }
-                                }
-                            }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
-                            .disabled(editingBusy)
-                        }
-                    }
-                    .font(.callout)
-                    .padding(8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                    .allowsHitTesting(!state.placementPenetrationIDs.isEmpty)
-                }
-                if !affected.isEmpty {
-                    let names = affected.map { $0.avatar.name }.joined(separator: "、")
-                    Label("「\(names)」的弹簧骨因锚点穿入暂停。可移开或停用锚点。", systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .padding(8)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(8)
-        }
+        .overlay(alignment: .top) { workspaceStatusOverlay }
         .overlay(alignment: .bottom) {
             if let message = state.sceneHistory?.lastErrorMessage {
                 Text(message)
@@ -235,143 +368,11 @@ struct BalloonWorkspaceView: View {
             fileDrop.task?.cancel()
             state.sceneHistory?.cancelPendingImport()
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                if let history = state.sceneHistory {
-                    ProjectHistoryButton(history: history, workspaceBusy: workspaceCommandsBusy || filePickerVisible)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if let history = state.sceneHistory, history.isLoadingImport {
-                    Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
-                        .help("正在载入文件。点按或使用⌘Z取消。")
-                }
-            }
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    panelActions.toggle(.scene)
-                } label: {
-                    Label("场景层级", systemImage: "sidebar.left")
-                }
-                .help("显示或隐藏场景层级")
-                .disabled(editingBusy)
-            }
-            ToolbarItem(placement: .navigation) {
-                Menu {
-                    Button { state.edit("添加气球") { state.add(.balloon) } } label: {
-                        BalloonIcon.label("气球")
-                    }
-                    Button { state.edit("添加球体") { state.add(.sphere) } } label: {
-                        Label("球体", systemImage: SceneObject.Kind.sphere.symbol)
-                    }
-                    Button { state.edit("添加方块") { state.add(.box) } } label: {
-                        Label("方块", systemImage: SceneObject.Kind.box.symbol)
-                    }
-                    Divider()
-                    Button { chooseFile(.model) } label: {
-                        Label("导入3D物体…", systemImage: "square.and.arrow.down")
-                    }
-                    Button { chooseFile(.balloon) } label: {
-                        BalloonIcon.label("导入USDZ气球…")
-                    }
-                    Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
-                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
-                    } label: {
-                    Label("添加对象", systemImage: "plus")
-                }
-                .disabled(editingBusy)
-            }
-            ToolbarItem(placement: .primaryAction) { projectFileMenu }
-            ToolbarItem(placement: .primaryAction) {
-                WorkspaceCameraViewsMenu(scene: state)
-                    .disabled(editingBusy || filePickerVisible || (photography.showsPreview && !photography.isStudio))
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("导入照片背景…", systemImage: "photo.badge.plus") { choosePhoto() }
-                    Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrmPhoto) }
-                    Toggle(photography.isStudio ? "显示场景摄影" : "显示固定机位预览", isOn: Binding(
-                        get: { photography.showsPreview },
-                        set: { visible in
-                            state.edit("切换摄影预览") {
-                                if visible { photography.presentScene(camera: state.editorCamera) }
-                                else { photography.showsPreview = false }
-                            }
-                        }
-                    ))
-                    Toggle("HDR渲染", isOn: Binding(
-                        get: { photography.isHDREnabled },
-                        set: { value in state.edit("HDR渲染") { photography.setHDREnabled(value) } }
-                    ))
-                    Toggle("写实静帧", isOn: Binding(
-                        get: { photography.isPhotorealistic },
-                        set: { value in state.edit("写实静帧") { photography.setPhotorealistic(value) } }
-                    ))
-                    if let selected = state.selectedWorkspaceObjectRow, case .imported(let model) = selected.kind {
-                        let hasExactH = model.supportsRoundNormalH
-                        Picker("选中USDZ的摄影材质", selection: Binding(
-                            get: {
-                                let selectedMaterial = photography.membraneMaterials[selected.id]
-                                return selectedMaterial == .roundNormalH && !hasExactH ? nil : selectedMaterial
-                            },
-                            set: { value in
-                                guard value != .roundNormalH || hasExactH else { return }
-                                state.edit("修改摄影材质") { photography.setMembraneMaterial(value, for: selected.id) }
-                            }
-                        )) {
-                            Text("原模型材质").tag(nil as PhotoMembraneMaterial?)
-                            ForEach(PhotoMembraneMaterial.allCases.filter { $0 != .roundNormalH || hasExactH }) { material in
-                                Text(material.title).tag(Optional(material))
-                            }
-                        }
-                        .help("用于有内外壁的网格，仅影响写实静帧。")
-                    }
-                    if let missing = photography.unavailableDocumentPhotography, missing.resource.sha256 != nil {
-                        Button("重新关联照片原件…", systemImage: "link") {
-                            Task { await relinkPhoto(missing) }
-                        }
-                    }
-                    if photography.photo != nil || photography.unavailableDocumentPhotography != nil {
-                        Button("移除照片背景", systemImage: "xmark") {
-                            state.edit("移除照片背景") {
-                                let continueScene = photography.showsPreview && (state.hasPhotographySet || !vrm.subjects.isEmpty)
-                                photography.remove()
-                                if continueScene { photography.presentScene(camera: state.editorCamera) }
-                            }
-                        }
-                    }
-                    ForEach(vrm.unavailableDocumentAvatars.filter { $0.resource.sha256 != nil }, id: \.id) { missing in
-                        Button(SceneDocumentPanels.relinkAvatarTitle(missing, in: vrm), systemImage: "link") {
-                            Task { await relinkAvatar(missing) }
-                        }
-                    }
-                    if let avatarID = vrm.activeID {
-                        Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                            state.sceneHistory?.removeSceneObject(avatarID)
-                        }
-                    }
-                } label: {
-                    Label("摄影", systemImage: "camera")
-                }
-                .disabled(editingBusy)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                physicsToolbar
-            }
-            ToolbarItem(placement: .primaryAction) {
-                WorkspaceLayoutMenu(actions: panelActions, presets: .shared)
-                    .disabled(editingBusy || filePickerVisible)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    panelActions.toggle(.inspector)
-                } label: {
-                    Label("检查器", systemImage: "sidebar.right")
-                }
-                .help("显示或隐藏检查器")
-                .disabled(editingBusy)
-            }
-        }
+    }
+
+    var body: some View {
+        workspaceStage
+        .toolbar { workspaceToolbar }
         .fileImporter(isPresented: $filePickerVisible, allowedContentTypes: importKind.contentTypes) { result in
             handleFileImport(result)
         }
@@ -1483,6 +1484,7 @@ private struct SceneListBackspace: NSViewRepresentable {
 
 private struct ObjectInspector: View {
     let state: SceneState
+    let photography: PhotoBackground
     @State private var showsAvatarControls = false
     @State private var airChamberFailure: UUID?
 
@@ -1672,6 +1674,9 @@ private struct ObjectInspector: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+                if PhotoMaterialChoice.supports(object.kind) {
+                    PhotoMaterialSection(scene: state, photography: photography, objectID: object.id, kind: object.kind)
                 }
                 Section("位置（米）") {
                     ObjectPoseFields(state: state, objectID: object.id, rotation: false)

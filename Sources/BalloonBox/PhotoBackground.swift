@@ -9,7 +9,7 @@ import simd
 final class PhotoBackground {
     enum RenderMode: Sendable {
         case preview
-        case photorealistic(membranes: [UUID: PhotoMembraneMaterial])
+        case photorealistic(membranes: [UUID: PhotoObjectMaterial])
 
         var label: String {
             switch self {
@@ -209,7 +209,7 @@ final class PhotoBackground {
                 var lensSurface: ProjectedSurface?
                 switch mode {
                 case .preview:
-                    let surface: ProjectedSurface
+                    var surface: ProjectedSurface
                     if let dragProjection, layerCapture == nil {
                         surface = try dragProjection.project(renderObjects, camera: camera, intrinsics: intrinsics,
                                                              width: width, height: height, lighting: lighting)
@@ -219,6 +219,13 @@ final class PhotoBackground {
                                                           ownersByID: layerCapture?.indices)
                     }
                     try Task.checkCancellation()
+                    // The fluid tier keeps clear composition without traced shadows. Saved output uses the standard tier.
+                    if let lighting, editingQuality != .fast {
+                        surface = try previewShadowedSurface(surface, objects: renderObjects, camera: camera,
+                                                             intrinsics: intrinsics, width: width, height: height,
+                                                             lighting: lighting, sceneCache: previewInputs?.cache.rayScene)
+                        try Task.checkCancellation()
+                    }
                     (image, depth) = try compositePreview(photo, surface: surface, depthScale: depthScale,
                                                           background: background, depthEdges: depthEdges, layerCapture: layerCapture,
                                                           recordsVisibleDepth: recordsPreviewDepth ||
@@ -342,7 +349,7 @@ final class PhotoBackground {
     private(set) var usesMembraneShadows = false
     private(set) var shadowReceiver: PhotoShadowReceiver?
     private(set) var revision = UUID()
-    private(set) var membraneMaterials: [UUID: PhotoMembraneMaterial] = [:]
+    private(set) var photoMaterials: [UUID: PhotoObjectMaterial] = [:]
     private(set) var isHDREnabled = true
     private(set) var isPhotorealistic = false
     private(set) var lensSettings = CameraLensSettings()
@@ -395,7 +402,7 @@ final class PhotoBackground {
         size.limited(to: editingPreviewLimit?.longestEdge ?? size.memoryLimitedLongestEdge)
     }
 
-    var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: membraneMaterials) : .preview }
+    var renderMode: RenderMode { isPhotorealistic ? .photorealistic(membranes: photoMaterials) : .preview }
     var previewPhoto: FixedCameraPhoto? { photo ?? (showsPreview ? Self.studioPhoto : nil) }
 
     var isStudio: Bool { photo == nil && unavailableDocumentPhotography == nil }
@@ -631,7 +638,9 @@ final class PhotoBackground {
                 keyColor: settings.keyColor, fillColor: settings.fillColor, fillFraction: settings.fillFraction,
                 keyLightArea: area, groundDirection: settings.groundDirection,
                 keyExposure: settings.keyExposure == 1 ? nil : settings.keyExposure,
-                fillGain: settings.fillGain == 1 ? nil : settings.fillGain)
+                fillGain: settings.fillGain == 1 ? nil : settings.fillGain,
+                keyEnabled: settings.keyEnabled ? nil : false, fillEnabled: settings.fillEnabled ? nil : false,
+                lights: settings.lights.isEmpty ? nil : settings.lights)
         }
     }
 
@@ -639,7 +648,8 @@ final class PhotoBackground {
         photoLighting = PhotoLighting(source: lighting.source, keyColor: lighting.keyColor,
                                       fillColor: lighting.fillColor, fillFraction: lighting.fillFraction,
                                       groundDirection: lighting.groundDirection, keyExposure: lighting.keyExposure ?? 1,
-                                      fillGain: lighting.fillGain ?? 1)
+                                      fillGain: lighting.fillGain ?? 1, keyEnabled: lighting.keyEnabled ?? true,
+                                      fillEnabled: lighting.fillEnabled ?? true, lights: lighting.lights ?? [])
         keyLightArea = lighting.keyLightArea ?? PhotoKeyLightArea()
         usesPhotoLighting = lighting.enabled
     }
@@ -770,8 +780,16 @@ final class PhotoBackground {
     }
 
     func makeDocumentConfiguration() -> SceneDocument.PhotoConfiguration {
-        let materials = membraneMaterials.map { SceneDocument.PhotoConfiguration.Material(objectID: $0.key, value: $0.value) }
-            .sorted { $0.objectID.uuidString < $1.objectID.uuidString }
+        var materials: [SceneDocument.PhotoConfiguration.Material] = []
+        var customMaterials: [SceneDocument.PhotoConfiguration.CustomMaterial] = []
+        for (id, material) in photoMaterials {
+            switch material {
+            case .preset(let preset): materials.append(.init(objectID: id, value: preset))
+            case .custom(let parameters): customMaterials.append(.init(objectID: id, parameters: parameters))
+            }
+        }
+        materials.sort { $0.objectID.uuidString < $1.objectID.uuidString }
+        customMaterials.sort { $0.objectID.uuidString < $1.objectID.uuidString }
         return SceneDocument.PhotoConfiguration(camera: SceneDocument.Camera(camera), showsPreview: showsPreview,
                                                 isPhotorealistic: isPhotorealistic, materials: materials, hdrEnabled: isHDREnabled,
                                                 membraneShadows: usesMembraneShadows ? true : nil,
@@ -784,7 +802,8 @@ final class PhotoBackground {
                                                 editingPreviewSize: editingPreviewSize,
                                                 studioFramingIsIndependent: studioFramingIsIndependent ? true : nil,
                                                 savedStudioFocalLengthMM: savedStudioFocalLengthMM,
-                                                showsObjectEditor: showsObjectEditor ? true : nil)
+                                                showsObjectEditor: showsObjectEditor ? true : nil,
+                                                customMaterials: customMaterials.isEmpty ? nil : customMaterials)
     }
 
     func setEditingPreviewSize(_ size: PhotoPreviewSize?) {
@@ -937,7 +956,11 @@ final class PhotoBackground {
             usesRecordedLensScale = configuration?.usesRecordedLensScale ?? false
             manualPhotoFraming = configuration?.manualPhotoFraming ?? false
         }
-        membraneMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map { ($0.objectID, $0.value) })
+        var restoredMaterials = Dictionary(uniqueKeysWithValues: (configuration?.materials ?? []).map {
+            ($0.objectID, PhotoObjectMaterial.preset($0.value))
+        })
+        for custom in configuration?.customMaterials ?? [] { restoredMaterials[custom.objectID] = .custom(custom.parameters) }
+        photoMaterials = restoredMaterials
         studioFramingIsIndependent = configuration?.studioFramingIsIndependent == true
         savedStudioFocalLengthMM = !isStudio && studioFramingIsIndependent ? configuration?.savedStudioFocalLengthMM : nil
         showsObjectEditor = !isStudio && configuration?.showsObjectEditor == true
@@ -1100,9 +1123,94 @@ final class PhotoBackground {
     #endif
 
     func setMembraneMaterial(_ material: PhotoMembraneMaterial?, for object: UUID) {
-        guard membraneMaterials[object] != material else { return }
-        membraneMaterials[object] = material
+        setPhotoMaterial(material.map(PhotoObjectMaterial.preset), for: object)
+    }
+
+    func setPhotoMaterial(_ material: PhotoObjectMaterial?, for object: UUID) {
+        if case .custom(let parameters) = material, !parameters.isValid { return }
+        guard photoMaterials[object] != material else { return }
+        photoMaterials[object] = material
         refresh()
+    }
+
+    // MARK: Light list
+
+    private func editLights(_ change: (inout PhotoLighting) -> Void) {
+        guard var settings = photoLighting else { return }
+        change(&settings)
+        setPhotoLighting(settings)
+    }
+
+    /// Adds a light aimed at the camera focus and turns the scene lighting on, since added lights need it.
+    @discardableResult
+    func addLight(_ kind: PhotoLight.Kind, camera: WorkspaceCamera) -> UUID? {
+        guard photoLighting != nil else { return nil }
+        let light = PhotoLight.placed(kind, name: nextLightName(), camera: camera)
+        editLights { $0.lights.append(light) }
+        setPhotoLightingEnabled(true)
+        return photoLighting?.lights.contains(where: { $0.id == light.id }) == true ? light.id : nil
+    }
+
+    @discardableResult
+    func duplicateLight(_ id: UUID) -> UUID? {
+        guard let lights = photoLighting?.lights, let index = lights.firstIndex(where: { $0.id == id }) else { return nil }
+        let copy = lights[index].duplicated(name: nextLightName())
+        editLights { $0.lights.insert(copy, at: index + 1) }
+        return copy.id
+    }
+
+    /// Copies the estimated key into an independent light that no longer follows the photo estimate.
+    @discardableResult
+    func duplicateKeyLight(workspaceCamera: WorkspaceCamera?) -> UUID? {
+        guard let settings = photoLighting, let source = previewPhoto else { return nil }
+        let camera = renderingCamera(workspaceCamera: workspaceCamera)
+        guard let geometry = try? PhotoCameraGeometry(camera: camera, intrinsics: photo.flatMap {
+            Self.photoIntrinsics($0, matchingRenderedProjection: matchingRenderedProjection)
+        }, width: source.color.width, height: source.color.height) else { return nil }
+        var keyOnly = settings
+        keyOnly.lights = []
+        keyOnly.keyEnabled = true
+        let shading = PhotoLighting.Shading(keyOnly, camera: geometry)
+        let swatch = PhotoLight.swatch(for: shading.keyRadiance)
+        let focus = SIMD3<Double>(camera.focus)
+        var light = PhotoLight(name: nextLightName(), kind: keyLightArea.diameter > 0 ? .area : .directional,
+                               azimuthDegrees: 0, elevationDegrees: 45,
+                               position: focus + keyLightArea.distance * shading.worldDirection, target: focus,
+                               color: swatch.color, intensity: swatch.intensity, size: keyLightArea.diameter)
+        light.setDirection(shading.worldDirection)
+        if light.kind == .area {
+            // On its axis the disk keeps the key's illuminance at the focus.
+            light.intensity *= keyLightArea.distance * keyLightArea.distance
+        } else {
+            light.size = PhotoLight.Kind.directional.defaultSize
+        }
+        guard light.isValid else { return nil }
+        editLights { $0.lights.insert(light, at: 0) }
+        return light.id
+    }
+
+    func removeLight(_ id: UUID) {
+        guard photoLighting?.lights.contains(where: { $0.id == id }) == true else { return }
+        editLights { $0.lights.removeAll { $0.id == id } }
+    }
+
+    func updateLight(_ light: PhotoLight) {
+        guard light.isValid, let index = photoLighting?.lights.firstIndex(where: { $0.id == light.id }) else { return }
+        editLights { $0.lights[index] = light }
+    }
+
+    func setEstimatedLight(key: Bool? = nil, fill: Bool? = nil) {
+        editLights { settings in
+            if let key { settings.keyEnabled = key }
+            if let fill { settings.fillEnabled = fill }
+        }
+    }
+
+    private func nextLightName() -> String {
+        let names = Set(photoLighting?.lights.map(\.name) ?? [])
+        var number = (photoLighting?.lights.count ?? 0) + 1
+        while names.contains("灯光 \(number)") { number += 1 }
+        return "灯光 \(number)"
     }
 
     func setPhotoLightingEnabled(_ enabled: Bool) {
@@ -1124,8 +1232,11 @@ final class PhotoBackground {
         refresh()
     }
 
+    /// Restores the estimated key and fill. Added lights stay in the list.
     func resetPhotoLighting() {
-        if let initialPhotoLighting { setPhotoLighting(initialPhotoLighting) }
+        if let initialPhotoLighting {
+            setPhotoLighting(photoLighting?.replacingEstimate(with: initialPhotoLighting) ?? initialPhotoLighting)
+        }
         setKeyLightArea(PhotoKeyLightArea())
     }
 

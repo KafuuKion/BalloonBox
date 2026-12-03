@@ -469,10 +469,12 @@ private func rasterizePhotoObjects(
         case corners(CornerColors)
     }
 
-    func previewColor(_ swatch: SIMD3<Double>, albedo: SIMD3<Double>, facing normal: SIMD3<Double>) -> SIMD4<Float> {
+    // View points are relative to the eye in the camera basis. Only added point and area lights read them.
+    func previewColor(_ swatch: SIMD3<Double>, albedo: SIMD3<Double>, facing normal: SIMD3<Double>,
+                      at point: SIMD3<Double>?) -> SIMD4<Float> {
         let lit: SIMD3<Double>
         if let shading {
-            lit = shading.linearColor(albedo, facing: normal)
+            lit = shading.linearColor(albedo, facing: normal, at: point)
         } else {
             let brightness = 0.58 + 0.42 * min(1, max(0, simd_dot(normal, light)))
             lit = SIMD3(PhotoLighting.linear(swatch.x * brightness), PhotoLighting.linear(swatch.y * brightness),
@@ -645,7 +647,9 @@ private func rasterizePhotoObjects(
                 guard let sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness),
                       sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
                 let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
-                let lit = shading?.linearColor(albedo, facing: normal) ?? albedo
+                let viewPoint = (a * (screenWeights.x * reciprocalZ.x) + b * (screenWeights.y * reciprocalZ.y) +
+                                 c * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
+                let lit = shading?.linearColor(albedo, facing: normal, at: viewPoint) ?? albedo
                 var linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
                 if let matcap = material.toon?.matcap {
                     let offset = frame.cameraOffset(for: sample)
@@ -726,7 +730,7 @@ private func rasterizePhotoObjects(
             let normal = normals[index]
             let length = simd_length(normal)
             guard length.isFinite, length > 0 else { return nil }
-            let lit = previewColor(swatch, albedo: albedo, facing: normal / (front ? length : -length))
+            let lit = previewColor(swatch, albedo: albedo, facing: normal / (front ? length : -length), at: positions[index])
             cache[index] = lit
             return lit
         }
@@ -801,7 +805,7 @@ private func rasterizePhotoObjects(
                         return .corners((atA, atB, atC))
                     }
                 }
-                return .flat(previewColor(swatch, albedo: albedo, facing: facingNormal))
+                return .flat(previewColor(swatch, albedo: albedo, facing: facingNormal, at: (a + b + c) / 3))
             }
         }
         if let actor = object.objectID, let queue = authorQueues[surfaceIndex],

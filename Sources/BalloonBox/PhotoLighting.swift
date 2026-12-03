@@ -15,6 +15,11 @@ struct PhotoLighting: Equatable, Sendable {
     var keyExposure: Double = 1
     // Multiplier on the existing fill, independent of the key and fill balance.
     var fillGain: Double = 1
+    // The estimated key and fill are the first two entries of the light list and can be switched off.
+    var keyEnabled = true
+    var fillEnabled = true
+    // User lights after the estimated key and fill, in list order.
+    var lights: [PhotoLight] = []
 
     private static let luminance = SIMD3<Double>(0.2126, 0.7152, 0.0722)
 
@@ -28,12 +33,20 @@ struct PhotoLighting: Equatable, Sendable {
         guard source.indices.allSatisfy({ source[$0].isFinite }),
               Self.validTint(keyColor), Self.validTint(fillColor),
               Self.validExposure(keyExposure), Self.validExposure(fillGain),
-              fillFraction.isFinite,
+              fillFraction.isFinite, lights.allSatisfy(\.isValid), Set(lights.map(\.id)).count == lights.count,
               groundDirection.map({ Self.unitGroundDirection($0) != nil }) != false else { return nil }
         return Self(source: simd_clamp(source, .zero, .init(repeating: 1)),
                     keyColor: keyColor, fillColor: fillColor,
                     fillFraction: min(1, max(0, fillFraction)), groundDirection: groundDirection,
-                    keyExposure: keyExposure, fillGain: fillGain)
+                    keyExposure: keyExposure, fillGain: fillGain, keyEnabled: keyEnabled, fillEnabled: fillEnabled,
+                    lights: lights)
+    }
+
+    /// The estimated key and fill of `other` with this rig's added lights.
+    func replacingEstimate(with other: Self) -> Self {
+        var result = other
+        result.lights = lights
+        return result
     }
 
     // Wide-gamut picker colors can have negative or super-white extended sRGB coordinates.
@@ -172,6 +185,8 @@ struct PhotoLighting: Equatable, Sendable {
         let worldDirection: SIMD3<Double>
         private let key: SIMD3<Double>
         private let fill: SIMD3<Double>
+        /// Enabled user lights. Empty keeps the key and fill arithmetic unchanged.
+        let emitters: [Emitter]
 
         init(_ settings: PhotoLighting, camera: PhotoCameraGeometry) {
             let offset = camera.cameraOffset(for: settings.source * camera.dimensions)
@@ -187,9 +202,14 @@ struct PhotoLighting: Equatable, Sendable {
                 direction = estimated
                 worldDirection = world
             }
-            key = Self.tint(settings.keyColor, amount: 0.52) * ((1 - settings.fillFraction) * settings.keyExposure)
-            fill = Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction * settings.fillGain
+            key = settings.keyEnabled
+                ? Self.tint(settings.keyColor, amount: 0.52) * ((1 - settings.fillFraction) * settings.keyExposure) : .zero
+            fill = settings.fillEnabled ? Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction * settings.fillGain : .zero
+            emitters = settings.lights.compactMap { Emitter($0, camera: camera) }
         }
+
+        /// The estimated key as linear sRGB illuminance on a surface facing it.
+        var keyRadiance: SIMD3<Double> { key }
 
         private static func tint(_ color: SIMD3<Double>, amount: Double) -> SIMD3<Double> {
             let linear = PhotoLighting.linearRGB(color)
@@ -201,9 +221,61 @@ struct PhotoLighting: Equatable, Sendable {
 
         var hasKeyLight: Bool { simd_reduce_max(key) > 0 }
 
-        func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one) -> SIMD3<Double> {
-            let light = fill + key * max(0, simd_dot(normal, direction)) * keyTransmission
+        func linearColor(_ albedo: SIMD3<Double>, facing normal: SIMD3<Double>, keyTransmission: SIMD3<Double> = .one,
+                         at viewPoint: SIMD3<Double>? = nil, transmissions: [SIMD3<Double>]? = nil) -> SIMD3<Double> {
+            var light = fill + key * max(0, simd_dot(normal, direction)) * keyTransmission
+            if !emitters.isEmpty {
+                light += emitterIrradiance(facing: normal, at: viewPoint, transmissions: transmissions)
+            }
             return albedo * light
+        }
+
+        /// The added lights' illuminance at a view point. Without a point only directional lights contribute.
+        func emitterIrradiance(facing normal: SIMD3<Double>, at viewPoint: SIMD3<Double>?,
+                               transmissions: [SIMD3<Double>]? = nil) -> SIMD3<Double> {
+            var light = SIMD3<Double>.zero
+            for (index, emitter) in emitters.enumerated() where viewPoint != nil || emitter.kind == .directional {
+                let incidence = emitter.incidence(atView: viewPoint ?? .zero)
+                let cosine = max(0, simd_dot(normal, incidence.direction))
+                guard cosine > 0, incidence.scale > 0 else { continue }
+                light += emitter.radiance * (incidence.scale * cosine) * (transmissions?[index] ?? .one)
+            }
+            return light
+        }
+
+        /// The ratio of shadowed to unshadowed light on a receiver lit by the key and the added lights.
+        func receiverMultiplier(facing normal: SIMD3<Double>, at viewPoint: SIMD3<Double>, keyTransmission: SIMD3<Double>,
+                                transmissions: [SIMD3<Double>]) -> SIMD3<Double> {
+            let keyLight = key * max(0, simd_dot(normal, direction))
+            let open = fill + keyLight + emitterIrradiance(facing: normal, at: viewPoint)
+            let shadowed = fill + keyLight * keyTransmission + emitterIrradiance(facing: normal, at: viewPoint,
+                                                                                transmissions: transmissions)
+            return SIMD3(open.x > 0 ? shadowed.x / open.x : 1, open.y > 0 ? shadowed.y / open.y : 1,
+                         open.z > 0 ? shadowed.z / open.z : 1)
+        }
+
+        /// Specular images of the key and the added lights seen along a reflected view direction.
+        /// `combine` merges each light's own lobe with the material's roughness.
+        func lightReflection(towards reflected: SIMD3<Double>, from viewPoint: SIMD3<Double>,
+                             combine: (Double) -> Double) -> SIMD3<Double> {
+            // The estimated key behaves as a softbox of exponent 22.
+            let keyLobe = combine(22)
+            var radiance = keyLobe == 22 ? studioReflection(towards: reflected)
+                : key * Self.lobeProfile(simd_dot(reflected, direction), exponent: keyLobe)
+            for emitter in emitters {
+                let incidence = emitter.incidence(atView: viewPoint)
+                guard incidence.scale > 0 else { continue }
+                let lobe = combine(emitter.lobe(distance: incidence.distance))
+                radiance += emitter.radiance * incidence.scale *
+                    Self.lobeProfile(simd_dot(reflected, incidence.direction), exponent: lobe)
+            }
+            return radiance
+        }
+
+        /// An energy-normalized Phong lobe around a light direction.
+        static func lobeProfile(_ alignment: Double, exponent: Double) -> Double {
+            guard exponent.isFinite, exponent >= 0, alignment > 0 else { return 0 }
+            return (exponent + 1) / (2 * .pi) * pow(min(1, alignment), exponent)
         }
 
         func shadowMultiplier(facing normal: SIMD3<Double>) -> SIMD3<Double> {

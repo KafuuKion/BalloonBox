@@ -158,10 +158,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let groundDirection: SIMD2<Double>?
             let keyExposure: Double?
             let fillGain: Double?
+            // Light list additions. Older files have neither key, which keeps their single key and fill.
+            let keyEnabled: Bool?
+            let fillEnabled: Bool?
+            let lights: [PhotoLight]?
 
             init(enabled: Bool, source: SIMD2<Double>, keyColor: SIMD3<Double>, fillColor: SIMD3<Double>,
                  fillFraction: Double, keyLightArea: PhotoKeyLightArea? = nil, groundDirection: SIMD2<Double>? = nil,
-                 keyExposure: Double? = nil, fillGain: Double? = nil) {
+                 keyExposure: Double? = nil, fillGain: Double? = nil, keyEnabled: Bool? = nil, fillEnabled: Bool? = nil,
+                 lights: [PhotoLight]? = nil) {
                 self.enabled = enabled
                 self.source = source
                 self.keyColor = keyColor
@@ -171,6 +176,9 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 self.fillGain = fillGain
                 self.keyLightArea = keyLightArea
                 self.groundDirection = groundDirection
+                self.keyEnabled = keyEnabled
+                self.fillEnabled = fillEnabled
+                self.lights = lights
             }
 
             fileprivate var isValid: Bool {
@@ -179,7 +187,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                     PhotoLighting.validTint(keyColor) && PhotoLighting.validTint(fillColor) &&
                     PhotoLighting.validExposure(keyExposure ?? 1) && PhotoLighting.validExposure(fillGain ?? 1) &&
                     range.contains(fillFraction) && keyLightArea?.isValid != false &&
-                    groundDirection.map { PhotoLighting.unitGroundDirection($0) != nil } != false
+                    groundDirection.map { PhotoLighting.unitGroundDirection($0) != nil } != false &&
+                    (lights ?? []).allSatisfy(\.isValid) && Set((lights ?? []).map(\.id)).count == (lights ?? []).count
             }
         }
 
@@ -302,6 +311,12 @@ struct SceneDocument: Codable, Equatable, Sendable {
             let value: PhotoMembraneMaterial
         }
 
+        /// Edited photoreal parameters, for any placed object. Older apps ignore this key.
+        struct CustomMaterial: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let parameters: PhotoMaterialParameters
+        }
+
         let camera: Camera
         let showsPreview: Bool
         let isPhotorealistic: Bool
@@ -318,13 +333,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var studioFramingIsIndependent: Bool? = nil
         var savedStudioFocalLengthMM: Double? = nil
         var showsObjectEditor: Bool? = nil
+        var customMaterials: [CustomMaterial]? = nil
 
         fileprivate func isValid(for kinds: [UUID: Object.Kind]) -> Bool {
-            let ids = materials.map(\.objectID)
+            let ids = materials.map(\.objectID) + (customMaterials ?? []).map(\.objectID)
             return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false &&
                 savedStudioFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false &&
                 importedCameraAdjustment?.isValid != false && Set(ids).count == ids.count &&
-                materials.allSatisfy { kinds[$0.objectID]?.isImported == true }
+                materials.allSatisfy { kinds[$0.objectID]?.isImported == true } &&
+                (customMaterials ?? []).allSatisfy { kinds[$0.objectID] != nil && $0.parameters.isValid }
         }
     }
 
