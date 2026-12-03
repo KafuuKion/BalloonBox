@@ -846,8 +846,9 @@ final class VRMPhotoStage {
             identity == other.identity && loops == other.loops && speed == other.speed
         }
 
-        fileprivate var documentRecord: SceneDocument.Avatar.Motion? {
-            resource.map { SceneDocument.Avatar.Motion(resource: $0, time: time, loops: loops, speed: speed) }
+        /// `time` replaces the current time, as the unsaved-changes check does for a playing motion.
+        fileprivate func documentRecord(at time: Double? = nil) -> SceneDocument.Avatar.Motion? {
+            resource.map { SceneDocument.Avatar.Motion(resource: $0, time: time ?? self.time, loops: loops, speed: speed) }
         }
 
         fileprivate func localRotations() -> [Int: simd_quatf] {
@@ -924,6 +925,15 @@ final class VRMPhotoStage {
     fileprivate struct UnavailableMotion {
         let record: SceneDocument.Avatar.Motion
         var checkpoint: VRMSpringBone.Checkpoint?
+    }
+
+    /// What a playing motion stands for in the unsaved-changes check: its time and spring checkpoint when play
+    /// started or the project was last saved. Playback is transport, like a media player's, not an edit.
+    fileprivate struct PlaybackBaseline {
+        let time: Double
+        let springCheckpoint: VRMSpringBone.Checkpoint?
+        /// False once the simulation has run since: stepped springs are a physics change and compare as they are.
+        var holdsSpring: Bool
     }
 
     struct DocumentAvatarRestore {
@@ -1029,6 +1039,8 @@ final class VRMPhotoStage {
         var isPlayingMotion = false
         /// A held time slider owns the time; playback continues from the released time.
         @ObservationIgnored var holdsMotionPlayback = false
+        /// Read only while the motion plays. An edit, including a scrub, drops it.
+        @ObservationIgnored var playbackBaseline: PlaybackBaseline?
         var unavailableMotion: UnavailableMotion?
         var springError: String?
         let unavailable: SceneDocument.Avatar?
@@ -1064,7 +1076,12 @@ final class VRMPhotoStage {
                                   penetratingAnchorIDs: penetratingAnchorIDs, localForce: localForce)
         }
 
-        func documentRecord(includingCheckpoint: Bool) throws -> SceneDocument.Avatar {
+        var documentSpringCheckpoint: VRMSpringBone.Checkpoint? {
+            unavailableMotion == nil ? spring?.simulation.checkpoint : unavailableMotion?.checkpoint
+        }
+
+        /// `holdingPlayback` reads a playing motion at its baseline, for the unsaved-changes check only.
+        func documentRecord(includingCheckpoint: Bool, holdingPlayback: Bool = false) throws -> SceneDocument.Avatar {
             guard let subject else {
                 guard let unavailable else { throw SceneDocument.DocumentError.invalidContents }
                 return unavailable
@@ -1072,16 +1089,22 @@ final class VRMPhotoStage {
             guard let resource = subject.avatar.sceneResource else {
                 throw PhotoCheckError("无法保存「\(subject.avatar.name)」的原文件引用，请重新导入该VRM。")
             }
+            let held = holdingPlayback && isPlayingMotion ? playbackBaseline : nil
             var motionRecord = unavailableMotion?.record
             if let motion {
-                guard let record = motion.documentRecord else {
+                guard let record = motion.documentRecord(at: held?.time) else {
                     throw PhotoCheckError("无法保存「\(motion.name)」的原文件引用，请重新导入该VRM动作。")
                 }
                 motionRecord = record
             }
-            let checkpoint = includingCheckpoint
-                ? (unavailableMotion == nil ? spring?.simulation.checkpoint : unavailableMotion?.checkpoint)
-                : nil
+            let checkpoint: VRMSpringBone.Checkpoint?
+            if !includingCheckpoint {
+                checkpoint = nil
+            } else if let held, held.holdsSpring {
+                checkpoint = held.springCheckpoint
+            } else {
+                checkpoint = documentSpringCheckpoint
+            }
             return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
                                         rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
                                         expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
@@ -1128,7 +1151,11 @@ final class VRMPhotoStage {
     }
     /// Changes with any avatar edit, including each drag event's placement.
     private(set) var revision = UUID() {
-        didSet { if !isApplyingSubjectEdit { springStateRevision &+= 1 } }
+        didSet {
+            if !isApplyingSubjectEdit { springStateRevision &+= 1 }
+            // Playing frames leave this unchanged. Anything that does change it, a scrub included, is an edit.
+            for character in characters.values where character.playbackBaseline != nil { character.playbackBaseline = nil }
+        }
     }
     /// Changes with `revision` except for subject edits (`applyEdit`), which keep each character's
     /// spring playback and its local pause. Spring status views read this, so a drag skips them.
@@ -1358,8 +1385,20 @@ final class VRMPhotoStage {
         return subject.id
     }
 
-    func makeDocumentAvatars(includingCheckpoint: Bool = false) throws -> [SceneDocument.Avatar] {
-        try order.compactMap { try characters[$0]?.documentRecord(includingCheckpoint: includingCheckpoint) }
+    func makeDocumentAvatars(includingCheckpoint: Bool = false, holdingPlayback: Bool = false) throws -> [SceneDocument.Avatar] {
+        try order.compactMap {
+            try characters[$0]?.documentRecord(includingCheckpoint: includingCheckpoint, holdingPlayback: holdingPlayback)
+        }
+    }
+
+    /// After a save, a playing motion stands for the time and springs the file now holds.
+    func rememberSavedPlayback(_ saved: [SceneDocument.Avatar]) {
+        let records = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for character in characters.values where character.isPlayingMotion {
+            character.playbackBaseline = records[character.id].flatMap { record in
+                record.motion.map { PlaybackBaseline(time: $0.time, springCheckpoint: record.springCheckpoint, holdsSpring: isPaused) }
+            }
+        }
     }
 
     private static func prepareDocumentAvatar(_ saved: SceneDocument.Avatar, paused: Bool) async throws -> DocumentAvatarRestore {
@@ -1534,6 +1573,11 @@ final class VRMPhotoStage {
     func setPaused(_ paused: Bool) {
         guard paused != isPaused else { return }
         isPaused = paused
+        if !paused {
+            for character in characters.values where character.playbackBaseline?.holdsSpring == true {
+                character.playbackBaseline?.holdsSpring = false
+            }
+        }
         // Preserve the exact displayed snapshots until an edit or a fixed simulation step.
         updateSprings(elapsed: 0)
     }
@@ -1874,6 +1918,9 @@ final class VRMPhotoStage {
         }
         guard !character.isPlayingMotion, character.subject != nil, let motion = character.motion, motion.canPlay else { return }
         character.holdsMotionPlayback = false
+        // Recorded before a finished motion starts over, so it stands for the end frame the project holds.
+        character.playbackBaseline = PlaybackBaseline(time: motion.time, springCheckpoint: character.documentSpringCheckpoint,
+                                                      holdsSpring: isPaused)
         if !motion.loops && motion.time >= motion.duration {
             showMotionFrame(at: 0, on: character, recordsRevision: false)
             motionFrameCount &+= 1

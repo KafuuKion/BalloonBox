@@ -3181,9 +3181,18 @@ extension SceneState {
         simulationClockRevision = UUID()
     }
 
-    func makeProjectDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
+    /// `holdingPlayback` builds the project as the unsaved-changes checks read it: a playing motion stands at its
+    /// time and springs from when play started or the project was last saved. Saves write the current frame.
+    func makeProjectDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout? = nil,
+                             holdingPlayback: Bool = false) throws -> SceneDocument {
         try makeDocument(photography: photography.makeDocumentPhotography(), includingCheckpoint: true,
-                         photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout)
+                         photoConfiguration: photography.makeDocumentConfiguration(), panelLayout: panelLayout,
+                         holdingPlayback: holdingPlayback)
+    }
+
+    /// After a save, a playing motion counts as unchanged until it is paused on another frame or edited.
+    func rememberSavedPlayback(of document: SceneDocument) {
+        vrm.rememberSavedPlayback(document.avatars)
     }
 
     func makeHistoryDocument(photography: PhotoBackground, panelLayout: WorkspacePanelActions.Layout?) throws -> SceneDocument {
@@ -3195,7 +3204,7 @@ extension SceneState {
 
     func makeDocument(photography: SceneDocument.Photography? = nil, includingCheckpoint: Bool = false,
                       photoConfiguration: SceneDocument.PhotoConfiguration? = nil,
-                      panelLayout: WorkspacePanelActions.Layout? = nil) throws -> SceneDocument {
+                      panelLayout: WorkspacePanelActions.Layout? = nil, holdingPlayback: Bool = false) throws -> SceneDocument {
         let obliqueTrials = importedDoublePresses.filter { $0.value.usesObliqueWallExperiment }
         let hasUnavailableOblique = unavailableImportedDoublePresses.values.contains(where: \.hasObliqueWall)
         let cannotSave = PhotoCheckError("斜向双壁当前没有可完整保存的已验证持压状态。请保留工作区；不会写出缺失形变的文件。")
@@ -3203,14 +3212,15 @@ extension SceneState {
         let obliqueCheckpoints: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:]
         return try assembleDocument(photography: photography, includingCheckpoint: includingCheckpoint,
                                     photoConfiguration: photoConfiguration, panelLayout: panelLayout,
-                                    obliqueCheckpoints: obliqueCheckpoints, includesHeldPadPayload: includingCheckpoint)
+                                    obliqueCheckpoints: obliqueCheckpoints, includesHeldPadPayload: includingCheckpoint,
+                                    holdingPlayback: holdingPlayback)
     }
 
     private func assembleDocument(photography: SceneDocument.Photography?, includingCheckpoint: Bool,
                                   photoConfiguration: SceneDocument.PhotoConfiguration?,
                                   panelLayout: WorkspacePanelActions.Layout?,
                                   obliqueCheckpoints: [UUID: ImportedDoublePressMembrane.Checkpoint] = [:],
-                                  includesHeldPadPayload: Bool = false) throws -> SceneDocument {
+                                  includesHeldPadPayload: Bool = false, holdingPlayback: Bool = false) throws -> SceneDocument {
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
@@ -3234,7 +3244,7 @@ extension SceneState {
                                         physicsOff: object.physicsEnabled ? nil : true)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
-        let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint)
+        let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint, holdingPlayback: holdingPlayback)
         let selectedID = (selection ?? unavailableSelection).flatMap { id in
             records.contains(where: { $0.id == id }) || vrm.contains(id) ? id : nil
         }
