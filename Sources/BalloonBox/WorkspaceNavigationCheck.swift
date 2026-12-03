@@ -248,7 +248,27 @@ enum WorkspaceNavigationCheck {
         try press((17, "t"))
         try OffscreenCheck.require(scene.transformTool == .move, "the rebound T chooses the move tool")
         keys.restoreDefaults()
-        print("Workspace keys: G/R tools, keypad period and F framing, keypad orbit, P physics, viewport Delete of a multi-selection, field isolation, rebinding")
+
+        viewport.viewPreferences = suite
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(viewport.offscreenShowsOverlays && keys.label(for: .toggleDrawingReference) == "⌥⇧Z",
+                                   "the workspace starts with its ground, grid and handles")
+        let placed = scene.workspaceObjects
+        let framing = scene.editorCamera
+        let referenceRow = history.cursor
+        let overlaysKey = (code: UInt16(6), characters: "Z")
+        try press(overlaysKey, flags: [.option, .shift])
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(suite.bool(forKey: SceneViewport.drawingReferencePreference) && !viewport.offscreenShowsOverlays &&
+                                   viewport.offscreenEntity(balloon.id)?.isEnabledInHierarchy == true &&
+                                   scene.workspaceObjects == placed && scene.editorCamera == framing && history.cursor == referenceRow,
+                                   "a held Shift-Option-Z hides the overlays once and leaves models, scene, camera and history alone")
+        try press(overlaysKey, flags: [.option, .shift])
+        viewport.syncForOffscreenCheck(scene)
+        try OffscreenCheck.require(!suite.bool(forKey: SceneViewport.drawingReferencePreference) && viewport.offscreenShowsOverlays,
+                                   "Shift-Option-Z shows the overlays again")
+        viewport.viewPreferences = .standard
+        print("Workspace keys: G/R tools, keypad period and F framing, keypad orbit, P physics, viewport Delete of a multi-selection, field isolation, rebinding, Shift-Option-Z drawing reference view")
     }
 
     private enum CameraMotion { case orbit, pan, zoom }

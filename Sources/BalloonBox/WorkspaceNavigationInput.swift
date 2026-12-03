@@ -10,6 +10,7 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
     // Workspace commands that share the viewport's keyboard bindings but leave the camera alone.
     case moveTool = "切换至移动工具", rotateTool = "切换至旋转工具"
     case togglePhysics = "暂停／继续物理"
+    case toggleDrawingReference = "切换作画参考视图"
 
     var id: Self { self }
 
@@ -31,7 +32,7 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
         case .zoomIn, .zoomOut: .zoom
         case .frameSelected: .frame
         case .clearObservationCenter: .observationCenter
-        case .moveTool, .rotateTool, .togglePhysics: nil
+        case .moveTool, .rotateTool, .togglePhysics, .toggleDrawingReference: nil
         }
     }
 
@@ -52,7 +53,7 @@ enum WorkspaceNavigationCommand: String, CaseIterable, Codable, Identifiable {
             camera.frame(target, aspectRatio: Float(viewportSize.width / viewportSize.height))
         case .clearObservationCenter:
             camera.observationPivot = nil
-        case .moveTool, .rotateTool, .togglePhysics:
+        case .moveTool, .rotateTool, .togglePhysics, .toggleDrawingReference:
             break
         }
     }
@@ -156,7 +157,9 @@ final class WorkspaceKeyboardNavigation {
         // Blender's G (grab) and R (rotate) choose the matching tool.
         .moveTool: [Chord("g")], .rotateTool: [Chord("r")],
         // Space would also press a focused button under Full Keyboard Access, so pausing uses P.
-        .togglePhysics: [Chord("p")]
+        .togglePhysics: [Chord("p")],
+        // Blender's Shift-Option-Z toggles viewport overlays.
+        .toggleDrawingReference: [Chord("z", modifiers: [.shift, .option])]
     ]
     static let shared = WorkspaceKeyboardNavigation()
     private static let preferenceKey = "workspace.cameraKeyboard"
