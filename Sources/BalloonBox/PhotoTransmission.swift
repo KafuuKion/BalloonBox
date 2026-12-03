@@ -1627,7 +1627,8 @@ func renderPhotoTransmission(
 }
 
 /// Shadows for the lightweight preview. Each shadow-casting light is ray traced against the same scene as the
-/// photoreal renderer, from a coarse grid of the opaque raster, and interpolated only across continuous depth.
+/// photoreal renderer with one hard-shadow ray per light, from a coarse grid of the opaque raster. Cells with
+/// matching corners on continuous depth are interpolated; the rest trace each pixel.
 /// The ratio of shadowed to open light scales the preview color. Transparent fragments and the photo plate are unchanged.
 func previewShadowedSurface(_ surface: ProjectedSurface, objects: [PhotoObject], camera: WorkspaceCamera,
                             intrinsics: PhotoIntrinsics?, width: Int, height: Int, lighting: PhotoLighting,
@@ -1709,30 +1710,47 @@ func previewShadowedSurface(_ surface: ProjectedSurface, objects: [PhotoObject],
         }
     }
     try Task.checkCancellation()
-    var color = surface.color
-    for y in 0..<height {
-        let row = y / step
-        let fy = Double(y - row * step) / Double(step)
-        for x in 0..<width {
-            guard let z = valid(x, y) else { continue }
-            let column = x / step
-            let fx = Double(x - column * step) / Double(step)
-            var sum = Point.zero
-            var weight = 0.0
-            for (dc, dr, w) in [(0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)] where w > 0 {
-                let nodeX = min((column + dc) * step, width - 1), nodeY = min((row + dr) * step, height - 1)
-                guard let value = nodes[(row + dr) * columns + column + dc], let nodeDepth = valid(nodeX, nodeY),
-                      abs(nodeDepth - z) < 0.03 * z else { continue }
-                sum += w * value
-                weight += w
+    let grid = nodes
+    // Interpolate inside cells whose corners agree. A cell that straddles a shadow edge or a depth
+    // discontinuity traces its own pixels, so edges stay as sharp as the raster.
+    var factors = [SIMD3<Float>](repeating: .one, count: width * height)
+    factors.withUnsafeMutableBufferPointer { buffer in
+        let output = UncheckedSendableBuffer(buffer)
+        DispatchQueue.concurrentPerform(iterations: height) { y in
+            let row = y / step
+            let fy = Double(y - row * step) / Double(step)
+            for x in 0..<width {
+                guard let z = valid(x, y) else { continue }
+                let column = x / step
+                let fx = Double(x - column * step) / Double(step)
+                var sum = Point.zero
+                var weight = 0.0
+                var corners: [Point] = []
+                corners.reserveCapacity(4)
+                var complete = true
+                for (dc, dr, w) in [(0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)] {
+                    let nodeX = min((column + dc) * step, width - 1), nodeY = min((row + dr) * step, height - 1)
+                    guard let value = grid[(row + dr) * columns + column + dc], let nodeDepth = valid(nodeX, nodeY),
+                          abs(nodeDepth - z) < 0.03 * z else {
+                        complete = false
+                        continue
+                    }
+                    corners.append(value)
+                    sum += w * value
+                    weight += w
+                }
+                let uniform = complete && corners.allSatisfy { simd_reduce_max(simd_abs($0 - corners[0])) < 0.02 }
+                let shadow = uniform && weight > 0 ? sum / weight : factor(x, y) ?? .one
+                output.buffer[y * width + x] = SIMD3<Float>(shadow)
             }
-            let shadow = weight > 0 ? sum / weight : factor(x, y) ?? .one
-            guard shadow != .one else { continue }
-            let index = y * width + x
-            let pixel = color[index]
-            let rgb = LinearPhotoImage.toLinearSRGB(SIMD3(pixel.x, pixel.y, pixel.z)) * SIMD3<Float>(shadow)
-            color[index] = SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), pixel.w)
         }
+    }
+    try Task.checkCancellation()
+    var color = surface.color
+    for index in factors.indices where factors[index] != .one {
+        let pixel = color[index]
+        let rgb = LinearPhotoImage.toLinearSRGB(SIMD3(pixel.x, pixel.y, pixel.z)) * factors[index]
+        color[index] = SIMD4(LinearPhotoImage.fromLinearSRGB(rgb), pixel.w)
     }
     return ProjectedSurface(color: color, cameraDepth: surface.cameraDepth, fragments: surface.fragments,
                             owners: surface.owners, layerSources: surface.layerSources)
