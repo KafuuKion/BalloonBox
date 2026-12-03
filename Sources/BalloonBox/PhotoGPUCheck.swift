@@ -49,7 +49,10 @@ enum PhotoGPUCheck {
         var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
         if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
         if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
-        if lightweight { for url in edgePhotos { scenarios.append(try await edgeScenario(url)) } }
+        if lightweight {
+            for url in edgePhotos { scenarios.append(try await edgeScenario(url)) }
+            if let first = edgePhotos.first { scenarios.append(try await edgeScenario(first, painted: true)) }
+        }
         if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
         var report: [Comparison] = []
         for scenario in scenarios {
@@ -231,7 +234,7 @@ enum PhotoGPUCheck {
 
     /// BX-39 at full size: a balloon half behind an in-focus occluding edge of a real depth photo (the pug's head,
     /// the rim of the tea glass), where the depth map is about a fifth of the photo's resolution.
-    private static func edgeScenario(_ url: URL) async throws -> Scenario {
+    private static func edgeScenario(_ url: URL, painted: Bool = false) async throws -> Scenario {
         let camera = WorkspaceCamera(focus: .zero, yaw: 0, tilt: 0, distance: 6)
         let photography = PhotoBackground()
         try await photography.load(from: url, camera: camera, applyCameraExif: false)
@@ -265,7 +268,19 @@ enum PhotoGPUCheck {
         let position = geometry.eye + 1.5 / simd_dot(direction, geometry.forward) * direction
         scene.setPosition(SIMD3<Float>(position), for: balloon)
         photography.setPhotoLightingEnabled(true)
-        let name = "edge-" + url.deletingPathExtension().lastPathComponent
+        var name = "edge-" + url.deletingPathExtension().lastPathComponent
+        if painted {
+            // A hide stroke across the balloon and a reveal one over the occluder, with feather (BX-39 masks).
+            _ = photography.beginOcclusionStroke(on: balloon, mode: .hide, diameter: 0.04, hardness: 0.5, opacity: 1,
+                                                 at: edge + SIMD2(-0.03, -0.05))
+            photography.moveOcclusionStroke(to: edge + SIMD2(0.03, -0.04))
+            photography.finishOcclusionStroke()
+            _ = photography.beginOcclusionStroke(on: balloon, mode: .reveal, diameter: 0.03, hardness: 0.8, opacity: 0.7,
+                                                 at: edge + SIMD2(0.01, 0.02))
+            photography.finishOcclusionStroke()
+            photography.setOcclusionFeather(0.002, for: balloon)
+            name += "-painted"
+        }
         print("\(name): occluding edge at \(edge), balloon 1.5 m from the camera, 0.3 m behind the occluder")
         var scenario = Scenario(name: name, request: try photography.prepareRender(objects: scene.objects, avatars: []),
                                 depthRevision: photography.depthEditRevision)

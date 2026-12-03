@@ -408,6 +408,19 @@ extension PhotoGPUPreview {
 
     /// The lightweight preview frame: the composited colour and, when requested, its visible depth.
     func render(_ request: Request) async throws -> (LinearPhotoImage, PhotoFrameDepth?) {
+        let result = try await render(request, matteOnly: false)
+        guard let image = result.image else { throw PhotoGPUError("预览没有画面") }
+        return (image, result.depth)
+    }
+
+    private struct Rendered {
+        var image: LinearPhotoImage?
+        var depth: PhotoFrameDepth?
+        var matte: PhotoOcclusionMatte?
+    }
+
+    private func render(_ request: Request,
+                        matteOnly: Bool) async throws -> Rendered {
         let started = ContinuousClock.now
         let frame = request.frame
         let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
@@ -644,7 +657,7 @@ extension PhotoGPUPreview {
         let output = try buffer(count * 8, shared: true)
         let recordsVisible = request.recordsDepth && aligned
         let visibleDepth = try buffer(recordsVisible ? count * 4 : 16, shared: true)
-        let virtualDepth = try buffer(count * 4, shared: !aligned && request.recordsDepth)
+        let virtualDepth = try buffer(count * 4, shared: (!aligned && request.recordsDepth) || matteOnly)
         let bounds = try gpu.makeBuffer([Int32(height), Int32(width), 0, 0])
         var composite = CompositeUniforms(size: SIMD4(UInt32(width), UInt32(height), UInt32(map?.width ?? 1), UInt32(map?.height ?? 1)),
                                           scale: SIMD4(request.depthScale ?? 0, aligned ? 1 : 0, recordsVisible ? 1 : 0, 0))
@@ -664,6 +677,7 @@ extension PhotoGPUPreview {
 
         // BX-39: the occlusion matte over the virtual layer's projected region.
         var matteRegion: PhotoPixelBounds?
+        var matteCopies: (hard: MTLBuffer, soft: MTLBuffer)?
         let occlusion = request.occlusion
         let guide = occlusion.edgeGuide(photo: request.photo, depthScale: request.depthScale, width: width, height: height)
         let projected = Self.projectedBounds(draws, frame: frame)
@@ -680,10 +694,20 @@ extension PhotoGPUPreview {
                 let own = draws.enumerated().filter { $0.element.objectID == mask.objectID }
                 objectDepths.append(try rasterize(own).depth)
             }
-            try encodeMatte(commands, region: region, reach: reach, cap: cap, guide: guide, occlusion: occlusion, map: map,
-                            scale: scale, width: width, height: height, plate: plate, mapBuffer: mapBuffer, composite: composite,
-                            output: output, virtualDepth: virtualDepth, color: colorTarget, depth: depthTarget,
-                            objectDepths: objectDepths, buffer: buffer)
+            let mattes = try encodeMatte(commands, region: region, reach: reach, cap: cap, guide: guide, occlusion: occlusion,
+                                         map: map, scale: scale, width: width, height: height, plate: plate, mapBuffer: mapBuffer,
+                                         composite: composite, output: output, virtualDepth: virtualDepth, color: colorTarget,
+                                         depth: depthTarget, objectDepths: objectDepths, applies: !matteOnly, buffer: buffer)
+            if matteOnly {
+                // The photoreal tracer applies the matte itself, to its own pixels.
+                let bytes = region.width * region.height * 4
+                let hard = try buffer(bytes, shared: true), soft = try buffer(bytes, shared: true)
+                guard let blit = commands.makeBlitCommandEncoder() else { throw PhotoGPUError("无法读回遮挡蒙版") }
+                blit.copy(from: mattes.hard, sourceOffset: 0, to: hard, destinationOffset: 0, size: bytes)
+                blit.copy(from: mattes.soft, sourceOffset: 0, to: soft, destinationOffset: 0, size: bytes)
+                blit.endEncoding()
+                matteCopies = (hard, soft)
+            }
         }
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
@@ -695,6 +719,22 @@ extension PhotoGPUPreview {
         let finished = ContinuousClock.now
 
         try Task.checkCancellation()
+        if matteOnly {
+            guard let region = matteRegion, let copies = matteCopies else { return Rendered() }
+            let local = region.width * region.height
+            let hard = Array(UnsafeBufferPointer(start: copies.hard.contents().bindMemory(to: Float.self, capacity: local), count: local))
+            let soft = Array(UnsafeBufferPointer(start: copies.soft.contents().bindMemory(to: Float.self, capacity: local), count: local))
+            let virtual = virtualDepth.contents().bindMemory(to: Float.self, capacity: count)
+            var present = [Bool](repeating: false, count: local)
+            for y in 0..<region.height {
+                for x in 0..<region.width { present[y * region.width + x] = virtual[(region.top + y) * width + region.left + x].isFinite }
+            }
+            if PhotoGPU.logsTimings {
+                PhotoGPU.log("photoreal matte \(region.width)x\(region.height) of \(width)x\(height): GPU " +
+                             String(format: "%.1f ms, total %.1f ms", gpuMilliseconds, (ContinuousClock.now - started) / .milliseconds(1)))
+            }
+            return Rendered(matte: PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: soft, present: present))
+        }
         let pixels = output.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count)
         let image = LinearPhotoImage(width: width, height: height, copying: UnsafeBufferPointer(start: pixels, count: count))
         var depth: PhotoFrameDepth?
@@ -720,7 +760,7 @@ extension PhotoGPUPreview {
                          ", waited \(ms(finished - encoded)) ms, read back \(ms(ContinuousClock.now - finished)) ms, " +
                          "total \(ms(ContinuousClock.now - started)) ms")
         }
-        return (image, depth)
+        return Rendered(image: image, depth: depth)
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -728,7 +768,8 @@ extension PhotoGPUPreview {
                              guide: PhotoOcclusionEdgeGuide?, occlusion: PhotoOcclusionRefinement, map: ScreenDepth, scale: Float,
                              width: Int, height: Int, plate: MTLBuffer, mapBuffer: MTLBuffer, composite: CompositeUniforms,
                              output: MTLBuffer, virtualDepth: MTLBuffer, color: MTLTexture, depth: MTLTexture,
-                             objectDepths: [MTLTexture], buffer: (Int, Bool) throws -> MTLBuffer) throws {
+                             objectDepths: [MTLTexture], applies: Bool = true,
+                             buffer: (Int, Bool) throws -> MTLBuffer) throws -> (hard: MTLBuffer, soft: MTLBuffer) {
         let (rw, rh) = (region.width, region.height)
         let count = rw * rh
         func scratch(_ bytes: Int) throws -> MTLBuffer { try buffer(bytes, false) }
@@ -936,16 +977,37 @@ extension PhotoGPUPreview {
             }
             soft = feathers.contains { $0 > 0 } ? try blur(combined, sigma: sigma) : combined
         }
-        dispatch(encoder, "matteApply", width: rw, height: rh) { encoder in
-            setUniforms(encoder)
-            encoder.setBuffer(plate, offset: 0, index: 1)
-            encoder.setBuffer(output, offset: 0, index: 2)
-            encoder.setBuffer(virtualDepth, offset: 0, index: 3)
-            encoder.setBuffer(hard, offset: 0, index: 4)
-            encoder.setBuffer(soft, offset: 0, index: 5)
-            encoder.setTexture(color, index: 0)
-            encoder.setTexture(depth, index: 1)
+        if applies {
+            dispatch(encoder, "matteApply", width: rw, height: rh) { encoder in
+                setUniforms(encoder)
+                encoder.setBuffer(plate, offset: 0, index: 1)
+                encoder.setBuffer(output, offset: 0, index: 2)
+                encoder.setBuffer(virtualDepth, offset: 0, index: 3)
+                encoder.setBuffer(hard, offset: 0, index: 4)
+                encoder.setBuffer(soft, offset: 0, index: 5)
+                encoder.setTexture(color, index: 0)
+                encoder.setTexture(depth, index: 1)
+            }
         }
         encoder.endEncoding()
+        return (hard, soft)
+    }
+}
+
+// MARK: - Photoreal matte
+
+extension PhotoGPUPreview {
+    /// The BX-39 matte of a photoreal frame (`PhotoOcclusionRefinement.matte`), from the GPU raster of the same
+    /// objects. The photoreal tracer then traces only the changed pixels again without the photo's limit.
+    func occlusionMatte(objects: [PhotoObject], frame: PhotoCameraGeometry, photo: FixedCameraPhoto, depthScale: Float?,
+                        plate: LinearPhotoImage, occlusion: PhotoOcclusionRefinement) async throws -> PhotoOcclusionMatte? {
+        let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
+        guard photo.depth != nil, depthScale != nil else { return nil }
+        let guide = occlusion.edgeGuide(photo: photo, depthScale: depthScale, width: width, height: height)
+        guard occlusion.softensDepthEdges || guide != nil || !occlusion.paintedMasks.isEmpty else { return nil }
+        // The lightweight frame's raster and virtual depth, without its composite colour.
+        let request = Request(objects: objects, frame: frame, lighting: nil, shadows: false, sceneCache: nil, photo: photo,
+                              depthScale: depthScale, preparedPlate: plate, occlusion: occlusion, recordsDepth: false)
+        return try await render(request, matteOnly: true).matte
     }
 }

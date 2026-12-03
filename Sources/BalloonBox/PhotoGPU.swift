@@ -1095,14 +1095,23 @@ extension PhotoGPU {
         if let refinement = occlusionMatte, refinement.isActive {
             try Task.checkCancellation()
             let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
-            let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
-                                                  width: width, height: height)
-            let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
-                                                             intrinsics: projectionIntrinsics, width: width, height: height)
-            let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
-                                                                 depthScale: depthScale, plate: background)
-            if let matte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
-                                            objectDepth: objectDepth) {
+            let occlusionMatte: PhotoOcclusionMatte?
+            if let preview = PhotoGPUPreview.route(objects: objects, capturesLayers: false, needsSurface: false) {
+                // BX-41 stage 2: the lightweight raster and the matte on the GPU.
+                let frame = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics, width: width, height: height)
+                occlusionMatte = try await preview.occlusionMatte(objects: objects, frame: frame, photo: photo, depthScale: depthScale,
+                                                                  plate: background, occlusion: refinement)
+            } else {
+                let surface = try projectPhotoObjects(objects, camera: camera, intrinsics: projectionIntrinsics,
+                                                      width: width, height: height)
+                let objectDepth = try photoOcclusionObjectDepths(objects, masks: refinement.paintedMasks, camera: camera,
+                                                                 intrinsics: projectionIntrinsics, width: width, height: height)
+                let photograph = PhotoOcclusionRefinement.Photograph(width: width, height: height, photo: photo,
+                                                                     depthScale: depthScale, plate: background)
+                occlusionMatte = refinement.matte(photograph: photograph, virtualDepth: surface.nearestVirtualDepth,
+                                                  objectDepth: objectDepth)
+            }
+            if let matte = occlusionMatte {
                 let pixels = matte.changedPixels
                 var open: [Int: SIMD4<Float>] = [:]
                 if !pixels.isEmpty, scene.instances != nil {
