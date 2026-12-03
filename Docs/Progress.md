@@ -190,6 +190,12 @@
   - 其他验证：发行版与诊断版都编译通过；`--offscreen-camera-lens-check`（生成的方向 6 深度夹具）通过；`--offscreen-fixed-photo-object-edit-check`（茶杯照片，默认路由与强制 CPU）、`--offscreen-object-png-check`、`--offscreen-photo-occlusion-mask-check`（巴哥犬，默认路由与强制 CPU，各项计数相同：失焦边缘 806、导出 6451、合焦 0）、`--offscreen-photo-exif-check first|off|on`（hdr-depth 夹具，同一输出目录）通过。
   - 看过的图：Alicia 棚拍与照片场景的 CPU、GPU 对照（脸部放大，睫毛、眼睛高光与刘海的前后次序一致）；人物站在桌后，桌面与茶杯挡住下半身和手臂；两种光圈的整图；镜头检查里五边形光圈、猫眼、旋转的点光散景（两种设备的形状一致，只差 1–6 个像素的 1/255）。
   - 下一阶段：呈现转换（见上）；镜头聚集按行跨度或分块继续加速；PSD 分层在 GPU 上按物体累加；照片边缘像素的净化颜色（可选）。
+- BX-41 第四阶段：摄影面板直接呈现 GPU 帧，不再每帧做 CGImage 往返（2026-12-04，`9a8756f`、`82d464c`；取舍见 B 区 BB-D28）。
+  - 设计：面板的画面改为 `CAMetalLayer`（`PhotoFramePresenter.swift`），`rgba16Float` 扩展线性 Display P3 drawable。帧的像素放在共享 Metal 缓冲（`PhotoFrameImage`）。HDR 开：原值直通，图层标 `contentsHeadroom`（帧的高光余量）、`toneMapMode = .ifSupported`、`preferredDynamicRange = .high`，由系统按屏幕当前 EDR 余量映射，与带余量标记的 CGImage 同一机制；HDR 关：着色器套用 Core Image `CIToneMapHeadroom` 的曲线（按余量用 CI 采样 1024 点成表），再裁到 SDR。只在窗口可见且未被遮挡时呈现，否则只记“待呈现”，不排队任何 drawable 或命令缓冲；新帧覆盖旧帧。`presentsWithTransaction`，与面板其他改动同一次提交。照片本身（选区时）和没有 Metal 设备的帧仍走原 CGImage 路径。
+  - 显示帧不再在渲染时生成带余量标记的母版和 Core Image SDR 图；两者在首次读取时用原来的转换生成（保存、导出、PSD、项目预览图读取时）。输出质量帧（标准档原尺寸）仍在渲染线程预先生成母版。
+  - 余量：实测 CG 的 `calculatedContentHeadroom` 不是逐像素最大值，而是每边最多 256 个双线性采样（2 的幂格，格心 2×2 预乘平均，边缘钳位），去预乘后取 BT.2020 最大分量。照此实现后与 CG 相对差 ≤1.2e-7。CI 的映射同样按 BT.2020 最大分量对 RGB 等比缩放。
+  - 验证（release 诊断版，M1 Pro，负载 6–9）：`--offscreen-photo-present-check <照片> <目录>`（新增）用 iPhone 人像 720×960 拖动帧 40 帧，隐藏窗口 600×800 pt。主线程（帧就绪到呈现）：旧 HDR 提交 CPU 1.06 ms、墙钟 6.5 ms，加首次绘制 0.57 ms；旧 SDR 提交 0.21/2.8 ms，加延后 CI 渲染 2.0/2.6 ms；新 HDR/SDR CPU 0.47–0.49 ms、墙钟 0.73–0.89 ms（等 drawable 0.03 ms，等调度 0.14–0.29 ms；两次呈现紧挨时墙钟可到 3.7 ms）。渲染线程输出步骤 6.3 → 1.5 ms。像素：HDR 与母版逐值相同；SDR 与 CI 的 SDR 图相比（8 位 Display P3 单位）余量 1.01、2、4、12 时平均 ≤0.013、最大 0.043，无超过 1/255 的像素；视图实际呈现与直接编码逐值相同；32 位镜头输出转成相同像素与母版。`--offscreen-fixed-photo-object-edit-check`、`--offscreen-object-png-check`、`--offscreen-photo-exif-check first|off|on`、`--offscreen-photo-occlusion-mask-check`（均用 iPhone 人像）通过，保存的 HEIC/PNG/PSD/TIFF 与改前构建逐字节相同；项目文件只差随机 UUID（改前两次运行之间也如此）。屏幕锁定，未做前台 `--onscreen-frame-rate`；EDR 屏上的实际观感未看。
+  - 未做：GPU 预览输出缓冲直接交给显示帧（省掉约 1 ms 的两次拷贝），已试写未接线，已撤回；发行版本次未单独编译。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
   1. 未固定气球上的持续施力、塑形与锚点（BX-33、BX-07）——进行中（Opus）。
   2. 写实材质只给导入 USDZ，内置气球、球体、方块不可选，也没有可调参数（BX-05）。
