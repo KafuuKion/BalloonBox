@@ -231,6 +231,47 @@ struct ImportedSurfaceForce {
             (incident[Int(faceOffsets[shared])..<Int(faceOffsets[shared + 1])], dualAreas[shared])
         }
 
+        /// The same lookups over the adjacency's storage, for loops spread over the cores: an array
+        /// slice taken on every core retains and releases the array's one storage each time, and
+        /// those count updates then queue behind each other.
+        struct Buffers: @unchecked Sendable {
+            fileprivate let weldShared: UnsafeBufferPointer<Int32>?
+            fileprivate let offsets: UnsafeBufferPointer<Int32>
+            fileprivate let neighbours: UnsafeBufferPointer<Int32>
+            fileprivate let faceOffsets: UnsafeBufferPointer<Int32>
+            fileprivate let incident: UnsafeBufferPointer<Int32>
+            fileprivate let dualAreas: UnsafeBufferPointer<Float>
+
+            func shared(_ id: Int) -> Int { weldShared.map { Int($0[id]) } ?? id }
+
+            func neighbours(of shared: Int) -> Slice<UnsafeBufferPointer<Int32>> {
+                neighbours[Int(offsets[shared])..<Int(offsets[shared + 1])]
+            }
+
+            func star(of shared: Int) -> (faces: Slice<UnsafeBufferPointer<Int32>>, dualArea: Float) {
+                (incident[Int(faceOffsets[shared])..<Int(faceOffsets[shared + 1])], dualAreas[shared])
+            }
+        }
+
+        /// Run `body` over this adjacency's storage, which stays valid only within it.
+        func withBuffers<Result>(_ body: (Buffers) throws -> Result) rethrows -> Result {
+            try (weld?.shared ?? []).withUnsafeBufferPointer { shared in
+                try offsets.withUnsafeBufferPointer { offsets in
+                    try neighbours.withUnsafeBufferPointer { neighbours in
+                        try faceOffsets.withUnsafeBufferPointer { faceOffsets in
+                            try incident.withUnsafeBufferPointer { incident in
+                                try dualAreas.withUnsafeBufferPointer { dualAreas in
+                                    try body(Buffers(weldShared: weld == nil ? nil : shared, offsets: offsets,
+                                                     neighbours: neighbours, faceOffsets: faceOffsets,
+                                                     incident: incident, dualAreas: dualAreas))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         /// Every vertex (with its coincident copies) reachable from `seeds` through vertices in `support`.
         func connected(from seeds: [Int], within vertices: Set<Int>) -> Set<Int> {
             let support = weld.map { weld in Set(vertices.map { weld.shared($0) }) } ?? vertices
@@ -995,6 +1036,23 @@ struct ImportedSurfaceForce {
         return bounds
     }
 
+    /// Vertex numbers below `count` in ascending order, as `sorted()` gives them. Marking each in a
+    /// bitmap and reading it back in order is far cheaper than sorting thousands of moved vertices.
+    private static func ascending(_ keys: Dictionary<Int, SIMD3<Float>>.Keys, below count: Int) -> [Int] {
+        var words = [UInt64](repeating: 0, count: (count + 63) / 64)
+        for key in keys { words[key >> 6] |= 1 << UInt64(key & 63) }
+        var result: [Int] = []
+        result.reserveCapacity(keys.count)
+        for (index, word) in words.enumerated() where word != 0 {
+            var bits = word
+            while bits != 0 {
+                result.append(index << 6 | bits.trailingZeroBitCount)
+                bits &= bits - 1
+            }
+        }
+        return result
+    }
+
     private func makeDisplay(_ positions: [Int: SIMD3<Float>], origin: Point, reach: Double,
                              vertexFor: (Int) -> Vertex?) -> ImportedMembraneSurface? {
         var extent = 0.0
@@ -1005,7 +1063,8 @@ struct ImportedSurfaceForce {
             table.insert(position, at: id)
         }
         let moved = table
-        let normals = mesh.normals, restPositions = mesh.positions, index = self.index, ids = positions.keys.sorted()
+        let normals = mesh.normals, restPositions = mesh.positions, index = self.index
+        let ids = Self.ascending(positions.keys, below: restPositions.count)
         let stars = ids.map(vertexFor)
         // Each normal reads only the displayed and rest corners around its own vertex, so they spread
         // over the cores; a face shared by neighbours is worked out by each, to the same change.
@@ -1306,17 +1365,20 @@ private extension ImportedRigidContact.Bounds {
 /// stands in for a dictionary where a display looks thousands of ordinals up several times each
 /// and the dictionary's seeded hashing dominated.
 struct OrdinalTable<Value> {
+    // Open-addressed ordinals, each slot naming its value's place in `values`, which holds the
+    // values in insertion order: a new table fills only plain integers, however large its values.
     private var keys: [Int]
-    private var values: [Value?]
+    private var places: [Int32]
+    private var values: [Value] = []
     private var shift: UInt64
-    private var count = 0
 
     init(capacity: Int) {
         var size = 16
         var bits: UInt64 = 4
         while size < 2 * capacity { size <<= 1; bits += 1 }
         keys = [Int](repeating: -1, count: size)
-        values = [Value?](repeating: nil, count: size)
+        places = [Int32](repeating: 0, count: size)
+        values.reserveCapacity(capacity)
         shift = 64 - bits
     }
 
@@ -1329,25 +1391,37 @@ struct OrdinalTable<Value> {
 
     subscript(key: Int) -> Value? {
         let slot = slot(of: key)
-        return keys[slot] == key ? values[slot] : nil
+        return keys[slot] == key ? values[Int(places[slot])] : nil
     }
 
     /// Add or replace the value of an ordinal. Entries are never removed, which keeps probing simple.
     mutating func insert(_ value: Value, at key: Int) {
         precondition(key >= 0, "ordinals are non-negative")
         let slot = slot(of: key)
-        if keys[slot] != key {
-            keys[slot] = key
-            count += 1
+        if keys[slot] == key {
+            values[Int(places[slot])] = value
+            return
         }
-        values[slot] = value
-        if 2 * count > keys.count { grow() }
+        keys[slot] = key
+        places[slot] = Int32(values.count)
+        values.append(value)
+        if 2 * values.count > keys.count { grow() }
     }
 
+    /// Twice the slots; the values stay in place.
     private mutating func grow() {
-        let entries = zip(keys, values).compactMap { key, value in value.map { (key, $0) } }
-        self = Self(capacity: keys.count)
-        for (key, value) in entries { insert(value, at: key) }
+        let entries = zip(keys, places).filter { $0.0 >= 0 }
+        var size = 16
+        var bits: UInt64 = 4
+        while size < 2 * keys.count { size <<= 1; bits += 1 }
+        keys = [Int](repeating: -1, count: size)
+        places = [Int32](repeating: 0, count: size)
+        shift = 64 - bits
+        for (key, place) in entries {
+            let slot = slot(of: key)
+            keys[slot] = key
+            places[slot] = place
+        }
     }
 }
 
