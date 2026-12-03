@@ -102,6 +102,10 @@ struct ImportedSurfaceAnchor {
         self.checkpoint = checkpoint
     }
 
+    /// The anchored material point on the rest shell, in the balloon's centred local metres.
+    /// A free balloon's body is held at this point (BX-07); the patch takes up the remainder.
+    var localMaterialPoint: Point { restPoint }
+
     mutating func setWorldTarget(_ target: Point) -> Bool {
         guard Checkpoint.isFinite(target) else { return false }
         checkpoint.worldTargetMetres = target

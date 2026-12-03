@@ -445,6 +445,15 @@ struct ImportedSurfaceForce {
     private(set) var control: Control?
     private(set) var surface: ImportedMembraneSurface?
     private(set) var appliedLoad: AppliedLoad?
+    /// The resultant this force passes to a free balloon's body (BX-33), in the balloon's frame: the
+    /// load's application point (its patch centre on the rest shell) and its total newtons. Nil while
+    /// no load acts, including a step whose footprint was refused. A fixed balloon never reads it.
+    private(set) var bodyLoad: BodyLoad?
+
+    struct BodyLoad: Equatable {
+        let localPoint: Point
+        let localNewtons: Point
+    }
     private var visiblePositions: [Int: SIMD3<Float>] = [:]
     private var visibleInnerNormals: [Int: Vertex] = [:]
     // What the published display was built from, so an unchanged publish keeps it as it is.
@@ -490,6 +499,7 @@ struct ImportedSurfaceForce {
         }
         // Rebuild display from the checkpoint without performing a physical step.
         publishSurface()
+        bodyLoad = expectedBodyLoad()
     }
 
     var checkpoint: Checkpoint? {
@@ -518,7 +528,56 @@ struct ImportedSurfaceForce {
         }
         control = candidate
         prepareLoadPatch()
+        bodyLoad = expectedBodyLoad()
         return true
+    }
+
+    /// The body load the current control will pass on its next step, from the patch that step uses.
+    /// Restoring or authoring sets it at once, so the first step after either matches a continuous run.
+    private func expectedBodyLoad() -> BodyLoad? {
+        guard let control, control.load.value > 0 else { return nil }
+        let key = PatchKey(anchor: control.anchor, footprint: control.footprint)
+        let current: Patch?
+        if key == attemptedKey {
+            current = patch
+        } else if let prepared = preparedPatch, prepared.key == key {
+            current = prepared.patch
+        } else {
+            current = nil
+        }
+        guard let current, let proposed = loadTarget(of: control, on: current) else { return nil }
+        return bodyLoad(of: control, proposed: proposed, on: current)
+    }
+
+    /// The modal target a control drives its patch toward, as `advance` computes it.
+    private func loadTarget(of control: Control, on patch: Patch) -> Point? {
+        let proposed: Point
+        switch control.load {
+        case .roundPeakMetres(let metres):
+            proposed = (Control.unit(control.localDirection) ?? .zero) * metres / patch.maximumVertexMode
+        case .relativeDrive(let value):
+            guard let width = RoundNormalBodyPairing.authoredSeparation(in: mesh, vertices: control.anchor.corners,
+                                                                       weights: control.anchor.barycentric),
+                  let direction = Control.unit(control.localDirection) else { return nil }
+            proposed = direction * (value * width * patch.peakModeToMean)
+        case .totalNewtons, .peakPascals:
+            guard let load = patch.load(control) else { return nil }
+            proposed = patch.targets(load)
+        }
+        return (0..<3).allSatisfy({ proposed[$0].isFinite }) && proposed != .zero ? proposed : nil
+    }
+
+    /// Newton and pascal loads pass their own total. The Round's displacement references carry no
+    /// force, so they pass the force that would hold the same steady patch at the prototype compliance.
+    private func bodyLoad(of control: Control, proposed: Point, on patch: Patch) -> BodyLoad? {
+        let newtons: Point
+        if let applied = patch.load(control) {
+            newtons = applied.localTotalNewtons
+        } else {
+            newtons = (Self.prototypeStiffnessNewtonsPerMetre / patch.peakModeToMean) * proposed
+        }
+        guard (0..<3).allSatisfy({ newtons[$0].isFinite }) else { return nil }
+        return BodyLoad(localPoint: patch.origin, localNewtons: newtons)
     }
 
     /// Build the patch a loaded control will need on its next step, unless that step reuses the current one.
@@ -629,6 +688,7 @@ struct ImportedSurfaceForce {
         guard !paused, dt.isFinite, dt > 0, hasWork else { return }
         var loadTarget = Point.zero
         appliedLoad = nil
+        bodyLoad = nil
         if appliesLoad, let control, control.load.value > 0 {
             let key = PatchKey(anchor: control.anchor, footprint: control.footprint)
             if key != attemptedKey {
@@ -669,6 +729,7 @@ struct ImportedSurfaceForce {
                    allowsContactFootprint?(patch.restBounds, padding) ?? true {
                     appliedLoad = result
                     loadTarget = proposed
+                    if proposed != .zero { bodyLoad = bodyLoad(of: control, proposed: proposed, on: patch) }
                 }
             }
         }
