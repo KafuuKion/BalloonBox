@@ -43,7 +43,7 @@ struct VRMPhotoControls: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("人物", value: subject.avatar.name)
+                LabeledContent("人物", value: stage.subjectIgnoringPose(withID: subject.id)?.name ?? subject.name)
                 LabeledContent("格式", value: "VRM \(subject.avatar.version.rawValue)")
                 if let notice = stage.springError ?? subject.avatar.springNotice {
                     Text(notice).foregroundStyle(.secondary)

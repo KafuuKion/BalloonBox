@@ -124,7 +124,22 @@ private struct PhotoPreviewView: View {
     @State private var isPickingFocus = false
     @State private var rejectedFocus = false
     @State private var focusTask: Task<Void, Never>?
-    @State private var focusKeyboard = PhotoFocusKeyboardView()
+    @State private var pickKeyboard = PhotoPickKeyboardController()
+    /// The keyboard pick cursor in normalized photo coordinates; nil until an arrow key or Return shows it.
+    @State private var keyboardCursor: SIMD2<Double>?
+
+    /// The point picks the photo offers now, in the order the photo's gestures check them.
+    private enum PhotoPick {
+        case receiver, groundShadow, focus, reference
+    }
+
+    private var photoPick: PhotoPick? {
+        if isEditingReceiver { return .receiver }
+        if isEditingGroundShadow { return .groundShadow }
+        if isPickingFocus { return .focus }
+        if let poseLimb, vrm.supportsLimbPose(poseLimb) { return nil }
+        return photography.needsDepthScale ? .reference : nil
+    }
 
     private var canEditReceiver: Bool { photography.photo != nil && photography.isPhotorealistic }
     private var isEditingReceiver: Bool { canEditReceiver && receiverDraft?.photoID == photography.photoSourceRevision }
@@ -156,15 +171,19 @@ private struct PhotoPreviewView: View {
 
     var body: some View {
         previewContent
-            .background {
-                PhotoFocusKeyboard(view: focusKeyboard, cancel: { cancelFocusPick() }, focusLost: { clearFocusPick() })
-            }
             .onChange(of: photography.photoSourceRevision, initial: true) {
                 showsPreviewSize = false
                 receiverDraft = nil
                 groundShadowDraft = nil
+                keyboardCursor = nil
                 cancelFocusPick()
                 referenceMetres = photography.alignedReferenceMetres
+            }
+            .onChange(of: photoPick == nil) { _, none in
+                // With no pick left, the canvas gives keyboard focus back, as the focus pick always has.
+                guard none else { return }
+                keyboardCursor = nil
+                pickKeyboard.releaseFocus()
             }
             .onChange(of: photography.alignedReferenceMetres) {
                 referenceMetres = photography.alignedReferenceMetres
@@ -291,9 +310,9 @@ private struct PhotoPreviewView: View {
                                                 scene.edit("选择人物") { scene.selection = id }
                                             })) {
                                                 ForEach(vrm.subjectsIgnoringPose, id: \.id) { character in
-                                                    let namesakes = vrm.subjectsIgnoringPose.filter { $0.avatar.name == character.avatar.name }
+                                                    let namesakes = vrm.subjectsIgnoringPose.filter { $0.name == character.name }
                                                     let index = namesakes.firstIndex { $0.id == character.id } ?? 0
-                                                    let name = character.avatar.name
+                                                    let name = character.name
                                                     Text(namesakes.count > 1 ? "\(name) · \(index + 1)" : name).tag(Optional(character.id))
                                                 }
                                             }
@@ -765,7 +784,7 @@ private struct PhotoPreviewView: View {
     private func setFocusPicking(_ active: Bool) {
         if active {
             isPickingFocus = true
-            focusKeyboard.takeFocus()
+            pickKeyboard.takeFocus(restoringOnRelease: true)
         } else {
             cancelFocusPick()
         }
@@ -773,7 +792,7 @@ private struct PhotoPreviewView: View {
 
     private func cancelFocusPick() {
         clearFocusPick()
-        focusKeyboard.releaseFocus()
+        pickKeyboard.releaseFocus()
     }
 
     private func clearFocusPick() {
@@ -783,10 +802,13 @@ private struct PhotoPreviewView: View {
         rejectedFocus = false
     }
 
-    private func pickFocus(at point: SIMD2<Double>, frame: PhotoBackground.Frame?, revision: PhotoPreviewDelivery.Revision) {
+    private func pickFocus(at point: SIMD2<Double>, frame: PhotoBackground.Frame?, revision: PhotoPreviewDelivery.Revision,
+                           announces: Bool = false) {
         guard focusTask == nil else { return }
+        let rejection = "此处无法对焦。请选择另一处可见表面。"
         guard let frame else {
             rejectedFocus = true
+            if announces { PhotoKeyboardPickCommand.announce(rejection) }
             return
         }
         rejectedFocus = false
@@ -795,7 +817,112 @@ private struct PhotoPreviewView: View {
             guard !Task.isCancelled else { return }
             focusTask = nil
             if focused { cancelFocusPick() } else { rejectedFocus = true }
+            if announces { PhotoKeyboardPickCommand.announce(focused ? "已对焦" : rejection) }
         }
+    }
+
+    /// Everything a click or the keyboard picks on the photo goes through here, so the keyboard cursor
+    /// picks exactly what a click at its location would. Returns what VoiceOver reads after a keyboard pick.
+    @discardableResult
+    private func pickOnPhoto(_ pick: PhotoPick, at location: CGPoint, size: CGSize, image: CGImage,
+                             focusFrame: PhotoBackground.Frame?, revision: PhotoPreviewDelivery.Revision,
+                             fromKeyboard: Bool = false) -> String? {
+        let (width, height) = (size.width, size.height)
+        guard width > 0, height > 0 else { return nil }
+        switch pick {
+        case .receiver:
+            guard isEditingReceiver else { return nil }
+            let point: SIMD2<Double> = [min(1, max(0, location.x / width)), min(1, max(0, location.y / height))]
+            let first = receiverDraft?.first == nil || receiverDraft?.second != nil
+            if first {
+                receiverDraft?.first = point
+                receiverDraft?.second = nil
+            } else {
+                receiverDraft?.second = point
+            }
+            receiverDraft?.rejected = false
+            return first ? "已选取选区第一个角" : "已选取选区对角"
+        case .groundShadow:
+            selectGroundShadowPoint([location.x / width, location.y / height])
+            if let error = groundShadowDraft?.error { return error }
+            return groundShadowDraft?.shadow == nil ? "已选取接触点" : "已选取影点"
+        case .focus:
+            pickFocus(at: [location.x / width, location.y / height], frame: focusFrame, revision: revision,
+                      announces: fromKeyboard)
+            return nil // Focusing finishes later and announces its own result.
+        case .reference:
+            guard !isSelectingOnPhoto else { return nil }
+            let point = SIMD2(Float(location.x / width), Float(location.y / height))
+            if scene.edit("选择深度参考点", {
+                photography.selectReference(at: point, previewWidth: image.width, previewHeight: image.height)
+            }) == true {
+                referenceMetres = nil
+                return "已选取深度参考点"
+            }
+            return "参考点未改变。此处没有有效深度，或与当前参考点相同。"
+        }
+    }
+
+    /// Moves the keyboard cursor in photo points, kept on the photo. The first move only shows it in the
+    /// middle of the photo, so the key that reveals it does not also move it.
+    private func moveKeyboardCursor(by delta: CGSize, size: CGSize) -> Bool {
+        guard photoPick != nil, size.width > 0, size.height > 0 else { return false }
+        var location = keyboardCursor.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+            ?? CGPoint(x: size.width / 2, y: size.height / 2)
+        if keyboardCursor != nil {
+            location.x += delta.width
+            location.y += delta.height
+        }
+        // Half a point inside the far edges, where a click still lands on the photo.
+        location.x = min(max(location.x, 0), size.width - 0.5)
+        location.y = min(max(location.y, 0), size.height - 0.5)
+        keyboardCursor = [location.x / size.width, location.y / size.height]
+        return true
+    }
+
+    private func pickAtKeyboardCursor(size: CGSize, reveal: Bool, image: CGImage, focusFrame: PhotoBackground.Frame?,
+                                      revision: PhotoPreviewDelivery.Revision) -> Bool {
+        guard let pick = photoPick else { return false }
+        guard let keyboardCursor else { return reveal && moveKeyboardCursor(by: .zero, size: size) }
+        let location = CGPoint(x: keyboardCursor.x * size.width, y: keyboardCursor.y * size.height)
+        if let result = pickOnPhoto(pick, at: location, size: size, image: image, focusFrame: focusFrame,
+                                    revision: revision, fromKeyboard: true) {
+            PhotoKeyboardPickCommand.announce(result)
+        }
+        return true
+    }
+
+    /// Esc does what the mode's own 取消 does; with only the depth reference to pick, it hides the cursor.
+    private func cancelKeyboardPick() -> Bool {
+        guard let pick = photoPick else { return false }
+        switch pick {
+        case .receiver: receiverDraft = nil
+        case .groundShadow: groundShadowDraft = nil
+        case .focus: cancelFocusPick()
+        case .reference:
+            guard keyboardCursor != nil else { return false }
+        }
+        keyboardCursor = nil
+        return true
+    }
+
+    private var keyboardPickLabel: String {
+        switch photoPick {
+        case .receiver: "局部接收面选区"
+        case .groundShadow: "地面投影校正选点"
+        case .focus: "点按对焦"
+        case .reference, nil: "深度参考点选取"
+        }
+    }
+
+    private var keyboardPickHelp: String {
+        let instruction = switch photoPick {
+        case .receiver: "在照片上点选对角两点，或拖动选框。"
+        case .groundShadow: groundShadowDraft?.contact == nil ? "在接收面内点选物体与地面的接触点。" : "在接收面内点选同一物体的地面影点。"
+        case .focus: "点按摄影画面中的可见表面对焦，按 Esc 取消。"
+        case .reference, nil: "点选前景或背景的表面内部，作为深度参考点。"
+        }
+        return instruction + PhotoKeyboardPickCommand.hint
     }
 
     private func photoFrame(_ image: CGImage, sourceSize: PhotoPreviewSize, poseCamera: PhotoCameraGeometry?,
@@ -829,34 +956,52 @@ private struct PhotoPreviewView: View {
                                        photographDepth: photographDepth)
                         .id(poseLimb)
                 }
+                if photoPick != nil, let keyboardCursor {
+                    PhotoKeyboardPickMark()
+                        .position(x: keyboardCursor.x * width, y: keyboardCursor.y * height)
+                }
             }
             .frame(width: width, height: height, alignment: .topLeading)
             .contentShape(Rectangle())
-            Group {
+            let size = CGSize(width: width, height: height)
+            let tap = { (pick: PhotoPick) in
+                SpatialTapGesture().onEnded { event in
+                    pickOnPhoto(pick, at: event.location, size: size, image: image, focusFrame: focusFrame, revision: revision)
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                // Outside the branches below, so switching picks keeps this view and its keyboard focus.
+                PhotoPickKeyboard(
+                    controller: pickKeyboard, isActive: photoPick != nil, label: keyboardPickLabel,
+                    help: keyboardPickHelp,
+                    value: photoPick != nil ? keyboardCursor.map(PhotoKeyboardPickCommand.position) ?? "" : "",
+                    move: { delta, size in moveKeyboardCursor(by: delta, size: size) },
+                    pick: { size, reveal in
+                        pickAtKeyboardCursor(size: size, reveal: reveal, image: image, focusFrame: focusFrame, revision: revision)
+                    },
+                    cancel: cancelKeyboardPick,
+                    focusLost: {
+                        keyboardCursor = nil
+                        if isPickingFocus { clearFocusPick() }
+                    })
+                .frame(width: width, height: height)
                 if isEditingReceiver {
-                    photo.gesture(receiverSelection(width: width, height: height))
+                    photo.gesture(receiverSelection(size: size, image: image, focusFrame: focusFrame, revision: revision))
                 } else if isEditingGroundShadow {
-                    photo.gesture(SpatialTapGesture().onEnded { event in
-                        guard width > 0, height > 0 else { return }
-                        selectGroundShadowPoint([event.location.x / width, event.location.y / height])
-                    })
+                    photo.gesture(tap(.groundShadow))
                 } else if isPickingFocus {
-                    photo.gesture(SpatialTapGesture().onEnded { event in
-                        guard width > 0, height > 0 else { return }
-                        pickFocus(at: [event.location.x / width, event.location.y / height], frame: focusFrame, revision: revision)
-                    })
+                    photo.gesture(tap(.focus))
                 } else if let poseLimb, vrm.supportsLimbPose(poseLimb) {
                     photo
                 } else {
-                    photo.gesture(SpatialTapGesture().onEnded { event in
-                        guard width > 0, height > 0, !isSelectingOnPhoto else { return }
-                        let point = SIMD2(Float(event.location.x / width), Float(event.location.y / height))
-                        if scene.edit("选择深度参考点", {
-                            photography.selectReference(at: point, previewWidth: image.width, previewHeight: image.height)
-                        }) == true { referenceMetres = nil }
-                    }, including: photography.needsDepthScale ? .all : .none)
+                    photo.gesture(tap(.reference), including: photography.needsDepthScale ? .all : .none)
                 }
             }
+            .frame(width: width, height: height, alignment: .topLeading)
+            // A click on a photo that offers a pick gives it keyboard focus, as on the depth canvas.
+            .simultaneousGesture(TapGesture().onEnded {
+                if photoPick != nil, photoPick != .focus { pickKeyboard.takeFocus(restoringOnRelease: false) }
+            }, including: photoPick != nil ? .all : .none)
             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
         }
         .onGeometryChange(for: PhotoPreviewSize?.self) { proxy in
@@ -919,6 +1064,8 @@ private struct PhotoPreviewView: View {
             draft.heightText = String(receiver.height).replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
         }
         receiverDraft = draft
+        // As the focus pick does, the photo takes keyboard focus so arrow keys can place the corners.
+        pickKeyboard.takeFocus(restoringOnRelease: true)
     }
 
     @ViewBuilder
@@ -944,7 +1091,9 @@ private struct PhotoPreviewView: View {
             .shadow(color: .black, radius: 2)
     }
 
-    private func receiverSelection(width: CGFloat, height: CGFloat) -> some Gesture {
+    private func receiverSelection(size: CGSize, image: CGImage, focusFrame: PhotoBackground.Frame?,
+                                   revision: PhotoPreviewDelivery.Revision) -> some Gesture {
+        let (width, height) = (size.width, size.height)
         func photoPoint(_ point: CGPoint) -> SIMD2<Double> {
             [min(1, max(0, point.x / width)), min(1, max(0, point.y / height))]
         }
@@ -960,15 +1109,7 @@ private struct PhotoPreviewView: View {
             .onChanged(drag)
             .onEnded(drag)
             .exclusively(before: SpatialTapGesture().onEnded { event in
-                guard isEditingReceiver, width > 0, height > 0 else { return }
-                let point = photoPoint(event.location)
-                if receiverDraft?.first == nil || receiverDraft?.second != nil {
-                    receiverDraft?.first = point
-                    receiverDraft?.second = nil
-                } else {
-                    receiverDraft?.second = point
-                }
-                receiverDraft?.rejected = false
+                pickOnPhoto(.receiver, at: event.location, size: size, image: image, focusFrame: focusFrame, revision: revision)
             })
     }
 
@@ -977,6 +1118,7 @@ private struct PhotoPreviewView: View {
         photoSelectionSource = photography.photoSourceRevision
         showsLightingControls = false
         groundShadowDraft = GroundShadowDraft(photoID: photography.photoSourceRevision)
+        pickKeyboard.takeFocus(restoringOnRelease: true)
     }
 
     private func selectGroundShadowPoint(_ point: SIMD2<Double>) {
@@ -1052,70 +1194,117 @@ private struct PhotoPreviewView: View {
     }
 }
 
-private struct PhotoFocusKeyboard: NSViewRepresentable {
-    let view: PhotoFocusKeyboardView
-    let cancel: () -> Void
+/// Lets `PhotoPreviewView` move keyboard focus to the photo's current key view, whichever view SwiftUI made.
+@MainActor
+final class PhotoPickKeyboardController {
+    fileprivate weak var view: PhotoPickKeyboardView?
+
+    /// `restoringOnRelease` gives focus back to the previous responder when the pick ends, as the focus pick does.
+    func takeFocus(restoringOnRelease: Bool) { view?.takeFocus(restoringOnRelease: restoringOnRelease) }
+    func releaseFocus() { view?.releaseFocus() }
+}
+
+private struct PhotoPickKeyboard: NSViewRepresentable {
+    let controller: PhotoPickKeyboardController
+    let isActive: Bool
+    let label: String
+    let help: String
+    let value: String
+    let move: (CGSize, CGSize) -> Bool
+    let pick: (CGSize, Bool) -> Bool
+    let cancel: () -> Bool
     let focusLost: () -> Void
 
-    func makeNSView(context: Context) -> PhotoFocusKeyboardView { view }
+    func makeNSView(context: Context) -> PhotoPickKeyboardView {
+        let view = PhotoPickKeyboardView()
+        controller.view = view
+        return view
+    }
 
-    func updateNSView(_ view: PhotoFocusKeyboardView, context: Context) {
+    func updateNSView(_ view: PhotoPickKeyboardView, context: Context) {
+        controller.view = view
+        view.isActive = isActive
+        view.setAccessibilityLabel(label)
+        view.setAccessibilityHelp(help)
+        if (view.accessibilityValue() as? String ?? "") != value {
+            view.setAccessibilityValue(value)
+            NSAccessibility.post(element: view, notification: .valueChanged)
+        }
+        view.move = move
+        view.pick = pick
         view.cancel = cancel
         view.focusLost = focusLost
     }
 
-    static func dismantleNSView(_ view: PhotoFocusKeyboardView, coordinator: ()) {
+    static func dismantleNSView(_ view: PhotoPickKeyboardView, coordinator: ()) {
+        view.move = nil
+        view.pick = nil
         view.cancel = nil
         view.focusLost = nil
     }
 }
 
-private final class PhotoFocusKeyboardView: NSView {
-    var cancel: (() -> Void)?
-    var focusLost: (() -> Void)?
+/// Keyboard focus for picking points on the photo. It accepts focus only while the photo offers a pick:
+/// the focus pick, receiver corners, ground-shadow points or the depth reference.
+final class PhotoPickKeyboardView: NSView {
+    fileprivate var isActive = false
+    fileprivate var move: ((CGSize, CGSize) -> Bool)?
+    fileprivate var pick: ((CGSize, Bool) -> Bool)?
+    fileprivate var cancel: (() -> Bool)?
+    fileprivate var focusLost: (() -> Void)?
     private weak var previousResponder: NSResponder?
-    private var isPicking = false
+    private var takingFocus = false
+    private var releasing = false
 
-    override var acceptsFirstResponder: Bool { isPicking }
+    override var acceptsFirstResponder: Bool { isActive || takingFocus }
+    override var canBecomeKeyView: Bool { isActive }
+    override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    // Holds keyboard focus only while picking, so VoiceOver then reads what the next click does.
-    override func isAccessibilityElement() -> Bool { isPicking }
+    // Holds keyboard focus only while picking, so VoiceOver then reads what the next click or key does.
+    override func isAccessibilityElement() -> Bool { isActive }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { "点按对焦" }
-    override func accessibilityHelp() -> String? { "点按摄影画面中的可见表面对焦，按 Esc 取消。" }
 
-    func takeFocus() {
+    // As the 3D viewport does: with Full Keyboard Access, keyboard focus shows the system focus ring.
+    override var focusRingMaskBounds: NSRect { NSApp?.isFullKeyboardAccessEnabled == true ? bounds : .zero }
+    override func drawFocusRingMask() { bounds.fill() }
+
+    func takeFocus(restoringOnRelease: Bool) {
         guard let window, window.firstResponder !== self else { return }
         let previous = window.firstResponder
-        isPicking = true
-        if window.makeFirstResponder(self) { previousResponder = previous }
+        takingFocus = true
+        defer { takingFocus = false }
+        if window.makeFirstResponder(self) { previousResponder = restoringOnRelease ? previous : nil }
     }
 
     func releaseFocus() {
-        isPicking = false
         let previous = previousResponder
         previousResponder = nil
         guard let window, window.firstResponder === self else { return }
+        releasing = true
+        defer { releasing = false }
         if !window.makeFirstResponder(previous) { window.makeFirstResponder(nil) }
     }
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
-        if isPicking {
-            isPicking = false
-            previousResponder = nil
-            focusLost?()
-        }
+        previousResponder = nil
+        if !releasing { focusLost?() }
         return true
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == "\u{1b}", let cancel {
-            cancel()
-        } else {
+        guard window?.firstResponder === self, isActive,
+              let command = PhotoKeyboardPickCommand(event, spacePicks: true) else {
             super.keyDown(with: event)
+            return
         }
+        let handled = switch command {
+        case .move(let delta): move?(delta, bounds.size) == true
+        case .pick: event.isARepeat || pick?(bounds.size, true) == true
+        case .cancel: cancel?() == true
+        }
+        if !handled { super.keyDown(with: event) }
     }
 }
 

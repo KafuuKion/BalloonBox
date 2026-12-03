@@ -683,6 +683,10 @@ struct VRMPhotoSubject: Sendable {
 
     let id: UUID
     let avatar: VRMAvatar
+    /// A name the user gave this person. Nil shows the file's own name; never used to match poses or files.
+    fileprivate(set) var customName: String?
+    /// What lists, menus and exported layers call this person.
+    var name: String { customName ?? avatar.name }
     var position: SIMD3<Float> { didSet { springPose = nil } }
     var rotationDegrees: SIMD3<Float> = .zero { didSet { springPose = nil } }
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
@@ -718,7 +722,7 @@ struct VRMPhotoSubject: Sendable {
     /// Identity, the avatar and the authored edits that controls show.
     fileprivate func hasSameStructure(as other: Self) -> Bool {
         id == other.id && avatar.modelFingerprint == other.avatar.modelFingerprint && avatar.name == other.avatar.name &&
-            avatar.size == other.avatar.size && avatar.sceneResource == other.avatar.sceneResource &&
+            customName == other.customName && avatar.size == other.avatar.size && avatar.sceneResource == other.avatar.sceneResource &&
             edit == other.edit && lookTarget == other.lookTarget && followsPhotoCamera == other.followsPhotoCamera
     }
 
@@ -1087,7 +1091,7 @@ final class VRMPhotoStage {
                 return unavailable
             }
             guard let resource = subject.avatar.sceneResource else {
-                throw PhotoCheckError("无法保存「\(subject.avatar.name)」的原文件引用，请重新导入该VRM。")
+                throw PhotoCheckError("无法保存「\(subject.name)」的原文件引用，请重新导入该VRM。")
             }
             let held = holdingPlayback && isPlayingMotion ? playbackBaseline : nil
             var motionRecord = unavailableMotion?.record
@@ -1105,7 +1109,7 @@ final class VRMPhotoStage {
             } else {
                 checkpoint = documentSpringCheckpoint
             }
-            return SceneDocument.Avatar(id: subject.id, resource: resource, position: subject.position,
+            return SceneDocument.Avatar(id: subject.id, resource: resource, name: subject.customName, position: subject.position,
                                         rotationDegrees: subject.rotationDegrees, angles: subject.edit.angles,
                                         expressions: subject.edit.expressions, lookTarget: subject.lookTarget,
                                         springCheckpoint: checkpoint, motion: motionRecord,
@@ -1354,6 +1358,23 @@ final class VRMPhotoStage {
         activeID = id
     }
 
+    /// A valid name that differs from the file's own; the file's name itself, or nothing usable, is no custom name.
+    fileprivate static func customName(_ name: String?, for avatar: VRMAvatar) -> String? {
+        guard let name = name.flatMap(SceneState.validObjectName), name != avatar.name else { return nil }
+        return name
+    }
+
+    /// Renames one person. The name is for display only: poses, drops and relinks still match by file content.
+    @discardableResult
+    func renameSubject(_ id: UUID, to input: String) -> Bool {
+        guard let character = characters[id], var subject = character.subject,
+              let name = SceneState.validObjectName(input), name != subject.name else { return false }
+        subject.customName = Self.customName(name, for: subject.avatar)
+        character.subject = subject
+        revision = UUID()
+        return true
+    }
+
     func load(from url: URL, rightEdge: Float) async throws {
         let avatar = try await Self.prepareImport(from: url)
         try Task.checkCancellation()
@@ -1426,6 +1447,7 @@ final class VRMPhotoStage {
               Set(saved.expressions.keys).isSubset(of: avatar.expressions),
               saved.lookTarget == nil || avatar.supportsLookAt else { throw SceneDocument.DocumentError.invalidContents }
         var subject = VRMPhotoSubject(id: saved.id, avatar: avatar, position: saved.position)
+        subject.customName = Self.customName(saved.name, for: avatar)
         subject.rotationDegrees = saved.rotationDegrees
         subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
         subject.lookTarget = saved.lookTarget
@@ -1927,6 +1949,29 @@ final class VRMPhotoStage {
             }
         }
         for entry in restored { applyRelinkedAvatar(entry) }
+    }
+
+    /// The saved motion this person cannot read, if any.
+    func unavailableMotion(for id: UUID) -> SceneDocument.Avatar.Motion? {
+        guard let character = characters[id], character.subjectIgnoringPose != nil else { return nil }
+        return character.unavailableMotion?.record
+    }
+
+    /// Available people whose saved motion is missing, grouped by the motion file's content. Relinking one
+    /// person restores the others in the same group, so each group needs one relink entry.
+    var unavailableMotionGroups: [(file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject])] {
+        var groups: [(file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject])] = []
+        for id in order {
+            guard let character = characters[id], let subject = character.subjectIgnoringPose,
+                  let record = character.unavailableMotion?.record,
+                  let digest = record.resource.sha256?.lowercased() else { continue }
+            if let index = groups.firstIndex(where: { $0.file.resource.sha256?.lowercased() == digest }) {
+                groups[index].people.append(subject)
+            } else {
+                groups.append((record, [subject]))
+            }
+        }
+        return groups
     }
 
     func setMotionTime(_ time: Double, for id: UUID) {

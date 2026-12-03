@@ -140,7 +140,7 @@ extension WorkspacePoseTarget {
     /// A person as listed in a drop prompt. Positions tell apart people who share a name.
     @MainActor
     init(_ subject: VRMPhotoSubject, number: Int, showsPosition: Bool, selectedID: UUID?) {
-        let name = subject.avatar.name
+        let name = subject.name
         var detail = "人物 \(number)"
         if showsPosition {
             let coordinates = [subject.position.x, subject.position.y, subject.position.z].map {
@@ -154,9 +154,9 @@ extension WorkspacePoseTarget {
 
     @MainActor
     static func choices(among subjects: [VRMPhotoSubject]) -> [WorkspacePoseTarget] {
-        let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
+        let nameCounts = Dictionary(grouping: subjects, by: \.name).mapValues(\.count)
         return subjects.enumerated().map { index, subject in
-            WorkspacePoseTarget(subject, number: index + 1, showsPosition: nameCounts[subject.avatar.name, default: 0] > 1,
+            WorkspacePoseTarget(subject, number: index + 1, showsPosition: nameCounts[subject.name, default: 0] > 1,
                                 selectedID: nil)
         }
     }
@@ -180,7 +180,7 @@ struct WorkspacePoseDropPlan {
         let subjects = stage.subjects
         guard !subjects.isEmpty else {
             if let missingSource {
-                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+                throw PhotoCheckError("请从场景层级重新关联「\(SceneDocumentPanels.savedAvatarName(missingSource))」，再应用此姿势。")
             }
             throw PhotoCheckError("当前场景没有可用人物。请先导入 VRM 人物或重新关联人物原件，再拖入姿势。")
         }
@@ -188,33 +188,33 @@ struct WorkspacePoseDropPlan {
         let matches = source.map { stage.poseSubjects(matching: $0) } ?? []
         if preset.isAnchorOnly, matches.isEmpty {
             if let missingSource {
-                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用这些锚点。")
+                throw PhotoCheckError("请从场景层级重新关联「\(SceneDocumentPanels.savedAvatarName(missingSource))」，再应用这些锚点。")
             }
             throw VRMPosePlaybackSnapshot.Failure.differentModel
         }
         includesPlayback = preset.playback != nil && !matches.isEmpty
         if preset.playback != nil && matches.isEmpty {
             manualOnlyExplanation = missingSource.map {
-                "重新关联「\($0.resource.filename)」后可应用完整姿势。也可以选择兼容人物，只应用骨骼和表情。"
+                "重新关联「\(SceneDocumentPanels.savedAvatarName($0))」后可应用完整姿势。也可以选择兼容人物，只应用骨骼和表情。"
             } ?? "只有同源人物能恢复发束与锚点。可以选择兼容人物，只应用骨骼和表情。"
         } else {
             manualOnlyExplanation = nil
         }
         let needsSourceChoice = !matches.isEmpty && matches.count + missingMatches.count > 1
         unavailableMatchExplanation = if needsSourceChoice, !missingMatches.isEmpty {
-            "同源人物「\(missingMatches.map(\.resource.filename).joined(separator: "、"))」暂不可用。可先从场景层级重新关联，或选择仍可用的人物。"
+            "同源人物「\(missingMatches.map(SceneDocumentPanels.savedAvatarName).joined(separator: "、"))」暂不可用。可先从场景层级重新关联，或选择仍可用的人物。"
         } else if let missingSource, matches.isEmpty, preset.playback == nil {
-            "此姿势的来源人物「\(missingSource.resource.filename)」暂不可用。可先从场景层级重新关联，或选择兼容人物。"
+            "此姿势的来源人物「\(SceneDocumentPanels.savedAvatarName(missingSource))」暂不可用。可先从场景层级重新关联，或选择兼容人物。"
         } else {
             nil
         }
         let requiredIDs = needsSourceChoice || includesPlayback ? Set(matches.map(\.id)) : nil
-        let nameCounts = Dictionary(grouping: subjects, by: \.avatar.name).mapValues(\.count)
+        let nameCounts = Dictionary(grouping: subjects, by: \.name).mapValues(\.count)
         let checked: [(target: WorkspacePoseTarget, channels: Result<Void, Error>)] = subjects.enumerated().compactMap {
             index, subject in
             guard requiredIDs?.contains(subject.id) != false else { return nil }
             let target = WorkspacePoseTarget(subject, number: index + 1,
-                                             showsPosition: needsSourceChoice || nameCounts[subject.avatar.name, default: 0] > 1,
+                                             showsPosition: needsSourceChoice || nameCounts[subject.name, default: 0] > 1,
                                              selectedID: selectedID)
             return (target: target, channels: Result { try preset.checkChannels(for: subject.avatar) })
         }
@@ -225,7 +225,7 @@ struct WorkspacePoseDropPlan {
         }
         guard !compatible.isEmpty else {
             if let missingSource {
-                throw PhotoCheckError("请从场景层级重新关联「\(missingSource.resource.filename)」，再应用此姿势。")
+                throw PhotoCheckError("请从场景层级重新关联「\(SceneDocumentPanels.savedAvatarName(missingSource))」，再应用此姿势。")
             }
             if preset.playback != nil && matches.isEmpty { throw VRMPosePlaybackSnapshot.Failure.differentModel }
             if checked.count == 1, let only = checked.first { try only.channels.get() }

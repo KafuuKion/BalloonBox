@@ -113,8 +113,8 @@ enum SceneDocumentPanels {
     /// The pose picker numbers available people differently, so no person number is shown here. Same-named
     /// actors whose rounded positions also match get a missing-list sequence number such as「#1」.
     static func unavailableAvatarDetail(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String? {
-        let name = record.resource.filename
-        let namesakes = stage.unavailableDocumentAvatars.filter { $0.resource.filename == name }
+        let name = savedAvatarName(record)
+        let namesakes = stage.unavailableDocumentAvatars.filter { savedAvatarName($0) == name }
         return unavailableNamesakeDetail(id: record.id, position: record.position,
                                          namesakes: namesakes.map { (id: $0.id, position: $0.position) })
     }
@@ -172,12 +172,20 @@ enum SceneDocumentPanels {
         }
     }
 
-    static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
-        record.resource.filename + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "")
+    /// A missing person's saved name, else its file name.
+    static func savedAvatarName(_ record: SceneDocument.Avatar) -> String {
+        record.name.flatMap(SceneState.validObjectName) ?? record.resource.filename
     }
 
+    static func unavailableAvatarName(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
+        savedAvatarName(record) + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "")
+    }
+
+    /// A renamed person's entry also names the file to find.
     static func relinkAvatarTitle(_ record: SceneDocument.Avatar, in stage: VRMPhotoStage) -> String {
-        "重新关联「\(record.resource.filename)」" + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "") + "…"
+        let name = savedAvatarName(record)
+        let file = name == record.resource.filename ? "" : "的原件「\(record.resource.filename)」"
+        return "重新关联「\(name)」" + file + (unavailableAvatarDetail(record, in: stage).map { "（\($0)）" } ?? "") + "…"
     }
 
     /// Name without the project suffix, for a panel that adds the chosen format's suffix.
@@ -277,6 +285,23 @@ enum SceneDocumentPanels {
         let panel = openPanel(title: "重新关联「\(record.resource.filename)」", types: types)
         panel.prompt = "重新关联"
         panel.message = "请选择与原件内容相同的VRM文件。已有位置、姿势和动作不会重置。"
+        return await selectedURL(from: panel)
+    }
+
+    /// One entry relinks everyone missing this motion file; it names who uses it.
+    static func relinkMotionTitle(_ file: SceneDocument.Avatar.Motion, people: [VRMPhotoSubject]) -> String {
+        var names: [String] = []
+        for name in people.map(\.name) where !names.contains(name) { names.append(name) }
+        let listed = names.prefix(3).joined(separator: "、")
+        let users = names.count == people.count && names.count <= 3 ? listed : listed + " 等 \(people.count) 人"
+        return "重新关联动作「\(file.resource.filename)」（\(users)）…"
+    }
+
+    static func chooseMotionResource(for file: SceneDocument.Avatar.Motion) async -> URL? {
+        let type = UTType(filenameExtension: "vrma", conformingTo: .data) ?? .data
+        let panel = openPanel(title: "重新关联「\(file.resource.filename)」", types: [type])
+        panel.prompt = "重新关联"
+        panel.message = "请选择与原件内容相同的VRM动作。各人物保存的时点、循环和速度不会重置。"
         return await selectedURL(from: panel)
     }
 
