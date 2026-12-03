@@ -33,6 +33,16 @@ struct ImportedSheetPress {
             let origin: SIMD3<Double>
             let rotation: SIMD4<Double>
             let clearanceMetres: Double?
+
+            /// Whether a prop at this pose (balloon frame) still stands here: within 1 µm and the same
+            /// turn, the tolerance of a Round pad's running pose (BB-D22).
+            func matches(origin: SIMD3<Double>, rotation: simd_quatd) -> Bool {
+                simd_distance(self.origin, origin) <= 1e-6 && abs(simd_dot(self.rotation, rotation.vector)) >= 1 - 1e-12
+            }
+
+            var hasFinitePose: Bool {
+                (0..<3).allSatisfy { origin[$0].isFinite } && abs(simd_length_squared(rotation) - 1) <= 1e-6
+            }
         }
 
         let motions: [Motion]
@@ -54,8 +64,7 @@ struct ImportedSheetPress {
             }
             var tools: Set<UUID> = []
             return (contacts ?? []).allSatisfy { contact in
-                tools.insert(contact.tool).inserted && (0..<3).allSatisfy { contact.origin[$0].isFinite } &&
-                    abs(simd_length_squared(contact.rotation) - 1) <= 1e-6 &&
+                tools.insert(contact.tool).inserted && contact.hasFinitePose &&
                     contact.clearanceMetres.map { $0.isFinite && $0 > 0 } != false
             }
         }
@@ -200,8 +209,7 @@ struct ImportedSheetPress {
     /// Whether the prop stands where this press last followed it, in the balloon frame: within 1 µm
     /// and the same turn, the tolerance of a Round pad's running pose (BB-D22).
     func follows(_ id: UUID, origin: SIMD3<Double>, rotation: simd_quatd) -> Bool {
-        guard let contact = followed.first(where: { $0.tool == id }) else { return false }
-        return simd_distance(contact.origin, origin) <= 1e-6 && abs(simd_dot(contact.rotation, rotation.vector)) >= 1 - 1e-12
+        followed.first { $0.tool == id }?.matches(origin: origin, rotation: rotation) ?? false
     }
 
     var largestDisplacement: Double { offsets.reduce(0) { max($0, simd_length($1)) } }

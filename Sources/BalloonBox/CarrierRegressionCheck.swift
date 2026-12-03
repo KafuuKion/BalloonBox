@@ -16,7 +16,7 @@ enum CarrierRegressionCheck {
     private static let tubeX = 0.0175
     private static let identity = simd_quatd(angle: 0, axis: [0, 1, 0])
 
-    static func run(output: URL, donut: URL, rod: URL, roundNormal: URL?) async throws {
+    static func run(output: URL, donut: URL, rod: URL, roundNormal: URL?, widePad: URL?) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let press = output.appendingPathComponent("press-24mm.glb")
         let pad = output.appendingPathComponent("pad-10x10x4mm.glb")
@@ -25,8 +25,14 @@ enum CarrierRegressionCheck {
         try await rodPress(donut: donut, rod: rod, output: output)
         try await chamber(donut: donut, press: press, output: output)
         try await twoPads(donut: donut, pad: pad, output: output)
-        if let roundNormal { try await round(roundNormal, box: pad, output: output) }
-        print("Round Normal held pad: needs the original WidePad (\(RoundPadRefinement.widePadSHA256.prefix(8))…); not run")
+        if let roundNormal {
+            try await round(roundNormal, box: pad, output: output)
+            if let widePad {
+                try await heldPad(round: roundNormal, widePad: widePad)
+            } else {
+                print("Round Normal held pad: no WidePad given; skipped")
+            }
+        }
         print("BalloonBox carrier regression check passed")
     }
 
@@ -75,28 +81,24 @@ enum CarrierRegressionCheck {
                     "the open press starts at the first real overlap (\(String(describing: onset)) vs \(expectedOnset)) and follows the rod")
         print("Donut open press: onset sample \(expectedOnset), anchor slid \(fmt(slide * 1e3)) mm, peak \(fmt((surface()?.amplitude ?? 0) * 1e6)) µm")
 
-        // Save mid-press with half a step pending and reopen in a fresh scene. Both withdraw the rod and
-        // rebound alike. (Resuming with the rod still in place is judged by BX-23 on the exact triangles;
-        // the single patch only clears sampled points, so a curved tool may stay flagged.)
-        scene.advance(by: step / 2)
-        let pressed = surface()
-        let file = output.appendingPathComponent("donut-rod-press.bbproj")
-        try scene.makeDocument(includingCheckpoint: true).write(to: file)
-        let reopened = emptyScene()
-        try await reopened.open(SceneDocument.read(from: file))
-        try require(reopened.isPaused && reopened.importedMembraneSurfaces[id] == pressed && pressed != nil,
-                    "reopening restores the pressed Donut, paused")
+        // BB-D24: the rod left where the running press reached resumes in place after pausing, undo and
+        // reopening, though the single patch only clears vertices and face centres and the curved rod
+        // still crosses its triangles. On the 1 mm track the 9 mm line contact outruns the 3 mm patch.
+        try await resumesInPlace(scene, balloon: id, rod: rodID, deeper: world(through(offsetX + 0.0001, 60)),
+                                 output: output, name: "0.1 mm")
         let clear = world([0.1, ringY, 0])
-        reopened.setPosition(clear, for: rodID)
-        reopened.isPaused = false
-        try require(!reopened.isPaused, "the reopened scene resumes once the rod is clear")
         scene.setPosition(clear, for: rodID)
-        for tick in 0..<120 {
-            for state in [scene, reopened] { state.advance(by: tick == 0 ? step / 2 : step) }
-            try require(reopened.importedMembraneSurfaces[id] == surface(), "the reopened rebound matches at step \(tick)")
+        for _ in 0..<120 { scene.advance(by: step) }
+        try require(surface() == nil, "withdrawing the rod returns the rest membrane")
+        let wideX = wall + 0.001
+        for sample in 0...60 {
+            scene.setPosition(world(through(wideX, sample)), for: rodID)
+            scene.advance(by: step)
         }
-        try require(surface() == nil && reopened.makeDocument(includingCheckpoint: true).checkpoint ==
-                    scene.makeDocument(includingCheckpoint: true).checkpoint, "both rebound to the rest membrane")
+        try require(surface() != nil && !scene.isPaused, "the rod presses along the 1 mm track while running")
+        print("Donut 1 mm track: peak \(fmt((surface()?.amplitude ?? 0) * 1e6)) µm")
+        try await resumesInPlace(scene, balloon: id, rod: rodID, deeper: world(through(wideX + 0.0001, 60)),
+                                 output: output, name: "1 mm")
 
         // BX-38: a rod out of physics stops pressing and is never a crossing; back in physics it is one again.
         scene.setPosition(world(through(offsetX, 60)), for: rodID)
@@ -119,6 +121,59 @@ enum CarrierRegressionCheck {
         scene.setPosition(clear, for: rodID)
         scene.isPaused = false
         try require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "moving the rod clear allows resume")
+    }
+
+    /// The rod presses while running. Saved with half a step pending, the reopened press resumes with the
+    /// rod in place and steps like the running scene. Paused in place it is still that press; pushed 0.1 mm
+    /// deeper it is a crossing (BX-23), also after reopening, until undone or moved back.
+    private static func resumesInPlace(_ scene: SceneState, balloon id: UUID, rod: UUID, deeper: SIMD3<Float>,
+                                       output: URL, name: String) async throws {
+        let held = try value(scene.workspaceObject(rod)?.position, "the rod's running pose")
+        scene.advance(by: step / 2)
+        let file = output.appendingPathComponent("donut-rod-\(name.filter(\.isNumber)).bbproj")
+        try scene.makeDocument(includingCheckpoint: true).write(to: file)
+        let reopened = emptyScene()
+        try await reopened.open(SceneDocument.read(from: file))
+        try require(reopened.isPaused && scene.importedMembraneSurfaces[id] != nil &&
+                    reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id] &&
+                    reopened.penetrationHighlightIDs.isEmpty,
+                    "\(name): reopening restores the pressed Donut, paused and not flagged")
+        reopened.isPaused = false
+        try require(!reopened.isPaused, "\(name): the reopened press resumes with the rod in place")
+        for tick in 0..<30 {
+            for state in [scene, reopened] { state.advance(by: tick == 0 ? step / 2 : step) }
+            try require(reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id],
+                        "\(name): the reopened press continues alike at step \(tick)")
+        }
+        try require(reopened.makeDocument(includingCheckpoint: true).checkpoint ==
+                    scene.makeDocument(includingCheckpoint: true).checkpoint, "\(name): both keep the same running press")
+
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        try require(scene.penetrationHighlightIDs.isEmpty, "\(name): pausing leaves the running press unflagged")
+        let pressed = scene.historyState()
+        scene.setPosition(deeper, for: rod)
+        scene.isPaused = false
+        try require(scene.isPaused && scene.penetrationHighlightIDs == [id, rod] && scene.physicsHold?.blocksResume == true,
+                    "\(name): a paused push 0.1 mm deeper is highlighted on both and blocks resume")
+        let deepFile = output.appendingPathComponent("donut-rod-\(name.filter(\.isNumber))-deeper.bbproj")
+        try scene.makeDocument(includingCheckpoint: true).write(to: deepFile)
+        let deep = emptyScene()
+        try await deep.open(SceneDocument.read(from: deepFile))
+        deep.isPaused = false
+        try require(deep.isPaused && deep.penetrationHighlightIDs == [id, rod], "\(name): reopened, the deeper push still blocks resume")
+        scene.restoreHistory(pressed, camera: scene.editorCamera)
+        try require(scene.revalidatePlacementAfterHistoryRestore().isEmpty && scene.workspaceObject(rod)?.position == held,
+                    "\(name): undoing the paused push restores the running press, unflagged")
+        scene.setPosition(deeper, for: rod)
+        scene.recheckPlacementWithoutReuse()
+        try require(scene.penetrationHighlightIDs == [id, rod], "\(name): the paused push is flagged again")
+        scene.setPosition(held, for: rod)
+        scene.isPaused = false
+        try require(!scene.isPaused, "\(name): moved back to its running pose, the rod resumes in place")
+        for _ in 0..<30 { scene.advance(by: step) }
+        try require(scene.importedMembraneSurfaces[id] != nil && !scene.isPaused, "\(name): the press keeps running")
+        print("Donut \(name) track: paused, undone and reopened in place resume; 0.1 mm deeper blocks resume")
     }
 
     // MARK: Donut sealed air chamber with the 24 mm press
@@ -239,6 +294,12 @@ enum CarrierRegressionCheck {
         move([1], gap: -0.0001); tick(96)
         let both = sides()
         let disjoint = scene.doublePressPrototype(for: id)?.hasOverlappingEdits == false && anchorsOpposed()
+        // Both pads held where the running trial left them: pausing is no crossing, physics resumes in place.
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        let heldFlags = scene.penetrationHighlightIDs
+        scene.isPaused = false
+        try require(heldFlags.isEmpty && !scene.isPaused, "two pads held in place pause and resume (flagged \(heldFlags.count))")
         move([0], gap: 0.001); tick(132)
         let remaining = sides()
         move([1], gap: 0.001); tick(132)
@@ -375,6 +436,118 @@ enum CarrierRegressionCheck {
         }
         try require(reopened.importedMembraneSurfaces[id] == scene.importedMembraneSurfaces[id] && residual(reopened) < 1e-6,
                     "the reopened Round continues exactly")
+    }
+
+    // MARK: Round Normal H held by the original WidePad, in and out of physics (BX-38)
+
+    /// The pad stands beside the Round's front-wall anchor, as in V20, and is dragged 0.5 mm past tangency
+    /// along its wide-face normal while physics runs. In physics it holds a press; a pad or Round out of
+    /// physics neither presses nor is pressed, and back in physics the same pose is a crossing (BX-23).
+    private static func heldPad(round url: URL, widePad: URL) async throws {
+        let scene = emptyScene()
+        let roundID = try await scene.importModel(from: url, asBalloon: true)
+        guard case .imported(let model)? = scene.workspaceObject(roundID)?.kind, model.isExactRoundNormalCarrier else {
+            print("Round Normal held pad: not the pinned H carrier; skipped")
+            return
+        }
+        let padID = try await scene.importModel(from: widePad)
+        guard case .imported(let padModel)? = scene.workspaceObject(padID)?.kind,
+              padModel.sceneResource?.sha256 == RoundPadRefinement.widePadSHA256 else {
+            print("Round Normal held pad: not the original WidePad (\(RoundPadRefinement.widePadSHA256.prefix(8))…); skipped")
+            return
+        }
+        scene.setPosition(centre, for: roundID)
+        let balloon = try object(scene, roundID)
+        let rest = try value(SceneState.balloonShell(for: balloon)?.surface.mesh, "the Round shell")
+        scene.selection = roundID
+        let hit = try value(await WorkspaceSurfacePicker.pick(in: scene, origin: centre + [0, 0, balloon.size.z / 2 + 0.05],
+                                                              direction: [0, 0, -1], visibleIDs: [roundID]),
+                            "pick the Round's front wall")
+        try require(hit.objectID == roundID && scene.addSurfaceAnchor(at: hit), "anchor the Round's front wall")
+        let anchored = scene.importedMembraneSurfaces[roundID]
+
+        // The pad's -X edge 1 mm beside the anchor, its wide faces along Z; 0.5 mm clear of the front wall.
+        let half = try object(scene, padID).size / 2
+        let local = SIMD3<Double>(hit.point) - SIMD3<Double>(centre) + SIMD3(Double(half.x) + 0.001, 0, 0)
+        let shell = try value(rigidContact(scene, roundID), "the Round's contact index")
+        let padShape = try value(rigidContact(scene, padID), "the pad's contact index")
+        let anchoredPositions = Dictionary((anchored?.edits ?? []).map { ($0.index, $0.position) }, uniquingKeysWith: { _, last in last })
+        let tangentZ = try tangent(from: local.z + 0.02, to: local.z - 0.01) {
+            shell.hasPlacementPenetration(with: padShape, obstacleOrigin: [local.x, local.y, $0], obstacleRotation: identity,
+                                          positions: anchoredPositions)
+        }
+        func pad(_ push: Double) -> SIMD3<Float> { centre + SIMD3<Float>(SIMD3(local.x, local.y, tangentZ - push)) }
+        let start = pad(-0.0005)
+        scene.setPosition(start, for: padID)
+        /// The outer wall's highest point under the pad's footprint, on the displayed (refined or coarse) surface.
+        func frontZ() -> Double {
+            let shown = scene.importedMembraneSurfaces[roundID]
+            let mesh = shown?.roundPad?.displayedMesh() ?? shown?.deform(rest) ?? rest
+            return mesh.positions.reduce(-Double.infinity) { top, point in
+                abs(Double(point.x) - local.x) < Double(half.x) && abs(Double(point.y) - local.y) < Double(half.y)
+                    ? max(top, Double(point.z)) : top
+            }
+        }
+        let restFront = frontZ()
+        func drag() async throws {
+            scene.beginManipulation(for: padID)
+            // Wait for the refinement that a pad placed beside the anchor prepares, as a user's pause would.
+            let begun = ContinuousClock.now
+            while scene.readyRoundPadRefinements[roundID] == nil, ContinuousClock.now - begun < .seconds(20) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            for event in 1...10 {
+                scene.setPosition(pad(-0.0005 + 0.0001 * Double(event)), for: padID)
+                scene.advance(by: step)
+            }
+            scene.endManipulation(for: padID)
+            for _ in 0..<30 { scene.advance(by: step) }
+        }
+        func resumes() -> Bool {
+            scene.isPaused = false
+            return !scene.isPaused
+        }
+
+        scene.isPaused = false
+        try await drag()
+        let held = restFront - frontZ()
+        try require(!scene.isPaused && scene.penetrationHighlightIDs.isEmpty && held > 0.0002,
+                    "in physics the WidePad holds a press while running (\(held))")
+        scene.setPhysicsEnabled(false, for: padID)
+        scene.advance(by: step)
+        try require(scene.importedMembraneSurfaces[roundID] == anchored && !scene.isPaused,
+                    "BX-38: the held pad leaving physics releases the Round")
+        scene.isPaused = true
+        scene.setPhysicsEnabled(true, for: padID)
+        try require(!resumes() && scene.penetrationHighlightIDs == [roundID, padID],
+                    "BX-23: the pad back in physics inside the released Round blocks resume")
+        scene.setPosition(start, for: padID)
+        try require(resumes(), "moved clear, the pad lets physics resume")
+
+        scene.setPhysicsEnabled(false, for: padID)
+        try await drag()
+        let padOut = restFront - frontZ()
+        try require(scene.importedMembraneSurfaces[roundID] == anchored && !scene.isPaused && scene.penetrationHighlightIDs.isEmpty,
+                    "BX-38: a WidePad out of physics presses nothing (\(padOut))")
+        scene.isPaused = true
+        scene.setPosition(start, for: padID)
+        scene.setPhysicsEnabled(true, for: padID)
+        try require(resumes(), "the pad rejoins physics clear of the Round")
+
+        scene.setPhysicsEnabled(false, for: roundID)
+        try await drag()
+        let roundOut = restFront - frontZ()
+        try require(scene.importedMembraneSurfaces[roundID] == anchored && !scene.isPaused && scene.penetrationHighlightIDs.isEmpty,
+                    "BX-38: a Round out of physics is not pressed (\(roundOut))")
+        scene.isPaused = true
+        scene.setPhysicsEnabled(true, for: roundID)
+        try require(!resumes() && scene.penetrationHighlightIDs == [roundID, padID],
+                    "BX-23: the Round back in physics around the pad blocks resume")
+        scene.setPosition(start, for: padID)
+        try require(resumes(), "moved clear, physics resumes")
+        print("Round Normal held pad (WidePad \(RoundPadRefinement.widePadSHA256.prefix(8))…): pushed 0.5 mm, " +
+              "in physics \(fmt(held * 1e3, 4)) mm; pad out of physics \(fmt(padOut * 1e3, 4)) mm; " +
+              "Round out of physics \(fmt(roundOut * 1e3, 4)) mm")
     }
 
     // MARK: Helpers
