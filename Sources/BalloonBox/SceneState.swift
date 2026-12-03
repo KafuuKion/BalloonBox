@@ -2482,6 +2482,12 @@ final class SceneState {
         refreshPlacementPenetrations()
     }
 
+    /// Plays character motions by displayed time. Animation is not physics (BX-03), so this runs while paused.
+    func advanceMotionPlayback(by delta: Float) {
+        guard documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
+        vrm.advanceMotions(by: Double(delta))
+    }
+
     func advance(by delta: Float) {
         guard !isPaused, documentOperationDepth == 0, delta.isFinite, delta > 0 else { return }
         validateRunningRoundAnchorPlacement()

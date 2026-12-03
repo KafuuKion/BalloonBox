@@ -243,9 +243,24 @@ struct SceneDocument: Codable, Equatable, Sendable {
         struct Motion: Codable, Equatable, Sendable {
             let resource: Resource
             let time: Double
+            // Written only when they differ from the defaults, so earlier files read as looping at 1×.
+            // Whether the motion was playing is not saved: a project opens paused.
+            private let loops: Bool?
+            private let speed: Double?
+
+            init(resource: Resource, time: Double, loops: Bool = true, speed: Double = 1) {
+                self.resource = resource
+                self.time = time
+                self.loops = loops ? nil : false
+                self.speed = speed == 1 ? nil : speed
+            }
+
+            var isLooping: Bool { loops ?? true }
+            var playbackSpeed: Double { speed ?? 1 }
 
             fileprivate var isValid: Bool {
-                resource.isVRMAReference && resource.sha256 != nil && time.isFinite && time >= 0
+                resource.isVRMAReference && resource.sha256 != nil && time.isFinite && time >= 0 &&
+                    speed.map(VRMPhotoStage.Motion.speedRange.contains) != false
             }
         }
 

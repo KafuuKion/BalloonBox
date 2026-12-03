@@ -285,13 +285,13 @@ private struct PhotoPreviewView: View {
                             Button("人物设置", systemImage: "person.crop.square") { showsVRMControls.toggle() }
                                 .popover(isPresented: $showsVRMControls) {
                                     VStack {
-                                        if vrm.subjects.count > 1 {
+                                        if vrm.subjectsIgnoringPose.count > 1 {
                                             Picker("人物", selection: Binding(get: { vrm.activeID }, set: { id in
                                                 guard let id, vrm.activeID != id else { return }
                                                 scene.edit("选择人物") { scene.selection = id }
                                             })) {
-                                                ForEach(vrm.subjects, id: \.id) { character in
-                                                    let namesakes = vrm.subjects.filter { $0.avatar.name == character.avatar.name }
+                                                ForEach(vrm.subjectsIgnoringPose, id: \.id) { character in
+                                                    let namesakes = vrm.subjectsIgnoringPose.filter { $0.avatar.name == character.avatar.name }
                                                     let index = namesakes.firstIndex { $0.id == character.id } ?? 0
                                                     let name = character.avatar.name
                                                     Text(namesakes.count > 1 ? "\(name) · \(index + 1)" : name).tag(Optional(character.id))
@@ -491,7 +491,8 @@ private struct PhotoPreviewView: View {
                             try await delivery.render(scene: scene, photography: photography, vrm: vrm,
                                                       revision: revision, useOutputSize: fullSize)
                         }
-                        if fullSize || still || (!sample.hasSpringPlayback && !scene.hasActiveMembranes) { break }
+                        if fullSize || still ||
+                            (!sample.hasSpringPlayback && !sample.playsMotion && !scene.hasActiveMembranes) { break }
                         // Finish one preview before sampling the latest pose. Simulation ticks don't
                         // cancel renders or resample a requested still.
                         // Draft controls update locally. Resume with the newest simulation sample on release.
