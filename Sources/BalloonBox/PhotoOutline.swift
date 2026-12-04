@@ -91,7 +91,10 @@ extension PhotoObject {
 
 /// Each outlined surface followed by its hull, which keeps the surface's draw order.
 func photoObjectsWithOutlines(_ objects: [PhotoObject], frame: PhotoCameraGeometry) -> [PhotoObject] {
-    guard objects.contains(where: { $0.material?.outline != nil && $0.material?.isOutlineHull == false }) else { return objects }
+    // Hulls come only from here: a list that has one is already complete. The photoreal matte and its CPU
+    // fallback receive the traced objects, hulls included.
+    guard objects.contains(where: { $0.material?.outline != nil && $0.material?.isOutlineHull == false }),
+          !objects.contains(where: { $0.material?.isOutlineHull == true }) else { return objects }
     var result: [PhotoObject] = []
     result.reserveCapacity(objects.count * 2)
     for object in objects {

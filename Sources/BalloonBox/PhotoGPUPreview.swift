@@ -606,6 +606,7 @@ extension PhotoGPUPreview {
     // swiftlint:disable:next function_body_length
     private func prepareDraws(_ sourceObjects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
                               layerOwners: [UUID: Int32]?, updatesCache: Bool) throws -> DrawSet {
+        gpu.releaseUnusedTextures()
         let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
         let objects = photoObjectsWithOutlines(sourceObjects, frame: frame)
         let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }

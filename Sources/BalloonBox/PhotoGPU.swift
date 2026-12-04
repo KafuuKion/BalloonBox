@@ -115,6 +115,14 @@ final class PhotoGPU: @unchecked Sendable {
         return texture
     }
 
+    /// Drops the textures of images nobody holds any more, such as a removed avatar's, before a frame's upload:
+    /// a frame without textured objects would otherwise keep them until the next new texture.
+    func releaseUnusedTextures() {
+        textures.withLock { cache in
+            if cache.values.contains(where: { $0.image == nil }) { cache = cache.filter { $0.value.image != nil } }
+        }
+    }
+
     func makeBuffer<T>(_ values: [T]) throws -> MTLBuffer {
         guard !values.isEmpty else { return placeholder }
         let buffer = values.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
@@ -454,6 +462,7 @@ extension PhotoGPU {
     /// The build is committed before the function returns, so later traces on the queue see it complete.
     func prepareScene(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial],
                                   cache: PhotoGPUSceneCache?) throws -> PhotoGPUScene {
+        releaseUnusedTextures()
         let previous = cache?.lookup() ?? [:]
         var next: [PhotoGPUSceneCache.Key: PhotoGPUGeometry] = [:]
         var ordinals: [UUID?: Int] = [:]
