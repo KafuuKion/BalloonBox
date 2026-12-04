@@ -48,7 +48,12 @@ struct LinearPhotoImage: Equatable, Sendable {
     }
 
     subscript(_ pixel: Int) -> SIMD4<Float> {
-        get { SIMD4<Float>(pixels[pixel]) }
+        get {
+            // Component by component: the generic SIMD conversion checks Float16's OS availability on every call,
+            // about a tenth of writing a full-size PSD.
+            let stored = pixels[pixel]
+            return SIMD4<Float>(Float(stored.x), Float(stored.y), Float(stored.z), Float(stored.w))
+        }
         set { pixels[pixel] = Self.stored(newValue) }
     }
 

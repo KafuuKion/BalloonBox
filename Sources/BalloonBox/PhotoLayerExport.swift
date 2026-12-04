@@ -68,11 +68,12 @@ struct PhotoLayerExport: Sendable {
         // user mask share bounds, but the mask is a distinct -2 channel.
         var layers: [PhotoPSD.Layer] = []
         if let backdrop = capture.background {
+            let plates = capture.pixels.plates
             layers.append(.init(name: "背景", bounds: frameRect, hidden: needsLensReplacement,
                                 coverage: plateHasAlpha ? .transparency : .opaque) { x, y in
                 // BB-D30: behind an object, an occluding edge pixel shows the photo's foreground colour.
                 let i = sourceIndex(x: x, y: y)
-                return Self.straight(capture.pixels.plates[i] ?? backdrop[i])
+                return Self.straight(plates.isEmpty ? backdrop[i] : plates[i] ?? backdrop[i])
             })
         }
         let names = subjects.map(\.name) + (capture.background == nil ? [] : ["背景落影"])

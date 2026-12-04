@@ -91,40 +91,28 @@ enum PhotoPSD {
             try output.write(contentsOf: record)
         }
         let zipCode = Data([0, 2])
+        func writeStream(_ stream: ZipStream) throws -> UInt64 {
+            let start = try output.offset()
+            try output.write(contentsOf: zipCode)
+            try stream.write(to: output)
+            return try checkedOffset(output) - start
+        }
         for (layer, lengthPositions) in zip(layers, lengthOffsets) {
             let masked = try layer.prepareMask?()
-            // Each channel is its own ZIP stream, so a layer's channels compress on separate cores into memory and are
-            // written in order: the same bytes as compressing them one after another.
-            let channels = layer.coverage.channels
             // The layer's pixel and mask closures only read data that is complete once `prepareMask` returns.
             let shared = ReadOnlyLayer(layer: layer, masked: masked)
-            var streams = [Result<Data, Error>](repeating: .success(Data()), count: channels.count)
-            withUnsafeCurrentTask { task in
-                streams.withUnsafeMutableBufferPointer { results in
-                    let results = UncheckedSendableBuffer(results)
-                    DispatchQueue.concurrentPerform(iterations: channels.count) { index in
-                        let layer = shared.layer, masked = shared.masked
-                        results.buffer[index] = Result {
-                            try zipped(channels[index], bounds: layer.bounds,
-                                       cancelled: { task?.isCancelled ?? false }) { channel, x, y in
-                                let component = channel >= 0 ? Int(channel) : 3
-                                if let masked {
-                                    let pixel = masked(x, y)
-                                    return channel == -2 ? pixel.mask : pixel.source[component]
-                                }
-                                let value = layer.pixel(x, y)[component]
-                                return layer.coverage == .mask && channel == -1 ? (value > 0 ? 1 : 0) : value
-                            }
-                        }
-                    }
+            let streams = try zipStreams(channels: layer.coverage.channels, bounds: layer.bounds, separate: true) { x, y in
+                if let masked = shared.masked {
+                    let pixel = masked(x, y)
+                    return (pixel.source, pixel.mask)
                 }
+                let value = shared.layer.pixel(x, y)
+                guard shared.layer.coverage == .mask else { return (value, value.w) }
+                return (SIMD4(value.x, value.y, value.z, value.w > 0 ? 1 : 0), value.w)
             }
             for (stream, lengthPosition) in zip(streams, lengthPositions) {
-                let start = try output.offset()
-                try output.write(contentsOf: zipCode)
-                try output.write(contentsOf: try stream.get())
-                let end = try checkedOffset(output)
-                try patchLength(end - start, at: lengthPosition, output: output, end: end)
+                let length = try writeStream(stream)
+                try patchLength(length, at: lengthPosition, output: output, end: try output.offset())
             }
         }
         let layerInfoLength = try output.offset() - layerInfoStart
@@ -136,14 +124,14 @@ enum PhotoPSD {
         try patchLength(layerInfoLength + layerPadding, at: layerInfoStart - 4, output: output, end: endOfSection)
         try patchLength(endOfSection - sectionStart - 4, at: sectionStart, output: output, end: endOfSection)
 
-        try output.write(contentsOf: zipCode)
         let frame = PhotoPixelBounds(top: 0, left: 0, bottom: height, right: width)
-        try zipRows(channels: hasAlpha ? [0, 1, 2, -1] : [0, 1, 2], bounds: frame, sample: { channel, x, y in
-            merged(x, y)[channel >= 0 ? Int(channel) : 3]
-        }, emit: { bytes in
-            try output.write(contentsOf: Data(bytes))
-            _ = try checkedOffset(output)
-        })
+        let composite = try withoutActuallyEscaping(merged) { merged in
+            let shared = ReadOnlyPixels(pixel: merged)
+            return try zipStreams(channels: hasAlpha ? [0, 1, 2, -1] : [0, 1, 2], bounds: frame, separate: false) { x, y in
+                (shared.pixel(x, y), 0)
+            }
+        }
+        _ = try writeStream(composite[0])
         try output.close()
         try Task.checkCancellation()
         let status = temporary.withUnsafeFileSystemRepresentation { source in
@@ -202,60 +190,122 @@ enum PhotoPSD {
         try output.seek(toOffset: end)
     }
 
-    /// One ZIP stream of `channels` over `bounds` in memory, for a layer channel compressed on a worker thread.
-    /// `cancelled` reads the writer's task, which a worker thread does not have.
-    private static func zipped(_ channel: Int16, bounds: PhotoPixelBounds, cancelled: () -> Bool,
-                               sample: (Int16, Int, Int) -> Float) throws -> Data {
-        var compressed = Data()
-        try zipRows(channels: [channel], bounds: bounds, cancelled: cancelled, sample: sample) { bytes in
-            compressed.append(contentsOf: bytes)
-            // The file's 2 GB limit, checked as the stream grows rather than once it is written.
-            guard compressed.count <= 2_147_483_647 else { throw PhotoCheckError("输出已超过PSD的2 GB格式上限。") }
+    /// One ZIP (zlib) stream, held as independently compressed pieces in order.
+    fileprivate struct ZipStream {
+        var pieces: [Data] = []
+        var adler: UInt = 1
+        var byteCount = 0
+
+        func write(to output: FileHandle) throws {
+            try output.write(contentsOf: Data([0x78, 0x01])) // Deflate, 32 KB window, fastest level: zlib's own header.
+            for piece in pieces { try output.write(contentsOf: piece) }
+            var trailer = Data()
+            trailer.psdInteger(UInt32(adler))
+            try output.write(contentsOf: trailer)
         }
-        return compressed
     }
 
-    /// One ZIP stream of `channels` over `bounds`, row by row, handing each compressed chunk to `emit`.
-    private static func zipRows(channels: [Int16], bounds: PhotoPixelBounds, cancelled: () -> Bool = { Task.isCancelled },
-                                sample: (Int16, Int, Int) -> Float, emit: (UnsafeRawBufferPointer) throws -> Void) throws {
-        var stream = z_stream()
-        guard deflateInit_(&stream, Z_BEST_SPEED, zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-            throw PhotoCheckError("无法启动PSD通道压缩。")
-        }
-        defer { deflateEnd(&stream) }
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+    /// Rows per compressed piece: about 512 KB of one channel, so a full-size channel splits across every core.
+    private static func rowsPerPiece(width: Int) -> Int { max(1, (1 << 19) / max(1, width * 4)) }
 
-        func pump(_ flush: Int32) throws {
-            repeat {
-                let (status, count) = buffer.withUnsafeMutableBufferPointer { output -> (Int32, Int) in
-                    stream.next_out = output.baseAddress
-                    stream.avail_out = UInt32(output.count)
-                    let status = deflate(&stream, flush)
-                    return (status, output.count - Int(stream.avail_out))
-                }
-                if count > 0 {
-                    try buffer.withUnsafeBytes { bytes in try emit(UnsafeRawBufferPointer(rebasing: bytes.prefix(count))) }
-                }
-                guard status == Z_OK || status == Z_STREAM_END else { throw PhotoCheckError("无法压缩PSD通道。") }
-                if status == Z_STREAM_END { return }
-            } while flush == Z_FINISH || stream.avail_in > 0
-        }
-
-        var row = [UInt32](repeating: 0, count: bounds.right - bounds.left)
-        for channel in channels {
-            for y in bounds.top..<bounds.bottom {
-                if cancelled() { throw CancellationError() }
-                for x in bounds.left..<bounds.right {
-                    row[x - bounds.left] = sample(channel, x, y).bitPattern.bigEndian
-                }
-                try row.withUnsafeMutableBytes { bytes in
-                    stream.next_in = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                    stream.avail_in = UInt32(bytes.count)
-                    try pump(Z_NO_FLUSH)
+    /// The ZIP streams of `channels` over `bounds`: one per channel when `separate` (a layer's channels), else one
+    /// for all channels one after another (the merged image). Each band of rows is sampled once for all channels
+    /// and compressed on its own core, as pigz does: every piece is a raw deflate run ending on a byte boundary
+    /// (sync flush), the stream's last piece ends it, and the Adler-32 checksums combine in order. The split
+    /// depends only on the bounds, so the same pixels always give the same bytes.
+    private static func zipStreams(channels: [Int16], bounds: PhotoPixelBounds, separate: Bool,
+                                   sample: @escaping (Int, Int) -> (SIMD4<Float>, Float)) throws -> [ZipStream] {
+        let width = max(0, bounds.right - bounds.left), height = max(0, bounds.bottom - bounds.top)
+        let rows = rowsPerPiece(width: width)
+        let bands = max(1, (height + rows - 1) / rows)
+        // Where each channel's value comes from: colour and alpha components, or 4 for the editable mask.
+        let components = channels.map { $0 >= 0 ? Int($0) : ($0 == -1 ? 3 : 4) }
+        let count = channels.count
+        let sampler = ReadOnlySampler(sample: sample)
+        var pieces = [Result<(Data, UInt), Error>](repeating: .failure(CancellationError()), count: bands * count)
+        withUnsafeCurrentTask { task in
+            pieces.withUnsafeMutableBufferPointer { results in
+                let results = UncheckedSendableBuffer(results)
+                DispatchQueue.concurrentPerform(iterations: bands) { band in
+                    let top = bounds.top + band * rows, bottom = min(bounds.bottom, top + rows)
+                    let plane = (bottom - top) * width
+                    var planes = [UInt32](repeating: 0, count: plane * count)
+                    let sampled: Result<Void, Error> = planes.withUnsafeMutableBufferPointer { planes in
+                        for y in top..<bottom {
+                            if task?.isCancelled ?? false { return .failure(CancellationError()) }
+                            let row = (y - top) * width
+                            for x in bounds.left..<bounds.right {
+                                let (color, mask) = sampler.sample(x, y)
+                                let values = SIMD8<Float>(color.x, color.y, color.z, color.w, mask, 0, 0, 0)
+                                let pixel = row + x - bounds.left
+                                for (index, component) in components.enumerated() {
+                                    planes[index * plane + pixel] = values[component].bitPattern.bigEndian
+                                }
+                            }
+                        }
+                        return .success(())
+                    }
+                    planes.withUnsafeBytes { bytes in
+                        for index in 0..<count {
+                            let last = band == bands - 1 && (separate || index == count - 1)
+                            let start = index * plane * 4
+                            results.buffer[band * count + index] = sampled.flatMap { _ in
+                                Result { try deflatePiece(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + plane * 4)]),
+                                                          final: last) }
+                            }
+                        }
+                    }
                 }
             }
         }
-        try pump(Z_FINISH)
+        try Task.checkCancellation()
+        var streams = [ZipStream](repeating: ZipStream(), count: separate ? count : 1)
+        // Streams run channel by channel; within a channel, band by band.
+        for index in 0..<count {
+            let stream = separate ? index : 0
+            for band in 0..<bands {
+                let (data, adler) = try pieces[band * count + index].get()
+                let length = (min(bounds.bottom, bounds.top + (band + 1) * rows) - bounds.top - band * rows) * width * 4
+                streams[stream].pieces.append(data)
+                streams[stream].adler = adler32_combine(streams[stream].adler, adler, max(0, length))
+                streams[stream].byteCount += data.count
+                // The file's 2 GB limit, checked before the whole stream is held.
+                guard streams[stream].byteCount <= 2_147_483_647 else { throw PhotoCheckError("输出已超过PSD的2 GB格式上限。") }
+            }
+        }
+        return streams
+    }
+
+    /// One piece of a ZIP stream: `bytes` as raw deflate at the fastest level, ending with a sync flush (or the end
+    /// of the stream when `final`), and its Adler-32.
+    private static func deflatePiece(_ bytes: UnsafeRawBufferPointer, final: Bool) throws -> (Data, UInt) {
+        var stream = z_stream()
+        guard deflateInit2_(&stream, Z_BEST_SPEED, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, zlibVersion(),
+                            Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+            throw PhotoCheckError("无法启动PSD通道压缩。")
+        }
+        defer { deflateEnd(&stream) }
+        let input = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        stream.next_in = UnsafeMutablePointer(mutating: input)
+        stream.avail_in = UInt32(bytes.count)
+        // The bound covers a finished stream; a sync flush adds a few bytes, and a short buffer just takes another round.
+        var output = Data(count: Int(deflateBound(&stream, UInt(bytes.count))) + 64)
+        var produced = 0
+        while true {
+            if produced == output.count { output.count += 64 * 1024 }
+            let (status, left) = output.withUnsafeMutableBytes { buffer -> (Int32, Int) in
+                stream.next_out = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self).advanced(by: produced)
+                stream.avail_out = UInt32(buffer.count - produced)
+                let status = deflate(&stream, final ? Z_FINISH : Z_SYNC_FLUSH)
+                return (status, Int(stream.avail_out))
+            }
+            produced = output.count - left
+            if final, status == Z_STREAM_END { break }
+            guard status == Z_OK || status == Z_BUF_ERROR else { throw PhotoCheckError("无法压缩PSD通道。") }
+            if !final, left > 0, stream.avail_in == 0 { break }
+        }
+        output.count = produced
+        return (output, adler32(1, input, UInt32(bytes.count)))
     }
 }
 
@@ -263,6 +313,16 @@ enum PhotoPSD {
 private struct ReadOnlyLayer: @unchecked Sendable {
     let layer: PhotoPSD.Layer
     let masked: ((Int, Int) -> PhotoPSD.Layer.MaskedPixel)?
+}
+
+/// The merged image's pixels, read on worker threads from immutable captured frames.
+private struct ReadOnlyPixels: @unchecked Sendable {
+    let pixel: (Int, Int) -> SIMD4<Float>
+}
+
+/// A stream's channel values, read on worker threads.
+private struct ReadOnlySampler: @unchecked Sendable {
+    let sample: (Int, Int) -> (SIMD4<Float>, Float)
 }
 
 private extension Data {
