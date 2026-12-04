@@ -41,11 +41,21 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// The latest solved poses, newest last. The running step, the inspector and a mesh build in the
     /// background ask for nearby amounts at once; each finds its own here instead of re-solving.
     private var recentPoses: [Pose] = []
-    private var lastMesh: (air: Double, mesh: PhotoMesh)?
+    /// The latest drawn meshes, newest last: running contact builds the next gas's while the viewport shows the last.
+    private var recentMeshes: [(air: Double, mesh: PhotoMesh)] = []
+    /// Contact (BB-D33): the drawn outer wall, coarsened, for the gases it was built at, newest last.
+    private var recentContacts: [(air: Double, surface: ImportedRigidContact)] = []
+    /// The gas whose contact surface is being built off the main actor.
+    private var preparing: Double?
+    /// Set once anything asks for contact; from then on each drawn mesh also yields its contact surface.
+    private var contactWanted = false
+    /// Which drawn vertices the contact surface keeps, and its triangles; fixed by the model's drawn topology.
+    private let contactTopology: ContactTopology
 
     private init(resource: SceneDocument.Resource, model: Model) throws {
         self.resource = resource
         self.model = model
+        contactTopology = ContactTopology(model)
         switch model {
         case .round(let round):
             guard let max = round.pose(freeAir: round.endpointAir[.max]!) else {
@@ -137,7 +147,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
 
     /// Both walls in object space (Y up, metres, mouth at `mouth`).
     func mesh(air: Double) -> PhotoMesh? {
-        if let cached = lock.withLock({ lastMesh?.air == air ? lastMesh?.mesh : nil }) { return cached }
+        if let cached = lock.withLock({ recentMeshes.last(where: { $0.air == air })?.mesh }) { return cached }
         guard let pose = pose(air: air) else { return nil }
         let local: PhotoMesh
         switch (model, pose.state) {
@@ -148,8 +158,117 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let mouth = mouth
         var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
         mesh.normals = local.normals
-        lock.withLock { lastMesh = (air, mesh) }
+        // Once contact is in use, a mesh built for a new gas brings that gas's contact surface with it.
+        let contact = lock.withLock({ contactWanted }) ? contactTopology.surface(of: mesh) : nil
+        lock.withLock {
+            recentMeshes.append((air, mesh))
+            if recentMeshes.count > 2 { recentMeshes.removeFirst() }
+            if let contact { remember(contact, at: air) }
+        }
         return mesh
+    }
+
+    // MARK: Contact (BB-D33)
+
+    /// The rigid contact surface at exactly `air`, in object space. Built here when not built yet: a millisecond or two
+    /// from a drawn mesh already built, else that mesh's time too.
+    func contactSurface(air: Double) -> ImportedRigidContact? {
+        if let built = builtContactSurface(air: air) { return built }
+        guard let mesh = mesh(air: air) else { return nil }
+        return lock.withLock { () -> ImportedRigidContact in
+            if let built = recentContacts.last(where: { $0.air == air }) { return built.surface }
+            let surface = contactTopology.surface(of: mesh)
+            remember(surface, at: air)
+            return surface
+        }
+    }
+
+    /// The contact surface at `air` if it is built; never builds.
+    func builtContactSurface(air: Double) -> ImportedRigidContact? {
+        lock.withLock {
+            contactWanted = true
+            return recentContacts.last(where: { $0.air == air })?.surface
+        }
+    }
+
+    /// Builds the contact surface at `air` off the main actor, with the drawn mesh the viewport will then find ready.
+    /// One build at a time: asking for another gas while one runs does nothing; ask again later.
+    func prepareContactSurface(air: Double) {
+        let starts = lock.withLock { () -> Bool in
+            contactWanted = true
+            guard preparing == nil, !recentContacts.contains(where: { $0.air == air }) else { return false }
+            preparing = air
+            return true
+        }
+        guard starts else { return }
+        Task.detached(priority: .userInitiated) { [self] in
+            _ = contactSurface(air: air)
+            lock.withLock { preparing = nil }
+        }
+    }
+
+    /// Call with the lock held.
+    private func remember(_ surface: ImportedRigidContact, at air: Double) {
+        recentContacts.removeAll { $0.air == air }
+        recentContacts.append((air, surface))
+        if recentContacts.count > 3 { recentContacts.removeFirst() }
+    }
+
+    /// Which drawn vertices the contact surface keeps, and how they join. The drawn mesh starts with the outer wall.
+    /// A Donut or Treble keeps the membrane's own nodes: the drawn wall subdivides the membrane twice, and each
+    /// subdivision keeps the nodes it starts from as its first vertices, now on the drawn surface. A Round keeps every
+    /// fourth point around and along its meridian above the rolled lip, and the pole. The rolled lip and the inner
+    /// wall are left out: the lip is a few millimetres round the fixed mouth, and the inner wall lies within 0.3 mm.
+    struct ContactTopology: Sendable {
+        let vertices: [Int]
+        let triangles: [UInt32]
+
+        init(_ model: Model) {
+            switch model {
+            case .shell(let shell):
+                vertices = Array(0..<shell.shell.rest.count)
+                triangles = shell.shell.triangles.flatMap { [UInt32($0.x), UInt32($0.y), UInt32($0.z)] }
+            case .round(let round):
+                let n = round.columnCount, stride = Self.roundStride
+                let rings = Array(Swift.stride(from: round.lipRingCount, to: round.ringCount - 1, by: stride)) + [round.ringCount - 1]
+                let around = Array(Swift.stride(from: 0, to: n, by: stride))
+                var vertices = rings.flatMap { k in around.map { k * n + $0 } }
+                vertices.append(round.ringCount * n)
+                let pole = UInt32(vertices.count - 1), m = around.count
+                var triangles: [UInt32] = []
+                for r in 0..<rings.count {
+                    for j in 0..<m {
+                        let a = UInt32(r * m + j), b = UInt32(r * m + (j + 1) % m)
+                        if r + 1 < rings.count {
+                            let c = a + UInt32(m), d = b + UInt32(m)
+                            triangles += [a, b, d, a, d, c]
+                        } else {
+                            triangles += [a, b, pole]
+                        }
+                    }
+                }
+                self.vertices = vertices
+                self.triangles = triangles
+            }
+        }
+
+        static let roundStride = 4
+
+        /// The kept vertices of `mesh`, wound so their faces point the way the drawn outer wall's normals do.
+        func surface(of mesh: PhotoMesh) -> ImportedRigidContact {
+            guard let last = vertices.last, last < mesh.positions.count else { return ImportedRigidContact(meshes: []) }
+            let positions = vertices.map { mesh.positions[$0] }
+            var agreement: Float = 0
+            if let normals = mesh.normals {
+                for t in Swift.stride(from: 0, to: triangles.count, by: 3) {
+                    let a = positions[Int(triangles[t])], b = positions[Int(triangles[t + 1])], c = positions[Int(triangles[t + 2])]
+                    agreement += simd_dot(simd_cross(b - a, c - a), normals[vertices[Int(triangles[t])]])
+                }
+            }
+            var contact = PhotoMesh(positions: positions, indices: triangles)
+            contact.reversesWinding = agreement < 0
+            return ImportedRigidContact(meshes: [contact])
+        }
     }
 
     enum LoadError: LocalizedError {

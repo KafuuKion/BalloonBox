@@ -61,7 +61,7 @@ struct RoundOpenInflationControls: View {
             .help("充气按此速率泵入空气；气嘴开放时，球内气压按孔口流量放气，不快于此速率。气球松弛后按此速率挤出余气。")
             RoundOpenInflationReadout(state: state, objectID: objectID, balloon: balloon)
         }
-        Text("气嘴固定，膜只受内外气压，不与其他物体或人物碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。")
+        Text("气嘴固定。道具按膜的外壁刚性接触：自由道具被托住或推开，固定道具挡住充放气；膜不因接触凹陷，不与人物或其他气球碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。")
             .foregroundStyle(.secondary)
     }
 
@@ -95,6 +95,7 @@ private struct RoundOpenInflationReadout: View {
         if inflation.air == inflation.target { return pose?.pressure == 0 ? "松弛静止" : "稳定" }
         let live = !state.isPaused && (state.workspaceObjectIgnoringPose(objectID)?.participatesInPhysics ?? false)
         guard live else { return "等待物理运行" }
+        if state.inflationStoppedIDs.contains(objectID) { return "被固定道具挡住（移开或解除固定后继续）" }
         return inflation.target > inflation.air ? "充气中" : "放气中"
     }
 }

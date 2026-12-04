@@ -351,6 +351,12 @@ struct RoundOpenInflation: Sendable {
         return (surface.pole.z, width)
     }
 
+    /// The drawn grid of `mesh`: points per ring, rings of the rolled lip, and rings in all. Each wall lists its rings
+    /// from the lip up, then its pole; the outer wall comes first.
+    var columnCount: Int { columns.count }
+    var lipRingCount: Int { lip.count }
+    var ringCount: Int { lip.count + Self.membraneRingCount }
+
     /// Both walls and the rim end as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin.
     func mesh(_ pose: Pose) -> PhotoMesh {
         let surface = midsurface(pose)

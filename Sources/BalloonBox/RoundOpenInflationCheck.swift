@@ -158,12 +158,217 @@ enum RoundOpenInflationCheck {
         if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
             failures.append("the viewport balloon does not grow with its gas")
         }
+        let contact = try await checkContact(balloon: balloon, failures: &failures)
         return ["", String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
                            gas.rate * 1000, normal * 1000, gas.air * 1000, data.count),
                 String(format: "- object box %.1f × %.1f mm; mesh height over every endpoint %.1f to %.1f mm about the centre",
                        balloon.envelope.x * 1000, balloon.envelope.y * 1000, low * 1000, high * 1000),
                 "- viewport (hidden window, framed on the box): balloon-coloured pixels at D, P, Normal, MAX = " +
-                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png"]
+                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png"] + contact
+    }
+
+    /// Props meet the drawn wall (BB-D33), with the 0.7 m preset box: how closely the contact wall follows the drawn one;
+    /// a paused crossing is highlighted and holds physics (BX-23); a fixed box stops the running gas short of it; a free
+    /// box dropped on the wall rests on it, one beside it is pushed out as the gas rises, and neither is flagged when paused.
+    static func checkContact(balloon: OpenBalloon, failures: inout [String]) async throws -> [String] {
+        var lines = ["", "Contact (BB-D33):"]
+        // The contact wall against every drawn vertex more than 2 cm from the mouth (both walls; the rolled lip is left out).
+        for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
+            let air = balloon.air(at: endpoint)
+            var started = Date()
+            guard let mesh = balloon.mesh(air: air) else { continue }
+            let meshTime = Date().timeIntervalSince(started)
+            started = Date()
+            guard let wall = balloon.contactSurface(air: air) else {
+                failures.append("no contact wall at \(endpoint.rawValue)")
+                continue
+            }
+            let wallTime = Date().timeIntervalSince(started)
+            var distances: [Double] = []
+            for p in stride(from: 0, to: mesh.positions.count, by: 3).map({ SIMD3<Double>(mesh.positions[$0]) })
+            where simd_length(p - SIMD3<Double>(balloon.mouth)) > 0.02 {
+                let hit = wall.sphereContact(at: p, radius: 0.05)
+                distances.append(hit.map { 0.05 - $0.depth } ?? 0.05)
+            }
+            distances.sort()
+            // Outward faces enclose the gas: their signed volume about the mouth is the drawn volume.
+            var volume = 0.0
+            let mouth = SIMD3<Double>(balloon.mouth)
+            for face in wall.triangles.indices {
+                let t = wall[face]
+                volume += simd_dot(t.a - mouth, simd_cross(t.b - mouth, t.c - mouth)) / 6
+            }
+            let drawn = balloon.pose(air: air)?.volume ?? 0
+            lines.append(String(format: "- %@: contact wall %d triangles, built in %.1f ms from the drawn mesh (mesh %.1f ms); drawn vertices from it: 99%% within %.2f mm, worst %.2f mm; enclosed %.3f L (drawn %.3f L)",
+                                endpoint.rawValue, wall.triangles.count, wallTime * 1000, meshTime * 1000,
+                                distances[distances.count * 99 / 100] * 1000, distances.last! * 1000, volume * 1000, drawn * 1000))
+            if volume <= 0 || abs(volume - drawn) > 0.05 * drawn { failures.append("the contact wall at \(endpoint.rawValue) does not face out or enclose the gas") }
+            if distances.last! > 0.01 { failures.append("the contact wall at \(endpoint.rawValue) is far from the drawn wall") }
+        }
+
+        let scene = SceneState()
+        scene.isPaused = true
+        // The default preview balloon's sphere proxy would reach the 0.7 m box.
+        scene.removeObjectsFromScene(Set(scene.objects.filter { $0.kind == .balloon }.map(\.id)))
+        let id = scene.placeOpenBalloon(balloon)
+        let box = scene.add(.box)
+        guard let placed = scene.workspaceObject(id), let normalWall = balloon.contactSurface(air: balloon.air(at: .normal)) else {
+            failures.append("the contact scene did not start")
+            return lines
+        }
+        // Above the wall's highest point, so a box resting there has no lever to tip on.
+        var top = SIMD3<Double>(repeating: -.infinity)
+        for face in normalWall.triangles.indices {
+            let t = normalWall[face]
+            for p in [t.a, t.b, t.c] where p.y > top.y { top = p }
+        }
+        let wallTop = Float(top.y) + placed.position.y
+        func boxAt(bottom: Float) -> SIMD3<Float> { [placed.position.x + Float(top.x), bottom + 0.35, placed.position.z + Float(top.z)] }
+        func flagged() -> Bool {
+            scene.recheckPlacementWithoutReuse()
+            return scene.placementPenetrationIDs.isSuperset(of: [id, box])
+        }
+
+        // Paused: 2 cm into the wall is highlighted and holds physics; 2 cm above is clear.
+        scene.setPosition(boxAt(bottom: wallTop - 0.02), for: box)
+        let crossing = flagged()
+        scene.isPaused = false
+        let held = scene.isPaused
+        scene.setPosition(boxAt(bottom: wallTop + 0.02), for: box)
+        let clear = !flagged() && scene.placementPenetrationIDs.isEmpty
+        lines.append("- paused: the box 2 cm into the Normal wall is highlighted with it " + (crossing ? "yes" : "NO") +
+                     " and holds physics " + (held ? "yes" : "NO") + "; 2 cm above it is clear " + (clear ? "yes" : "NO"))
+        if !crossing || !held || !clear { failures.append("a paused crossing of the inflatable wall is not judged as BX-23 asks") }
+
+        // Running, fixed box 2 cm above the top: the gas stops short of it, then goes on once the box is lifted away.
+        // (A target set while paused applies at once, so it is set running.)
+        scene.isPaused = false
+        scene.setInflationRate(5e-3, for: id)
+        scene.setInflationTarget(balloon.air(at: .max), for: id)
+        var frames = 0
+        while frames < 600, !scene.inflationStoppedIDs.contains(id) {
+            scene.advance(by: 1.0 / 120)
+            try await Task.sleep(for: .milliseconds(8))
+            frames += 1
+        }
+        let stoppedAir = scene.workspaceObject(id)?.inflation?.air ?? 0
+        let stoppedTop = balloon.contactSurface(air: stoppedAir).map { Float($0.nodes[0].bounds.upper.y) + placed.position.y } ?? 0
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        let stopClear = scene.placementPenetrationIDs.isEmpty
+        scene.isPaused = false
+        scene.setPosition(boxAt(bottom: wallTop + 0.5), for: box)
+        for _ in 0..<30 {
+            scene.advance(by: 1.0 / 120)
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let resumed = (scene.workspaceObject(id)?.inflation?.air ?? 0) > stoppedAir && !scene.inflationStoppedIDs.contains(id)
+        lines.append(String(format: "- running at 5 L/s toward MAX: the fixed box 20 mm above the Normal top stopped the gas at %.3f L after %d frames, the wall %.2f mm below the box; pause found no crossing %@; lifted away, the gas went on %@",
+                            stoppedAir * 1000, frames, (wallTop + 0.02 - stoppedTop) * 1000, stopClear ? "yes" : "NO", resumed ? "yes" : "NO"))
+        if frames >= 600 || stoppedAir <= balloon.air(at: .normal) || !stopClear || !resumed || stoppedTop > wallTop + 0.02 {
+            failures.append("a fixed prop did not stop the running gas cleanly")
+        }
+
+        // Running with a free box: each frame the box must not cross the wall at the published gas.
+        func crosses() -> Bool {
+            guard let open = scene.workspaceObject(id), let air = open.inflation?.air, let prop = scene.workspaceObject(box),
+                  let wall = balloon.contactSurface(air: air), let shape = PropRigidDynamics.finitePlacementMesh(for: prop) else { return true }
+            let frame = MembranePose(open), pose = MembranePose(prop)
+            return wall.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(pose.origin),
+                                                obstacleRotation: frame.rotation.inverse * pose.rotation)
+        }
+        func run(_ count: Int, costs: inout [Double]) async throws -> Int {
+            var crossed = 0
+            for _ in 0..<count {
+                let begin = Date()
+                scene.advance(by: 1.0 / 120)
+                costs.append(Date().timeIntervalSince(begin))
+                if crosses() { crossed += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            return crossed
+        }
+        var costs: [Double] = []
+
+        // A free box dropped 5 mm onto the top of the Normal wall rests there. It is centred over the top: a rigid box
+        // on a rigid ball this size has nothing else to keep it from tipping off.
+        scene.isPaused = true
+        scene.setInflationTarget(balloon.air(at: .normal), for: id)
+        scene.setPosition(boxAt(bottom: wallTop + 0.005), for: box)
+        scene.setFixed(false, for: box)
+        scene.isPaused = false
+        let dropCrossed = try await run(120, costs: &costs)
+        let rested = (scene.workspaceObject(box)?.position.y ?? 0) - 0.35
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        let restClear = scene.placementPenetrationIDs.isEmpty
+        lines.append(String(format: "- free box dropped 5 mm onto the top of the Normal wall: after 1 s its bottom is %+.4f mm from the top; frames crossing the wall %d; pause found no crossing %@",
+                            (rested - wallTop) * 1000, dropCrossed, restClear ? "yes" : "NO"))
+        if abs(rested - wallTop) > 0.0005 || dropCrossed > 0 || !restClear { failures.append("a free prop does not rest on the inflatable wall") }
+
+        // A free box on the floor 2 mm beside the wall is pushed out as the gas rises at 2 L/s. It stands on the side that
+        // widens most over the next 2 L: a Donut's or Treble's outline does not grow evenly, and parts of it draw in.
+        func extreme(_ wall: ImportedRigidContact, along d: SIMD3<Double>) -> SIMD3<Double> {
+            var best = SIMD3<Double>(repeating: 0), reach = -Double.infinity
+            for face in wall.triangles.indices {
+                let t = wall[face]
+                for p in [t.a, t.b, t.c] where simd_dot(p, d) > reach { best = p; reach = simd_dot(p, d) }
+            }
+            return best
+        }
+        let startAir = scene.workspaceObject(id)?.inflation?.air ?? balloon.air(at: .normal)
+        let startWall = balloon.contactSurface(air: startAir) ?? normalWall
+        let aheadWall = balloon.contactSurface(air: startAir + 2e-3) ?? startWall
+        let sides: [(String, SIMD3<Double>)] = [("+x", [1, 0, 0]), ("-x", [-1, 0, 0]), ("+z", [0, 0, 1]), ("-z", [0, 0, -1])]
+        let (sideName, d) = sides.max { a, b in
+            simd_dot(extreme(aheadWall, along: a.1) - extreme(startWall, along: a.1), a.1)
+                < simd_dot(extreme(aheadWall, along: b.1) - extreme(startWall, along: b.1), b.1)
+        }!
+        let side = extreme(startWall, along: d)
+        let df = SIMD3<Float>(d)
+        let origin = placed.position * [1, 0, 1]
+        let beside = origin + SIMD3<Float>(side) * [1, 0, 1] + df * 0.352 + [0, 0.35, 0]
+        scene.setPosition(beside, for: box)
+        scene.setInflationRate(2e-3, for: id)
+        scene.isPaused = false
+        scene.setInflationTarget(balloon.air(at: .max), for: id)
+        costs.removeAll()
+        let pushCrossed = try await run(120, costs: &costs)
+        var pushCosts = costs.sorted()
+        let pushedAir = scene.workspaceObject(id)?.inflation?.air ?? 0
+        let boxNow = scene.workspaceObject(box)?.position ?? beside
+        let pushed = simd_dot(boxNow - beside, df)
+        let reach = balloon.contactSurface(air: pushedAir).map { Float(simd_dot(extreme($0, along: d), d)) } ?? 0
+        let widened = reach - Float(simd_dot(side, d))
+        let gap = simd_dot(boxNow - origin, df) - 0.35 - reach
+        scene.isPaused = true
+        scene.recheckPlacementWithoutReuse()
+        let pushClear = scene.placementPenetrationIDs.isEmpty
+        lines.append(String(format: "- free box on the floor 2 mm beside the wall on its fastest-widening side (%@): 1 s at 2 L/s took the gas from %.3f to %.3f L; the wall widened %.2f mm and pushed the box %.2f mm, leaving a gap of %+.4f mm; frames crossing the wall %d; pause found no crossing %@",
+                            sideName, startAir * 1000, pushedAir * 1000, widened * 1000, pushed * 1000, gap * 1000, pushCrossed, pushClear ? "yes" : "NO"))
+        if pushCrossed > 0 || !pushClear || widened <= 0.002 || pushed < 0.5 * (widened - 0.002) || abs(gap) > 0.001 {
+            failures.append("a free prop is not pushed by the inflating wall")
+        }
+
+        // The same inflation with no prop in the scene, as before contact: the gas moves every frame.
+        scene.removeObjectsFromScene([box])
+        scene.isPaused = false
+        var bareCosts: [Double] = []
+        for _ in 0..<120 {
+            let begin = Date()
+            scene.advance(by: 1.0 / 120)
+            bareCosts.append(Date().timeIntervalSince(begin))
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        bareCosts.sort()
+        func summary(_ costs: [Double]) -> String {
+            String(format: "mean %.2f ms, 95%% %.2f ms, worst %.2f ms", costs.reduce(0, +) / Double(costs.count) * 1000,
+                   costs[costs.count * 95 / 100] * 1000, costs.last! * 1000)
+        }
+        pushCosts = pushCosts.isEmpty ? [0] : pushCosts
+        lines.append("- main-actor time of a running 1/120 s frame while inflating: with the box pushed " + summary(pushCosts) +
+                     "; with no prop " + summary(bareCosts))
+        return lines
     }
 
     /// Pixels of the preview balloon's red in a viewport snapshot.

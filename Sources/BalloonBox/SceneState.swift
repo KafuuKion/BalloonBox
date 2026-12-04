@@ -372,6 +372,8 @@ final class SceneState {
         let size: SIMD3<Float>
         let fixed: Bool
         let isBalloon: Bool
+        /// An inflatable balloon's wall moves with its gas.
+        let air: Double?
 
         init(_ object: SceneObject) {
             objectID = object.id
@@ -380,8 +382,26 @@ final class SceneState {
             size = object.size
             fixed = object.fixed
             isBalloon = object.isBalloon
+            air = object.inflation?.air
         }
     }
+
+    /// Running inflation of a balloon that props can meet (BB-D33, `stepInflation`).
+    private struct InflationStep {
+        /// The next gas, whose contact surface is being built, and running time not yet turned into gas.
+        var pending: Double?
+        var elapsed = 0.0
+        /// The fixed props reaching the balloon and its own pose when `crossing` was taken.
+        let obstacles: [RigidPlacement]
+        let placement: MembranePose
+        /// Fixed props the wall at the published gas already crossed then.
+        let crossing: Set<UUID>
+        /// Set while a fixed prop holds the gas: whether it was rising.
+        var stoppedRising: Bool?
+    }
+    @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
+    /// Inflatable balloons whose running gas a fixed prop holds (BB-D33), for the inspector.
+    private(set) var inflationStoppedIDs: Set<UUID> = []
 
     /// Pair results of the last shell check, paused or running. A pair is
     /// reused only when the shell, its tested vertices and the prop all match.
@@ -756,15 +776,124 @@ final class SceneState {
     private func advanceInflations(by delta: Float) {
         var updated = objects
         var changed = false
+        let interval = Double(min(delta, 4 * Self.step))
+        let hasFreeProp = updated.contains { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.supportsFixing }
+        var stopped: Set<UUID> = []
         for index in updated.indices {
-            guard let inflation = updated[index].inflation, inflation.air != inflation.target,
-                  updated[index].participatesInPhysics, let balloon = updated[index].kind.roundOpenBalloon,
-                  let pose = balloon.advance(air: inflation.air, toward: inflation.target, rate: inflation.rate,
-                                             by: Double(min(delta, 4 * Self.step))) else { continue }
-            updated[index].inflation?.air = pose.freeAir
-            changed = true
+            guard let inflation = updated[index].inflation, updated[index].participatesInPhysics,
+                  let balloon = updated[index].kind.roundOpenBalloon else { continue }
+            let id = updated[index].id
+            let fixed = fixedProps(reaching: updated[index], among: updated)
+            // With no prop to meet, the gas moves every frame as drawn.
+            guard hasFreeProp || !fixed.isEmpty else {
+                inflationSteps[id] = nil
+                guard inflation.air != inflation.target,
+                      let pose = balloon.advance(air: inflation.air, toward: inflation.target, rate: inflation.rate, by: interval)
+                else { continue }
+                updated[index].inflation?.air = pose.freeAir
+                changed = true
+                continue
+            }
+            let (air, held) = stepInflation(of: updated[index], balloon, fixed: fixed, interval: interval)
+            if held { stopped.insert(id) }
+            if let air, air != inflation.air {
+                updated[index].inflation?.air = air
+                changed = true
+            }
         }
         if changed { objects = updated }
+        if inflationStoppedIDs != stopped { inflationStoppedIDs = stopped }
+    }
+
+    /// Running inflation of a balloon that props can meet (BB-D33). Its next gas is published only once the contact
+    /// surface at it is built off the main actor, so the running contact, the drawn wall and a pause check (BX-23) all
+    /// see the same wall; the time spent waiting goes into the next step, so the rate holds. A step whose wall would
+    /// newly cross a fixed prop is not taken: the gas holds until the prop moves, is freed or the target turns back.
+    /// Returns the gas to publish, if any, and whether a fixed prop holds the gas.
+    private func stepInflation(of object: SceneObject, _ balloon: OpenBalloon,
+                               fixed: [(placement: RigidPlacement, shape: ImportedRigidContact)],
+                               interval: Double) -> (air: Double?, held: Bool) {
+        guard let inflation = object.inflation else { return (nil, false) }
+        let id = object.id
+        let placement = MembranePose(object)
+        let obstacles = fixed.map(\.placement)
+        var step: InflationStep
+        if let known = inflationSteps[id], known.obstacles == obstacles, known.placement == placement {
+            step = known
+        } else {
+            // What the wall at the published gas already crosses is a placement (BX-23), not the gas's to stop for.
+            let crossing = balloon.contactSurface(air: inflation.air).map {
+                Self.crossings(of: $0, on: placement, with: fixed)
+            } ?? []
+            step = InflationStep(pending: inflationSteps[id]?.pending, obstacles: obstacles, placement: placement,
+                                 crossing: crossing)
+        }
+        defer { inflationSteps[id] = step }
+        let air = inflation.air, target = inflation.target
+        if let rising = step.stoppedRising {
+            if air != target && rising == (target > air) { return (nil, true) }
+            step.stoppedRising = nil
+        }
+        // A step worked out toward an earlier target stands only while it still lies on the way to this one.
+        if let pending = step.pending, (pending - air) * (target - air) <= 0 { step.pending = nil }
+        guard air != target || step.pending != nil else {
+            step.elapsed = 0
+            return (nil, false)
+        }
+        step.elapsed = min(step.elapsed + interval, 8 * Double(Self.step))
+        var published: Double?
+        if let pending = step.pending {
+            guard let surface = balloon.builtContactSurface(air: pending) else {
+                balloon.prepareContactSurface(air: pending)
+                return (nil, false)
+            }
+            step.pending = nil
+            guard Self.crossings(of: surface, on: placement, with: fixed).isSubset(of: step.crossing) else {
+                step.stoppedRising = pending > air
+                return (nil, true)
+            }
+            published = pending
+        }
+        let from = published ?? air
+        if from != target, let next = balloon.advance(air: from, toward: target, rate: inflation.rate, by: step.elapsed) {
+            step.elapsed = 0
+            if next.freeAir != from {
+                step.pending = next.freeAir
+                balloon.prepareContactSurface(air: next.freeAir)
+            }
+        }
+        return (published, false)
+    }
+
+    /// Fixed props in physics whose box reaches an inflatable balloon's MAX box, with the shapes they are judged on.
+    private func fixedProps(reaching balloon: SceneObject,
+                            among objects: [SceneObject]) -> [(placement: RigidPlacement, shape: ImportedRigidContact)] {
+        objects.compactMap { prop in
+            guard prop.fixed, !prop.isBalloon, prop.participatesInPhysics,
+                  let shape = PropRigidDynamics.finitePlacementMesh(for: prop) ?? Self.pressShape(for: prop)?.shape,
+                  Self.reaches(shape, at: MembranePose(prop), inflatable: balloon) else { return nil }
+            return (RigidPlacement(prop), shape)
+        }
+    }
+
+    /// Whether a prop's shape bounds reach an inflatable balloon's MAX box, padded by 2 cm, in the balloon's frame.
+    private static func reaches(_ shape: ImportedRigidContact, at pose: MembranePose, inflatable balloon: SceneObject) -> Bool {
+        guard let root = shape.nodes.first?.bounds else { return false }
+        let frame = MembranePose(balloon)
+        let half = balloon.size / 2 + 0.02
+        return ImportedRigidContact.Bounds(lower: -half, upper: half).overlaps(root, transformedBy: .init(
+            position: frame.local(pose.origin), orientation: frame.rotation.inverse * pose.rotation))
+    }
+
+    /// The props whose shapes the wall crosses (the placement test of imported shells).
+    private static func crossings(of wall: ImportedRigidContact, on frame: MembranePose,
+                                  with props: [(placement: RigidPlacement, shape: ImportedRigidContact)]) -> Set<UUID> {
+        Set(props.compactMap { prop in
+            let pose = prop.placement.pose
+            return wall.hasPlacementPenetration(with: prop.shape, obstacleOrigin: frame.local(pose.origin),
+                                                obstacleRotation: frame.rotation.inverse * pose.rotation)
+                ? prop.placement.objectID : nil
+        })
     }
 
     #if BALLOONBOX_OFFSCREEN
@@ -1013,7 +1142,9 @@ final class SceneState {
                 (importedMembranes[object.id] != nil || importedSurfaceForces[object.id] != nil ||
                  hasEnabledSurfaceAnchor(on: object.id))
         }.map(\.id))
-        let checksImportedBalloons = physical.contains(where: \.importedAsBalloon) || !shellBalloons.isEmpty
+        // An inflatable balloon's drawn wall at its gas is judged like an imported shell (BB-D33).
+        let checksImportedBalloons = physical.contains { $0.importedAsBalloon || $0.kind.roundOpenBalloon != nil } ||
+            !shellBalloons.isEmpty
         let previewBalloons = balloons == nil ? physical.filter {
             $0.kind == .balloon && membranes[$0.id] == nil && !shellBalloons.contains($0.id)
         } : []
@@ -1027,7 +1158,7 @@ final class SceneState {
                 } else {
                     importedCollider = false
                 }
-                guard importedCollider || previewIDs.contains(object.id) ||
+                guard importedCollider || previewIDs.contains(object.id) || object.kind.roundOpenBalloon != nil ||
                         (checksImportedBalloons && (object.kind == .box || object.kind == .sphere)) ||
                         (checksRigidProps && !object.isBalloon && object.supportsFixing)
                 else { return nil }
@@ -1058,13 +1189,18 @@ final class SceneState {
             }
         }
         if checksImportedBalloons && !props.isEmpty {
-            for balloon in physical where (balloon.importedAsBalloon || shellBalloons.contains(balloon.id)) &&
+            for balloon in physical where (balloon.importedAsBalloon || shellBalloons.contains(balloon.id) ||
+                                           balloon.kind.roundOpenBalloon != nil) &&
                 (balloons?.contains(balloon.id) ?? true) {
                 let shell: ImportedRigidContact
                 if case .imported(let model) = balloon.kind, let index = model.rigidContact {
                     shell = index
                 } else if balloon.kind == .balloon, let surface = Self.balloonShell(for: balloon)?.surface {
                     shell = surface.index
+                } else if let open = balloon.kind.roundOpenBalloon, let air = balloon.inflation?.air,
+                          props.contains(where: { Self.reaches($0.shape, at: $0.placement.pose, inflatable: balloon) }),
+                          let surface = open.contactSurface(air: air), !surface.isEmpty {
+                    shell = surface
                 } else {
                     continue
                 }

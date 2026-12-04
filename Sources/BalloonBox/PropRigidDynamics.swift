@@ -61,8 +61,15 @@ enum PropRigidDynamics {
                 } else {
                     self = .mesh(surface)
                 }
-            // The inflatable balloon has no rigid collider (BX-42): its membrane meets only its own gas.
-            case .roundOpen, .vrm:
+            // An inflatable balloon (BX-42, BX-43) meets props with its drawn outer wall at its gas, a sheet open at the
+            // mouth (BB-D33). It is held at the mouth, so it pushes and is not pushed. With a free prop in the scene its
+            // gas only moves on to a wall already built (`SceneState.advanceInflations`), so this rarely builds.
+            case .roundOpen(let balloon):
+                guard let air = object.inflation?.air,
+                      let surface = balloon.builtContactSurface(air: air) ?? balloon.contactSurface(air: air),
+                      !surface.isEmpty else { return nil }
+                self = .mesh(surface)
+            case .vrm:
                 return nil
             }
         }
@@ -118,7 +125,10 @@ enum PropRigidDynamics {
             } else {
                 mass = dimensions.x * dimensions.y * dimensions.z
             }
-            contactTolerance = max(1e-7, min(0.00002, simd_reduce_min(dimensions) * 0.0001))
+            // A prop resting on an inflatable balloon's wall is left touching it, not 20 µm into it: its pause check
+            // (BX-23) is the strict crossing test of imported shells (BB-D33).
+            contactTolerance = object.kind.roundOpenBalloon != nil ? 1e-7 :
+                max(1e-7, min(0.00002, simd_reduce_min(dimensions) * 0.0001))
             isBalloon = object.isBalloon
             self.isCompliant = isCompliant
             inverseMass = canMove ? 1 / (mass * (isBalloon ? 0.025 : 1)) : 0
