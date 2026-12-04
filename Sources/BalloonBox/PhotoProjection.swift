@@ -297,6 +297,18 @@ func projectPhotoObjects(
                             owners: raster.owners, layerSources: sources)
 }
 
+/// `projectPhotoObjects`' layer sources without rasterizing a pixel of the frame: each subject's rectangle (the union
+/// of its triangles' pixel bounds after near-plane clipping and culling) and the CPU raster of the subject alone. The
+/// GPU layer capture takes the rectangles, so the PSD's layer rectangles and tight crops match the CPU's, and visits
+/// these sources only for a layer whose GPU source fails.
+func projectedLayerSourcesOnCPU(_ objects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                                owners: [UUID: Int32]) throws -> PhotoLayerSources {
+    let canvas = PhotoPixelBounds(top: 0, left: 0, bottom: Int(frame.dimensions.y), right: Int(frame.dimensions.x))
+    let raster = try rasterizePhotoObjects(objects, frame: frame, region: canvas, lighting: nil, ownersByID: owners,
+                                           boundsOnly: true)
+    return projectedLayerSources(objects, frame: frame, lighting: lighting, bounds: raster.layerBounds, owners: owners)
+}
+
 /// Reuses only an unchanged leading portion of a single dragging gesture.
 final class PhotoDragProjection: Sendable {
     private struct Entry {
@@ -428,7 +440,7 @@ private func projectedLayerSources(_ objects: [PhotoObject], frame: PhotoCameraG
 private func rasterizePhotoObjects(
     _ sourceObjects: [PhotoObject], frame: PhotoCameraGeometry, region: PhotoPixelBounds, lighting: PhotoLighting?,
     ownersByID: [UUID: Int32]? = nil, needsSource: ((Int, Int) -> Bool)? = nil,
-    initialSurface: ProjectedSurface? = nil, skippingPrefix sourcePrefix: Int = 0
+    initialSurface: ProjectedSurface? = nil, skippingPrefix sourcePrefix: Int = 0, boundsOnly: Bool = false
 ) throws -> PhotoProjectionRaster {
     let objects = photoObjectsWithOutlines(sourceObjects, frame: frame)
     // Each hull directly follows its surface, so a skipped leading surface also skips its hull.
@@ -445,8 +457,9 @@ private func rasterizePhotoObjects(
     let nearDepth = PhotoCameraGeometry.nearDepth
     let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
     let light = shading?.direction ?? simd_normalize(SIMD3<Double>(-0.35, 0.65, -0.68))
+    // Bounds alone need neither pixels nor owners.
     var raster = PhotoProjectionRaster(region: region, width: width, height: height,
-                                       recordOwners: ownersByID != nil, sparse: needsSource != nil,
+                                       recordOwners: ownersByID != nil && !boundsOnly, sparse: needsSource != nil || boundsOnly,
                                        initialSurface: initialSurface)
 
     func pixelBounds(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>, owner: Int32) -> PhotoPixelBounds? {
@@ -501,7 +514,7 @@ private func rasterizePhotoObjects(
         let area = edge(pa, pb, pc)
         guard area.isFinite, area != 0 else { return }
 
-        guard let bounds = pixelBounds(pa, pb, pc, owner: owner) else { return }
+        guard let bounds = pixelBounds(pa, pb, pc, owner: owner), !boundsOnly else { return }
 
         // Offscreen and subpixel triangles need no lighting evaluation.
         let appearance = paint()
@@ -544,7 +557,7 @@ private func rasterizePhotoObjects(
         }
         guard max(a.z, b.z, c.z) >= nearDepth else { return }
 
-        let appearance = paint()
+        let appearance = boundsOnly ? PreviewPaint.flat(.zero) : paint()
         let colors: CornerColors
         switch appearance {
         case .flat(let value): colors = (value, value, value)
@@ -598,7 +611,7 @@ private func rasterizePhotoObjects(
         let pa = frame.project(a), pb = frame.project(b), pc = frame.project(c)
         let area = edge(pa, pb, pc)
         guard area.isFinite, area != 0 else { return }
-        guard let bounds = pixelBounds(pa, pb, pc, owner: owner) else { return }
+        guard let bounds = pixelBounds(pa, pb, pc, owner: owner), !boundsOnly else { return }
 
         let reciprocalZ = SIMD3<Double>(1 / a.z, 1 / b.z, 1 / c.z)
         let areaSign = area > 0 ? 1.0 : -1.0

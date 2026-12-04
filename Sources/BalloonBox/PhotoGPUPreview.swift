@@ -11,11 +11,14 @@ import Synchronization
 /// BX-39 occlusion matte (colour edge refinement BB-D26, the photo's blur, painted masks and feather) runs as kernels
 /// over the virtual layer's projected region. One command buffer per frame, read back once.
 /// Blended materials append their fragments to per-pixel lists that the composite sorts as the CPU does (BB-D27).
-/// PSD layers and a lens on unaligned relative depth keep the CPU.
+/// PSD and object-export layers are captured in the same frame (`previewLayers`, PhotoGPULayerShader.swift); a lens
+/// on unaligned relative depth keeps the CPU.
 final class PhotoGPUPreview: @unchecked Sendable {
     let gpu: PhotoGPU
     private let device: MTLDevice
     private let raster: MTLRenderPipelineState
+    /// The same raster with each draw's layer owner in a third target.
+    private let rasterLayers: MTLRenderPipelineState
     private let depthState: MTLDepthStencilState
     private let transparent: MTLRenderPipelineState
     private let transparentDepthState: MTLDepthStencilState
@@ -25,6 +28,8 @@ final class PhotoGPUPreview: @unchecked Sendable {
     private let plates = Mutex<[PlateEntry]>([])
     /// Blended fragments the last frame of each size needed, for the next frame's list capacity.
     private let fragmentHints = Mutex<[Int: Int]>([:])
+    /// Layer pool entries the last capture of each size needed.
+    private let layerHints = Mutex<[Int: Int]>([:])
     private let pool: ScratchPool
 
     private struct GeometryKey: Hashable {
@@ -77,7 +82,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
         "matteGuideBlocks", "matteBlockBox", "matteGuideCoefficients", "matteGuideFilter", "matteGuideSharpen",
         "matteSeedOccluder", "matteSigma", "matteTableRows", "matteTableColumns", "matteBlurBox", "matteBlurFinish",
         "matteMaskOwner", "matteMaskSpread", "matteMaskCombine", "matteApply", "previewMaskFragments",
-        "matteForegroundBlocks", "matteCoverage",
+        "matteForegroundBlocks", "matteCoverage", "previewLayers", "previewLayerSource",
     ]
 
     private init(gpu: PhotoGPU) throws {
@@ -90,7 +95,9 @@ final class PhotoGPUPreview: @unchecked Sendable {
         options.mathFloatingPointFunctions = .precise
         let started = ContinuousClock.now
         // Stage 1's records and helpers come first; this library leaves the tracer's own library untouched.
-        let library = try device.makeLibrary(source: PhotoGPUShader.source + PhotoGPUPreviewShader.source, options: options)
+        // The tracer's source carries the shared layer records (`PhotoGPULayerShader.common`).
+        let library = try device.makeLibrary(source: PhotoGPUShader.source + PhotoGPUPreviewShader.source +
+                                             PhotoGPULayerShader.preview, options: options)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "BalloonBox preview raster"
         descriptor.vertexFunction = library.makeFunction(name: "previewVertex")
@@ -100,6 +107,16 @@ final class PhotoGPUPreview: @unchecked Sendable {
         descriptor.colorAttachments[1].pixelFormat = .r32Float
         descriptor.depthAttachmentPixelFormat = .depth32Float
         raster = try device.makeRenderPipelineState(descriptor: descriptor)
+        let owned = MTLRenderPipelineDescriptor()
+        owned.label = "BalloonBox preview raster with layer owners"
+        owned.vertexFunction = descriptor.vertexFunction
+        owned.fragmentFunction = library.makeFunction(name: "previewLayerFragment")
+        guard owned.fragmentFunction != nil else { throw PhotoGPUError("缺少图层光栅函数") }
+        owned.colorAttachments[0].pixelFormat = .rgba16Float
+        owned.colorAttachments[1].pixelFormat = .r32Float
+        owned.colorAttachments[2].pixelFormat = .r32Sint
+        owned.depthAttachmentPixelFormat = .depth32Float
+        rasterLayers = try device.makeRenderPipelineState(descriptor: owned)
         let depth = MTLDepthStencilDescriptor()
         // Reversed depth NEAR / z: nearer is larger. An exact tie keeps the earlier surface.
         depth.depthCompareFunction = .greater
@@ -155,14 +172,13 @@ final class PhotoGPUPreview: @unchecked Sendable {
         PhotoFramePresenter.prewarm()
     }
 
-    /// The GPU renders a lightweight preview unless it captures PSD layers or needs the projected surface for a lens
+    /// The GPU renders a lightweight preview, PSD layers included, unless it needs the projected surface for a lens
     /// on unaligned relative depth. The device does not depend on timing: a frame that arrives while the library
     /// compiles waits for it, so frames of one scene never alternate between devices.
-    static func route(objects: [PhotoObject], capturesLayers: Bool, needsSurface: Bool) -> PhotoGPUPreview? {
+    static func route(objects: [PhotoObject], needsSurface: Bool) -> PhotoGPUPreview? {
         #if BALLOONBOX_OFFSCREEN
         if PhotoGPU.diagnosticPreference.withLock({ $0 }) == .cpu { return nil }
         #endif
-        if capturesLayers { PhotoGPU.log("preview CPU: PSD layers"); return nil }
         if needsSurface { PhotoGPU.log("preview CPU: lens on unaligned depth"); return nil }
         for object in objects {
             guard let material = object.material else { continue }
@@ -304,6 +320,16 @@ private struct MatteUniforms {
     var foreground: SIMD4<Int32> = .zero
 }
 
+/// What the layer kernel reads of the matte (`previewLayers`): its uniforms, the hard and final mattes, and the
+/// automatic matte with the foreground estimate that `matteApply` decontaminates with (BB-D30).
+private struct LayerMatte {
+    let uniforms: MatteUniforms
+    let hard: MTLBuffer
+    let soft: MTLBuffer
+    let alpha: MTLBuffer
+    let lanes: MTLBuffer?
+}
+
 private func vector4(_ value: SIMD3<Double>, _ w: Float = 0) -> SIMD4<Float> { SIMD4(SIMD3<Float>(value), w) }
 
 // MARK: - Frame
@@ -320,6 +346,8 @@ extension PhotoGPUPreview {
         let preparedPlate: LinearPhotoImage?
         let occlusion: PhotoOcclusionRefinement
         let recordsDepth: Bool
+        /// Layer owners (`PhotoLayerCapture.indices`) when the frame captures PSD layers.
+        var layerOwners: [UUID: Int32]? = nil
     }
 
     private final class Completion: @unchecked Sendable {
@@ -422,6 +450,8 @@ extension PhotoGPUPreview {
         var blends = false
         var writesDepth = false
         var queue: Int?
+        /// The layer owner of a captured object, else -1.
+        var owner: Int32 = -1
     }
 
     private struct FragmentLists {
@@ -430,6 +460,8 @@ extension PhotoGPUPreview {
         let counter: MTLBuffer
         let capacity: Int
         let maskOfKey: MTLBuffer
+        /// The draw of each fragment key.
+        let keyedDraws: [Int]
     }
 
     /// Pixels the draws can cover: each object's local box projected, the whole frame if a box reaches behind the
@@ -472,27 +504,111 @@ extension PhotoGPUPreview {
         var matte: PhotoOcclusionMatte?
         /// Set when the blended fragments overflowed their list: the count the frame needs.
         var neededFragments: Int?
+        /// PSD layer records, the plate under them and the nearest virtual depth, when the request captures layers.
+        var layers: PhotoLayerPixels?
+        var plate: LinearPhotoImage?
+        var virtualDepth: [Float]?
+        /// Set when the layer pool overflowed: the entries the frame needs.
+        var neededLayerEntries: Int?
     }
 
-    /// A frame whose blended fragments overflow the list renders again with room for all of them.
+    /// A frame whose blended fragments or layer records overflow their buffers renders again with room for all.
     private func render(_ request: Request, matteOnly: Bool) async throws -> Rendered {
         var capacity: Int?
-        for _ in 0..<3 {
-            let result = try await render(request, matteOnly: matteOnly, fragmentCapacity: capacity)
-            guard let needed = result.neededFragments else { return result }
-            PhotoGPU.log("preview: \(needed) blended fragments overflowed the list, rendering again")
-            capacity = needed + needed / 8 + 1024
+        var layerCapacity: Int?
+        for _ in 0..<4 {
+            let result = try await render(request, matteOnly: matteOnly, fragmentCapacity: capacity, layerCapacity: layerCapacity)
+            if let needed = result.neededFragments {
+                PhotoGPU.log("preview: \(needed) blended fragments overflowed the list, rendering again")
+                capacity = needed + needed / 8 + 1024
+            } else if let needed = result.neededLayerEntries {
+                PhotoGPU.log("preview: \(needed) layer entries overflowed the pool, rendering again")
+                layerCapacity = needed + needed / 8 + 1024
+            } else {
+                return result
+            }
         }
-        throw PhotoGPUError("透明片元过多")
+        throw PhotoGPUError("透明片元或图层记录过多")
     }
 
-    // swiftlint:disable:next function_body_length
-    private func render(_ request: Request, matteOnly: Bool, fragmentCapacity: Int?) async throws -> Rendered {
+    /// The preview frame and its PSD layers (`compositePreview` with a layer capture): the per-pixel records with
+    /// the matte applied, the plate, the depth layer and the objects' own sources, written into `capture`.
+    func render(_ request: Request, capture: PhotoLayerCapture, sourceObjects: [PhotoObject],
+                lighting: PhotoLighting?) async throws -> (LinearPhotoImage, PhotoFrameDepth?) {
+        var request = request
+        request.layerOwners = capture.indices
         let started = ContinuousClock.now
+        let result = try await render(request, matteOnly: false)
+        guard let image = result.image, let layers = result.layers, let plate = result.plate else {
+            throw PhotoGPUError("预览没有图层")
+        }
         let frame = request.frame
         let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
-        let objects = photoObjectsWithOutlines(request.objects, frame: frame)
-        let shading = request.lighting.map { PhotoLighting.Shading($0, camera: frame) }
+        // Aligned depth keeps the visible depth; otherwise the virtual layer's own depth (`PhotoFrameDepth.preview`).
+        let registered: PhotoFrameDepth?
+        if let depth = result.depth, request.depthScale != nil, request.photo.depth != nil {
+            registered = depth
+        } else {
+            registered = try PhotoFrameDepth.composited(photo: request.photo, depthScale: request.depthScale, width: width,
+                                                        height: height, virtualDepth: result.virtualDepth ?? [],
+                                                        retainVirtualDepth: true)
+        }
+        let cpu = try projectedLayerSourcesOnCPU(sourceObjects, frame: frame, lighting: lighting, owners: capture.indices)
+        let bounds = cpu.bounds
+        var parts: [UUID: [PhotoObject]] = [:]
+        for object in sourceObjects {
+            if let id = object.objectID, bounds[id] != nil { parts[id, default: []].append(object) }
+        }
+        let sources = PhotoLayerSources(bounds: bounds) { [self, parts] subject, region, needsSource, emit in
+            guard let objects = parts[subject], !region.isEmpty else { return }
+            let values: [SIMD4<Float>]
+            do {
+                values = try isolatedSource(objects, frame: frame, lighting: lighting, region: region)
+            } catch {
+                // A layer whose GPU source fails (cancellation aside) rasterizes it on the CPU.
+                if error is CancellationError || Task.isCancelled { throw error }
+                PhotoGPU.log("preview layer source on the CPU: \(error)")
+                try cpu.visit(subject, region, needsSource, emit)
+                return
+            }
+            for y in region.top..<region.bottom {
+                try Task.checkCancellation()
+                for x in region.left..<region.right where needsSource(x, y) {
+                    let value = values[(y - region.top) * region.width + x - region.left]
+                    if value.w > 0 { emit(x, y, value) }
+                }
+            }
+        }
+        capture.result.withLock {
+            $0 = .init(pixels: layers, background: plate, depth: registered, sources: sources)
+        }
+        if PhotoGPU.logsTimings {
+            PhotoGPU.log("preview layers \(width)x\(height): \(layers.mixtures.count) mixed pixels, total " +
+                         String(format: "%.1f ms", (ContinuousClock.now - started) / .milliseconds(1)))
+        }
+        return (image, result.depth)
+    }
+
+    private struct DrawSet {
+        let objects: [PhotoObject]
+        let shading: PhotoLighting.Shading?
+        let uniforms: PreviewFrameUniforms
+        let emitterBuffer: MTLBuffer
+        let draws: [Draw]
+        let materialBuffer: MTLBuffer
+        let objectBuffer: MTLBuffer
+        let textureBuffer: MTLBuffer
+        let textureResources: [MTLResource]
+    }
+
+    /// The frame's uniforms, and the geometry, materials and draws in the CPU rasterizer's order. An isolated layer
+    /// source leaves the geometry cache to the frames.
+    // swiftlint:disable:next function_body_length
+    private func prepareDraws(_ sourceObjects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                              layerOwners: [UUID: Int32]?, updatesCache: Bool) throws -> DrawSet {
+        let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
+        let objects = photoObjectsWithOutlines(sourceObjects, frame: frame)
+        let shading = lighting.map { PhotoLighting.Shading($0, camera: frame) }
 
         // Frame uniforms.
         var uniforms = PreviewFrameUniforms()
@@ -615,6 +731,7 @@ extension PhotoGPUPreview {
                 colors: geometry.colors?.gpuAddress ?? 0, faceRoles: 0, surface: 0, opaqueSurface: 0,
                 faceCount: UInt32(geometry.faceCount), vertexCount: UInt32(object.mesh.positions.count)))
             var draw = Draw(record: record, geometry: geometry, objectID: object.objectID, surfaceIndex: surfaceIndex)
+            if let owners = layerOwners, let id = object.objectID, let owner = owners[id] { draw.owner = owner }
             if let material = object.material, material.alphaMode == .blend {
                 draw.blends = true
                 draw.writesDepth = material.toon?.writesTransparentDepth == true
@@ -622,10 +739,89 @@ extension PhotoGPUPreview {
             }
             draws.append(draw)
         }
-        geometries.withLock { $0 = next }
+        if updatesCache { geometries.withLock { $0 = next } }
         let materialBuffer = try gpu.makeBuffer(materials)
         let objectBuffer = try gpu.makeBuffer(objectRecords)
         let textureBuffer = try gpu.makeBuffer(textureEntries)
+        return DrawSet(objects: objects, shading: shading, uniforms: uniforms, emitterBuffer: emitterBuffer, draws: draws,
+                       materialBuffer: materialBuffer, objectBuffer: objectBuffer, textureBuffer: textureBuffer,
+                       textureResources: textureResources)
+    }
+
+    /// Draws `selected` into colour and depth targets, and with `owners` each pixel's layer owner.
+    private func encodeRaster(_ commands: MTLCommandBuffer, _ selected: [(offset: Int, element: Draw)], prepared: DrawSet,
+                              width: Int, height: Int, owners: Bool,
+                              target: (MTLPixelFormat, MTLTextureUsage) throws -> MTLTexture) throws
+        -> (color: MTLTexture, depth: MTLTexture, owner: MTLTexture?) {
+        let colorUsage: MTLTextureUsage = [.renderTarget, .shaderRead, .shaderWrite]
+        var uniforms = prepared.uniforms
+        let colorTarget = try target(.rgba16Float, colorUsage)
+        let depthTarget = try target(.r32Float, [.renderTarget, .shaderRead, .shaderWrite])
+        let ownerTarget = owners ? try target(.r32Sint, [.renderTarget, .shaderRead]) : nil
+        let zBuffer = try target(.depth32Float, [.renderTarget])
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = colorTarget
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[1].texture = depthTarget
+        pass.colorAttachments[1].loadAction = .clear
+        pass.colorAttachments[1].clearColor = MTLClearColor(red: .infinity, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[1].storeAction = .store
+        if let ownerTarget {
+            pass.colorAttachments[2].texture = ownerTarget
+            pass.colorAttachments[2].loadAction = .clear
+            pass.colorAttachments[2].clearColor = MTLClearColor(red: -1, green: 0, blue: 0, alpha: 0)
+            pass.colorAttachments[2].storeAction = .store
+        }
+        pass.depthAttachment.texture = zBuffer
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 0
+        pass.depthAttachment.storeAction = .dontCare
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw PhotoGPUError("无法编码预览光栅") }
+        encoder.setRenderPipelineState(owners ? rasterLayers : raster)
+        encoder.setDepthStencilState(depthState)
+        encoder.setCullMode(.none)
+        encoder.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(width), height: Double(height), znear: 0, zfar: 1))
+        encoder.useResources(prepared.textureResources, usage: .read, stages: .fragment)
+        encoder.useResources(selected.flatMap(\.element.geometry.resources), usage: .read, stages: .fragment)
+        encoder.setVertexBuffer(prepared.emitterBuffer, offset: 0, index: 5)
+        encoder.setVertexBuffer(prepared.materialBuffer, offset: 0, index: 6)
+        encoder.setFragmentBuffer(prepared.materialBuffer, offset: 0, index: 3)
+        encoder.setFragmentBuffer(prepared.textureBuffer, offset: 0, index: 4)
+        encoder.setFragmentBuffer(prepared.emitterBuffer, offset: 0, index: 5)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<PreviewFrameUniforms>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PreviewFrameUniforms>.stride, index: 0)
+        for (index, draw) in selected {
+            var record = draw.record
+            encoder.setVertexBytes(&record, length: MemoryLayout<PreviewDrawRecord>.stride, index: 1)
+            encoder.setFragmentBytes(&record, length: MemoryLayout<PreviewDrawRecord>.stride, index: 1)
+            encoder.setVertexBuffer(draw.geometry.positions, offset: 0, index: 2)
+            encoder.setVertexBuffer(draw.geometry.indices, offset: 0, index: 3)
+            encoder.setVertexBuffer(draw.geometry.normals ?? draw.geometry.positions, offset: 0, index: 4)
+            encoder.setFragmentBuffer(prepared.objectBuffer, offset: index * MemoryLayout<GPUObjectRecord>.stride, index: 2)
+            if owners {
+                var owner = draw.owner
+                encoder.setFragmentBytes(&owner, length: MemoryLayout<Int32>.stride, index: 7)
+            }
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: draw.geometry.faceCount * 3)
+        }
+        encoder.endEncoding()
+        return (colorTarget, depthTarget, ownerTarget)
+    }
+
+    // swiftlint:disable:next function_body_length
+    private func render(_ request: Request, matteOnly: Bool, fragmentCapacity: Int?, layerCapacity: Int?) async throws -> Rendered {
+        let started = ContinuousClock.now
+        let frame = request.frame
+        let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
+        let prepared = try prepareDraws(request.objects, frame: frame, lighting: request.lighting,
+                                        layerOwners: request.layerOwners, updatesCache: true)
+        let objects = prepared.objects, shading = prepared.shading, draws = prepared.draws
+        var uniforms = prepared.uniforms
+        let emitterBuffer = prepared.emitterBuffer, materialBuffer = prepared.materialBuffer
+        let objectBuffer = prepared.objectBuffer, textureBuffer = prepared.textureBuffer
+        let textureResources = prepared.textureResources
 
         // Scratch memory, returned to the pool once the GPU is done with it.
         var scratchBuffers: [MTLBuffer] = []
@@ -644,53 +840,14 @@ extension PhotoGPUPreview {
 
         guard let commands = gpu.queue.makeCommandBuffer() else { throw PhotoGPUError("无法创建Metal命令缓冲") }
         commands.label = "BalloonBox preview"
-        let colorUsage: MTLTextureUsage = [.renderTarget, .shaderRead, .shaderWrite]
-        /// Draws `selected` into colour and depth targets.
-        func rasterize(_ selected: [(offset: Int, element: Draw)]) throws -> (color: MTLTexture, depth: MTLTexture) {
-            let colorTarget = try target(.rgba16Float, colorUsage)
-            let depthTarget = try target(.r32Float, [.renderTarget, .shaderRead, .shaderWrite])
-            let zBuffer = try target(.depth32Float, [.renderTarget])
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = colorTarget
-            pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-            pass.colorAttachments[0].storeAction = .store
-            pass.colorAttachments[1].texture = depthTarget
-            pass.colorAttachments[1].loadAction = .clear
-            pass.colorAttachments[1].clearColor = MTLClearColor(red: .infinity, green: 0, blue: 0, alpha: 0)
-            pass.colorAttachments[1].storeAction = .store
-            pass.depthAttachment.texture = zBuffer
-            pass.depthAttachment.loadAction = .clear
-            pass.depthAttachment.clearDepth = 0
-            pass.depthAttachment.storeAction = .dontCare
-            guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { throw PhotoGPUError("无法编码预览光栅") }
-            encoder.setRenderPipelineState(raster)
-            encoder.setDepthStencilState(depthState)
-            encoder.setCullMode(.none)
-            encoder.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(width), height: Double(height), znear: 0, zfar: 1))
-            encoder.useResources(textureResources, usage: .read, stages: .fragment)
-            encoder.useResources(selected.flatMap(\.element.geometry.resources), usage: .read, stages: .fragment)
-            encoder.setVertexBuffer(emitterBuffer, offset: 0, index: 5)
-            encoder.setVertexBuffer(materialBuffer, offset: 0, index: 6)
-            encoder.setFragmentBuffer(materialBuffer, offset: 0, index: 3)
-            encoder.setFragmentBuffer(textureBuffer, offset: 0, index: 4)
-            encoder.setFragmentBuffer(emitterBuffer, offset: 0, index: 5)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<PreviewFrameUniforms>.stride, index: 0)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<PreviewFrameUniforms>.stride, index: 0)
-            for (index, draw) in selected {
-                var record = draw.record
-                encoder.setVertexBytes(&record, length: MemoryLayout<PreviewDrawRecord>.stride, index: 1)
-                encoder.setFragmentBytes(&record, length: MemoryLayout<PreviewDrawRecord>.stride, index: 1)
-                encoder.setVertexBuffer(draw.geometry.positions, offset: 0, index: 2)
-                encoder.setVertexBuffer(draw.geometry.indices, offset: 0, index: 3)
-                encoder.setVertexBuffer(draw.geometry.normals ?? draw.geometry.positions, offset: 0, index: 4)
-                encoder.setFragmentBuffer(objectBuffer, offset: index * MemoryLayout<GPUObjectRecord>.stride, index: 2)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: draw.geometry.faceCount * 3)
-            }
-            encoder.endEncoding()
-            return (colorTarget, depthTarget)
+        /// Draws `selected` into colour and depth targets, and with `owners` each pixel's layer owner.
+        func rasterize(_ selected: [(offset: Int, element: Draw)],
+                       owners: Bool = false) throws -> (color: MTLTexture, depth: MTLTexture, owner: MTLTexture?) {
+            try encodeRaster(commands, selected, prepared: prepared, width: width, height: height, owners: owners, target: target)
         }
-        let (colorTarget, depthTarget) = try rasterize(draws.enumerated().filter { !$0.element.blends })
+        let capturesLayers = request.layerOwners != nil && !matteOnly
+        let (colorTarget, depthTarget, ownerTarget) = try rasterize(draws.enumerated().filter { !$0.element.blends },
+                                                                    owners: capturesLayers)
         let lists = try encodeFragmentLists(commands, draws: draws, objects: objects, fragmentCapacity: fragmentCapacity,
                                             occlusion: request.occlusion, frame: frame, uniforms: uniforms,
                                             emitterBuffer: emitterBuffer, materialBuffer: materialBuffer,
@@ -736,7 +893,7 @@ extension PhotoGPUPreview {
         let output = try buffer(count * 8, shared: true)
         let recordsVisible = request.recordsDepth && aligned
         let visibleDepth = try buffer(recordsVisible ? count * 4 : 16, shared: true)
-        let virtualDepth = try buffer(count * 4, shared: (!aligned && request.recordsDepth) || matteOnly)
+        let virtualDepth = try buffer(count * 4, shared: (!aligned && request.recordsDepth) || matteOnly || capturesLayers)
         let bounds = try gpu.makeBuffer([Int32(height), Int32(width), 0, 0])
         var composite = CompositeUniforms(size: SIMD4(UInt32(width), UInt32(height), UInt32(map?.width ?? 1), UInt32(map?.height ?? 1)),
                                           scale: SIMD4(request.depthScale ?? 0, aligned ? 1 : 0, recordsVisible ? 1 : 0,
@@ -757,9 +914,56 @@ extension PhotoGPUPreview {
         }
         compute.endEncoding()
 
+        // PSD layers: a record per pixel, mixtures in a shared pool (PhotoGPULayerShader), from the composite before
+        // the matte moves it, so they are encoded just before `matteApply`, or here without a matte.
+        var layerOutputs: (codes: MTLBuffer, entries: MTLBuffer, status: MTLBuffer, capacity: Int)?
+        /// The layer kernel, with the matte and a region buffer for the background replacements when there is one.
+        var encodeLayers: ((MTLComputeCommandEncoder, LayerMatte?, MTLBuffer?) -> Void)?
+        if capturesLayers, let ownerTarget {
+            try GPULayerEntry.checkLayout()
+            let hint = layerHints.withLock { $0[count] }.map { $0 + $0 / 4 }
+            let capacity = layerCapacity ?? max(65_536, hint ?? count / 16)
+            let codes = try buffer(count * 4, shared: true)
+            let entries = try buffer(capacity * MemoryLayout<GPULayerEntry>.stride, shared: true)
+            let status = try buffer(16, shared: true)
+            memset(status.contents(), 0, 16)
+            let keyOwner = try gpu.makeBuffer(lists.map { $0.keyedDraws.map { draws[$0].owner } } ?? [Int32(-1)])
+            layerOutputs = (codes, entries, status, capacity)
+            let compositeUniforms = composite
+            encodeLayers = { [self] encoder, matte, plates in
+                var frameUniforms = compositeUniforms
+                var matteUniforms = matte?.uniforms ?? MatteUniforms()
+                var options = SIMD4<UInt32>(matte == nil ? 0 : 1, UInt32(capacity), lists == nil ? 0 : 1, 0)
+                dispatch(encoder, "previewLayers", width: width, height: height) { encoder in
+                    encoder.setBytes(&frameUniforms, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
+                    encoder.setBytes(&matteUniforms, length: MemoryLayout<MatteUniforms>.stride, index: 1)
+                    encoder.setBytes(&options, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 2)
+                    encoder.setBuffer(plate, offset: 0, index: 3)
+                    encoder.setBuffer(mapBuffer, offset: 0, index: 4)
+                    encoder.setBuffer(output, offset: 0, index: 5)
+                    encoder.setBuffer(virtualDepth, offset: 0, index: 6)
+                    encoder.setBuffer(lists?.heads ?? codes, offset: 0, index: 7)
+                    encoder.setBuffer(lists?.nodes ?? codes, offset: 0, index: 8)
+                    encoder.setBuffer(keyOwner, offset: 0, index: 9)
+                    encoder.setBuffer(matte?.hard ?? codes, offset: 0, index: 10)
+                    encoder.setBuffer(matte?.soft ?? codes, offset: 0, index: 11)
+                    encoder.setBuffer(codes, offset: 0, index: 12)
+                    encoder.setBuffer(entries, offset: 0, index: 13)
+                    encoder.setBuffer(status, offset: 0, index: 14)
+                    encoder.setBuffer(matte?.alpha ?? codes, offset: 0, index: 15)
+                    encoder.setBuffer(matte?.lanes ?? codes, offset: 0, index: 16)
+                    encoder.setBuffer(plates ?? codes, offset: 0, index: 17)
+                    encoder.setTexture(colorTarget, index: 0)
+                    encoder.setTexture(depthTarget, index: 1)
+                    encoder.setTexture(ownerTarget, index: 2)
+                }
+            }
+        }
+
         // BX-39: the occlusion matte over the virtual layer's projected region.
         var matteRegion: PhotoPixelBounds?
         var matteCopies: (hard: MTLBuffer, soft: MTLBuffer, foreground: (alpha: MTLBuffer, lanes: MTLBuffer)?)?
+        var layerPlates: MTLBuffer?
         let occlusion = request.occlusion
         let guide = occlusion.edgeGuide(photo: request.photo, depthScale: request.depthScale, width: width, height: height)
         let projected = Self.projectedBounds(draws, frame: frame)
@@ -790,11 +994,19 @@ extension PhotoGPUPreview {
                 }
                 objectDepths.append(objectDepth)
             }
+            // The layer kernel inside the matte's encoder, writing the region's background replacements (BB-D30).
+            var matteLayers: ((MTLComputeCommandEncoder, LayerMatte) -> Void)?
+            if let encodeLayers {
+                let plates = try buffer(region.width * region.height * MemoryLayout<SIMD4<Float>>.stride, shared: true)
+                layerPlates = plates
+                matteLayers = { encoder, matte in encodeLayers(encoder, matte, plates) }
+            }
             let mattes = try encodeMatte(commands, region: region, reach: reach, cap: cap, guide: guide, occlusion: occlusion,
                                          map: map, scale: scale, width: width, height: height, plate: plate, mapBuffer: mapBuffer,
                                          composite: composite, output: output, virtualDepth: virtualDepth, color: colorTarget,
                                          depth: depthTarget, objectDepths: objectDepths, lists: lists.map { ($0.heads, $0.nodes) },
-                                         applies: !matteOnly, buffer: buffer)
+                                         applies: !matteOnly, layers: matteLayers, buffer: buffer)
+            encodeLayers = nil
             if matteOnly {
                 // The photoreal tracer applies the matte itself, to its own pixels.
                 let bytes = region.width * region.height * 4
@@ -814,6 +1026,11 @@ extension PhotoGPUPreview {
                 blit.endEncoding()
                 matteCopies = (hard, soft, foreground)
             }
+        }
+        if let encodeLayers {
+            guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码图层") }
+            encodeLayers(encoder, nil, nil)
+            encoder.endEncoding()
         }
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
@@ -885,7 +1102,30 @@ extension PhotoGPUPreview {
                          ", waited \(ms(finished - encoded)) ms, read back \(ms(ContinuousClock.now - finished)) ms, " +
                          "total \(ms(ContinuousClock.now - started)) ms")
         }
-        return Rendered(image: image, depth: depth)
+        var rendered = Rendered(image: image, depth: depth)
+        if let outputs = layerOutputs {
+            let status = outputs.status.contents().bindMemory(to: UInt32.self, capacity: 4)
+            if status[1] != 0 { throw PhotoGPUError("某个像素重叠的图层物体超过\(GPULayerEntry.maximumOwners)个") }
+            let needed = Int(status[0])
+            if needed > outputs.capacity { return Rendered(neededLayerEntries: needed) }
+            layerHints.withLock { $0[count] = needed }
+            var layers = PhotoLayerPixels(gpuCodes: outputs.codes, entries: outputs.entries, count: count)
+            if let layerPlates, let region = matteRegion {
+                // NaN marks a matte pixel whose background layer stays the plate.
+                let values = layerPlates.contents().bindMemory(to: SIMD4<Float>.self, capacity: region.width * region.height)
+                for y in 0..<region.height {
+                    for x in 0..<region.width where !values[y * region.width + x].x.isNaN {
+                        layers.plates[(region.top + y) * width + region.left + x] = values[y * region.width + x]
+                    }
+                }
+            }
+            rendered.layers = layers
+            rendered.plate = LinearPhotoImage(width: width, height: height, copying: UnsafeBufferPointer(
+                start: plate.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count))
+            rendered.virtualDepth = Array(UnsafeBufferPointer(start: virtualDepth.contents().bindMemory(to: Float.self, capacity: count),
+                                                              count: count))
+        }
+        return rendered
     }
 
     /// The most fragment nodes a frame reserves before its size has a measured count (64 MB).
@@ -1008,7 +1248,8 @@ extension PhotoGPUPreview {
             try pass([index], writesDepth: true, flags: 0, limit: nil, written: nil)
         }
         guard !queued.isEmpty else {
-            return FragmentLists(heads: heads, nodes: nodes, counter: counter, capacity: capacity, maskOfKey: maskOfKey)
+            return FragmentLists(heads: heads, nodes: nodes, counter: counter, capacity: capacity, maskOfKey: maskOfKey,
+                                 keyedDraws: keyed)
         }
         // Each actor's last author queue over the whole list, as `lastQueueByActor`.
         var lastQueue: [UUID: Int] = [:]
@@ -1047,7 +1288,8 @@ extension PhotoGPUPreview {
                 }
             }
         }
-        return FragmentLists(heads: heads, nodes: nodes, counter: counter, capacity: capacity, maskOfKey: maskOfKey)
+        return FragmentLists(heads: heads, nodes: nodes, counter: counter, capacity: capacity, maskOfKey: maskOfKey,
+                             keyedDraws: keyed)
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -1056,6 +1298,7 @@ extension PhotoGPUPreview {
                              width: Int, height: Int, plate: MTLBuffer, mapBuffer: MTLBuffer, composite: CompositeUniforms,
                              output: MTLBuffer, virtualDepth: MTLBuffer, color: MTLTexture, depth: MTLTexture,
                              objectDepths: [MTLTexture], lists: (heads: MTLBuffer, nodes: MTLBuffer)?, applies: Bool = true,
+                             layers: ((MTLComputeCommandEncoder, LayerMatte) -> Void)? = nil,
                              buffer: (Int, Bool) throws -> MTLBuffer)
         throws -> (hard: MTLBuffer, soft: MTLBuffer, foreground: (alpha: MTLBuffer, lanes: MTLBuffer)?) {
         let (rw, rh) = (region.width, region.height)
@@ -1322,6 +1565,8 @@ extension PhotoGPUPreview {
             }
             soft = feathers.contains { $0 > 0 } ? try blur(combined, sigma: sigma) : combined
         }
+        // Layer records read the composite before the matte moves it, with the same decontamination (BB-D30).
+        layers?(encoder, LayerMatte(uniforms: uniforms, hard: hard, soft: soft, alpha: automatic, lanes: foregroundLanes))
         if applies {
             var hasFragments: UInt32 = lists == nil ? 0 : 1
             dispatch(encoder, "matteApply", width: rw, height: rh) { encoder in
@@ -1359,5 +1604,78 @@ extension PhotoGPUPreview {
         let request = Request(objects: objects, frame: frame, lighting: nil, shadows: false, sceneCache: nil, photo: photo,
                               depthScale: depthScale, preparedPlate: plate, occlusion: occlusion, recordsDepth: false)
         return try await render(request, matteOnly: true).matte
+    }
+}
+
+// MARK: - Layer sources
+
+extension PhotoGPUPreview {
+    /// One object rendered alone over transparency, at full precision over `region` (`projectedLayerSources`): its
+    /// opaque raster and blended fragments, without shadows, the photo or the matte. Synchronous, because the PSD
+    /// writer asks for each layer's sources while it writes the file.
+    func isolatedSource(_ objects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                        region: PhotoPixelBounds) throws -> [SIMD4<Float>] {
+        var capacity: Int?
+        for _ in 0..<3 {
+            let result = try isolatedSource(objects, frame: frame, lighting: lighting, region: region, fragmentCapacity: capacity)
+            if let values = result.values { return values }
+            capacity = result.needed + result.needed / 8 + 1024
+        }
+        throw PhotoGPUError("透明片元过多")
+    }
+
+    private func isolatedSource(_ objects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                                region: PhotoPixelBounds, fragmentCapacity: Int?) throws -> (values: [SIMD4<Float>]?, needed: Int) {
+        let width = Int(frame.dimensions.x), height = Int(frame.dimensions.y)
+        let prepared = try prepareDraws(objects, frame: frame, lighting: lighting, layerOwners: nil, updatesCache: false)
+        var scratchBuffers: [MTLBuffer] = []
+        var scratchTextures: [MTLTexture] = []
+        defer { pool.recycle(buffers: scratchBuffers, textures: scratchTextures) }
+        func buffer(_ length: Int, shared: Bool = false) throws -> MTLBuffer {
+            let buffer = try pool.buffer(length, shared: shared)
+            scratchBuffers.append(buffer)
+            return buffer
+        }
+        func target(_ format: MTLPixelFormat, _ usage: MTLTextureUsage) throws -> MTLTexture {
+            let texture = try pool.texture(format, width: width, height: height, usage: usage)
+            scratchTextures.append(texture)
+            return texture
+        }
+        guard let commands = gpu.queue.makeCommandBuffer() else { throw PhotoGPUError("无法创建Metal命令缓冲") }
+        commands.label = "BalloonBox layer source"
+        let draws = prepared.draws
+        let (color, depth, _) = try encodeRaster(commands, draws.enumerated().filter { !$0.element.blends }, prepared: prepared,
+                                                 width: width, height: height, owners: false, target: target)
+        let lists = try encodeFragmentLists(commands, draws: draws, objects: prepared.objects, fragmentCapacity: fragmentCapacity,
+                                            occlusion: PhotoOcclusionRefinement(settings: PhotoOcclusionSettings(), model: nil),
+                                            frame: frame, uniforms: prepared.uniforms, emitterBuffer: prepared.emitterBuffer,
+                                            materialBuffer: prepared.materialBuffer, textureBuffer: prepared.textureBuffer,
+                                            objectBuffer: prepared.objectBuffer, textureResources: prepared.textureResources,
+                                            buffer: buffer)
+        let count = region.width * region.height
+        let output = try buffer(count * MemoryLayout<SIMD4<Float>>.stride, shared: true)
+        var bounds = SIMD4<Int32>(Int32(region.top), Int32(region.left), Int32(region.bottom), Int32(region.right))
+        var options = SIMD4<UInt32>(lists == nil ? 0 : 1, UInt32(width), 0, 0)
+        guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码图层来源") }
+        dispatch(encoder, "previewLayerSource", width: region.width, height: region.height) { encoder in
+            encoder.setBytes(&bounds, length: MemoryLayout<SIMD4<Int32>>.stride, index: 0)
+            encoder.setBytes(&options, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 1)
+            encoder.setBuffer(lists?.heads ?? output, offset: 0, index: 2)
+            encoder.setBuffer(lists?.nodes ?? output, offset: 0, index: 3)
+            encoder.setBuffer(output, offset: 0, index: 4)
+            encoder.setTexture(color, index: 0)
+            encoder.setTexture(depth, index: 1)
+        }
+        encoder.endEncoding()
+        try Task.checkCancellation()
+        commands.commit()
+        commands.waitUntilCompleted()
+        if commands.status == .error { throw commands.error ?? PhotoGPUError("命令缓冲失败") }
+        if let lists {
+            let needed = Int(lists.counter.contents().load(as: UInt32.self))
+            if needed > lists.capacity { return (nil, needed) }
+        }
+        let values = Array(UnsafeBufferPointer(start: output.contents().bindMemory(to: SIMD4<Float>.self, capacity: count), count: count))
+        return (values, 0)
     }
 }

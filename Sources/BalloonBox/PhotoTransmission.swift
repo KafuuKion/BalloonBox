@@ -110,6 +110,69 @@ private struct Ray {
     }
 }
 
+/// `PhotoRayScene.editableSourceBounds` of the scene `objects` would build, without building it: the GPU tracer's
+/// layer capture (BB-D29) uses it so the PSD's layer rectangles and tight crops match the CPU's. The same triangles
+/// (valid indices, positive finite area) of every owner except those with photoreal optics, projected the same way.
+func photoEditableSourceBounds(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial],
+                               in camera: PhotoCameraGeometry) throws -> [UUID: PhotoPixelBounds] {
+    var opticalOwners = Set<UUID>()
+    var bounds: [UUID: RayBounds] = [:]
+    for object in objects where (object.material != nil || object.color.w == .max) && object.mesh.indices.count >= 3 {
+        try Task.checkCancellation()
+        guard let owner = object.objectID else { continue }
+        let requested = membranes[owner]
+        let hRoles = requested == .preset(.roundNormalH) ? object.roundNormalHRoles : nil
+        if (requested == .preset(.roundNormalH) && hRoles == nil ? nil : requested) != nil { opticalOwners.insert(owner) }
+        let positions = object.mesh.positions.map {
+            SIMD3<Double>(object.position) + SIMD3<Double>(object.orientation.act($0 * object.size))
+        }
+        let indices = object.mesh.indices
+        var union = bounds[owner] ?? RayBounds()
+        for i in stride(from: 0, to: indices.count - 2, by: 3) {
+            let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
+            guard a < positions.count, b < positions.count, c < positions.count else { continue }
+            let pa = positions[a], pb = positions[b], pc = positions[c]
+            let areaSquared = simd_length_squared(simd_cross(pb - pa, pc - pa))
+            guard areaSquared > 0 && areaSquared.isFinite else { continue }
+            union.include(RayBounds(lower: simd_min(pa, simd_min(pb, pc)), upper: simd_max(pa, simd_max(pb, pc))))
+        }
+        bounds[owner] = union
+    }
+    var regions: [UUID: PhotoPixelBounds] = [:]
+    for (owner, box) in bounds where !opticalOwners.contains(owner) && box.lower.x <= box.upper.x {
+        guard let region = PhotoRayRegion.projected(box, in: camera) else {
+            regions[owner] = .init(top: 0, left: 0, bottom: Int(camera.dimensions.y), right: Int(camera.dimensions.x))
+            continue
+        }
+        regions[owner] = .init(top: region.rows.lowerBound, left: region.columns.lowerBound,
+                               bottom: region.rows.upperBound, right: region.columns.upperBound)
+    }
+    return regions
+}
+
+/// The CPU tracer's layer sources for a frame the GPU traced, for a layer whose GPU source trace fails. The scene is
+/// built on the first call.
+func photoCPULayerSources(_ objects: [PhotoObject], membranes: [UUID: PhotoObjectMaterial], camera: PhotoCameraGeometry,
+                          lighting: PhotoLighting?, receiver: PhotoShadowReceiver?, membraneShadows: Bool,
+                          keyLightArea: PhotoKeyLightArea, focus: SIMD3<Double>, quality: PhotoPreviewQuality)
+    -> @Sendable (UUID, PhotoPixelBounds, (Int, Int) -> Bool, (Int, Int, SIMD4<Float>) -> Void) throws -> Void {
+    final class Built: Sendable { let tracer = Mutex<PhotoRayTracer?>(nil) }
+    let built = Built()
+    let offsets = photoSampleOffsets(quality)
+    return { subject, region, needsSource, emit in
+        let tracer = try built.tracer.withLock { current in
+            if let current { return current }
+            let made = PhotoRayTracer(scene: try PhotoRayScene(objects, membranes: membranes), camera: camera,
+                                      lighting: lighting.map { PhotoLighting.Shading($0, camera: camera) }, receiver: receiver,
+                                      membraneShadows: membraneShadows && !membranes.isEmpty, keyLightArea: keyLightArea,
+                                      focus: focus, shadowQuality: quality)
+            current = made
+            return made
+        }
+        try tracer.traceLayerSource(subject, region: region, offsets: offsets, needsSource: needsSource, emit: emit)
+    }
+}
+
 struct RayBounds: Sendable {
     var lower = SIMD3<Double>(repeating: .infinity)
     var upper = SIMD3<Double>(repeating: -.infinity)
@@ -1478,15 +1541,15 @@ func renderPhotoTransmission(
     let geometry = try PhotoCameraGeometry(camera: camera, intrinsics: intrinsics ?? photo.depth?.intrinsics,
                                            width: width, height: height)
     let objects = photoObjectsWithOutlines(objects, frame: geometry)
-    // BX-41: trace on the GPU whenever the frame needs no per-ray evidence or PSD layers.
-    if let gpu = PhotoGPU.route(captureEvidence: captureEvidence, capturesLayers: layerCapture != nil, objects: objects) {
+    // BX-41: trace on the GPU whenever the frame needs no per-ray evidence; PSD layers are recorded there too (BB-D29).
+    if let gpu = PhotoGPU.route(captureEvidence: captureEvidence, objects: objects) {
         do {
             return try await gpu.renderTransmission(
                 objects, membranes: membranes, camera: camera, geometry: geometry, photo: photo, depthScale: depthScale,
                 width: width, height: height, lighting: lighting, receiver: receiver, membraneShadows: membraneShadows,
                 keyLightArea: keyLightArea, captureDepth: captureDepth, intrinsics: intrinsics, editingQuality: editingQuality,
                 sceneCache: sceneCache, depthEdges: depthEdges, preparedBackground: preparedBackground,
-                occlusionMatte: occlusionMatte)
+                occlusionMatte: occlusionMatte, layerCapture: layerCapture)
         } catch let error as CancellationError {
             throw error
         } catch {
@@ -1690,26 +1753,34 @@ func renderPhotoTransmission(
                 resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows), retainVirtualDepth: true)
             let bounds = try scene.editableSourceBounds(in: geometry)
             let sources = PhotoLayerSources(bounds: bounds) { subject, region, needsSource, emit in
-                var noLayers: PhotoRayTracer.LayerSample?
-                for y in region.top..<region.bottom {
-                    try Task.checkCancellation()
-                    for x in region.left..<region.right where needsSource(x, y) {
-                        let point = SIMD2(Double(x), Double(y))
-                        var sum = SIMD4<Double>.zero
-                        for offset in offsets {
-                            sum += tracer.trace(point + offset, background: .zero, depth: .infinity,
-                                                layers: &noLayers, subject: subject).0
-                        }
-                        let average = SIMD4<Float>(sum / Double(offsets.count))
-                        emit(x, y, SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3(average.x, average.y, average.z)), average.w))
-                    }
-                }
+                try tracer.traceLayerSource(subject, region: region, offsets: offsets, needsSource: needsSource, emit: emit)
             }
             layerCapture.result.withLock {
                 $0 = .init(pixels: layers, background: layeredPlate, depth: registered, sources: sources)
             }
         }
         return (result, captureEvidence ? PhotoTransmissionEvidence(width: width, height: height, rays: rays) : nil, depth)
+    }
+}
+
+extension PhotoRayTracer {
+    /// A PSD layer's own source pixels (`PhotoLayerSources.visit`): the subject alone over transparency, without the
+    /// photo's depth or receiver, averaged over the frame's samples.
+    func traceLayerSource(_ subject: UUID, region: PhotoPixelBounds, offsets: [SIMD2<Double>],
+                          needsSource: (Int, Int) -> Bool, emit: (Int, Int, SIMD4<Float>) -> Void) throws {
+        var noLayers: LayerSample?
+        for y in region.top..<region.bottom {
+            try Task.checkCancellation()
+            for x in region.left..<region.right where needsSource(x, y) {
+                let point = SIMD2(Double(x), Double(y))
+                var sum = SIMD4<Double>.zero
+                for offset in offsets {
+                    sum += trace(point + offset, background: .zero, depth: .infinity, layers: &noLayers, subject: subject).0
+                }
+                let average = SIMD4<Float>(sum / Double(offsets.count))
+                emit(x, y, SIMD4(LinearPhotoImage.fromLinearSRGB(SIMD3(average.x, average.y, average.z)), average.w))
+            }
+        }
     }
 }
 

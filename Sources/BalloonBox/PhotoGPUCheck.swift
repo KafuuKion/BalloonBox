@@ -1,6 +1,7 @@
 #if BALLOONBOX_OFFSCREEN
 import AVFoundation
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -41,14 +42,28 @@ enum PhotoGPUCheck {
 
     /// `gpuOnly` times the GPU frames alone, for timing runs after a comparison has checked the pixels.
     /// `only` keeps the scenes whose names start with it; `previewsOnly` skips the full-size exports.
+    /// `layers` compares the PSD and object exports of each scene instead (BX-41 stage 5), in the mode `lightweight` picks.
     static func run(output: URL, roundModel: URL, vrm: URL?, photo: URL?, cpuExports: Bool, gpuOnly: Bool = false,
                     only: String? = nil, previewsOnly: Bool = false, lightweight: Bool = false,
-                    edgePhotos: [URL] = []) async throws {
+                    edgePhotos: [URL] = [], layers: Bool = false) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         guard PhotoGPU.shared != nil else { throw PhotoCheckError("这台机器没有可用的GPU光线追踪。") }
         var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
         if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
         if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
+        if layers {
+            // Painted BX-39 masks over a soft occlusion edge, in both modes.
+            for url in edgePhotos { scenarios.append(try await edgeScenario(url, painted: true, photoreal: !lightweight)) }
+            if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
+            var report: [LayerComparison] = []
+            for scenario in scenarios { report += try await layerComparisons(scenario, output: output, gpuOnly: gpuOnly) }
+            PhotoGPU.diagnosticPreference.withLock { $0 = .automatic }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+            try encoder.encode(report).write(to: output.appendingPathComponent("layer-compare.json"), options: .atomic)
+            print("PSD and object-export layers compared without a window: \(report.count) files in \(output.path)")
+            return
+        }
         if lightweight {
             for url in edgePhotos { scenarios.append(try await edgeScenario(url)) }
             if let first = edgePhotos.first { scenarios.append(try await edgeScenario(first, painted: true)) }
@@ -330,7 +345,7 @@ enum PhotoGPUCheck {
 
     /// BX-39 at full size: a balloon half behind an in-focus occluding edge of a real depth photo (the pug's head,
     /// the rim of the tea glass), where the depth map is about a fifth of the photo's resolution.
-    private static func edgeScenario(_ url: URL, painted: Bool = false) async throws -> Scenario {
+    private static func edgeScenario(_ url: URL, painted: Bool = false, photoreal: Bool = false) async throws -> Scenario {
         let camera = WorkspaceCamera(focus: .zero, yaw: 0, tilt: 0, distance: 6)
         let photography = PhotoBackground()
         try await photography.load(from: url, camera: camera, applyCameraExif: false)
@@ -364,7 +379,8 @@ enum PhotoGPUCheck {
         let position = geometry.eye + 1.5 / simd_dot(direction, geometry.forward) * direction
         scene.setPosition(SIMD3<Float>(position), for: balloon)
         photography.setPhotoLightingEnabled(true)
-        var name = "edge-" + url.deletingPathExtension().lastPathComponent
+        photography.setPhotorealistic(photoreal)
+        var name = (photoreal ? "real-" : "") + "edge-" + url.deletingPathExtension().lastPathComponent
         if painted {
             // A hide stroke across the balloon and a reveal one over the occluder, with feather (BX-39 masks).
             _ = photography.beginOcclusionStroke(on: balloon, mode: .hide, diameter: 0.04, hardness: 0.5, opacity: 1,
@@ -480,6 +496,233 @@ enum PhotoGPUCheck {
         context.interpolationQuality = .none
         context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
         try write(try OffscreenCheck.value(context.makeImage(), "scaled crop"), to: url, sdr: false)
+    }
+
+    // MARK: Layers (BX-41 stage 5)
+
+    /// One exported file on both devices, read back: per-channel differences on the 0–255 scale over every layer
+    /// (colour premultiplied by the layer's alpha and sRGB-encoded, alpha and the editable mask linear; R, G, B, A,
+    /// mask), layer records that differ, each device's time and a digest of the GPU file.
+    private struct LayerComparison: Encodable {
+        var scene = ""
+        var file = ""
+        var cpuMilliseconds: Double?
+        var gpuMilliseconds: Double = 0
+        var layers: [String] = []
+        var mismatches: [String] = []
+        var meanAbsolute: [Double] = []
+        var p99: [Int] = []
+        var maximum: [Int] = []
+        var over2: Double = 0
+        var over8: Double = 0
+        var maskOver2: Double = 0
+        var gpuDigest = ""
+    }
+
+    private struct ChannelStats {
+        var histograms = [[Int]](repeating: [Int](repeating: 0, count: 256), count: 5)
+        var sums = [Double](repeating: 0, count: 5)
+        var count = 0, over2 = 0, over8 = 0, maskOver2 = 0
+
+        mutating func add(_ a: [Double], _ b: [Double]) {
+            var largest = 0.0
+            for channel in 0..<5 {
+                let d = abs(a[channel] - b[channel])
+                histograms[channel][min(255, Int(d.rounded()))] += 1
+                sums[channel] += d
+                if channel < 4 { largest = max(largest, d) }
+            }
+            count += 1
+            if largest > 2 { over2 += 1 }
+            if largest > 8 { over8 += 1 }
+            if abs(a[4] - b[4]) > 2 { maskOver2 += 1 }
+        }
+
+        mutating func merge(_ other: Self) {
+            for channel in 0..<5 {
+                for value in 0..<256 { histograms[channel][value] += other.histograms[channel][value] }
+                sums[channel] += other.sums[channel]
+            }
+            count += other.count
+            over2 += other.over2
+            over8 += other.over8
+            maskOver2 += other.maskOver2
+        }
+
+        func percentile(_ channel: Int, _ fraction: Double) -> Int {
+            let target = Int((Double(count) * fraction).rounded(.up))
+            var seen = 0
+            for (value, n) in histograms[channel].enumerated() {
+                seen += n
+                if seen >= target { return value }
+            }
+            return 255
+        }
+
+        var mean: [Double] { sums.map { count == 0 ? 0 : $0 / Double(count) } }
+        var maximum: [Int] { histograms.map { histogram in histogram.lastIndex { $0 > 0 } ?? 0 } }
+
+        var summary: String {
+            "\(count) px, mean \(mean.map { String(format: "%.4f", $0) }.joined(separator: "/")), " +
+            "p99 \((0..<5).map { String(percentile($0, 0.99)) }.joined(separator: "/")), " +
+            "max \(maximum.map(String.init).joined(separator: "/")), >2/255 \(over2), >8/255 \(over8), mask >2/255 \(maskOver2)"
+        }
+
+        func fill(_ result: inout LayerComparison) {
+            result.meanAbsolute = mean
+            result.p99 = (0..<5).map { percentile($0, 0.99) }
+            result.maximum = maximum
+            result.over2 = count == 0 ? 0 : Double(over2) / Double(count)
+            result.over8 = count == 0 ? 0 : Double(over8) / Double(count)
+            result.maskOver2 = count == 0 ? 0 : Double(maskOver2) / Double(count)
+        }
+    }
+
+    /// The scene's full PSD, then its object exports from one capture (`objectLayerRenderer`): one object as a
+    /// tight PNG, all objects merged as a PNG and as a canvas PSD, and each object as a tight PSD (batch), on the GPU
+    /// and then the CPU. `gpuOnly` writes and digests the GPU files alone, for comparing processes.
+    private static func layerComparisons(_ scenario: Scenario, output: URL, gpuOnly: Bool) async throws -> [LayerComparison] {
+        let subjects = scenario.request.layerSubjects
+        let objects = subjects.map { WorkspaceObjectExport.Object(id: $0.id, name: $0.name) }
+        try OffscreenCheck.require(!objects.isEmpty, "\(scenario.name) has objects to export")
+        func milliseconds(since start: ContinuousClock.Instant) -> Double { (ContinuousClock.now - start) / .milliseconds(1) }
+        var times: [String: [PhotoRenderDevicePreference: Double]] = [:]
+        var files: [String] = []
+        // Untimed: compile the GPU libraries, as the preview has done before an export in the app.
+        PhotoGPU.diagnosticPreference.withLock { $0 = .gpu }
+        _ = try await scenario.request.render(longestEdge: 240, captureLayers: true)
+        for device in gpuOnly ? [PhotoRenderDevicePreference.gpu] : [.gpu, .cpu] {
+            PhotoGPU.diagnosticPreference.withLock { $0 = device }
+            let folder = output.appendingPathComponent("\(scenario.name)-\(device.rawValue)", isDirectory: true)
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var started = ContinuousClock.now
+            let snapshot = try await scenario.request.exportSnapshot(captureLayers: true)
+            let rendered = milliseconds(since: started)
+            started = ContinuousClock.now
+            try snapshot.writePSD(to: folder.appendingPathComponent("frame.psd"), includeCaptureMetadata: false)
+            times["frame.psd", default: [:]][device] = rendered + milliseconds(since: started)
+            print("\(scenario.name) \(device.rawValue) PSD: render \(Int(rendered)) ms, write \(Int(milliseconds(since: started))) ms")
+
+            started = ContinuousClock.now
+            let renderer = try await scenario.request.objectLayerRenderer(subjects: subjects)
+            let capture = milliseconds(since: started)
+            func export(_ name: String, _ chosen: [WorkspaceObjectExport.Object], _ format: ObjectExportFormat,
+                        _ framing: ObjectExportFraming) throws {
+                let start = ContinuousClock.now
+                try format.encode(chosen, from: renderer, framing: framing, to: folder.appendingPathComponent(name))
+                // Each export action renders its own capture, so its time includes one capture.
+                times[name, default: [:]][device] = capture + milliseconds(since: start)
+            }
+            // The first object with visible pixels, as a tight PNG.
+            for object in objects {
+                do {
+                    try export("single.png", [object], .png, .tight)
+                    break
+                } catch PhotoObjectLayerError.noVisiblePixels {
+                    continue
+                }
+            }
+            try export("merged.png", objects, .png, .tight)
+            try export("merged.psd", objects, .psd, .canvas)
+            let batchStart = ContinuousClock.now
+            for (index, object) in objects.enumerated() {
+                do {
+                    try ObjectExportFormat.psd.encode([object], from: renderer, framing: .tight,
+                                                      to: folder.appendingPathComponent("batch-\(index).psd"))
+                } catch PhotoObjectLayerError.noVisiblePixels {
+                    continue
+                }
+            }
+            times["batch.psd", default: [:]][device] = capture + milliseconds(since: batchStart)
+            print("\(scenario.name) \(device.rawValue) object capture \(Int(capture)) ms")
+            if device == .gpu {
+                files = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }.sorted()
+            }
+        }
+        var report: [LayerComparison] = []
+        for file in files {
+            var result = LayerComparison()
+            result.scene = scenario.name
+            result.file = file
+            let timing = file.hasPrefix("batch-") ? "batch.psd" : file
+            result.gpuMilliseconds = times[timing]?[.gpu] ?? 0
+            result.cpuMilliseconds = times[timing]?[.cpu]
+            let gpuURL = output.appendingPathComponent("\(scenario.name)-gpu/\(file)")
+            result.gpuDigest = SHA256.hash(data: try Data(contentsOf: gpuURL)).map { String(format: "%02x", $0) }.joined()
+            if !gpuOnly {
+                let cpuURL = output.appendingPathComponent("\(scenario.name)-cpu/\(file)")
+                let stats = file.hasSuffix(".psd") ? try comparePSD(cpu: cpuURL, gpu: gpuURL, into: &result)
+                    : try comparePNG(cpu: cpuURL, gpu: gpuURL, into: &result)
+                stats.fill(&result)
+            }
+            let cpuTime = result.cpuMilliseconds.map { "\(Int($0)) ms" } ?? "-"
+            print("\(scenario.name) \(file): CPU \(cpuTime), GPU \(Int(result.gpuMilliseconds)) ms, " +
+                  "digest \(result.gpuDigest.prefix(16))" + (result.mismatches.isEmpty ? "" : ", records differ: \(result.mismatches)"))
+            for line in result.layers { print("  \(line)") }
+            report.append(result)
+        }
+        return report
+    }
+
+    private static func comparePSD(cpu: URL, gpu: URL, into result: inout LayerComparison) throws -> ChannelStats {
+        let a = try PSDReader(url: cpu), b = try PSDReader(url: gpu)
+        try OffscreenCheck.require(a.width == b.width && a.height == b.height, "\(result.file) canvases match")
+        if a.layers.count != b.layers.count { result.mismatches.append("layers \(a.layers.count) vs \(b.layers.count)") }
+        func encoded(_ value: Float) -> Double {
+            let v = Double(min(1, max(0, value)))
+            return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055)
+        }
+        func sample(_ layer: PSDReader.Layer, _ x: Int, _ y: Int) -> [Double] {
+            let bounds = layer.bounds
+            guard (bounds.top..<bounds.bottom).contains(y), (bounds.left..<bounds.right).contains(x) else { return [0, 0, 0, 0, 0] }
+            let i = (y - bounds.top) * bounds.width + x - bounds.left
+            let alpha = layer.channels[-1]?[i] ?? 1
+            let rgb = (0..<3).map { encoded((layer.channels[Int16($0)]?[i] ?? 0) * alpha) }
+            return rgb + [255 * Double(alpha), 255 * Double(layer.channels[-2]?[i] ?? 0)]
+        }
+        var total = ChannelStats()
+        for (p, q) in zip(a.layers, b.layers) {
+            if p.name != q.name || p.hidden != q.hidden { result.mismatches.append("layer \(p.name) vs \(q.name)") }
+            if p.bounds.top != q.bounds.top || p.bounds.left != q.bounds.left || p.bounds.bottom != q.bounds.bottom ||
+                p.bounds.right != q.bounds.right {
+                result.mismatches.append("\(p.name) bounds \(p.bounds) vs \(q.bounds)")
+            }
+            if Set(p.channels.keys) != Set(q.channels.keys) { result.mismatches.append("\(p.name) channels differ") }
+            var stats = ChannelStats()
+            let area = p.bounds.union(q.bounds)
+            for y in area.top..<area.bottom {
+                for x in area.left..<area.right { stats.add(sample(p, x, y), sample(q, x, y)) }
+            }
+            result.layers.append("\(p.name): \(stats.summary)")
+            total.merge(stats)
+        }
+        var merged = ChannelStats()
+        for (u, v) in zip(a.merged, b.merged) {
+            merged.add((0..<3).map { encoded(u[$0]) } + [255 * Double(u.w), 0], (0..<3).map { encoded(v[$0]) } + [255 * Double(v.w), 0])
+        }
+        result.layers.append("merged: \(merged.summary)")
+        return total
+    }
+
+    private static func comparePNG(cpu: URL, gpu: URL, into result: inout LayerComparison) throws -> ChannelStats {
+        func load(_ url: URL) throws -> CGImage {
+            let source = try OffscreenCheck.value(CGImageSourceCreateWithURL(url as CFURL, nil), "open \(url.lastPathComponent)")
+            return try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(source, 0, nil), "decode \(url.lastPathComponent)")
+        }
+        let p = try load(cpu), q = try load(gpu)
+        if p.width != q.width || p.height != q.height {
+            result.mismatches.append("size \(p.width)x\(p.height) vs \(q.width)x\(q.height)")
+            return ChannelStats()
+        }
+        let a = try RGBAImage(p), b = try RGBAImage(q)
+        var stats = ChannelStats()
+        for pixel in 0..<(a.width * a.height) {
+            let u = SIMD4<Double>(a[pixel]), v = SIMD4<Double>(b[pixel])
+            stats.add([u.x, u.y, u.z, u.w, 0], [v.x, v.y, v.z, v.w, 0])
+        }
+        result.layers.append("pixels: \(stats.summary)")
+        return stats
     }
 
     // MARK: Rendering
