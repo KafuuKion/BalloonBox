@@ -13,7 +13,26 @@ final class RoundOpenViewportMesh {
     let entity: ModelEntity
     private let mesh: LowLevelMesh
     private let indexCount: Int
+    /// The gas the shown vertices were built for.
     private(set) var air: Double
+    private var building = false
+    private var wanted: (air: Double, balloon: RoundOpenBalloon)?
+
+    /// Builds the mesh for `air` away from the main actor and shows it when done. While a build runs,
+    /// only the newest request waits; older ones are dropped, so the display trails the gas by one build.
+    func request(air: Double, from balloon: RoundOpenBalloon) {
+        wanted = air == self.air && !building ? nil : (air, balloon)
+        guard !building, let next = wanted else { return }
+        wanted = nil
+        building = true
+        Task { [weak self] in
+            let mesh = await Task.detached(priority: .userInitiated) { next.balloon.mesh(air: next.air) }.value
+            guard let self else { return }
+            self.building = false
+            if let mesh { self.update(mesh, air: next.air) }
+            if let again = self.wanted, again.air != self.air { self.request(air: again.air, from: again.balloon) }
+        }
+    }
 
     init(_ source: PhotoMesh, air: Double, material: any Material) throws {
         let layout = LowLevelMesh.Layout(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)

@@ -79,8 +79,12 @@ enum OffscreenCommands {
                 try await OnscreenFrameRate.run(output: url(2), round: nil, heart: nil, photo: url(4))
                 break
             }
+            if arguments.count == 5, arguments[3] == "--round-open" {
+                try await OnscreenFrameRate.run(output: url(2), round: nil, heart: nil, roundOpen: url(4))
+                break
+            }
             guard (3...5).contains(arguments.count) else {
-                usage("--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz] | <output-directory> --photo <depth-photo>")
+                usage("--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz] | <output-directory> --photo <depth-photo> | <output-directory> --round-open <round-v11-handoff.zip|folder>")
             }
             try await OnscreenFrameRate.run(output: url(2), round: arguments.count >= 4 ? url(3) : nil,
                                             heart: arguments.count == 5 ? url(4) : nil)

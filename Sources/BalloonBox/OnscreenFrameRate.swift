@@ -21,9 +21,11 @@ enum OnscreenFrameRate {
 
     /// With `photo`, only the photography scenario runs: that depth photo as the fixed-camera
     /// background, the 3D object editor beside it, and a balloon dragged at each preview tier.
-    static func run(output: URL, round: URL?, heart: URL?, photo: URL? = nil) async throws {
-        try runInAppEventLoop(output: output, inputs: [round, heart, photo].compactMap(\.self)) { app in
-            try await measureWorkspace(app: app, output: output, round: round, heart: heart, photo: photo)
+    /// With `roundOpen`, only the Round v11 OPEN scenario runs (BX-42): pumped, then released.
+    static func run(output: URL, round: URL?, heart: URL?, photo: URL? = nil, roundOpen: URL? = nil) async throws {
+        try runInAppEventLoop(output: output, inputs: [round, heart, photo, roundOpen].compactMap(\.self)) { app in
+            try await measureWorkspace(app: app, output: output, round: round, heart: heart, photo: photo,
+                                       roundOpen: roundOpen)
         }
     }
 
@@ -101,7 +103,7 @@ enum OnscreenFrameRate {
     }
 
     private static func measureWorkspace(app: NSApplication, output: URL, round: URL?, heart: URL?,
-                                         photo: URL?) async throws {
+                                         photo: URL?, roundOpen: URL?) async throws {
         let (window, screen) = try await showWorkspace(app: app)
         let driver = FrameDriver()
         driver.attach(to: window)
@@ -230,6 +232,13 @@ enum OnscreenFrameRate {
             })
             try write(report, to: output)
             print("BalloonBox on-screen photography frame rate written to \(output.path)")
+            return
+        }
+
+        if let roundOpen {
+            try await measureInflation(roundOpen, state: state, viewport: arView, measure: measure, warmUp: warmUp)
+            try write(report, to: output)
+            print("BalloonBox on-screen inflation frame rate written to \(output.path)")
             return
         }
 
@@ -384,6 +393,65 @@ enum OnscreenFrameRate {
         state.isPaused = true
         try OffscreenCheck.require(tally.sampled > 0 && tally.shown * 2 >= tally.sampled,
                                    "\(name): the viewport follows the running press (\(tally.shown)/\(tally.sampled) sampled refreshes)")
+    }
+
+    /// BX-42: the Round v11 OPEN balloon, selected so the inspector's live readout runs too, pumped
+    /// from its slack state at 5 L/s while physics runs, then let go toward empty.
+    private static func measureInflation(
+        _ url: URL, state: SceneState, viewport: WorkspaceARView,
+        measure: @MainActor (String, String, ((Double) -> Void)?, () -> [String: String]) async throws -> Void,
+        warmUp: @MainActor () async throws -> Void
+    ) async throws {
+        state.isPaused = true
+        state.removeObjectsFromScene(Set(state.objects.map(\.id)))
+        let started = CACurrentMediaTime()
+        let balloon = try await RoundOpenBalloon.load(from: url)
+        let loadSeconds = CACurrentMediaTime() - started
+        let id = state.placeRoundOpenBalloon(balloon)
+        state.selection = id
+        state.setInflationTarget(balloon.air(at: .puffed), for: id)
+        state.setInflationRate(5e-3, for: id)
+        let object = try OffscreenCheck.value(state.workspaceObject(id), "Round v11 placed")
+        state.setViewCamera(WorkspaceCamera(focus: object.position, yaw: 0.5, tilt: 0.15,
+                                            distance: 2.2 * max(object.size.x, object.size.y)))
+        try await warmUp()
+        state.isPaused = false
+        try OffscreenCheck.require(!state.isPaused, "Round v11 physics resumes")
+
+        for (name, target, summary) in [
+            ("round-open-inflate", balloon.air(at: .max), "Running: Round v11 OPEN pumped from slack toward MAX at 5 L/s"),
+            ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open"),
+        ] {
+            state.setInflationTarget(target, for: id)
+            let before = state.workspaceObject(id)?.inflation?.air ?? 0
+            var changes = 0
+            var last = before
+            var refreshes = 0
+            var lags: [Double] = []
+            try await measure(name, summary, { _ in
+                refreshes += 1
+                let air = state.workspaceObject(id)?.inflation?.air ?? last
+                let step = abs(air - last)
+                if air != last { changes += 1 }
+                last = air
+                // The mesh is built in the background, so the viewport trails the gas; measure by how many refreshes.
+                if refreshes % 30 == 0, step > 0, let shown = viewport.shownRoundOpenAir(for: id) {
+                    lags.append(abs(air - shown) / step)
+                }
+            }, {
+                let sorted = lags.sorted()
+                return ["loadSeconds": String(format: "%.2f", loadSeconds),
+                        "gasLitres": String(format: "%.3f → %.3f", before * 1000, last * 1000),
+                        "displayFramesWithGasChange": "\(changes)",
+                        "viewportTrailsGasByRefreshes": sorted.isEmpty ? "unsampled" : String(
+                            format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),
+                        "paused": "\(state.isPaused)"]
+            })
+            let median = lags.sorted().dropFirst(lags.count / 2).first ?? .infinity
+            try OffscreenCheck.require(changes > 0 && median <= 3,
+                                       "\(name): the viewport follows the gas within 3 refreshes (median \(median))")
+        }
+        state.isPaused = true
     }
 
     @MainActor private final class ViewportTally {

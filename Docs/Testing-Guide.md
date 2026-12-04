@@ -106,6 +106,7 @@ out="$(mktemp -d)"
 # 120 Hz 屏上实际呈现的帧率
 "$app" --onscreen-frame-rate "$out" [round.usdz] [heart.usdz]
 "$app" --onscreen-frame-rate "$out" --photo iphone_portrait_photo.heic
+"$app" --onscreen-frame-rate "$out" --round-open Round-v11交接包.zip
 ```
 
 `--onscreen-ui-check` 把事件放进应用自己的事件队列，逐项验证：
@@ -122,7 +123,8 @@ out="$(mktemp -d)"
 
 `--onscreen-frame-rate` 报告：
 - 编辑、环绕、接触、气球按压时实际上屏的 FPS 和超过 33 ms 的帧数；
-- 拖动照片时每秒显示的新帧数，以及从拖动到显示的延迟。
+- 拖动照片时每秒显示的新帧数，以及从拖动到显示的延迟；
+- `--round-open`：Round v11 充放气气球选中时，以 5 L/s 充气、再放开放气各 5 秒的 FPS，以及视口是否跟上当前气量。
 
 需求目标是编辑 60 FPS（BX-30），接触 30 FPS（BX-34）。
 

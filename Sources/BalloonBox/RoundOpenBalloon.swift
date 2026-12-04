@@ -13,7 +13,9 @@ final class RoundOpenBalloon: Equatable, @unchecked Sendable {
     /// mouth sits fixed at its bottom centre while the balloon fills and empties above it.
     let envelope: SIMD3<Float>
     private let lock = NSLock()
-    private var lastPose: RoundOpenInflation.Pose?
+    /// The latest solved poses, newest last. The running step, the inspector and a mesh build in the
+    /// background ask for nearby amounts at once; each finds its own here instead of re-solving.
+    private var recentPoses: [RoundOpenInflation.Pose] = []
     private var lastMesh: (air: Double, mesh: PhotoMesh)?
 
     private init(resource: SceneDocument.Resource, model: RoundOpenInflation) throws {
@@ -35,22 +37,31 @@ final class RoundOpenBalloon: Equatable, @unchecked Sendable {
     func air(at endpoint: RoundOpenSource.Endpoint) -> Double { model.endpointAir[endpoint]! }
 
     func pose(air: Double) -> RoundOpenInflation.Pose? {
-        lock.withLock {
-            if let lastPose, lastPose.freeAir == air { return lastPose }
-            guard let pose = model.pose(freeAir: air, from: lastPose) else { return nil }
-            lastPose = pose
-            return pose
-        }
+        lock.withLock { cachedPose(air: air) }
     }
 
     /// One running step of the gas toward `target`; returns the new amount, or nil when no equilibrium was found.
     func advance(air: Double, toward target: Double, rate: Double, by interval: Double) -> RoundOpenInflation.Pose? {
         lock.withLock {
-            let current = lastPose?.freeAir == air ? lastPose : model.pose(freeAir: air, from: lastPose)
-            guard let current, let next = model.advance(current, toward: target, rate: rate, by: interval) else { return nil }
-            lastPose = next
+            guard let current = cachedPose(air: air),
+                  let next = model.advance(current, toward: target, rate: rate, by: interval) else { return nil }
+            remember(next)
             return next
         }
+    }
+
+    /// Call with the lock held.
+    private func cachedPose(air: Double) -> RoundOpenInflation.Pose? {
+        if let known = recentPoses.last(where: { $0.freeAir == air }) { return known }
+        let nearest = recentPoses.min { abs(log($0.freeAir / air)) < abs(log($1.freeAir / air)) }
+        guard let pose = model.pose(freeAir: air, from: nearest) else { return nil }
+        remember(pose)
+        return pose
+    }
+
+    private func remember(_ pose: RoundOpenInflation.Pose) {
+        recentPoses.append(pose)
+        if recentPoses.count > 4 { recentPoses.removeFirst() }
     }
 
     /// Both walls in object space (Y up, metres, mouth at `mouth`).

@@ -661,9 +661,9 @@ final class WorkspaceARView: ARView {
 
     /// An inflatable balloon's surface follows its gas (BX-42).
     private func updateInflation(of object: SceneObject) {
-        guard let visual = roundOpenVisuals[object.id], let air = object.inflation?.air, visual.air != air,
-              let balloon = object.kind.roundOpenBalloon, let mesh = balloon.mesh(air: air) else { return }
-        visual.update(mesh, air: air)
+        guard let visual = roundOpenVisuals[object.id], let air = object.inflation?.air,
+              let balloon = object.kind.roundOpenBalloon else { return }
+        visual.request(air: air, from: balloon)
     }
 
     private func updatePlacement(of object: SceneObject, on entity: Entity) {
@@ -3019,6 +3019,8 @@ extension WorkspaceARView {
     var offscreenSceneState: SceneState? { state }
     /// The deformed surface the viewport currently shows for an imported balloon.
     func shownImportedMembraneSurface(for id: UUID) -> ImportedMembraneSurface? { importedMembraneVisuals[id]?.surface }
+    /// The gas amount the inflatable balloon's viewport mesh was last built for (BX-42).
+    func shownRoundOpenAir(for id: UUID) -> Double? { roundOpenVisuals[id]?.air }
 
     var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
 
@@ -3496,6 +3498,10 @@ extension WorkspaceARView {
             state.setInflationTarget(air, for: id)
             update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false,
                    framingRequest: 1)
+            // The mesh is built in the background; wait for this amount to be shown.
+            let shown = state.workspaceObject(id)?.inflation?.air
+            for _ in 0..<200 where roundOpenVisuals[id]?.air != shown { try await Task.sleep(for: .milliseconds(10)) }
+            try OffscreenCheck.require(roundOpenVisuals[id]?.air == shown, "the viewport shows the new gas")
             let url = output.appending(path: "round-open-viewport-\(index).png")
             try await captureOffscreen(in: window, to: url)
             urls.append(url)
