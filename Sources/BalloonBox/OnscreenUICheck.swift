@@ -148,8 +148,8 @@ enum OnscreenUICheck {
         }
         try await Task.sleep(for: .milliseconds(500))
 
-        // 3. The photography light list: ⌫ on a focused added light deletes it; on the key and fill it does nothing.
-        // Without Full Keyboard Access no row can be focused; a clicked row is only selected, so ⌫ changes nothing.
+        // 3. The photography light list: ⌫ deletes the focused added light, or without Full Keyboard Access (no row
+        // can be focused) the clicked one, as in the Finder (decision 11); on the key and fill it does nothing.
         let row = NSApp.isFullKeyboardAccessEnabled ? "focused" : "clicked (Full Keyboard Access off)"
         await interaction("light list ⌫ on a \(row) added light") {
             try await ui.deleteFocusedLight(photography: photography)
@@ -526,22 +526,27 @@ private final class WorkspaceUI {
             photography.addLight(.point, camera: state.editorCamera)
         } ?? nil, "add a point light")
         let light = try OffscreenCheck.value(photography.photoLighting?.lights.first { $0.id == added }, "the added light")
+        // An object picked in the scene list first, as before opening the lights. While the popover shows, the workspace
+        // window's first responder is the popover window, so the list cannot take the ⌫ that AppKit sends there.
+        let table = try sceneTable()
+        try await input.click(at: rowCenter(0, in: table), in: window)
+        _ = await Self.wait(1) { window.firstResponder === table }
+        let listFocused = window.firstResponder === table
         let objects = sceneObjectIDs()
         let selection = state.listSelectionIDs
-        let lights = photography.photoLighting?.lights.map(\.id)
         let popover = try await openLightPopover()
         let reached = try await reachRow("\(light.name) · \(light.kind.title)", in: popover)
         try await input.press(.delete)
         _ = await Self.wait(1) { photography.photoLighting?.lights.contains { $0.id == added } != true }
         let removed = photography.photoLighting?.lights.contains { $0.id == added } != true
         let untouched = sceneObjectIDs() == objects && state.listSelectionIDs == selection
-        let observed = "\(reached); after ⌫ the light " + (removed ? "was deleted" : "remained") +
+        let observed = "scene list focused after the row click: \(listFocused), with the popover open: " +
+            "\(window.firstResponder === table) (\(focusName())); " +
+            "\(reached); after ⌫ the light " + (removed ? "was deleted" : "remained") +
             "; scene objects \(untouched ? "unchanged" : "CHANGED") (\(objects.count) → \(sceneObjectIDs().count)), " +
             "popover still open: \(visiblePopover() != nil)"
-        if NSApp.isFullKeyboardAccessEnabled { return (removed && untouched, observed) }
-        // A selected but unfocused row: Delete acts on the focused view (BB decision of `db0e976`), so nothing changes.
-        if removed { _ = state.edit("删除灯光") { photography.removeLight(added) } }
-        return (!removed && untouched && photography.photoLighting?.lights.map(\.id) == lights, observed)
+        if !removed { _ = state.edit("删除灯光") { photography.removeLight(added) } }
+        return (removed && untouched, observed)
     }
 
     func deleteOnEstimatedLights(photography: PhotoBackground) async throws -> (Bool, String) {

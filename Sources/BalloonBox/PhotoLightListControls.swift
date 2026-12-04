@@ -14,6 +14,8 @@ struct PhotoLightList: View {
     let scene: SceneState
     let photography: PhotoBackground
     @Binding var selection: PhotoLightSelection
+    /// The row with keyboard focus, reached with Tab under Full Keyboard Access; a click only selects.
+    @FocusState private var focusedRow: PhotoLightSelection?
 
     var body: some View {
         let lighting = photography.photoLighting
@@ -73,6 +75,11 @@ struct PhotoLightList: View {
         .onChange(of: lighting?.lights.map(\.id)) { _, ids in
             if case .light(let id) = selection, ids?.contains(id) != true { selection = .key }
         }
+        // As in the Finder, ⌫ deletes the selected light when no row has keyboard focus (a clicked row is
+        // selected, not focused) and no text is being edited in the popover. The key and fill stay.
+        .background(PhotoLightDeleteKey(isActive: focusedRow == nil) {
+            if case .light(let id) = selection { remove(id) }
+        })
     }
 
     /// Removes an added light and selects the row that takes its place, as in an outliner.
@@ -101,6 +108,7 @@ struct PhotoLightList: View {
                     .foregroundStyle(enabled ? .primary : .secondary)
             }
             .buttonStyle(.plain)
+            .focused($focusedRow, equals: value)
             .onscreenCheckFrame("light row " + title)
             .accessibilityAddTraits(selection == value ? .isSelected : [])
             .accessibilityHint("在下方编辑此灯")
@@ -111,11 +119,65 @@ struct PhotoLightList: View {
         .background(selection == value ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onTapGesture { selection = value }
-        // Delete acts on the focused row, as in the Finder: it removes an added light like the minus
+        // A focused row (Full Keyboard Access) takes Delete itself: it removes that added light like the minus
         // button and does nothing on the key and fill, which can only be switched off. Handling it here
         // also keeps the key from reaching the scene list behind this popover.
         .onDeleteCommand {
             if case .light(let id) = value { remove(id) }
+        }
+    }
+}
+
+/// ⌫ (or forward delete) without modifiers while the light popover shows, `isActive` and no text is being edited.
+/// `delete` removes the selected added light, if any.
+private struct PhotoLightDeleteKey: NSViewRepresentable {
+    var isActive: Bool
+    var delete: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> KeyMonitor { KeyMonitor() }
+
+    func updateNSView(_ view: KeyMonitor, context: Context) {
+        view.isActive = isActive
+        view.delete = delete
+    }
+
+    static func dismantleNSView(_ view: KeyMonitor, coordinator: ()) {
+        view.stopMonitoring()
+        view.delete = nil
+    }
+
+    final class KeyMonitor: NSView {
+        var isActive = false
+        var delete: (@MainActor () -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.handles(event) == true ? nil : event
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        /// A click on a row does not make the popover the key window: AppKit sends the key to the workspace window
+        /// under it (the popover's parent, whose first responder is then the popover), so keys aimed at either count.
+        private func handles(_ event: NSEvent) -> Bool {
+            guard isActive, let key = event.specialKey, [.delete, .backspace, .deleteForward].contains(key),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let window, window.isVisible, let target = NSApp.window(withWindowNumber: event.windowNumber),
+                  target === window || target === window.parent,
+                  !(target.firstResponder is NSText), !(window.firstResponder is NSText) else { return false }
+            // The key and fill only switch off; either way ⌫ stays in the popover, away from the scene behind it.
+            delete?()
+            return true
         }
     }
 }
