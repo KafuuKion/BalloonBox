@@ -64,10 +64,13 @@ struct InflationMembrane: Sendable {
 
     /// The stable equilibrium holding `freeAir` cubic metres of gas, measured at atmospheric
     /// pressure, isothermal: a local minimum of elastic energy plus the gas's free energy.
-    func equilibrium(freeAir: Double, from start: State, iterations: Int = 80) -> Equilibrium? {
+    /// No node moves more than 2 % of the shape's size plus a millimetre in one iteration, so near a
+    /// snap the shape slides downhill to the nearest minimum instead of leaping to another branch.
+    func equilibrium(freeAir: Double, from start: State, iterations: Int = 200) -> Equilibrium? {
         var state = start
         var system = assemble(state)
         guard system.isValid, var elastic = elasticEnergy(state) else { return nil }
+        let reach = 0.02 * Swift.max(start.z.max()! - start.z.min()!, 2 * start.r.max()!) + 0.001
         var damping = 0.0
         func gauge(_ volume: Double) -> Double { Self.atmosphere * (freeAir / volume - 1) }
         func gradient(of system: System) -> [Double] {
@@ -95,8 +98,14 @@ struct InflationMembrane: Sendable {
                     continue
                 }
                 let slope = dot(step, current)
-                var factor = 1.0
-                while factor >= 1.0 / 64 {
+                var largest = 0.0
+                for node in 1..<nodeCount {
+                    let dr = unknown(node, 0).map { step[$0] } ?? 0, dz = unknown(node, 1).map { step[$0] } ?? 0
+                    largest = Swift.max(largest, hypot(dr, dz))
+                }
+                let first = Swift.min(1, reach / largest)
+                var factor = first
+                while factor >= first / 64 {
                     let trial = applying(step, factor: factor, to: state)
                     let trialSystem = assemble(trial)
                     if trialSystem.isValid, let trialElastic = elasticEnergy(trial) {
@@ -129,13 +138,40 @@ struct InflationMembrane: Sendable {
         return Equilibrium(state: state, pressure: gauge(system.volume), volume: system.volume)
     }
 
+    /// The stable equilibrium holding `freeAir`, continued from the equilibrium `start`: the first guess
+    /// follows the branch's tangent to the new gas, which keeps it in the branch's basin up to a fold.
+    func equilibrium(freeAir: Double, from start: Equilibrium, iterations: Int = 200) -> Equilibrium? {
+        let startAir = start.volume * (1 + start.pressure / Self.atmosphere)
+        var guess = start.state
+        let system = assemble(start.state)
+        if system.isValid {
+            var matrix = system.hessian
+            matrix.add(system.volumeHessian, scale: -start.pressure)
+            let alpha = Self.atmosphere * startAir / (system.volume * system.volume)
+            // d(state)/d(air) = atm / V · H⁻¹ ∂V, with H the full Hessian including the gas term.
+            if let tangent = matrix.solveRankOne(rhs: system.volumeGradient, u: system.volumeGradient, alpha: alpha) {
+                let state = start.state
+                let reach = 0.02 * Swift.max(state.z.max()! - state.z.min()!, 2 * state.r.max()!) + 0.001
+                var largest = 0.0
+                for node in 1..<nodeCount {
+                    largest = Swift.max(largest, hypot(unknown(node, 0).map { tangent[$0] } ?? 0, unknown(node, 1).map { tangent[$0] } ?? 0))
+                }
+                var factor = Self.atmosphere * (freeAir - startAir) / system.volume
+                if abs(factor) * largest > reach { factor *= reach / (abs(factor) * largest) }
+                let predicted = applying(tangent, factor: factor, to: state)
+                if assemble(predicted).isValid, elasticEnergy(predicted) != nil { guess = predicted }
+            }
+        }
+        return equilibrium(freeAir: freeAir, from: guess, iterations: iterations)
+    }
+
     /// The stable equilibrium enclosing `target` cubic metres, found by adjusting the gas amount from `start`.
     func equilibrium(volume target: Double, from start: Equilibrium) -> Equilibrium? {
         var current = start
         var air = target * (1 + start.pressure / Self.atmosphere)
         var previous: (air: Double, volume: Double)?
         for _ in 0..<16 {
-            guard let next = equilibrium(freeAir: air, from: current.state) else { return nil }
+            guard let next = equilibrium(freeAir: air, from: current) else { return nil }
             current = next
             let error = next.volume - target
             if abs(error) <= 1e-9 * target { return next }
@@ -313,18 +349,18 @@ struct InflationMembrane: Sendable {
     private func dot(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
 }
 
-/// A square banded matrix with LU factorization by partial pivoting.
+/// A symmetric banded matrix with an unpivoted LDLᵀ factorization.
 struct BandMatrix: Sendable {
     let size: Int
     let bandwidth: Int
-    /// Row-major storage of the columns row − bandwidth ... row + 2 · bandwidth, which leaves room for pivoting fill.
+    /// Row-major storage of the columns row − bandwidth ... row + bandwidth.
     private var values: [Double]
-    private var width: Int { 3 * bandwidth + 1 }
+    private var width: Int { 2 * bandwidth + 1 }
 
     init(size: Int, bandwidth: Int) {
         self.size = size
         self.bandwidth = bandwidth
-        values = [Double](repeating: 0, count: size * (3 * bandwidth + 1))
+        values = [Double](repeating: 0, count: size * (2 * bandwidth + 1))
     }
 
     private func slot(_ row: Int, _ column: Int) -> Int? {
@@ -345,81 +381,59 @@ struct BandMatrix: Sendable {
     func value(_ row: Int, _ column: Int) -> Double { slot(row, column).map { values[$0] } ?? 0 }
 
     struct Factors {
-        fileprivate var lu: [[Double]]
-        fileprivate var pivots: [Int]
+        /// lower[i][i − k] is L[i][k] for the k within the band below the diagonal.
+        fileprivate var lower: [[Double]]
+        fileprivate var pivots: [Double]
         fileprivate let bandwidth: Int
 
+        /// The matrix's negative eigenvalues, by Sylvester's law of inertia.
+        var negativePivots: Int { pivots.reduce(0) { $0 + ($1 < 0 ? 1 : 0) } }
+
         func solve(_ rhs: [Double]) -> [Double]? {
-            let n = lu.count
+            let n = pivots.count, b = bandwidth
             var x = rhs
-            for k in 0..<n {
-                x.swapAt(k, pivots[k])
-                let last = min(n - 1, k + bandwidth)
-                if k < n - 1 {
-                    for i in (k + 1)...max(k + 1, last) where i <= last { x[i] -= lu[i][k] * x[k] }
-                }
-            }
-            for k in stride(from: n - 1, through: 0, by: -1) {
-                let last = min(n - 1, k + 2 * bandwidth)
-                var sum = x[k]
-                if k < n - 1 {
-                    for j in (k + 1)...max(k + 1, last) where j <= last { sum -= lu[k][j] * x[j] }
-                }
-                guard lu[k][k] != 0 else { return nil }
-                x[k] = sum / lu[k][k]
+            for i in 0..<n { for k in Swift.max(0, i - b)..<i { x[i] -= lower[i][i - k] * x[k] } }
+            for i in 0..<n { x[i] /= pivots[i] }
+            for i in stride(from: n - 1, through: 0, by: -1) {
+                for k in (i + 1)..<Swift.min(n, i + b + 1) { x[i] -= lower[k][k - i] * x[k] }
             }
             return x.allSatisfy(\.isFinite) ? x : nil
         }
     }
 
-    /// LU with partial pivoting on dense rows restricted to the band. Sizes here are a few hundred.
+    /// LDLᵀ with 1 × 1 pivots in order, which keeps the band. Nil when a pivot vanishes.
     func factorized() -> Factors? {
-        let n = size
-        var a = [[Double]](repeating: [Double](repeating: 0, count: n), count: n)
-        for row in 0..<n {
-            for column in max(0, row - bandwidth)...min(n - 1, row + bandwidth) { a[row][column] = value(row, column) }
-        }
-        var pivots = [Int](repeating: 0, count: n)
-        for k in 0..<n {
-            let last = min(n - 1, k + bandwidth)
-            var pivot = k
-            var largest = abs(a[k][k])
-            if k < last {
-                for i in (k + 1)...last where abs(a[i][k]) > largest {
-                    largest = abs(a[i][k])
-                    pivot = i
-                }
-            }
-            pivots[k] = pivot
-            guard largest > 0 else { return nil }
-            let end = min(n - 1, k + 2 * bandwidth)
-            // Swap only the trailing part; multipliers stay where they were made, as `solve` expects.
-            if pivot != k {
-                for j in k...end {
-                    let held = a[k][j]
-                    a[k][j] = a[pivot][j]
-                    a[pivot][j] = held
-                }
-            }
-            if k < last {
-                for i in (k + 1)...last {
-                    let factor = a[i][k] / a[k][k]
-                    a[i][k] = factor
-                    guard factor != 0 else { continue }
-                    for j in (k + 1)...end { a[i][j] -= factor * a[k][j] }
-                }
+        let n = size, b = bandwidth
+        var lower = [[Double]](repeating: [Double](repeating: 0, count: b + 1), count: n)
+        for i in 0..<n { for k in Swift.max(0, i - b)...i { lower[i][i - k] = value(i, k) } }
+        var pivots = [Double](repeating: 0, count: n)
+        for j in 0..<n {
+            var pivot = lower[j][0]
+            for k in Swift.max(0, j - b)..<j { pivot -= lower[j][j - k] * lower[j][j - k] * pivots[k] }
+            guard pivot != 0, pivot.isFinite else { return nil }
+            pivots[j] = pivot
+            guard j < n - 1 else { break }
+            for i in (j + 1)...Swift.min(n - 1, j + b) {
+                var sum = lower[i][i - j]
+                for k in Swift.max(0, i - b)..<j { sum -= lower[i][i - k] * lower[j][j - k] * pivots[k] }
+                lower[i][i - j] = sum / pivot
             }
         }
-        return Factors(lu: a, pivots: pivots, bandwidth: bandwidth)
+        return Factors(lower: lower, pivots: pivots, bandwidth: b)
     }
 
-    /// Solves (self + alpha · u uᵀ) x = rhs.
+    /// Solves (self + alpha · u uᵀ) x = rhs; nil unless that sum is positive definite, so a Newton step
+    /// never heads for a saddle. The rank-one term can lift at most one negative eigenvalue: past a
+    /// pressure peak `self` has one, and the sum is definite when 1 + alpha · uᵀ self⁻¹ u < 0. The
+    /// count and the solves come from one factorization, so they agree even while `self` is nearly
+    /// singular, as it is at every pressure peak or trough.
     func solveRankOne(rhs: [Double], u: [Double], alpha: Double) -> [Double]? {
-        guard let factors = factorized(), let y = factors.solve(rhs), let w = factors.solve(u) else { return nil }
+        guard let factors = factorized(), factors.negativePivots <= 1,
+              let y = factors.solve(rhs), let w = factors.solve(u) else { return nil }
         let uy = zip(u, y).reduce(0) { $0 + $1.0 * $1.1 }
         let uw = zip(u, w).reduce(0) { $0 + $1.0 * $1.1 }
         let denominator = 1 + alpha * uw
-        guard denominator != 0 else { return nil }
+        guard factors.negativePivots == 0 ? denominator > 0 : denominator < 0 else { return nil }
         let scale = alpha * uy / denominator
         return zip(y, w).map { $0 - scale * $1 }
     }

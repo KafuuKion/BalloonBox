@@ -151,7 +151,7 @@ struct RoundOpenInflation: Sendable {
         let steps = Swift.max(1, Int((abs(log(air / startAir)) / 0.1).rounded(.up)))
         for step in 1...steps {
             let next = startAir * pow(air / startAir, Double(step) / Double(steps))
-            guard let solved = membrane.equilibrium(freeAir: next, from: start.state) else { return nil }
+            guard let solved = membrane.equilibrium(freeAir: next, from: start) else { return nil }
             start = solved
         }
         return Pose(freeAir: air, volume: start.volume, pressure: start.pressure, collapse: 0, equilibrium: start)
