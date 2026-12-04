@@ -866,6 +866,9 @@ extension PhotoGPUPreview {
         return Rendered(image: image, depth: depth)
     }
 
+    /// The most fragment nodes a frame reserves before its size has a measured count (64 MB).
+    private static let unhintedFragmentLimit = 1 << 21
+
     /// Blended fragments of `rasterizeMaterial` into per-pixel lists, which the composite sorts farther first as the
     /// CPU sorts each pixel's fragments. A depth-writing draw renders alone over a cleared depth attachment, so a
     /// fragment is kept only where it is nearest of the draw's earlier triangles (`transparentDepth`). Within an
@@ -909,11 +912,14 @@ extension PhotoGPUPreview {
         } else if let hint = fragmentHints.withLock({ $0[count] }) {
             capacity = max(1 << 16, hint + hint / 4)
         } else {
+            // The projected boxes of overlapping blended draws add up to far more than their fragments: Alicia 0.51
+            // in the iPhone portrait at 3024x4032 summed to 49.6 million nodes (1.6 GB) for 448 thousand fragments.
+            // Start at most 64 MB; a frame that needs more renders again with its exact count, as for any overflow.
             let covered = blended.reduce(0) { total, index in
                 let bounds = Self.projectedBounds([draws[index]], frame: frame)
                 return total + (bounds.isEmpty ? 0 : bounds.width * bounds.height)
             }
-            capacity = max(1 << 16, min(covered, count * 8))
+            capacity = max(1 << 16, min(covered, count * 8, Self.unhintedFragmentLimit))
         }
         let heads = try buffer(count * 4, false)
         let nodes = try buffer(capacity * fragmentNodeStride, false)
