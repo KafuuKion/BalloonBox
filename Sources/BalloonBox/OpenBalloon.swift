@@ -281,8 +281,9 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
 
     /// Reads the handoff (zip or folder) and derives the model away from the main actor. Round v11 takes a
     /// second or two; a Donut's or Treble's first derivation takes minutes and is then cached by its contents. `progress`
-    /// hears, from the worker, what a long derivation is doing, in words for the person waiting.
-    static func load(from url: URL, expecting reference: SceneDocument.Resource? = nil,
+    /// hears, from the worker, what a long derivation is doing, in words for the person waiting; `lead` says why it
+    /// runs (a first import, or a project opened where this Mac has no cached fit).
+    static func load(from url: URL, expecting reference: SceneDocument.Resource? = nil, lead: String = "首次导入",
                      progress: (@Sendable (String) -> Void)? = nil) async throws -> OpenBalloon {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -301,7 +302,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 }
                 try Task.checkCancellation()
                 let model = try ShellOpenCache.model(for: source) { stage in
-                    progress?("首次导入 \(source.family == .treble ? "Treble" : "Donut")，需几分钟：\(stage)")
+                    progress?("\(lead) \(source.family == .treble ? "Treble" : "Donut")，需几分钟：\(stage)")
                 }
                 return (source.fingerprint, .shell(model))
             }
@@ -314,7 +315,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return try OpenBalloon(resource: try reference ?? .capture(url, sha256: fingerprint), model: model)
     }
 
-    static func restore(_ reference: SceneDocument.Resource) async throws -> OpenBalloon {
-        try await load(from: reference.resolve(), expecting: reference)
+    static func restore(_ reference: SceneDocument.Resource,
+                        progress: (@Sendable (String) -> Void)? = nil) async throws -> OpenBalloon {
+        try await load(from: reference.resolve(), expecting: reference, lead: "本机无拟合缓存，重新拟合", progress: progress)
     }
 }

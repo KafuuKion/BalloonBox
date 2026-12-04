@@ -137,6 +137,12 @@ struct BalloonWorkspaceView: View {
                     Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
                         .help("正在载入文件。点按或使用⌘Z取消。")
                 }
+            } else if let progress = state.restoreProgress {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(progress).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .help("这台 Mac 上没有该充放气气球的拟合缓存（例如换了电脑、清过缓存或程序更新了拟合），需要按批准形重新拟合；完成后再打开只需几秒。")
             }
         }
         ToolbarItem(placement: .navigation) {

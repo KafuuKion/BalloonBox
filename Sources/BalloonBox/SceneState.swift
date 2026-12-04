@@ -215,6 +215,10 @@ final class SceneState {
     private(set) var placementPenetrationIDs: Set<UUID> = []
     var penetrationHighlightIDs: Set<UUID> { placementPenetrationIDs.union(vrm.anchorPenetrationActorIDs) }
     private(set) var unavailableResources: [SceneDocument.Object] = []
+    /// What a project open or relink is waiting on when an inflatable balloon has to be fitted again (no cached fit on
+    /// this Mac): minutes, so the toolbar says so. Keyed so a late report from an earlier operation is dropped.
+    private(set) var restoreProgress: String?
+    @ObservationIgnored private var restoreProgressKey: UUID?
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
     @ObservationIgnored private var membraneDisplayStorage: [UUID: MembraneSnapshot.Display] = [:]
@@ -3665,6 +3669,7 @@ extension SceneState {
     func open(_ document: SceneDocument, prepareWorkspaceAvatars: Bool = false,
               projectURL: URL? = nil, savedPreview: Data? = nil) async throws {
         try document.validate()
+        defer { endRestoreProgress() }
         deferredRoundPadChecks.removeAll()
         let checkpoint = document.checkpoint
         let roundHeldPads = checkpoint?.roundHeldPads ?? []
@@ -3722,7 +3727,7 @@ extension SceneState {
             case .roundOpenBalloon:
                 guard let reference = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
-                    let balloon = try await OpenBalloon.restore(reference)
+                    let balloon = try await OpenBalloon.restore(reference, progress: restoreProgressReporter())
                     kind = .roundOpen(balloon)
                     size = balloon.envelope
                 } catch is CancellationError {
@@ -4225,9 +4230,28 @@ extension SceneState {
     }
 
     /// An OPEN handoff at a new place. It carries no surface state; its gas comes from the record.
+    /// Starts reporting a long fit to the toolbar; the report ends when the returned closure's operation is over.
+    private func restoreProgressReporter() -> @Sendable (String) -> Void {
+        let key = UUID()
+        restoreProgressKey = key
+        return { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.restoreProgressKey == key else { return }
+                self.restoreProgress = text
+            }
+        }
+    }
+
+    private func endRestoreProgress() {
+        restoreProgressKey = nil
+        restoreProgress = nil
+    }
+
     private func relinkOpenBalloon(_ record: SceneDocument.Object, to url: URL, expectedSHA256: String?,
                                         revision: UUID) async throws {
-        let balloon = try await OpenBalloon.load(from: url)
+        defer { endRestoreProgress() }
+        let balloon = try await OpenBalloon.load(from: url, lead: "本机无拟合缓存，重新拟合",
+                                                 progress: restoreProgressReporter())
         if let expectedSHA256, balloon.resource.sha256 != expectedSHA256.lowercased() {
             throw SceneDocument.DocumentError.identityMismatch
         }
