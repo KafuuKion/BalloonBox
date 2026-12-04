@@ -544,21 +544,11 @@ private struct PhotoPreviewView: View {
         }
     }
 
-    @ViewBuilder
     private var refreshControl: some View {
-        let title = photography.isPhotorealistic ? "重新渲染" : "更新预览"
-        if photography.editingPreviewQuality == .standard {
-            Button(title, systemImage: "arrow.clockwise", action: photography.refresh)
-        } else {
-            Menu {
-                Button("更新编辑预览", action: photography.refresh)
-                Button("生成完整画面", action: requestOutputSize)
-            } label: {
-                Label(title, systemImage: "arrow.clockwise")
-            } primaryAction: {
-                if photography.isPhotorealistic { requestOutputSize() } else { photography.refresh() }
-            }
-        }
+        PhotoRefreshControl(model: ObjectIdentifier(photography), photorealistic: photography.isPhotorealistic,
+                            standard: photography.editingPreviewQuality == .standard,
+                            refresh: photography.refresh, requestOutputSize: requestOutputSize)
+            .equatable()
     }
 
     private func previewSizeControl(displayed: PhotoPreviewSize, source: PhotoPreviewSize) -> some View {
@@ -1515,6 +1505,38 @@ private struct PhotoLightingControls: View {
         } set: { color in
             guard let rgb = NSColor(color).usingColorSpace(.extendedSRGB) else { return }
             draft[keyPath: key] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
+        }
+    }
+}
+
+/// The pane's refresh button, or on the lighter tiers a split button that can also make the complete frame.
+/// The pane's body runs for every new photo frame; compared by what it shows, the control is left alone then
+/// instead of rebuilding its AppKit button (and re-laying out the window) on every frame. The actions reach live
+/// models and view state, so an earlier copy of them stays correct.
+private struct PhotoRefreshControl: View, Equatable {
+    let model: ObjectIdentifier
+    let photorealistic: Bool
+    let standard: Bool
+    let refresh: () -> Void
+    let requestOutputSize: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.model == b.model && a.photorealistic == b.photorealistic && a.standard == b.standard
+    }
+
+    var body: some View {
+        let title = photorealistic ? "重新渲染" : "更新预览"
+        if standard {
+            Button(title, systemImage: "arrow.clockwise", action: refresh)
+        } else {
+            Menu {
+                Button("更新编辑预览", action: refresh)
+                Button("生成完整画面", action: requestOutputSize)
+            } label: {
+                Label(title, systemImage: "arrow.clockwise")
+            } primaryAction: {
+                if photorealistic { requestOutputSize() } else { refresh() }
+            }
         }
     }
 }

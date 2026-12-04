@@ -150,11 +150,16 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
     let inspector: Inspector
 
     func makeNSViewController(context: Context) -> WorkspacePanelController {
-        let controller = WorkspacePanelController(
-            scene: NSHostingController(rootView: sceneList),
-            viewport: NSHostingController(rootView: viewport),
-            inspector: NSHostingController(rootView: inspector)
-        )
+        // The split view sizes the panes and holds their minimum widths. A pane that published its SwiftUI size
+        // would make every content change (each new photo frame while dragging) re-lay out the whole window
+        // through Auto Layout, which cost the main thread most of a 120 Hz refresh.
+        let scene = NSHostingController(rootView: sceneList)
+        let viewport = NSHostingController(rootView: viewport)
+        let inspector = NSHostingController(rootView: inspector)
+        scene.sizingOptions = []
+        viewport.sizingOptions = []
+        inspector.sizingOptions = []
+        let controller = WorkspacePanelController(scene: scene, viewport: viewport, inspector: inspector)
         actions.controller = controller
         return controller
     }
@@ -162,6 +167,13 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
     func updateNSViewController(_ controller: WorkspacePanelController, context: Context) {
         // Each hosted view observes the same scene model directly.
         actions.controller = controller
+    }
+
+    /// The panels fill what the window offers; the window's root view holds the minimum size. Answering here keeps
+    /// SwiftUI from measuring the split view's whole subtree through Auto Layout on every layout pass.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: WorkspacePanelController,
+                      context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 1200, height: 780))
     }
 }
 
