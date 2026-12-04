@@ -950,8 +950,9 @@ kernel void matteGuideSharpen(constant MatteFrame& m [[buffer(0)]],
 
 constant float FOREGROUND_MINIMUM_WEIGHT = 1e-6f;
 
-/// `PhotoOcclusionEdgeGuide.upsample8`: eight lanes bilinear between block centres.
-inline void matteUpsample8(constant MatteFrame& m, device const float* lanes, int x, int y, thread float* out) {
+/// `PhotoOcclusionEdgeGuide.upsample8` (and `upsample` from lane `first`): `n` lanes bilinear between block centres.
+inline void matteUpsampleLanes(constant MatteFrame& m, device const float* lanes, int first, int n, int x, int y,
+                               thread float* out) {
     int bw = m.blocks.w - m.blocks.y, bh = m.blocks.z - m.blocks.x, count = bw * bh;
     float step = float(m.guide.y);
     float u = (float(x) + 0.5f) / step - 0.5f - float(m.blocks.y);
@@ -960,12 +961,16 @@ inline void matteUpsample8(constant MatteFrame& m, device const float* lanes, in
     int x0 = min(bw - 1, max(0, int(fu))), x1 = min(bw - 1, max(0, int(fu) + 1));
     int y0 = min(bh - 1, max(0, int(fv))), y1 = min(bh - 1, max(0, int(fv) + 1));
     float tx = u - fu, ty = v - fv;
-    for (int k = 0; k < 8; k++) {
-        int base = k * count;
+    for (int k = 0; k < n; k++) {
+        int base = (first + k) * count;
         float top = lanes[base + y0 * bw + x0] * (1 - tx) + lanes[base + y0 * bw + x1] * tx;
         float bottom = lanes[base + y1 * bw + x0] * (1 - tx) + lanes[base + y1 * bw + x1] * tx;
         out[k] = top * (1 - ty) + bottom * ty;
     }
+}
+
+inline void matteUpsample8(constant MatteFrame& m, device const float* lanes, int x, int y, thread float* out) {
+    matteUpsampleLanes(m, lanes, 0, 8, x, y, out);
 }
 
 /// `PhotoOcclusionForeground.estimate`: the blur-fusion foreground (Forte and Pitié 2021), kept between the pixel and
@@ -1030,7 +1035,7 @@ kernel void matteCoverage(constant MatteFrame& m [[buffer(0)]],
     int x = m.region.y + int(gid.x), y = m.region.x + int(gid.y);
     float q = edge[local];
     float result = q;
-    if (m.proximity.w == 0 || sigma[local] < 0.5f) {
+    if (m.proximity.w == 0 || fabs(sigma[local]) < 0.5f) {
         float mb = matteUpsample1(m, band, x, y);
         if (mb > 0 && mb < 1) {
             float l[8];
@@ -1067,9 +1072,16 @@ kernel void matteForegroundBlocks(constant MatteFrame& m [[buffer(0)]],
             float3 pixel = float3(plate[uint(y) * m.size.x + uint(x)].xyz);
             float3 foreground = pixel, background = pixel;
             if (narrow != 0) {
-                float l[8];
-                matteUpsample8(m, wide, x, y, l);
-                foreground = matteForegroundEstimate(l, a, pixel, background);
+                // A fully covered pixel is its own foreground; an uncovered one needs only the window background.
+                if (a <= 0) {
+                    float l[4];
+                    matteUpsampleLanes(m, wide, 4, 4, x, y, l);
+                    background = l[0] > FOREGROUND_MINIMUM_WEIGHT ? float3(l[1], l[2], l[3]) / l[0] : pixel;
+                } else if (a < 1) {
+                    float l[8];
+                    matteUpsample8(m, wide, x, y, l);
+                    foreground = matteForegroundEstimate(l, a, pixel, background);
+                }
             }
             fa += a;
             f += a * foreground;
@@ -1104,7 +1116,8 @@ inline float matteModelSigma(constant MatteFrame& m, float mapDepth) {
     return analysis * m.proximity.z / m.model.w;
 }
 
-/// Each pixel carries its occluder's measured blur.
+/// Each pixel carries its occluder's measured blur; beyond the blur's reach, its negative (BB-D30's colour band skips
+/// out-of-focus occluders; the blur skips anything under half a pixel).
 kernel void matteSigma(constant MatteFrame& m [[buffer(0)]],
                        device const int* sites [[buffer(1)]],
                        device const float* mapDepth [[buffer(2)]],
@@ -1121,7 +1134,7 @@ kernel void matteSigma(constant MatteFrame& m [[buffer(0)]],
         float limit = m.depth.y;
         if (dx * dx + dy * dy <= int(ceil(limit * limit))) {
             float own = min(m.depth.z, m.depth.w * matteModelSigma(m, mapDepth[site]));
-            if (own >= 0.5f && sqrt(float(dx * dx + dy * dy)) <= 2.5f * own + 1) value = own;
+            if (own >= 0.5f) value = sqrt(float(dx * dx + dy * dy)) <= 2.5f * own + 1 ? own : -own;
         }
     }
     sigma[local] = value;

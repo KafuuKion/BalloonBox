@@ -196,8 +196,16 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                                     let pixel = SIMD3(value.x, value.y, value.z)
                                     var foreground = pixel, background = pixel
                                     if let source {
-                                        let lanes = Self.upsample8(UnsafeBufferPointer(source.buffer), x: x, y: y, step: s, grid: grid)
-                                        (foreground, background) = PhotoOcclusionForeground.estimate(lanes, alpha: a, pixel: pixel)
+                                        // A fully covered pixel is its own foreground; an uncovered one needs only B̂.
+                                        let lanes = UnsafeBufferPointer(source.buffer)
+                                        if a <= 0 {
+                                            let l = Self.upsample(UnsafeBufferPointer(rebasing: lanes[(4 * count)...]),
+                                                                  x: x, y: y, step: s, grid: grid)
+                                            background = PhotoOcclusionForeground.windowMean(l, pixel: pixel)
+                                        } else if a < 1 {
+                                            let l = Self.upsample8(lanes, x: x, y: y, step: s, grid: grid)
+                                            (foreground, background) = PhotoOcclusionForeground.estimate(l, alpha: a, pixel: pixel)
+                                        }
                                     }
                                     fa += a
                                     f += a * foreground
@@ -233,7 +241,8 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
     }
 
     /// The refined edge with its coverage taken from colour in the band around it (`PhotoOcclusionForeground.coverage`),
-    /// where the occluder is in focus (`sigma` under half a pixel, or no measured blur).
+    /// where the occluder is in focus: its measured blur `sigma` (negative beyond the blur's reach) is under half a
+    /// pixel, or there is no measured blur. An out-of-focus occluder's edge is the measured blur's.
     func cover(edge: [Float], wide: (lanes: [Float], band: [Float]), sigma: [Float]?, plate: LinearPhotoImage,
                region: PhotoPixelBounds) -> [Float] {
         let (rw, rh, s, grid) = (region.width, region.height, step, blocks(region))
@@ -250,7 +259,7 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                             let y = region.top + row
                             for x in region.left..<region.right {
                                 let local = row * rw + x - region.left
-                                if let sigma, sigma[local] >= 0.5 { continue }
+                                if let sigma, abs(sigma[local]) >= 0.5 { continue }
                                 let m = Self.upsample1(UnsafeBufferPointer(band.buffer), x: x, y: y, step: s, grid: grid)
                                 guard m > 0, m < 1 else { continue }
                                 let l = Self.upsample8(UnsafeBufferPointer(lanes.buffer), x: x, y: y, step: s, grid: grid)
@@ -433,11 +442,16 @@ struct PhotoOcclusionForeground: Sendable {
     /// The narrow pass's box-filtered block means, channel-major.
     let lanes: [Float]
 
+    /// A window mean from its weight and weighted colour lanes, or the pixel itself without samples.
+    @inline(__always) static func windowMean(_ l: SIMD4<Float>, pixel: SIMD3<Float>) -> SIMD3<Float> {
+        l[0] > minimumWeight ? SIMD3(l[1], l[2], l[3]) / l[0] : pixel
+    }
+
     /// The blur-fusion foreground and the window background of one pixel from its upsampled lanes.
     @inline(__always) static func estimate(_ l: SIMD8<Float>, alpha a: Float, pixel: SIMD3<Float>)
         -> (foreground: SIMD3<Float>, background: SIMD3<Float>) {
-        let mean = l[0] > minimumWeight ? SIMD3(l[1], l[2], l[3]) / l[0] : pixel
-        let background = l[4] > minimumWeight ? SIMD3(l[5], l[6], l[7]) / l[4] : pixel
+        let mean = windowMean(l.lowHalf, pixel: pixel)
+        let background = windowMean(l.highHalf, pixel: pixel)
         let residual = pixel - a * mean - (1 - a) * background
         let foreground = mean + a * residual
         return (simd_clamp(foreground, simd_min(pixel, mean), simd_max(pixel, mean)), background)

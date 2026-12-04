@@ -508,7 +508,8 @@ struct PhotoOcclusionRefinement: Sendable {
             for local in 0..<count where hard[local] == 1 {
                 own[local] = min(cap, settings.blurStrength * model.sigma(mapDepth: mapDepth[local], renderLongEdge: long))
             }
-            // An edge carries the blur of its occluder: the nearest hidden pixel across the edge.
+            // An edge carries the blur of its occluder: the nearest hidden pixel across the edge. Beyond the blur's
+            // reach the pixel keeps its value, and records −σ: its occluder is out of focus (BB-D30's colour band).
             let occluder = Self.nearestSites(width: rw, height: rh, limit: Float(reach)) { hard[$0] == 1 }
             var blur = [Float](repeating: 0, count: count)
             for local in 0..<count {
@@ -517,10 +518,11 @@ struct PhotoOcclusionRefinement: Sendable {
                 let s = own[Int(site)]
                 guard s >= 0.5 else { continue }
                 let dx = Float(local % rw - Int(site) % rw), dy = Float(local / rw - Int(site) / rw)
-                if (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 { blur[local] = s }
+                blur[local] = (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 ? s : -s
             }
             sigma = blur
         }
+        let sigmaDone = ContinuousClock.now
         // BB-D30: near an in-focus edge the coverage follows the photo's colour, as a matting tool's edge band does.
         let wide = if decontaminates, let guide, let plate {
             guide.foregroundWide(edge: edge, plate: plate, region: region)
@@ -574,7 +576,8 @@ struct PhotoOcclusionRefinement: Sendable {
             func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
             PhotoGPU.log("CPU matte \(rw)x\(rh): covered \(ms(coveredDone - started)), copy \(ms(copied - coveredDone)), " +
                          "sites \(ms(sited - copied)), hard \(ms(hardDone - sited)) ms, edge \(ms(refined - hardDone)) ms, " +
-                         "coverage \(ms(colored - refined)) ms, blur \(ms(blurred - colored)) ms, " +
+                         "sigma \(ms(sigmaDone - refined)) ms, coverage \(ms(colored - sigmaDone)) ms, " +
+                         "blur \(ms(blurred - colored)) ms, " +
                          "foreground \(ms(estimated - blurred)) ms, " +
                          "rest \(ms(ContinuousClock.now - estimated)) ms")
         }
