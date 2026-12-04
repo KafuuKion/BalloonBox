@@ -61,7 +61,8 @@ enum PropRigidDynamics {
                 } else {
                     self = .mesh(surface)
                 }
-            case .vrm:
+            // The inflatable balloon has no rigid collider (BX-42): its membrane meets only its own gas.
+            case .roundOpen, .vrm:
                 return nil
             }
         }

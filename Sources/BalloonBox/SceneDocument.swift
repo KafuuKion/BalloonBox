@@ -56,9 +56,11 @@ struct SceneDocument: Codable, Equatable, Sendable {
     struct Object: Codable, Equatable, Sendable {
         enum Kind: String, Codable, Sendable {
             case balloon, sphere, box, usdProp, usdBalloon
+            /// BX-42: a Round v11 OPEN balloon; its resource is the handoff zip or folder.
+            case roundOpenBalloon
 
             var isImported: Bool { self == .usdProp || self == .usdBalloon }
-            var isBalloon: Bool { self == .balloon || self == .usdBalloon }
+            var isBalloon: Bool { self == .balloon || self == .usdBalloon || self == .roundOpenBalloon }
         }
 
         let id: UUID
@@ -73,12 +75,16 @@ struct SceneDocument: Codable, Equatable, Sendable {
         /// BX-38: present and true only when the object was taken out of physics. Older files
         /// have no key and keep physics on; older apps ignore the key.
         var physicsOff: Bool? = nil
+        /// The gas of an inflatable balloon (BX-42); absent for every other kind.
+        var inflation: SceneObject.Inflation? = nil
 
         fileprivate var isValid: Bool {
-            position.allFinite && rotationDegrees.allFinite && size.allFinite &&
-            size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
-            (kind.isImported ? resource?.isStaticModelReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0) &&
-            (!isPhotographySet || kind == .usdProp)
+            guard position.allFinite && rotationDegrees.allFinite && size.allFinite &&
+                size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
+                (!isPhotographySet || kind == .usdProp) else { return false }
+            if kind == .roundOpenBalloon { return resource?.isValid == true && inflation?.isValid == true }
+            return inflation == nil &&
+                (kind.isImported ? resource?.isStaticModelReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0)
         }
     }
 

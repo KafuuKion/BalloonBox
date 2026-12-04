@@ -8,6 +8,7 @@ struct SceneObject: Identifiable, Equatable {
         case sphere
         case box
         case imported(ImportedModel)
+        case roundOpen(RoundOpenBalloon)
         case vrm
 
         var displayName: String {
@@ -16,9 +17,24 @@ struct SceneObject: Identifiable, Equatable {
             case .sphere: "球体"
             case .box: "方块"
             case .imported: "3D物体"
+            case .roundOpen: RoundOpenBalloon.displayName
             case .vrm: "VRM人物"
             }
         }
+
+        var roundOpenBalloon: RoundOpenBalloon? {
+            if case .roundOpen(let balloon) = self { balloon } else { nil }
+        }
+    }
+
+    /// BX-42: the gas of an inflatable balloon, in cubic metres at atmospheric pressure. Running
+    /// physics moves `air` toward `target` (in at `rate` per second; out through the open mouth).
+    struct Inflation: Codable, Equatable, Sendable {
+        var air: Double
+        var target: Double
+        var rate: Double
+
+        var isValid: Bool { air.isFinite && target.isFinite && rate.isFinite && air > 0 && target > 0 && rate > 0 }
     }
 
     let id: UUID
@@ -38,8 +54,10 @@ struct SceneObject: Identifiable, Equatable {
     /// viewport and in photography, and is neither moved by nor an obstacle to anything.
     /// Independent of `fixed` and the global pause.
     var physicsEnabled = true
+    /// Present for an inflatable balloon only.
+    var inflation: Inflation?
 
-    var isBalloon: Bool { kind == .balloon || importedAsBalloon }
+    var isBalloon: Bool { kind == .balloon || importedAsBalloon || kind.roundOpenBalloon != nil }
 
     /// Takes part in physics: moves when free, blocks others, and counts for penetration.
     var participatesInPhysics: Bool { physicsEnabled && kind != .vrm }
@@ -50,7 +68,8 @@ struct SceneObject: Identifiable, Equatable {
         switch kind {
         case .balloon, .sphere, .box: true
         case .imported(let model): importedAsBalloon || model.rigidContact != nil
-        case .vrm: false
+        // Held at its mouth while it fills and empties; it is not a rigid body.
+        case .roundOpen, .vrm: false
         }
     }
 
@@ -72,14 +91,15 @@ struct SceneObject: Identifiable, Equatable {
     /// Pose and motion: what a drag or a running step changes.
     func hasSamePose(as other: Self) -> Bool {
         position == other.position && rotationDegrees == other.rotationDegrees &&
-            velocity == other.velocity && angularVelocity == other.angularVelocity
+            velocity == other.velocity && angularVelocity == other.angularVelocity && inflation?.air == other.inflation?.air
     }
 
     /// Identity, geometry and display fields.
     func hasSameStructure(as other: Self) -> Bool {
         id == other.id && kind == other.kind && name == other.name && size == other.size && fixed == other.fixed &&
             isPhotographySet == other.isPhotographySet && importedAsBalloon == other.importedAsBalloon &&
-            physicsEnabled == other.physicsEnabled
+            physicsEnabled == other.physicsEnabled && inflation?.target == other.inflation?.target &&
+            inflation?.rate == other.inflation?.rate
     }
 }
 
@@ -698,6 +718,53 @@ final class SceneState {
         let id = insert(object)
         if let ready { offerMembraneViewport(ready) }
         return id
+    }
+
+    /// BX-42: places a Round v11 OPEN balloon held at its mouth, at the Normal endpoint.
+    @discardableResult
+    func placeRoundOpenBalloon(_ balloon: RoundOpenBalloon) -> UUID {
+        let rightEdge = max(propRightEdge, vrm.rightEdge)
+        let air = balloon.air(at: .normal)
+        let size = balloon.envelope
+        let count = objects.count(where: { $0.kind.roundOpenBalloon != nil })
+        let name = count == 0 ? RoundOpenBalloon.displayName : "\(RoundOpenBalloon.displayName) \(count + 1)"
+        // The mouth 10 cm above the floor, the MAX balloon's box centred on the object's origin.
+        var object = SceneObject(kind: .roundOpen(balloon), name: name,
+                                 position: SIMD3(rightEdge + 0.2 + size.x / 2, 0.1 + size.y / 2, 0), size: size)
+        object.inflation = SceneObject.Inflation(air: air, target: air, rate: 1e-3)
+        return insert(object)
+    }
+
+    /// Sets the gas an inflatable balloon heads for. Running physics moves it there over time;
+    /// while paused, or with the balloon out of physics, it takes that amount at once.
+    func setInflationTarget(_ target: Double, for id: UUID) {
+        guard let index = objects.firstIndex(where: { $0.id == id }), var inflation = objects[index].inflation,
+              let balloon = objects[index].kind.roundOpenBalloon, target.isFinite else { return }
+        let clamped = min(max(target, balloon.air(at: .deflated)), balloon.air(at: .max) * 1.05)
+        inflation.target = clamped
+        if isPaused || !objects[index].participatesInPhysics, balloon.pose(air: clamped) != nil { inflation.air = clamped }
+        objects[index].inflation = inflation
+    }
+
+    func setInflationRate(_ rate: Double, for id: UUID) {
+        guard let index = objects.firstIndex(where: { $0.id == id }), objects[index].inflation != nil,
+              rate.isFinite, rate > 0 else { return }
+        objects[index].inflation?.rate = rate
+    }
+
+    /// Moves the gas of running inflatable balloons. Quasi-static: each step solves a new equilibrium.
+    private func advanceInflations(by delta: Float) {
+        var updated = objects
+        var changed = false
+        for index in updated.indices {
+            guard let inflation = updated[index].inflation, inflation.air != inflation.target,
+                  updated[index].participatesInPhysics, let balloon = updated[index].kind.roundOpenBalloon,
+                  let pose = balloon.advance(air: inflation.air, toward: inflation.target, rate: inflation.rate,
+                                             by: Double(min(delta, 4 * Self.step))) else { continue }
+            updated[index].inflation?.air = pose.freeAir
+            changed = true
+        }
+        if changed { objects = updated }
     }
 
     #if BALLOONBOX_OFFSCREEN
@@ -2620,6 +2687,7 @@ final class SceneState {
         validateRunningRoundAnchorPlacement()
         guard !isPaused else { return }
         vrm.advance(by: Double(delta))
+        advanceInflations(by: delta)
         // Objects taken out of physics (BX-38) keep their pose and surface and are skipped
         // as bodies, obstacles, platforms and membranes alike.
         let outOfPhysics = Set(objects.lazy.filter { !$0.participatesInPhysics }.map(\.id))
@@ -3330,6 +3398,9 @@ extension SceneState {
                     throw PhotoCheckError("无法保存「\(object.name)」的原文件引用，请重新导入该模型。")
                 }
                 resource = reference
+            case .roundOpen(let balloon):
+                kind = .roundOpenBalloon
+                resource = balloon.resource
             case .vrm:
                 throw SceneDocument.DocumentError.invalidContents
             }
@@ -3337,7 +3408,7 @@ extension SceneState {
                                         position: object.position, rotationDegrees: object.rotationDegrees,
                                         size: object.size, fixed: object.fixed,
                                         isPhotographySet: object.isPhotographySet, resource: resource,
-                                        physicsOff: object.physicsEnabled ? nil : true)
+                                        physicsOff: object.physicsEnabled ? nil : true, inflation: object.inflation)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
         let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint, holdingPlayback: holdingPlayback)
@@ -3506,6 +3577,18 @@ extension SceneState {
                     }
                     kind = .imported(model)
                     size = model.size
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    missing.append(record)
+                    continue
+                }
+            case .roundOpenBalloon:
+                guard let reference = record.resource else { throw SceneDocument.DocumentError.invalidContents }
+                do {
+                    let balloon = try await RoundOpenBalloon.restore(reference)
+                    kind = .roundOpen(balloon)
+                    size = balloon.envelope
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -3850,6 +3933,11 @@ extension SceneState {
             throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
         }
         let revision = openedDocumentRevision
+        if record.kind == .roundOpenBalloon {
+            try await relinkRoundOpenBalloon(record, to: url, expectedSHA256: allowUnverified ? nil : original.sha256,
+                                             revision: revision)
+            return
+        }
         let model = try await ImportedModel.loadReplacement(from: url, expectedSHA256: original.sha256,
                                                             allowUnverified: allowUnverified)
         try Task.checkCancellation()
@@ -4000,6 +4088,29 @@ extension SceneState {
         }
     }
 
+    /// A Round v11 OPEN handoff at a new place. It carries no surface state; its gas comes from the record.
+    private func relinkRoundOpenBalloon(_ record: SceneDocument.Object, to url: URL, expectedSHA256: String?,
+                                        revision: UUID) async throws {
+        let balloon = try await RoundOpenBalloon.load(from: url)
+        if let expectedSHA256, balloon.resource.sha256 != expectedSHA256.lowercased() {
+            throw SceneDocument.DocumentError.identityMismatch
+        }
+        try Task.checkCancellation()
+        guard revision == openedDocumentRevision, let missingIndex = unavailableResources.firstIndex(of: record),
+              !objects.contains(where: { $0.id == record.id }) else {
+            throw PhotoCheckError("该资源已更新，请从场景层级重新选择。")
+        }
+        let object = restoredObject(record, kind: .roundOpen(balloon), size: balloon.envelope,
+                                    body: unavailableBodies.removeValue(forKey: record.id))
+        objects = inDocumentOrder(objects + [object], id: \.id)
+        if unavailableSelection == record.id {
+            if selection == nil { selection = record.id }
+            unavailableSelection = nil
+        }
+        unavailableResources.remove(at: missingIndex)
+        requiredPhysicsResources.remove(record.id)
+    }
+
     private func restoredObject(_ record: SceneDocument.Object, kind: SceneObject.Kind, size: SIMD3<Float>,
                                 body: SceneDocument.Checkpoint.Body?) -> SceneObject {
         var object = SceneObject(id: record.id, kind: kind, name: record.name, position: record.position,
@@ -4007,6 +4118,7 @@ extension SceneState {
         object.importedAsBalloon = record.kind == .usdBalloon
         object.isPhotographySet = record.isPhotographySet
         object.physicsEnabled = record.physicsOff != true || kind == .vrm
+        object.inflation = record.inflation
         object.velocity = body?.velocity ?? .zero
         object.angularVelocity = body?.angularVelocity ?? .zero
         return object
@@ -4038,8 +4150,7 @@ private enum PreviewPhysics {
         resolveFloor(for: &balloon)
         for obstacle in obstacles {
             switch obstacle.kind {
-            case .balloon: break
-            case .vrm: break
+            case .balloon, .roundOpen, .vrm: break
             case .sphere: resolveSphere(obstacle, for: &balloon)
             case .box:
                 resolveBox(center: .zero, halfSize: obstacle.size / 2, on: obstacle, for: &balloon)

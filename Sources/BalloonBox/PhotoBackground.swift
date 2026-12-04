@@ -1648,6 +1648,14 @@ final class PhotoBackground {
                 color = [105, 130, 176, 255]
             case .vrm:
                 continue  // The immutable VRM snapshot supplies its geometry to this render.
+            case .roundOpen(let balloon):
+                guard let air = object.inflation?.air, let surface = balloon.mesh(air: air) else {
+                    incomplete.append(object.name)
+                    continue
+                }
+                mesh = surface
+                size = .one
+                color = [240, 69, 84, 255]
             case .imported(let model):
                 let geometry = model.photoParts()
                 if geometry.isIncomplete { incomplete.append(object.name) }

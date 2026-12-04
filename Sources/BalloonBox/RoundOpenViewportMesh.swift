@@ -1,0 +1,60 @@
+import RealityKit
+import simd
+
+/// The workspace copy of a Round v11 OPEN balloon (BX-42). Its topology does not change with the
+/// gas, so each new pose rewrites the vertex buffer and the picking box only.
+@MainActor
+final class RoundOpenViewportMesh {
+    private struct Vertex {
+        var position: SIMD3<Float>
+        var normal: SIMD3<Float>
+    }
+
+    let entity: ModelEntity
+    private let mesh: LowLevelMesh
+    private let indexCount: Int
+    private(set) var air: Double
+
+    init(_ source: PhotoMesh, air: Double, material: any Material) throws {
+        let layout = LowLevelMesh.Layout(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)
+        let attributes: [LowLevelMesh.Attribute] = [
+            .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position) ?? 0),
+            .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal) ?? 16),
+        ]
+        let descriptor = LowLevelMesh.Descriptor(vertexCapacity: source.positions.count, vertexAttributes: attributes,
+                                                 vertexLayouts: [layout], indexCapacity: source.indices.count)
+        mesh = try LowLevelMesh(descriptor: descriptor)
+        indexCount = source.indices.count
+        mesh.withUnsafeMutableIndices { raw in source.indices.withUnsafeBytes { raw.copyMemory(from: $0) } }
+        self.air = air
+        entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [material])
+        write(source)
+    }
+
+    func update(_ source: PhotoMesh, air: Double) {
+        guard source.indices.count == indexCount else { return }
+        write(source)
+        self.air = air
+    }
+
+    private func write(_ source: PhotoMesh) {
+        let normals = source.normals ?? []
+        var lower = SIMD3<Float>(repeating: .infinity)
+        var upper = SIMD3<Float>(repeating: -.infinity)
+        mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
+            let vertices = raw.bindMemory(to: Vertex.self)
+            for index in source.positions.indices {
+                let position = source.positions[index]
+                vertices[index] = Vertex(position: position, normal: index < normals.count ? normals[index] : [0, 1, 0])
+                lower = simd_min(lower, position)
+                upper = simd_max(upper, position)
+            }
+        }
+        let bounds = BoundingBox(min: lower, max: upper)
+        mesh.parts.replaceAll([.init(indexOffset: 0, indexCount: indexCount, materialIndex: 0, bounds: bounds)])
+        // Picking follows the balloon's current size.
+        var collision = CollisionComponent(shapes: [ShapeResource.generateBox(size: bounds.extents).offsetBy(translation: bounds.center)])
+        collision.filter = .pickingOnly
+        entity.components.set(collision)
+    }
+}

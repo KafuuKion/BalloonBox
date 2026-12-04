@@ -105,7 +105,7 @@ enum OffscreenCommands {
             try PropRigidInteractionCheck.run()
         case "--offscreen-round-open-check":
             guard arguments.count == 4 else { usage("--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory>") }
-            try RoundOpenInflationCheck.run(source: url(2), output: url(3))
+            try await RoundOpenInflationCheck.run(source: url(2), output: url(3))
         case "--offscreen-membrane-check":
             guard arguments.count == 4 else { usage("--offscreen-membrane-check <ContactPads.usdz> <output-directory>") }
             try await MembraneSceneCheck.run(modelURL: url(2), outputDirectory: url(3))

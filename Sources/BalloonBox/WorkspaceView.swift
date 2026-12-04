@@ -7,12 +7,13 @@ struct BalloonWorkspaceView: View {
     let documentOpenEvents: WorkspaceDocumentOpenEvents
 
     private enum ImportKind: Equatable {
-        case model, balloon, vrm, vrmPhoto
+        case model, balloon, roundOpen, vrm, vrmPhoto
 
         var contentTypes: [UTType] {
             switch self {
             case .model: [.usdz] + ["glb", "gltf"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             case .balloon: [.usdz]
+            case .roundOpen: [.zip, .folder]
             case .vrm, .vrmPhoto: ["vrm", "glb"].compactMap { UTType(filenameExtension: $0, conformingTo: .data) }
             }
         }
@@ -157,6 +158,9 @@ struct BalloonWorkspaceView: View {
                 }
                 Button { chooseFile(.balloon) } label: {
                     BalloonIcon.label("导入USDZ气球…")
+                }
+                Button { chooseFile(.roundOpen) } label: {
+                    BalloonIcon.label("导入充放气气球（Round v11）…")
                 }
                 Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
                 Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
@@ -447,6 +451,10 @@ struct BalloonWorkspaceView: View {
             case .model, .balloon:
                 let asBalloon = importKind == .balloon
                 state.sceneHistory?.startModelImport(asBalloon ? "导入USDZ气球" : "导入3D物体", from: url, asBalloon: asBalloon) { error in
+                    importError = error.localizedDescription
+                }
+            case .roundOpen:
+                state.sceneHistory?.startRoundOpenImport(from: url) { error in
                     importError = error.localizedDescription
                 }
             case .vrm, .vrmPhoto:
@@ -1755,7 +1763,9 @@ private struct ObjectInspector: View {
                         LabeledContent("此人物发束", value: state.vrm.isSpringPaused(for: object.id) ? "已独立暂停" : "跟随场景物理")
                     }
                     if object.isBalloon {
-                        if case .imported(let model) = object.kind {
+                        if case .roundOpen(let balloon) = object.kind {
+                            RoundOpenInflationControls(state: state, objectID: object.id, balloon: balloon)
+                        } else if case .imported(let model) = object.kind {
                             LabeledContent("几何", value: "原始USDZ网格")
                             if object.authoredMouthInWorkspace != nil {
                                 Button("以气嘴为观察中心") {
@@ -2017,7 +2027,7 @@ private struct ObjectNameEditor: View {
 private extension SceneObject.Kind {
     var symbol: String {
         switch self {
-        case .balloon: BalloonIcon.fallbackSymbol
+        case .balloon, .roundOpen: BalloonIcon.fallbackSymbol
         case .sphere: "circle"
         case .box: "cube"
         case .imported: "cube.transparent"

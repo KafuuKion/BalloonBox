@@ -361,6 +361,7 @@ final class WorkspaceARView: ARView {
     private var entities: [UUID: Entity] = [:]
     private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
+    private var roundOpenVisuals: [UUID: RoundOpenViewportMesh] = [:]
     private var importedMembraneVisuals: [UUID: ImportedMembraneVisual] = [:]
     private var preparedRoundPadVisuals: [UUID: (id: UUID, bridge: ImportedMembraneViewportMesh)] = [:]
     private var originalMembraneBridges: [UUID: ImportedMembraneViewportMesh] = [:]
@@ -516,6 +517,7 @@ final class WorkspaceARView: ARView {
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
+            roundOpenVisuals.removeValue(forKey: id)
             removeImportedMembraneVisual(for: id, restoringOriginal: false)
             originalMembraneBridges.removeValue(forKey: id)
         }
@@ -540,6 +542,7 @@ final class WorkspaceARView: ARView {
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
+            updateInflation(of: object)
             updateMembranes(of: object, on: entity, membranes: membranes, importedMembranes: importedMembranes)
         }
 
@@ -596,6 +599,7 @@ final class WorkspaceARView: ARView {
         observeObjectPoses(of: state)
         for object in state.objectsIgnoringPose {
             if let entity = entities[object.id] { updatePlacement(of: object, on: entity) }
+            updateInflation(of: object)
             if let outline = placementOutlines[object.id] { updatePlacement(of: object, on: outline) }
         }
         // `update` adds and removes avatars; this follows their placement and presented pose.
@@ -653,6 +657,13 @@ final class WorkspaceARView: ARView {
             updateMembranes(of: object, on: entity, membranes: membranes, importedMembranes: importedMembranes)
         }
         updateSurfaceMarkers()
+    }
+
+    /// An inflatable balloon's surface follows its gas (BX-42).
+    private func updateInflation(of object: SceneObject) {
+        guard let visual = roundOpenVisuals[object.id], let air = object.inflation?.air, visual.air != air,
+              let balloon = object.kind.roundOpenBalloon, let mesh = balloon.mesh(air: air) else { return }
+        visual.update(mesh, air: air)
     }
 
     private func updatePlacement(of object: SceneObject, on entity: Entity) {
@@ -1059,14 +1070,21 @@ final class WorkspaceARView: ARView {
 
         case .imported(let model):
             root.addChild(model.makeEntity())
+        case .roundOpen(let balloon):
+            // Its picking box follows the gas; see RoundOpenViewportMesh.
+            if let air = object.inflation?.air, let mesh = balloon.mesh(air: air),
+               let visual = try? RoundOpenViewportMesh(mesh, air: air, material: balloonMaterial()) {
+                root.addChild(visual.entity)
+                roundOpenVisuals[object.id] = visual
+            }
         case .vrm:
             return root  // The avatar frame bridge manages its entity and picking shapes.
         }
 
-        root.generateCollisionShapes(recursive: true)
+        if object.kind.roundOpenBalloon == nil { root.generateCollisionShapes(recursive: true) }
         Self.limitToPicking(root)
         switch object.kind {
-        case .imported: break
+        case .imported, .roundOpen: break
         default: root.scale = object.size
         }
         objectRoot.addChild(root)
@@ -3045,6 +3063,12 @@ extension SceneViewport {
     }
 
     @MainActor
+    static func captureRoundOpenOffscreen(state: SceneState, id: UUID, airs: [Double], output: URL) async throws -> [URL] {
+        let (viewport, window) = try makeOffscreenViewport()
+        return try await viewport.captureRoundOpen(state: state, id: id, airs: airs, in: window, output: output)
+    }
+
+    @MainActor
     private static func makeOffscreenViewport() throws -> (WorkspaceARView, NSWindow) {
         guard hasMetalDevice else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         let application = NSApplication.shared
@@ -3457,6 +3481,26 @@ extension WorkspaceARView {
         state.selection = nil
         updateViewport()
         try await captureOffscreen(in: window, to: snapshotURL)
+    }
+
+    /// BX-42: frames an inflatable balloon once, then renders it at each gas amount (paused, so each applies at once).
+    fileprivate func captureRoundOpen(state: SceneState, id: UUID, airs: [Double], in window: NSWindow,
+                                      output: URL) async throws -> [URL] {
+        state.isPaused = true
+        update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false,
+               framingRequest: 0)
+        update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false,
+               framingRequest: 1)
+        var urls: [URL] = []
+        for (index, air) in airs.enumerated() {
+            state.setInflationTarget(air, for: id)
+            update(state: state, objects: state.objects, selection: id, tool: state.transformTool, showsOverlays: false,
+                   framingRequest: 1)
+            let url = output.appending(path: "round-open-viewport-\(index).png")
+            try await captureOffscreen(in: window, to: url)
+            urls.append(url)
+        }
+        return urls
     }
 
     private func captureOffscreen(in window: NSWindow, to url: URL) async throws {

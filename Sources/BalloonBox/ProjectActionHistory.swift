@@ -493,6 +493,13 @@ final class ProjectActionHistory {
         }
     }
 
+    /// Derives the Round v11 OPEN inflation from its handoff (a zip or folder) off the main thread (BX-42).
+    func startRoundOpenImport(from url: URL, onError: @escaping (Error) -> Void) {
+        startImport(load: { try await RoundOpenBalloon.load(from: url) }, commit: { history, balloon in
+            history.perform("导入充放气气球") { history.scene.placeRoundOpenBalloon(balloon) }
+        }, onError: onError)
+    }
+
     @discardableResult
     func startVRMImport(from url: URL, showPhotography: Bool, preservePhotography: Bool = false,
                         dropBatch: UUID? = nil, onError: @escaping (Error) -> Void) -> Task<Void, Never>? {

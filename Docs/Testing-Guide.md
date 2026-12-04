@@ -43,6 +43,7 @@ out="$(mktemp -d)"
 | 气球资产过渡包（Round P、Heart Normal #2、Donut 等） | 用户提供的 `Docs/BalloonBox-Balloon-Asset-Transition-2026-12-02.zip`，解压到项目外 |
 | VRM 测试人物 | 用户提供的 `Docs/BalloonBox-Test-VRM-Handoff/`（Alicia 0.51、VRM 1.0 Twist） |
 | WidePad | `Docs/WidePad_r866.usdz`（本机排除在 Git 外） |
+| Round v11 解开态交接包 | 用户提供的 `Docs/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip`（本机排除在 Git 外），直接传 zip 即可 |
 
 ## 3. 无窗口检查
 
@@ -58,6 +59,7 @@ out="$(mktemp -d)"
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |
 | 气球膜、施力、锚点 | `--offscreen-balloon-surface-check $out <压具.usdz> <气球.usdz>…`、`--offscreen-free-balloon-check $out <气球.usdz>…` | torus 夹具、Round P、Heart Normal #2 |
 | 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz round_normal_open.usdz Docs/WidePad_r866.usdz` | 过渡包、WidePad |
+| 充放气气球（BX-42） | `--offscreen-round-open-check <交接包.zip> $out` | 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；写出报告和侧视图 |
 | 项目存档与重开 | `--offscreen-project-checkpoint-save …`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录>` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md) |
 | 照片合成与导出 | `--offscreen-photo-check`、`--offscreen-photo-export-check depth.heic $out`、`--offscreen-object-png-check $out` | |
 | EXIF 与 HDR | `--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，然后 `--offscreen-photo-hdr-read $out/first.heic` | HDR 回读要求画面有高光；没有高光的人像照片会不通过，属正常 |

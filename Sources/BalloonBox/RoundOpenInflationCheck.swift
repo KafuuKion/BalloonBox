@@ -5,8 +5,9 @@ import simd
 
 /// `--offscreen-round-open-check`: derives Round v11 OPEN inflation from the handoff, then runs
 /// one inflate-and-release cycle (BX-42). Writes a report and side views of the meridians.
+@MainActor
 enum RoundOpenInflationCheck {
-    static func run(source url: URL, output: URL) throws {
+    static func run(source url: URL, output: URL) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var started = Date()
         let source = try RoundOpenSource.load(from: url)
@@ -73,7 +74,10 @@ enum RoundOpenInflationCheck {
                   String(format: "- %d steps, %.2f ms mean, %.2f ms worst (solve only)", frames, elapsed / Double(frames) * 1000, worstStep * 1000)]
 
         started = Date()
-        let mesh = model.mesh(model.pose(freeAir: model.endpointAir[.normal]!)!)
+        let normalPose = model.pose(freeAir: model.endpointAir[.normal]!)!
+        let poseTime = Date().timeIntervalSince(started)
+        started = Date()
+        let mesh = model.mesh(normalPose)
         let meshTime = Date().timeIntervalSince(started)
         var directed: [UInt64: Int] = [:]
         var materialVolume = 0.0
@@ -87,15 +91,92 @@ enum RoundOpenInflationCheck {
             materialVolume += simd_dot(a, simd_cross(b, c)) / 6
         }
         let open = directed.filter { key, count in count != 1 || directed[(key & 0xFFFF_FFFF) << 32 | key >> 32] != 1 }.count
-        lines.append(String(format: "- Normal mesh: %d vertices, %d triangles, built in %.1f ms; %d unpaired edges; wall material %.2f cm³",
-                            mesh.positions.count, mesh.indices.count / 3, meshTime * 1000, open, materialVolume * 1e6))
+        lines.append(String(format: "- Normal mesh: %d vertices, %d triangles, built in %.1f ms (the pose, solved from rest, %.0f ms); %d unpaired edges; wall material %.2f cm³",
+                            mesh.positions.count, mesh.indices.count / 3, meshTime * 1000, poseTime * 1000, open, materialVolume * 1e6))
         if open > 0 { failures.append("the mesh is not closed") }
 
         try drawSideViews(model: model, source: source, samples: samples, to: output.appending(path: "round-open-meridians.png"))
+        lines += try await checkScene(source: url, output: output, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "round-open-check.md"), atomically: true, encoding: .utf8)
         print(lines.joined(separator: "\n"))
         guard failures.isEmpty else { throw PhotoCheckError("Round v11 OPEN inflation check failed") }
+    }
+
+    /// The object as the app uses it: placed at Normal, pumped while physics runs, saved and reopened,
+    /// then emptied while paused. The mouth must stay put and the gas must survive the file.
+    private static func checkScene(source url: URL, output: URL, failures: inout [String]) async throws -> [String] {
+        let balloon = try await RoundOpenBalloon.load(from: url)
+        let scene = SceneState()
+        let id = scene.placeRoundOpenBalloon(balloon)
+        let normal = balloon.air(at: .normal)
+        scene.isPaused = false
+        scene.setInflationTarget(balloon.air(at: .max), for: id)
+        for _ in 0..<120 { scene.advance(by: 1.0 / 60) }
+        guard let pumped = scene.workspaceObject(id), let gas = pumped.inflation else {
+            failures.append("the placed balloon is gone")
+            return []
+        }
+        if abs(gas.air - (normal + 2 * gas.rate)) > 1e-5 { failures.append("2 s of pumping did not add 2 s of gas") }
+
+        let data = try scene.makeDocument().encodedJSON()
+        let reopened = SceneState()
+        try await reopened.open(try JSONDecoder().decode(SceneDocument.self, from: data))
+        guard let restored = reopened.workspaceObject(id), restored.kind.roundOpenBalloon != nil else {
+            failures.append("the saved balloon did not reopen")
+            return []
+        }
+        if restored.inflation != gas || restored.position != pumped.position || restored.size != balloon.envelope {
+            failures.append("save and reopen changed the balloon")
+        }
+        reopened.isPaused = true
+        reopened.setInflationTarget(balloon.air(at: .deflated), for: id)
+        let emptied = reopened.workspaceObject(id)?.inflation?.air
+        if emptied != balloon.air(at: .deflated) { failures.append("a paused target did not apply at once") }
+
+        var low = Float.infinity, high = -Float.infinity
+        for endpoint in RoundOpenSource.Endpoint.allCases {
+            guard let mesh = balloon.mesh(air: balloon.air(at: endpoint)) else {
+                failures.append("no mesh at \(endpoint.rawValue)")
+                continue
+            }
+            for p in mesh.positions {
+                low = Swift.min(low, p.y)
+                high = Swift.max(high, p.y)
+            }
+        }
+        // The rolled lip reaches a little below the mouth; nothing may leave the MAX box above it.
+        if high > balloon.envelope.y / 2 + 0.001 || low < -balloon.envelope.y / 2 - 0.01 {
+            failures.append("a state leaves the object's box")
+        }
+
+        // The workspace viewport, framed on the balloon's box: its painted area must grow with the gas.
+        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) }
+        let shots = try await SceneViewport.captureRoundOpenOffscreen(state: reopened, id: id, airs: airs, output: output)
+        let areas = try shots.map(balloonPixels)
+        // D is pressed flat, so only P → Normal → MAX must grow on screen.
+        if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
+            failures.append("the viewport balloon does not grow with its gas")
+        }
+        return ["", String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
+                           gas.rate * 1000, normal * 1000, gas.air * 1000, data.count),
+                String(format: "- object box %.1f × %.1f mm; mesh height over every endpoint %.1f to %.1f mm about the centre",
+                       balloon.envelope.x * 1000, balloon.envelope.y * 1000, low * 1000, high * 1000),
+                "- viewport (hidden window, framed on the box): balloon-coloured pixels at D, P, Normal, MAX = " +
+                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png"]
+    }
+
+    /// Pixels of the preview balloon's red in a viewport snapshot.
+    private static func balloonPixels(in url: URL) throws -> Int {
+        guard let bitmap = NSBitmapImageRep(data: try Data(contentsOf: url)) else { throw PhotoCheckError("unreadable snapshot") }
+        var count = 0
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.redComponent > color.greenComponent + 0.25 && color.redComponent > color.blueComponent + 0.25 { count += 1 }
+            }
+        }
+        return count
     }
 
     /// Front views (X right, Z up) of the approved endpoints in grey and the cycle's poses in colour.
