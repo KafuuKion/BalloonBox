@@ -133,6 +133,13 @@ enum OnscreenUICheck {
         await task.value
         if let importError { throw importError }
         let photography = history.offscreenPhotography
+        // The photo pane's own keyboard pick, while the relative depth still needs its reference point.
+        if photography.needsDepthScale {
+            try await Task.sleep(for: .milliseconds(500))
+            await interaction("photo pane keyboard pick matches a click (depth reference)") {
+                try await ui.photoKeyboardPickMatchesClick(photography: photography)
+            }
+        }
         if photography.needsDepthScale {
             try OffscreenCheck.require(state.edit("选择深度参考点") { photography.selectReference(at: [0.42, 0.62]) } == true,
                                        "pick the depth reference")
@@ -630,6 +637,44 @@ private final class WorkspaceUI {
         return (pixels < 1.5 && abs(keyboard.value - clicked.value) < 1e-3,
                 steps.joined(separator: "; ") + String(format: "; depth %.4f vs %.4f; apart %.2f pt", keyboard.value,
                                                        clicked.value, pixels))
+    }
+
+    /// The depth reference picked with the photo pane's keyboard cursor lands where a click at the same spot does.
+    func photoKeyboardPickMatchesClick(photography: PhotoBackground) async throws -> (Bool, String) {
+        let view = try OffscreenCheck.value(window.contentView.flatMap { descendants(of: $0, as: PhotoPickKeyboardView.self).first },
+                                            "the photo pane's pick view")
+        let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        let spot = CGPoint(x: middle.x + 30, y: middle.y + 5)
+        func referenceText() -> String {
+            photography.reference.map { String(format: "(%.4f, %.4f)", $0.point.x, $0.point.y) } ?? "none"
+        }
+        func focusText() -> String { window.firstResponder === view ? "photo" : focusName() }
+        var steps: [String] = []
+        // A click on the photo picks there and gives the photo keyboard focus.
+        try await input.click(at: view.convert(middle, to: nil), in: window)
+        _ = await Self.wait(1) { window.firstResponder === view && photography.reference != nil }
+        let atMiddle = photography.reference?.point
+        steps.append("click → reference \(referenceText()), focus \(focusText())")
+        guard window.firstResponder === view, atMiddle != nil else { return (false, steps.joined(separator: "; ")) }
+        // An arrow shows the cursor in the middle of the photo; three Shift+→ and five ↓ move it 30, 5 pt.
+        try await input.press(.right)
+        for _ in 0..<3 { try await input.press(.right, shift: true) }
+        for _ in 0..<5 { try await input.press(.down) }
+        steps.append("arrows → \(view.accessibilityValue() as? String ?? "no cursor")")
+        try await input.press(.returnKey)
+        _ = await Self.wait(1) { photography.reference?.point != atMiddle }
+        let keyboard = photography.reference?.point
+        steps.append("Return → reference \(referenceText()), focus \(focusText())")
+        // Back to the middle, then a click where the keys went.
+        try await input.click(at: view.convert(middle, to: nil), in: window)
+        _ = await Self.wait(1) { photography.reference?.point == atMiddle }
+        try await input.click(at: view.convert(spot, to: nil), in: window)
+        _ = await Self.wait(1) { photography.reference?.point != atMiddle }
+        let clicked = photography.reference?.point
+        steps.append("click at +30, +5 pt → reference \(referenceText())")
+        guard let keyboard, let clicked, keyboard != atMiddle else { return (false, steps.joined(separator: "; ")) }
+        let apart = hypot(Double(keyboard.x - clicked.x) * view.bounds.width, Double(keyboard.y - clicked.y) * view.bounds.height)
+        return (apart < 1.5, steps.joined(separator: "; ") + String(format: "; apart %.2f pt", apart))
     }
 
     func maskStrokeAndUndo(photography: PhotoBackground) async throws -> (Bool, String) {
