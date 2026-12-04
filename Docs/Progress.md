@@ -353,6 +353,8 @@
   - 验证：`--offscreen-object-png-check`（6 个 PNG 解码像素与改前构建逐值相同，同名保护占位文件不变）、`--offscreen-photo-export-check`（深度夹具）、`--offscreen-photo-exif-check first|off|on`（iPhone 人像）、`--offscreen-photo-occlusion-mask-check`（iPhone 人像，PSD 走共用压缩函数）通过，发行版编译通过。
 - 写实遮挡蒙版重复描边外壳（BX-41 复查遗留，2026-12-04）：写实帧先给带描边的 MToon 物体加一份外壳再光追；同一组物体（已含外壳）再交给遮挡蒙版（GPU 光栅或 CPU 投影）时，又给原物体各加一份外壳。外壳只由同一个函数生成，现在列表里已有外壳就原样返回，蒙版与光追用的物体一致。只影响「写实 + 带描边的 VRM + 深度照片遮挡」，`--offscreen-photo-gpu-check` 没有这一组合；按代码路径确认。复跑 Alicia 写实（三档 p99 0、超过 2/255 的像素 0）与轻量 Alicia 在 iPhone 人像中（无镜头与圆形光圈，p99 0，超过 2/255 不到 0.003%），与此前相同。同时修了上面「未改」里的纹理缓存一项。
 - 照片面板 `nextDrawable()` 是否会卡主线程（同一复查的疑问，2026-12-04，未改）：三个 drawable 都在用时它最多阻塞 1 s。实测等待 0.03 ms；面板只在窗口报告可见时呈现，熄屏、锁屏或窗口被完全遮住时不呈现，每次显示刷新最多呈现一次。按「已交出未上屏」计数来跳过需要在上屏回调不来时另行恢复，引入的风险大于它要防的情况，不改。
+- 全量离屏回归（2026-12-04 傍晚，`fecdf6e` 的 release 诊断版冻结副本，Sonnet 子 agent 逐条执行，约 3.5 min）：43 条离屏命令全部通过，包括 `--offscreen-carrier-regression-check`（Donut、4 mm 杆、Round Normal、WidePad）、两条气球导入检查（由 `Scripts/make_balloon_receipt.py` 生成收据）、项目检查点保存与重开、VRM 弹簧与碰撞体、写实与轻量 GPU 对照。首轮两项失败都不是代码问题：`--offscreen-photo-hdr-read` 单独跑时要求高光，公开 iPhone 人像没有（改用 iOS 18 HDR 样张生成的深度 HEIC 通过，峰值 2.65，sRGB 外像素 51，门槛 50，余量与上次相同）；检查点重开须用保存时的输出目录（照 `Docs/Scene-Document.md` 重跑通过）。VRM 夹具脚本互相导入，`python3 -I` 下须把 `Experiments/VRMProbe` 加入路径再运行。
+- 空闲时的 CPU（BX-31 曾怀疑过热降频，2026-12-04）：工作区打开、无输入时整个进程约 0.2 核，主线程每次刷新约 0.9 ms；取样中主线程 3 s 里 75% 阻塞在 RealityKit `ARView` 渲染回调的 `RenderThread::waitForFramePacing`（等节拍，不占 CPU），物理时钟在全部物体固定且无按压时不步进。RealityKit 在 macOS 上每次刷新都渲染，没有公开接口按需降帧，应用侧无可省之处。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
   1. 未固定气球上的持续施力、塑形与锚点（BX-33、BX-07）——进行中（Opus）。
   2. 写实材质只给导入 USDZ，内置气球、球体、方块不可选，也没有可调参数（BX-05）。
