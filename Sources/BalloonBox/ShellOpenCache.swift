@@ -18,7 +18,7 @@ import simd
 /// The decoder treats files as untrusted: every count is checked against the bytes left, and trailing bytes fail.
 enum ShellOpenCache {
     /// Bump when the derivation changes what it produces (fit, table, display); old files are then ignored.
-    static let derivation = 1
+    static let derivation = 2
     static let formatVersion: UInt32 = 1
     static let magic: [UInt8] = Array("BBSHELL\0".utf8)
 

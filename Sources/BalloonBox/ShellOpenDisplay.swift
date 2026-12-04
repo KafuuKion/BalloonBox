@@ -269,7 +269,7 @@ struct ShellOpenDisplay: Sendable {
     // MARK: Helpers
 
     /// Output rows that concurrent chunks fill, each chunk its own rows.
-    private struct Rows<T>: @unchecked Sendable { let base: UnsafeMutablePointer<T> }
+    struct Rows<T>: @unchecked Sendable { let base: UnsafeMutablePointer<T> }
 
     /// Handoff axes (Z up) to BalloonBox axes (Y up), a proper rotation.
     private static func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
@@ -288,6 +288,10 @@ struct ShellOpenDisplay: Sendable {
     /// facing away (across the ring's hole, say) pulls nothing; a stiffness on the mesh's edges keeps neighbours
     /// moving alike. The rounds' stiffnesses relax, so large differences are taken up by broad, even moves before
     /// local ones and no region folds onto a nearer sheet. Held vertices stay put.
+    ///
+    /// The match also runs the other way: points spread over `surface` each pull the vertex nearest them, so a part
+    /// of the approved shape no vertex found on its own (Treble's upper loop where the fit left it small) still
+    /// draws the membrane out to it.
     static func register(_ x: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool], onto surface: TriangleTree,
                          rounds: [Double]) -> [SIMD3<Double>] {
         let n = x.count
@@ -303,9 +307,38 @@ struct ShellOpenDisplay: Sendable {
         var d = [SIMD3<Double>](repeating: .zero, count: n)
         var weight = [Double](repeating: 0, count: n)
         var goal = [SIMD3<Double>](repeating: .zero, count: n)
+        let sampleStride = Swift.max(1, surface.vertices.count / Swift.max(2 * free.count, 1))
+        let samples = Array(stride(from: 0, to: surface.vertices.count, by: sampleStride))
+        let surfaceNormals = ShellOpenFit.vertexNormals(surface.vertices, surface.triangles)
         for stiffness in rounds {
             let current = zip(x, d).map { $0 + $1 }
             let normals = ShellOpenFit.vertexNormals(current, triangles)
+            // Reverse matches, gathered per chunk and then summed: per vertex the agreeing pulls and their weight.
+            let tree = TriangleTree(vertices: current, triangles: triangles)
+            let chunks = 8
+            var partial = [[(SIMD3<Double>, Double)]](repeating: [], count: chunks)
+            partial.withUnsafeMutableBufferPointer { buffer in
+                let out = Rows(base: buffer.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
+                    var sums = [(SIMD3<Double>, Double)](repeating: (.zero, 0), count: n)
+                    for k in stride(from: chunk, to: samples.count, by: chunks) {
+                        let point = surface.vertices[samples[k]]
+                        let hit = tree.closest(to: point)
+                        guard hit.triangle >= 0 else { continue }
+                        let t = triangles[hit.triangle]
+                        let v = Int((0..<3).map { t[$0] }.min { simd_distance_squared(current[Int($0)], point) <
+                                                                 simd_distance_squared(current[Int($1)], point) }!)
+                        let agree = simd_dot(normals[v], surfaceNormals[samples[k]])
+                        guard !fixed[v], agree > 0 else { continue }
+                        sums[v].0 += agree * agree * (point - x[v])
+                        sums[v].1 += agree * agree
+                    }
+                    out.base[chunk] = sums
+                }
+            }
+            var pull = [SIMD3<Double>](repeating: .zero, count: n), pulls = [Double](repeating: 0, count: n)
+            for sums in partial { for v in free where sums[v].1 > 0 { pull[v] += sums[v].0; pulls[v] += sums[v].1 } }
+            let expected = Double(samples.count) / Double(Swift.max(free.count, 1))
             weight.withUnsafeMutableBufferPointer { w in
                 goal.withUnsafeMutableBufferPointer { g in
                     let (wOut, gOut) = (Rows(base: w.baseAddress!), Rows(base: g.baseAddress!))
@@ -322,6 +355,12 @@ struct ShellOpenDisplay: Sendable {
                         }
                     }
                 }
+            }
+            for v in free where pulls[v] > 0 {
+                let reverse = Swift.min(pulls[v] / expected, 1)
+                let total = weight[v] + reverse
+                goal[v] = (weight[v] * goal[v] + reverse * pull[v] / pulls[v]) / total
+                weight[v] = total
             }
             // Conjugate gradients on (W + stiffness·L) d = W·goal, each axis on its own, from the last round's d.
             func apply(_ p: [SIMD3<Double>]) -> [SIMD3<Double>] {

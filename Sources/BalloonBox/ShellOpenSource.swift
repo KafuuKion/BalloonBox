@@ -8,10 +8,11 @@ import simd
 /// meshes, one per state, each with its own topology. Coordinates are metres in the handoff's
 /// axes: X lateral, Y depth, Z height.
 ///
-/// - Donut: every state is translated by its own −min z so the bead bottom sits at z = 0; the
-///   mouth already lies on the z axis.
-/// - Treble: native handoff coordinates are kept. Locating its mouth and registering the states
-///   to it is a later step and not done here.
+/// Every state is translated so its mouth sits at the origin: the bead (the rolled lip, the same in
+/// every state of both families) has a flat lowest ring, and that ring's centre goes onto the z axis
+/// with the bead bottom at z = 0. The mouth axis is then +z. For Treble this is the mouth the handoff
+/// asks to be identified from the double wall; its Normal file records the same point as
+/// `mouth_origin_m` (−71.64 mm, 0, 0), and D, P and MAX record none. Donut's mouth already lay on the axis.
 struct ShellOpenSource: Sendable {
     enum Family: String, CaseIterable, Sendable {
         case donut, treble
@@ -116,7 +117,7 @@ struct ShellOpenSource: Sendable {
         DispatchQueue.concurrentPerform(iterations: npzFiles.count) { k in
             let endpoint = Endpoint.allCases[k]
             let result = Result {
-                try shape(npz: npzFiles[k], name: relativePath(family, endpoint), registerBottom: family == .donut)
+                try shape(npz: npzFiles[k], name: relativePath(family, endpoint))
             }
             results.withLock { $0[k] = result }
         }
@@ -128,7 +129,7 @@ struct ShellOpenSource: Sendable {
                                fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
-    private static func shape(npz: Data, name: String, registerBottom: Bool) throws -> Shape {
+    private static func shape(npz: Data, name: String) throws -> Shape {
         let archive = try ZipArchiveReader(data: npz)
         func array(_ key: String) throws -> NumPyArray {
             guard let entry = archive.entry(named: key + ".npy") else { throw LoadError.missing("\(name) 的 \(key)") }
@@ -143,10 +144,18 @@ struct ShellOpenSource: Sendable {
             }
             let count = vertexArray.shape[0]
             guard count > 0, count <= Int(Int32.max) else { throw LoadError.unexpected("\(name) 的顶点数 \(count)") }
-            let bottom = registerBottom ? stride(from: 2, to: flat.count, by: 3).reduce(Double.infinity) { min($0, flat[$1]) } : 0
+            // The mouth: the centre of the bead's lowest ring, the vertices within 0.3 mm of the lowest point.
+            let bottom = stride(from: 2, to: flat.count, by: 3).reduce(Double.infinity) { min($0, flat[$1]) }
+            var ring = SIMD2<Double>.zero, ringCount = 0.0
+            for i in 0..<count where flat[3 * i + 2] < bottom + 0.3e-3 {
+                ring += SIMD2(flat[3 * i], flat[3 * i + 1])
+                ringCount += 1
+            }
+            let mouth = SIMD3(ring.x / ringCount, ring.y / ringCount, bottom)
+            guard mouth.x.isFinite, mouth.y.isFinite, mouth.z.isFinite else { throw LoadError.unexpected("\(name) 的坐标不是有限数") }
             vertices = [SIMD3<Double>](unsafeUninitializedCapacity: count) { buffer, initialized in
                 for i in 0..<count {
-                    buffer[i] = SIMD3(flat[3 * i], flat[3 * i + 1], flat[3 * i + 2] - bottom)
+                    buffer[i] = SIMD3(flat[3 * i], flat[3 * i + 1], flat[3 * i + 2]) - mouth
                 }
                 initialized = count
             }

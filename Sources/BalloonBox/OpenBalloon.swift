@@ -1,14 +1,14 @@
 import Foundation
 import simd
 
-/// A placed inflatable OPEN balloon (BX-42 Round v11, BX-43 Donut): the model derived from its handoff, the
+/// A placed inflatable OPEN balloon (BX-42 Round v11, BX-43 Donut and Treble): the model derived from its handoff, the
 /// reference to that handoff, and the last solved pose and mesh so running steps and redraws continue from
 /// them. Scene objects keep only the gas amounts; this object is shared by their history snapshots.
 final class OpenBalloon: Equatable, @unchecked Sendable {
     enum Model: Sendable {
         /// Round v11: the axisymmetric membrane, solved per pose.
         case round(RoundOpenInflation)
-        /// Donut: the 3D membrane, its equilibria tabled once.
+        /// Donut, Treble: the 3D membrane, its equilibria tabled once.
         case shell(ShellOpenInflation)
     }
 
@@ -66,7 +66,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     var displayName: String {
         switch model {
         case .round: "Round v11（解开）"
-        case .shell: "Donut D20 v5（解开）"
+        case .shell(let shell): shell.family == .treble ? "Treble（解开）" : "Donut D20 v5（解开）"
         }
     }
 
@@ -74,7 +74,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     var geometryDescription: String {
         switch model {
         case .round: "Round v11 OPEN 中面＋壁厚"
-        case .shell: "Donut D20 v5 OPEN 外壁膜＋壁厚，气嘴卷边按 P 原样"
+        case .shell(let shell): (shell.family == .treble ? "Treble" : "Donut D20 v5") + " OPEN 外壁膜＋壁厚，气嘴卷边按 P 原样"
         }
     }
 
@@ -161,7 +161,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     /// Reads the handoff (zip or folder) and derives the model away from the main actor. Round v11 takes a
-    /// second or two; a Donut's first derivation takes minutes and is then cached by its contents. `progress`
+    /// second or two; a Donut's or Treble's first derivation takes minutes and is then cached by its contents. `progress`
     /// hears, from the worker, what a long derivation is doing, in words for the person waiting.
     static func load(from url: URL, expecting reference: SceneDocument.Resource? = nil,
                      progress: (@Sendable (String) -> Void)? = nil) async throws -> OpenBalloon {
@@ -181,8 +181,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                     throw LoadError.unrecognized
                 }
                 try Task.checkCancellation()
+                // Treble's physics solves, but its display still tears at the upper loop and the inner fold.
+                guard source.family != .treble else {
+                    throw ShellOpenInflation.BuildError.unsupported("Treble 上环与内折处的显示修正尚未完成（BX-43 按 Round → Donut → Treble 推进）")
+                }
                 let model = try ShellOpenCache.model(for: source) { stage in
-                    progress?("首次导入 Donut，约 3–4 分钟：\(stage)")
+                    progress?("首次导入 \(source.family == .treble ? "Treble" : "Donut")，需几分钟：\(stage)")
                 }
                 return (source.fingerprint, .shell(model))
             }

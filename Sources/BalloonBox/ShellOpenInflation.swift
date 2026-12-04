@@ -20,7 +20,6 @@ struct ShellOpenInflation: Sendable {
     static let proxyNodes = 4000
     static let stiffnessCentres = 24
     static let fitIterations = 40
-    static let initialLimit = 185.0
     static let subdivisionLevels = 2
     /// Most the gas changes, in log, between two table samples.
     static let tableStep = 0.05
@@ -79,9 +78,6 @@ struct ShellOpenInflation: Sendable {
 
     /// `progress` hears each stage of the derivation, in words for the person waiting.
     init(source: ShellOpenSource, log: ((String) -> Void)? = nil, progress: ((String) -> Void)? = nil) throws {
-        guard source.family == .donut else {
-            throw BuildError.unsupported("Treble 的气嘴位置尚未标定（BX-43 按 Round → Donut → Treble 推进）")
-        }
         family = source.family
         let start = Date()
         func note(_ text: String) { log?(String(format: "%6.1f s  ", Date().timeIntervalSince(start)) + text) }
@@ -107,13 +103,21 @@ struct ShellOpenInflation: Sendable {
                                              onto: surfaces[.puffed]!)
         let boundary = proxy.vertices.indices.filter { proxy.boundary[$0] }
         let mouthCentre = boundary.reduce(SIMD3<Double>.zero) { $0 + proxy.vertices[$1] } / Double(Swift.max(boundary.count, 1))
+        // The fit starts from Gent's limit at MAX's even stretch over P: both handoffs' MAX is close to P scaled
+        // evenly, so the material locks about there, and from this start the fit stays where it does.
+        let stretch = Foundation.cbrt(outer[.max]!.volume / outer[.puffed]!.volume)
         var base = InflationShell(rest: proxy.vertices, triangles: proxy.triangles, fixed: proxy.boundary, capCentre: mouthCentre,
                                   stiffness: [Double](repeating: RoundOpenInflation.referenceStiffness, count: proxy.triangles.count),
-                                  limit: Self.initialLimit)
+                                  limit: 2 * stretch * stretch + 1 / Foundation.pow(stretch, 4) - 3)
         if base.volume(base.rest) < 0 {
             base = InflationShell(rest: proxy.vertices, triangles: proxy.triangles.map { SIMD3($0.x, $0.z, $0.y) },
                                   fixed: proxy.boundary, capCentre: mouthCentre, stiffness: base.stiffness, limit: base.limit)
         }
+        // Laplace's law: a region yields at a pressure set by its stiffness over its radius, so a narrow tube (a neck,
+        // Treble's upper loop) needs far more than the body. The fit's derivatives see nothing of a region that has not
+        // yet inflated, so it starts from stiffness in proportion to each region's inscribed radius on P, every region
+        // yielding at about the same pressure, and stiffens or softens from there.
+        base.stiffness = Self.laplaceStiffness(base, surface: surfaces[.puffed]!)
         note("proxy: \(proxy.vertices.count) nodes, \(proxy.triangles.count) triangles, \(boundary.count) held")
 
         func scale(_ wall: ShellWalls.Wall) -> Double {
@@ -179,6 +183,46 @@ struct ShellOpenInflation: Sendable {
         collapseVolumes = volumes.map { $0 * restVolume / volumes[0] }
         endpointAir[.deflated] = collapseVolumes.last!
         note("slack: D holds \(String(format: "%.4f", collapseVolumes.last! * 1000)) L")
+    }
+
+    /// Reference stiffness per triangle in proportion to the radius of the largest ball inside P that touches it,
+    /// relative to the median, smoothed over the membrane and kept within a factor of five.
+    private static func laplaceStiffness(_ shell: InflationShell, surface: TriangleTree) -> [Double] {
+        let x = shell.rest
+        let normals = ShellOpenFit.vertexNormals(x, shell.triangles)
+        let low = x.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
+        let high = x.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
+        let reach = (high - low).max() / 2
+        var radius = [Double](repeating: 0, count: x.count)
+        radius.withUnsafeMutableBufferPointer { buffer in
+            let out = ShellOpenDisplay.Rows(base: buffer.baseAddress!)
+            DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                for i in stride(from: chunk, to: x.count, by: 16) {
+                    // The ball of radius d tangent at the node stays inside while the surface is no nearer its centre.
+                    var inside = 0.0, outside = reach
+                    for _ in 0..<30 {
+                        let d = (inside + outside) / 2
+                        let gap = surface.closest(to: x[i] - d * normals[i]).distanceSquared.squareRoot()
+                        if gap >= 0.98 * d { inside = d } else { outside = d }
+                    }
+                    out.base[i] = Swift.max(inside, 1e-4)
+                }
+            }
+        }
+        // Smoothed in log over the membrane's edges, so single nodes do not stand out.
+        var neighbours = [[Int]](repeating: [], count: x.count)
+        for t in shell.triangles {
+            for k in 0..<3 { neighbours[Int(t[k])].append(Int(t[(k + 1) % 3])); neighbours[Int(t[(k + 1) % 3])].append(Int(t[k])) }
+        }
+        var logRadius = radius.map { Foundation.log($0) }
+        for _ in 0..<4 {
+            logRadius = logRadius.indices.map { i in
+                (logRadius[i] + neighbours[i].reduce(0) { $0 + logRadius[$1] } / Double(Swift.max(neighbours[i].count, 1))) / 2
+            }
+        }
+        let perTriangle = shell.triangles.map { t in (0..<3).reduce(0.0) { $0 + logRadius[Int(t[$1])] } / 3 }
+        let median = perTriangle.sorted()[perTriangle.count / 2]
+        return zip(shell.stiffness, perTriangle).map { $0 * Foundation.exp(Swift.min(Swift.max($1 - median, -Foundation.log(5)), Foundation.log(5))) }
     }
 
     // MARK: Snapshots
