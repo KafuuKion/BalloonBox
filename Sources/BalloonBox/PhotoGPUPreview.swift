@@ -172,14 +172,13 @@ final class PhotoGPUPreview: @unchecked Sendable {
         PhotoFramePresenter.prewarm()
     }
 
-    /// The GPU renders a lightweight preview, PSD layers included, unless it needs the projected surface for a lens
-    /// on unaligned relative depth. The device does not depend on timing: a frame that arrives while the library
-    /// compiles waits for it, so frames of one scene never alternate between devices.
-    static func route(objects: [PhotoObject], needsSurface: Bool) -> PhotoGPUPreview? {
+    /// The GPU renders a lightweight preview, PSD layers and a lens on unaligned relative depth included. The device
+    /// does not depend on timing: a frame that arrives while the library compiles waits for it, so frames of one
+    /// scene never alternate between devices.
+    static func route(objects: [PhotoObject]) -> PhotoGPUPreview? {
         #if BALLOONBOX_OFFSCREEN
         if PhotoGPU.diagnosticPreference.withLock({ $0 }) == .cpu { return nil }
         #endif
-        if needsSurface { PhotoGPU.log("preview CPU: lens on unaligned depth"); return nil }
         for object in objects {
             guard let material = object.material else { continue }
             if material.alphaMode != .blend && material.toon?.writesTransparentDepth == true {
@@ -348,6 +347,9 @@ extension PhotoGPUPreview {
         let recordsDepth: Bool
         /// Layer owners (`PhotoLayerCapture.indices`) when the frame captures PSD layers.
         var layerOwners: [UUID: Int32]? = nil
+        /// Read back each pixel's nearest virtual depth (`ProjectedSurface.nearestVirtualDepth`), which a lens on
+        /// unaligned relative depth focuses with.
+        var recordsVirtualDepth = false
     }
 
     private final class Completion: @unchecked Sendable {
@@ -491,11 +493,25 @@ extension PhotoGPUPreview {
         return bounds.intersection(whole)
     }
 
-    /// The lightweight preview frame: the composited colour and, when requested, its visible depth.
-    func render(_ request: Request) async throws -> (LinearPhotoImage, PhotoFrameDepth?) {
+    /// The lightweight preview frame: the composited colour and, when requested, its visible depth and the nearest
+    /// virtual depth.
+    func render(_ request: Request) async throws -> (image: LinearPhotoImage, depth: PhotoFrameDepth?, virtualDepth: [Float]?) {
         let result = try await render(request, matteOnly: false)
         guard let image = result.image else { throw PhotoGPUError("预览没有画面") }
-        return (image, result.depth)
+        return (image, result.depth, result.virtualDepth)
+    }
+
+    /// Each pixel's nearest virtual surface with any coverage (`ProjectedSurface.nearestVirtualDepth`), from the
+    /// lightweight raster of the same objects: what a photoreal frame's lens focuses on over unaligned relative depth.
+    func nearestVirtualDepth(objects: [PhotoObject], frame: PhotoCameraGeometry, photo: FixedCameraPhoto,
+                             plate: LinearPhotoImage?) async throws -> [Float] {
+        var request = Request(objects: objects, frame: frame, lighting: nil, shadows: false, sceneCache: nil, photo: photo,
+                              depthScale: nil, preparedPlate: plate,
+                              occlusion: PhotoOcclusionRefinement(settings: PhotoOcclusionSettings(), model: nil),
+                              recordsDepth: false)
+        request.recordsVirtualDepth = true
+        guard let depth = try await render(request, matteOnly: false).virtualDepth else { throw PhotoGPUError("预览没有虚拟深度") }
+        return depth
     }
 
     private struct Rendered {
@@ -534,7 +550,7 @@ extension PhotoGPUPreview {
     /// The preview frame and its PSD layers (`compositePreview` with a layer capture): the per-pixel records with
     /// the matte applied, the plate, the depth layer and the objects' own sources, written into `capture`.
     func render(_ request: Request, capture: PhotoLayerCapture, sourceObjects: [PhotoObject],
-                lighting: PhotoLighting?) async throws -> (LinearPhotoImage, PhotoFrameDepth?) {
+                lighting: PhotoLighting?) async throws -> (image: LinearPhotoImage, depth: PhotoFrameDepth?, virtualDepth: [Float]?) {
         var request = request
         request.layerOwners = capture.indices
         let started = ContinuousClock.now
@@ -586,7 +602,7 @@ extension PhotoGPUPreview {
             PhotoGPU.log("preview layers \(width)x\(height): \(layers.mixtures.count) mixed pixels, total " +
                          String(format: "%.1f ms", (ContinuousClock.now - started) / .milliseconds(1)))
         }
-        return (image, result.depth)
+        return (image, result.depth, request.recordsVirtualDepth ? result.virtualDepth : nil)
     }
 
     private struct DrawSet {
@@ -894,7 +910,8 @@ extension PhotoGPUPreview {
         let output = try buffer(count * 8, shared: true)
         let recordsVisible = request.recordsDepth && aligned
         let visibleDepth = try buffer(recordsVisible ? count * 4 : 16, shared: true)
-        let virtualDepth = try buffer(count * 4, shared: (!aligned && request.recordsDepth) || matteOnly || capturesLayers)
+        let virtualDepth = try buffer(count * 4, shared: (!aligned && request.recordsDepth) || matteOnly || capturesLayers ||
+                                      request.recordsVirtualDepth)
         let bounds = try gpu.makeBuffer([Int32(height), Int32(width), 0, 0])
         var composite = CompositeUniforms(size: SIMD4(UInt32(width), UInt32(height), UInt32(map?.width ?? 1), UInt32(map?.height ?? 1)),
                                           scale: SIMD4(request.depthScale ?? 0, aligned ? 1 : 0, recordsVisible ? 1 : 0,
@@ -1123,6 +1140,10 @@ extension PhotoGPUPreview {
             rendered.layers = layers
             rendered.plate = LinearPhotoImage(width: width, height: height, copying: UnsafeBufferPointer(
                 start: plate.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count))
+            rendered.virtualDepth = Array(UnsafeBufferPointer(start: virtualDepth.contents().bindMemory(to: Float.self, capacity: count),
+                                                              count: count))
+        }
+        if request.recordsVirtualDepth, rendered.virtualDepth == nil {
             rendered.virtualDepth = Array(UnsafeBufferPointer(start: virtualDepth.contents().bindMemory(to: Float.self, capacity: count),
                                                               count: count))
         }

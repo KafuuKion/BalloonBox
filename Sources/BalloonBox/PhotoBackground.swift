@@ -225,24 +225,41 @@ final class PhotoBackground {
                 var image: LinearPhotoImage
                 let depth: PhotoFrameDepth?
                 let evidence: PhotoTransmissionEvidence?
-                var lensSurface: ProjectedSurface?
+                // A lens over unaligned relative depth focuses on the nearest virtual surface of each pixel.
+                let lensNeedsVirtualDepth = developsLens && !hasCommonLensDepth
+                var lensVirtualDepth: [Float]?
+                /// That depth from the GPU raster of these objects when it can draw them, otherwise from the CPU's.
+                func nearestVirtualDepth() async throws -> [Float] {
+                    if let gpu = PhotoGPUPreview.route(objects: renderObjects) {
+                        do {
+                            return try await gpu.nearestVirtualDepth(objects: renderObjects, frame: cameraGeometry, photo: photo,
+                                                                     plate: background)
+                        } catch {
+                            if error is CancellationError || Task.isCancelled { throw error }
+                            PhotoGPU.log("lens depth GPU failed, using the CPU: \(error)")
+                        }
+                    }
+                    return try projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics, width: width,
+                                                   height: height, lighting: lighting).nearestVirtualDepth
+                }
                 let occlusion = occlusionRefinement(editingQuality: editingQuality, depthScale: depthScale)
                 switch mode {
                 case .preview:
                     let recordsDepth = recordsPreviewDepth || (developsLens && hasCommonLensDepth)
                     // BX-41: raster, shadows, composite and matte on the GPU (BB-D26), with PSD layers (BB-D29).
-                    if let gpu = PhotoGPUPreview.route(objects: renderObjects, needsSurface: developsLens && !hasCommonLensDepth) {
+                    if let gpu = PhotoGPUPreview.route(objects: renderObjects) {
                         do {
-                            let request = PhotoGPUPreview.Request(
+                            var request = PhotoGPUPreview.Request(
                                 objects: renderObjects, frame: cameraGeometry, lighting: lighting,
                                 shadows: lighting != nil && editingQuality != .fast, sceneCache: previewInputs?.cache.rayScene,
                                 photo: photo, depthScale: depthScale, preparedPlate: background, occlusion: occlusion,
                                 recordsDepth: recordsDepth || layerCapture != nil)
+                            request.recordsVirtualDepth = lensNeedsVirtualDepth
                             if let layerCapture {
-                                (image, depth) = try await gpu.render(request, capture: layerCapture, sourceObjects: renderObjects,
-                                                                      lighting: lighting)
+                                (image, depth, lensVirtualDepth) = try await gpu.render(request, capture: layerCapture,
+                                                                                        sourceObjects: renderObjects, lighting: lighting)
                             } else {
-                                (image, depth) = try await gpu.render(request)
+                                (image, depth, lensVirtualDepth) = try await gpu.render(request)
                             }
                             evidence = nil
                             break
@@ -296,7 +313,7 @@ final class PhotoBackground {
                             if let layers { layerCapture?.result.withLock { $0?.pixels = layers } }
                         }
                     }
-                    if developsLens { lensSurface = surface }
+                    if lensNeedsVirtualDepth { lensVirtualDepth = surface.nearestVirtualDepth }
                     if PhotoGPU.logsTimings {
                         func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
                         PhotoGPU.log("CPU preview \(width)x\(height): raster+composite \(ms(cpuComposited - cpuStarted)) ms, " +
@@ -340,11 +357,18 @@ final class PhotoBackground {
                     }
                     // Use the same nearest visible samples as the composite and its depth export.
                     let lensDepth = hasCommonLensDepth ? depth : nil
-                    let surface: ProjectedSurface? = if lensDepth == nil {
-                        try lensSurface ?? projectPhotoObjects(renderObjects, camera: camera, intrinsics: intrinsics,
-                                                               width: width, height: height, lighting: lighting)
-                    } else {
-                        nil
+                    var virtualDepth: [Float]?
+                    if lensDepth == nil {
+                        let started = ContinuousClock.now
+                        if let lensVirtualDepth {
+                            virtualDepth = lensVirtualDepth
+                        } else {
+                            virtualDepth = try await nearestVirtualDepth()
+                        }
+                        if PhotoGPU.logsTimings {
+                            PhotoGPU.log(String(format: "lens virtual depth %dx%d: %.1f ms", width, height,
+                                                (ContinuousClock.now - started) / .milliseconds(1)))
+                        }
                     }
                     let relativeRange: ClosedRange<Double>? = if let previewInputs, let depth = photo.depth, depth.accuracy == .relative,
                                                                  lens.usesRelativePhotoFocus(hasAlignment: depthScale != nil) {
@@ -353,12 +377,12 @@ final class PhotoBackground {
                         nil
                     }
                     if objectSubjects != nil {
-                        objectLens = PhotoObjectLens(visibleDepth: lensDepth, surface: surface, photoDepth: photo.depth,
+                        objectLens = PhotoObjectLens(visibleDepth: lensDepth, virtualDepth: virtualDepth, photoDepth: photo.depth,
                                                      depthScale: depthScale, lens: lens, focalPixels: focalPixels,
                                                      relativeRange: relativeRange,
                                                      opticalCenter: cameraGeometry.center / cameraGeometry.dimensions)
                     }
-                    linear = try CameraLensFrame.apply(to: sharp, visibleDepth: lensDepth, surface: surface,
+                    linear = try CameraLensFrame.apply(to: sharp, visibleDepth: lensDepth, virtualDepth: virtualDepth,
                                                        photoDepth: photo.depth,
                                                        depthScale: depthScale, lens: lens, extendedOutput: true,
                                                        resolvedFocalPixels: focalPixels, simplifiedBokeh: editingQuality == .balanced,

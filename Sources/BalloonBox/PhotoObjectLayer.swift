@@ -65,7 +65,8 @@ enum ObjectExportFraming: String, CaseIterable, Sendable, Hashable {
 /// The final photograph's lens, replayed on the selected objects' pixels alone.
 struct PhotoObjectLens: Sendable {
     let visibleDepth: PhotoFrameDepth?
-    let surface: ProjectedSurface?
+    /// The nearest virtual depth, where the photo's depth is relative and unaligned.
+    let virtualDepth: [Float]?
     let photoDepth: ScreenDepth?
     let depthScale: Float?
     let lens: CameraLensSettings
@@ -74,7 +75,7 @@ struct PhotoObjectLens: Sendable {
     let opticalCenter: SIMD2<Double>
 
     func develop(_ image: CGImage) throws -> CGImage {
-        try CameraLensFrame.apply(to: image, visibleDepth: visibleDepth, surface: surface, photoDepth: photoDepth,
+        try CameraLensFrame.apply(to: image, visibleDepth: visibleDepth, virtualDepth: virtualDepth, photoDepth: photoDepth,
                                   depthScale: depthScale, lens: lens, extendedOutput: true,
                                   resolvedFocalPixels: focalPixels, preparedRelativeRange: relativeRange,
                                   opticalCenter: opticalCenter)

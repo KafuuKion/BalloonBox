@@ -51,6 +51,10 @@ enum PhotoGPUCheck {
         var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
         if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
         if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
+        if !lightweight, !layers, let vrm, let photo {
+            // A photoreal frame's lens over unaligned relative depth focuses on the GPU raster's virtual depth.
+            scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .bladed, aligned: false, photoreal: true))
+        }
         if layers {
             // Painted BX-39 masks over a soft occlusion edge, in both modes.
             for url in edgePhotos { scenarios.append(try await edgeScenario(url, painted: true, photoreal: !lightweight)) }
@@ -72,6 +76,8 @@ enum PhotoGPUCheck {
                 scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: nil))
                 scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .round))
                 scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .bladed))
+                // The lens over the portrait's relative depth before it is aligned: it focuses on the virtual surfaces.
+                scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .bladed, aligned: false))
             }
         }
         if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
@@ -296,16 +302,18 @@ enum PhotoGPUCheck {
 
     /// A user VRM 0.x (blended and depth-writing MToon: eyelashes, bangs, outlines) standing in a real iPhone
     /// portrait with aligned depth, partly behind the photographed person, with the photo's occlusion blur.
-    private static func vrmPhotoScenario(_ url: URL, photo: URL, lens: LensChoice?) async throws -> Scenario {
+    private static func vrmPhotoScenario(_ url: URL, photo: URL, lens: LensChoice?, aligned: Bool = true,
+                                         photoreal: Bool = false) async throws -> Scenario {
         let camera = WorkspaceCamera(yaw: 0, tilt: 0, distance: 3)
         let photography = PhotoBackground()
         try await photography.load(from: photo, camera: camera)
         photography.setHDREnabled(true)
         try OffscreenCheck.require(photography.photo?.depth != nil, "the portrait carries depth")
-        if photography.needsDepthScale {
+        if aligned, photography.needsDepthScale {
             try OffscreenCheck.require(photography.selectReference(at: [0.4, 0.72]) && photography.alignDepth(referenceMetres: 1),
                                        "align the portrait's depth")
         }
+        if !aligned { try OffscreenCheck.require(photography.needsDepthScale, "the portrait's depth is relative and unaligned") }
         let view = photography.camera
         let eye = SIMD3<Double>(view.eye), forward = simd_normalize(SIMD3<Double>(view.focus) - eye)
         let right = simd_normalize(simd_cross(forward, [0, 1, 0])), up = simd_cross(right, forward)
@@ -325,12 +333,13 @@ enum PhotoGPUCheck {
             $0.size = 0.15
         }
         photography.setOcclusionBlurStrength(0.6)
-        var name = "vrm-photo-" + url.deletingPathExtension().lastPathComponent
+        photography.setPhotorealistic(photoreal)
+        var name = (photoreal ? "photoreal-" : "") + "vrm-photo-" + url.deletingPathExtension().lastPathComponent
         if let lens {
             photography.setLensSettings(lens.settings)
-            name = (lens == .round ? "lens-round-" : "lens-bladed-") + name
+            name = (lens == .round ? "lens-round-" : "lens-bladed-") + (aligned ? "" : "unaligned-") + name
         }
-        let request = try photography.prepareRender(objects: [], avatars: [subject])
+        let request = try photography.prepareRender(objects: [], mode: photography.renderMode, avatars: [subject])
         var scenario = Scenario(name: name, request: request, depthRevision: photography.depthEditRevision)
         // The drag moves the person sideways a few millimetres per pointer sample.
         let placed = subject
@@ -338,7 +347,7 @@ enum PhotoGPUCheck {
         scenario.drag = Drag(moving: placed.id) { step in
             var moved = placed
             moved.position += sideways * (0.004 * Float(step))
-            return try photography.prepareRender(objects: [], avatars: [moved])
+            return try photography.prepareRender(objects: [], mode: photography.renderMode, avatars: [moved])
         }
         return scenario
     }

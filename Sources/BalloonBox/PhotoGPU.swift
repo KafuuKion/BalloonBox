@@ -1303,7 +1303,7 @@ extension PhotoGPU {
             try Task.checkCancellation()
             let projectionIntrinsics = intrinsics ?? photo.depth?.intrinsics
             var gpuMatte: PhotoOcclusionMatte??
-            if let preview = PhotoGPUPreview.route(objects: objects, needsSurface: false) {
+            if let preview = PhotoGPUPreview.route(objects: objects) {
                 // BX-41 stage 2: the lightweight raster and the matte on the GPU. A failure computes it on the CPU.
                 let frame = try PhotoCameraGeometry(camera: camera, intrinsics: projectionIntrinsics, width: width, height: height)
                 do {

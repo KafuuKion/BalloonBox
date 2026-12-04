@@ -20,7 +20,9 @@ enum CameraLensFrame {
         return PhotoIntrinsics(focal: SIMD2(focal / Float(width), focal / Float(height)), center: SIMD2(repeating: 0.5))
     }
 
-    static func apply(to image: CGImage, visibleDepth: PhotoFrameDepth? = nil, surface: ProjectedSurface?,
+    /// `virtualDepth` is each pixel's nearest virtual surface (`ProjectedSurface.nearestVirtualDepth`), for a photo
+    /// whose relative depth is not aligned with the scene.
+    static func apply(to image: CGImage, visibleDepth: PhotoFrameDepth? = nil, virtualDepth: [Float]?,
                       photoDepth: ScreenDepth?, depthScale: Float?,
                       lens: CameraLensSettings, extendedOutput: Bool = false,
                       resolvedFocalPixels: Double? = nil, simplifiedBokeh: Bool = false,
@@ -43,13 +45,12 @@ enum CameraLensFrame {
                 if let relativeScale { return (metres / relativeScale, true) }
                 return (metres, false)
             }
-        } else if let surface, surface.cameraDepth.count == count {
+        } else if let virtualDepth, virtualDepth.count == count {
             // Unregistered photos and virtual objects retain independent depth units.
             sample = { index, x, y in
                 let recorded = photoDepth?.value(x: x, y: y, colorWidth: width, colorHeight: height)
                 let plate = recorded.flatMap { value in depthScale.map { value * $0 } } ?? .infinity
-                let blend = surface.fragments[index]?.lazy.filter { $0.color.w > 0 }.map(\.depth).min() ?? .infinity
-                let object = min(surface.cameraDepth[index], blend)
+                let object = virtualDepth[index]
                 let seesObject = object > 0 && object < plate
                 if useRelative {
                     if !seesObject { return (recorded ?? .infinity, true) }
