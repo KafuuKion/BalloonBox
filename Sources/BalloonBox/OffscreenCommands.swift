@@ -29,7 +29,7 @@ enum OffscreenCommands {
         "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
         "--offscreen-imported-balloon-check", "--offscreen-static-balloon-import-check",
         "--offscreen-balloon-surface-check", "--offscreen-balloon-surface-frame-check", "--offscreen-free-balloon-check",
-        "--offscreen-carrier-regression-check",
+        "--offscreen-carrier-regression-check", "--offscreen-round-open-check",
         "--offscreen-project-checkpoint-save", "--offscreen-project-checkpoint-reopen",
         "--offscreen-photo-check", "--offscreen-photo-set-check", "--offscreen-camera-lens-check",
         "--offscreen-photo-export-check", "--offscreen-photo-exif-check", "--offscreen-photo-hdr-read",
@@ -103,6 +103,9 @@ enum OffscreenCommands {
         // Physics, imported models and membranes.
         case "--offscreen-prop-rigid-interaction-check":
             try PropRigidInteractionCheck.run()
+        case "--offscreen-round-open-check":
+            guard arguments.count == 4 else { usage("--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory>") }
+            try RoundOpenInflationCheck.run(source: url(2), output: url(3))
         case "--offscreen-membrane-check":
             guard arguments.count == 4 else { usage("--offscreen-membrane-check <ContactPads.usdz> <output-directory>") }
             try await MembraneSceneCheck.run(modelURL: url(2), outputDirectory: url(3))

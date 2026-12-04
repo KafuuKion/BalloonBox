@@ -1,0 +1,604 @@
+import Foundation
+import simd
+
+/// Round v11 OPEN inflation, derived from the four approved endpoints (BX-42).
+///
+/// Above the puffed endpoint P the balloon is an axisymmetric Gent membrane (InflationMembrane)
+/// whose unstressed shape is P, holding an isothermal ideal gas. Its stiffness varies along the
+/// meridian and is fitted once so that the equilibria at the Normal and MAX volumes take the
+/// approved shapes. Below P the membrane is slack; the shape follows the volume along the
+/// collapse from P to the approved deflated endpoint D.
+struct RoundOpenInflation: Sendable {
+    /// Shear modulus times the handoff's reference wall thickness (0.270589 mm). Both are
+    /// assumptions, not measured latex; they set pressures, not shapes.
+    static let referenceStiffness = 0.35e6 * 0.270589e-3
+    static let meridianElements = 96
+    static let controlPoints = 10
+
+    struct Fit: Sendable {
+        var controls: [Double]
+        var limit: Double
+        var normal: InflationMembrane.Equilibrium
+        var max: InflationMembrane.Equilibrium
+        /// Largest distance from a fitted node to the approved meridian, metres.
+        var normalError: Double
+        var maxError: Double
+    }
+
+    /// Meridians from the attachment ring to the pole, (r, z) in metres.
+    let puffed: [SIMD2<Double>]
+    let normal: [SIMD2<Double>]
+    let max: [SIMD2<Double>]
+    let membrane: InflationMembrane
+    let fit: Fit
+    /// Gas held at each approved endpoint, in cubic metres at atmospheric pressure.
+    private(set) var endpointAir: [RoundOpenSource.Endpoint: Double]
+    /// The display correction at Normal and MAX, per node along the fitted meridian's tangent and outward normal.
+    private let corrections: [(volume: Double, tangential: [Double], normal: [Double])]
+    /// Volume of the slack shape at evenly spaced collapse fractions, P (0) to D (1).
+    private var collapseVolumes: [Double]
+    /// The rolled lip, rings 0..<attachmentRing, and the column angles of the attachment ring.
+    private let lip: [[SIMD3<Double>]]
+    private let columns: [Double]
+    /// D sampled on the membrane display rings by normalized meridian length and perimeter fraction.
+    private let deflatedRings: [[SIMD3<Double>]]
+    private let deflatedPole: SIMD3<Double>
+
+    init(source: RoundOpenSource) throws {
+        func meridian(_ endpoint: RoundOpenSource.Endpoint) -> [SIMD2<Double>] {
+            let shape = source.shapes[endpoint]!
+            return shape.rings[RoundOpenSource.attachmentRing...].map(RoundOpenSource.meanRadiusAndHeight) +
+                [SIMD2(0, shape.pole.z)]
+        }
+        puffed = meridian(.puffed)
+        normal = meridian(.normal)
+        max = meridian(.max)
+        let rest = Self.resample(puffed, count: Self.meridianElements)
+        var membrane = InflationMembrane(restR: rest.map(\.x), restZ: rest.map(\.y),
+                                         stiffness: Array(repeating: Self.referenceStiffness, count: Self.meridianElements),
+                                         material: .init(limit: 150))
+        let fit = try Self.fitStiffness(&membrane, normal: normal, max: max)
+        self.membrane = membrane
+        self.fit = fit
+
+        corrections = [(fit.normal, normal), (fit.max, max)].map { equilibrium, target in
+            let nodes = zip(equilibrium.state.r, equilibrium.state.z).map { SIMD2($0, $1) }
+            var tangential: [Double] = [], outward: [Double] = []
+            for (i, node) in nodes.enumerated() {
+                let (t, n) = Self.frame(nodes, at: i)
+                let offset = Self.closestPoint(node, on: target) - node
+                tangential.append(simd_dot(offset, t))
+                outward.append(simd_dot(offset, n))
+            }
+            return (equilibrium.volume, tangential, outward)
+        }
+
+        let puffedShape = source.shapes[.puffed]!
+        lip = Array(puffedShape.rings[..<RoundOpenSource.attachmentRing])
+        columns = puffedShape.rings[RoundOpenSource.attachmentRing].map { atan2($0.y, $0.x) }
+        let deflated = source.shapes[.deflated]!
+        let deflatedMembrane = Array(deflated.rings[RoundOpenSource.attachmentRing...])
+        var lengths = [0.0]
+        let pseudo = deflatedMembrane.map(RoundOpenSource.meanRadiusAndHeight) + [SIMD2(0, deflated.pole.z)]
+        for k in 1..<pseudo.count { lengths.append(lengths[k - 1] + simd_distance(pseudo[k], pseudo[k - 1])) }
+        let total = lengths.last!
+        let rings = Self.membraneRingCount
+        deflatedRings = (0..<rings).map { ring in
+            let s = Double(ring) / Double(rings) * total
+            var k = 0
+            while k < pseudo.count - 2 && lengths[k + 1] < s { k += 1 }
+            let t = Swift.min(Swift.max((s - lengths[k]) / Swift.max(lengths[k + 1] - lengths[k], 1e-15), 0), 1)
+            let lower = Self.perimeterSamples(deflatedMembrane[k], fractions: Self.fractions(of: puffedShape))
+            if k + 1 >= deflatedMembrane.count {
+                return lower.map { $0 + t * (deflated.pole - $0) }
+            }
+            let upper = Self.perimeterSamples(deflatedMembrane[k + 1], fractions: Self.fractions(of: puffedShape))
+            return zip(lower, upper).map { $0 + t * ($1 - $0) }
+        }
+        deflatedPole = deflated.pole
+
+        let fixedAir = [RoundOpenSource.Endpoint.puffed: membrane.volume(membrane.rest),
+                        .normal: fit.normal.volume * (1 + fit.normal.pressure / InflationMembrane.atmosphere),
+                        .max: fit.max.volume * (1 + fit.max.pressure / InflationMembrane.atmosphere)]
+        endpointAir = fixedAir
+        collapseVolumes = []
+        // The slack table needs the finished geometry above; fill it in a second pass.
+        let table = (0...Self.collapseSamples).map { step in
+            Self.meshVolume(self.slackMidsurface(collapse: Double(step) / Double(Self.collapseSamples)))
+        }
+        let scale = fixedAir[.puffed]! / table[0]
+        collapseVolumes = table.map { $0 * scale }
+        var air = fixedAir
+        air[.deflated] = collapseVolumes.last!
+        endpointAir = air
+    }
+
+    // MARK: Poses
+
+    static let wallThickness = 0.270589e-3
+    static let ringSubdivision = 2
+    static var membraneRingCount: Int { meridianElements * ringSubdivision }
+    private static let collapseSamples = 32
+
+    struct Pose: Sendable {
+        /// Gas held, in cubic metres at atmospheric pressure.
+        var freeAir: Double
+        var volume: Double
+        /// Gauge pressure in pascals; zero while slack.
+        var pressure: Double
+        /// 0 at P to 1 at D while slack.
+        var collapse: Double
+        fileprivate var equilibrium: InflationMembrane.Equilibrium?
+    }
+
+    /// The equilibrium holding `freeAir`, continued from `previous` when given.
+    func pose(freeAir requested: Double, from previous: Pose? = nil) -> Pose? {
+        let lowest = endpointAir[.deflated]!, puffedAir = endpointAir[.puffed]!
+        let air = Swift.max(requested, lowest)
+        if air <= puffedAir {
+            var low = 0.0, high = 1.0
+            // Volumes fall monotonically from P to D; invert the table by bisection on its interpolant.
+            for _ in 0..<50 {
+                let middle = (low + high) / 2
+                if collapseVolume(middle) > air { low = middle } else { high = middle }
+            }
+            return Pose(freeAir: air, volume: air, pressure: 0, collapse: (low + high) / 2, equilibrium: nil)
+        }
+        var start = previous?.equilibrium ?? InflationMembrane.Equilibrium(state: membrane.rest, pressure: 0,
+                                                                           volume: puffedAir)
+        let startAir = previous?.equilibrium == nil ? puffedAir : previous!.freeAir
+        // Large jumps go in steps no larger than a tenth in log gas.
+        let steps = Swift.max(1, Int((abs(log(air / startAir)) / 0.1).rounded(.up)))
+        for step in 1...steps {
+            let next = startAir * pow(air / startAir, Double(step) / Double(steps))
+            guard let solved = membrane.equilibrium(freeAir: next, from: start.state) else { return nil }
+            start = solved
+        }
+        return Pose(freeAir: air, volume: start.volume, pressure: start.pressure, collapse: 0, equilibrium: start)
+    }
+
+    private func collapseVolume(_ collapse: Double) -> Double {
+        let x = Swift.min(Swift.max(collapse, 0), 1) * Double(Self.collapseSamples)
+        let k = Swift.min(Int(x), Self.collapseSamples - 1)
+        return collapseVolumes[k] + (x - Double(k)) * (collapseVolumes[k + 1] - collapseVolumes[k])
+    }
+
+    // MARK: Gas flow
+
+    /// The mouth's narrowest inner diameter in the handoff (10.53 mm), a design value.
+    static let mouthArea = Double.pi * pow(0.010529411 / 2, 2)
+    /// A sharp-edged orifice's discharge coefficient and sea-level air density: assumptions.
+    static let dischargeCoefficient = 0.6
+    static let airDensity = 1.2
+
+    /// Moves the gas toward `target`: in at `rate` (free air per second); out through the open
+    /// mouth, driven by the gauge pressure, while taut; squeezed out at `rate` once slack.
+    func advance(_ pose: Pose, toward target: Double, rate: Double, by interval: Double) -> Pose? {
+        var air = pose.freeAir
+        let goal = Swift.max(target, endpointAir[.deflated]!)
+        if goal > air {
+            air = Swift.min(goal, air + rate * interval)
+        } else if goal < air {
+            if pose.pressure > 0 {
+                let speed = (2 * pose.pressure / Self.airDensity).squareRoot()
+                let outflow = Self.dischargeCoefficient * Self.mouthArea * speed * (1 + pose.pressure / InflationMembrane.atmosphere)
+                air = Swift.max(Swift.max(goal, endpointAir[.puffed]!), air - outflow * interval)
+                if air <= endpointAir[.puffed]! && goal < air { air = Swift.max(goal, air - rate * interval) }
+            } else {
+                air = Swift.max(goal, air - rate * interval)
+            }
+        }
+        return air == pose.freeAir ? pose : self.pose(freeAir: air, from: pose)
+    }
+
+    // MARK: Geometry
+
+    /// Fractions of the perimeter at P's columns, measured from azimuth −π.
+    private static func fractions(of puffed: RoundOpenSource.Shape) -> [Double] {
+        puffed.rings[RoundOpenSource.attachmentRing].map { (atan2($0.y, $0.x) + .pi) / (2 * .pi) }
+    }
+
+    /// Points along a closed ring (ordered by azimuth from −π) at the given perimeter fractions.
+    private static func perimeterSamples(_ ring: [SIMD3<Double>], fractions: [Double]) -> [SIMD3<Double>] {
+        // Start the perimeter at the ring's crossing of azimuth −π, between its last and first points.
+        let first = ring[0], last = ring[ring.count - 1]
+        let a0 = atan2(first.y, first.x) + 2 * .pi, a1 = atan2(last.y, last.x)
+        let t = a0 > a1 ? (Double.pi - a1) / (a0 - a1) : 0
+        let start = last + t * (first - last)
+        let loop = [start] + ring + [start]
+        var lengths = [0.0]
+        for k in 1..<loop.count { lengths.append(lengths[k - 1] + simd_distance(loop[k], loop[k - 1])) }
+        let total = lengths.last!
+        var k = 0
+        return fractions.map { fraction in
+            let s = fraction * total
+            while k < loop.count - 2 && lengths[k + 1] < s { k += 1 }
+            let u = Swift.min(Swift.max((s - lengths[k]) / Swift.max(lengths[k + 1] - lengths[k], 1e-15), 0), 1)
+            return loop[k] + u * (loop[k + 1] - loop[k])
+        }
+    }
+
+    /// Unit tangent and outward normal of a meridian polyline at node `i`.
+    private static func frame(_ nodes: [SIMD2<Double>], at i: Int) -> (SIMD2<Double>, SIMD2<Double>) {
+        let a = nodes[Swift.max(i - 1, 0)], b = nodes[Swift.min(i + 1, nodes.count - 1)]
+        let t = simd_normalize(b - a)
+        return (t, SIMD2(t.y, -t.x))
+    }
+
+    private static func closestPoint(_ point: SIMD2<Double>, on curve: [SIMD2<Double>]) -> SIMD2<Double> {
+        var best = curve[0]
+        var distance = Double.infinity
+        for i in 0..<(curve.count - 1) {
+            let a = curve[i], edge = curve[i + 1] - a
+            let t = Swift.min(Swift.max(simd_dot(point - a, edge) / Swift.max(simd_length_squared(edge), 1e-18), 0), 1)
+            let candidate = a + t * edge
+            if simd_distance(candidate, point) < distance {
+                distance = simd_distance(candidate, point)
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    /// The displayed meridian nodes: the equilibrium plus the display correction for its volume.
+    func displayedNodes(_ equilibrium: InflationMembrane.Equilibrium) -> [SIMD2<Double>] {
+        let nodes = zip(equilibrium.state.r, equilibrium.state.z).map { SIMD2($0, $1) }
+        let restVolume = endpointAir[.puffed]!
+        let logV = log(equilibrium.volume)
+        let (first, second) = (corrections[0], corrections[1])
+        var weights: (Double, Double)
+        if equilibrium.volume <= first.volume {
+            weights = (Swift.max(0, (logV - log(restVolume)) / (log(first.volume) - log(restVolume))), 0)
+        } else if equilibrium.volume <= second.volume {
+            let t = (logV - log(first.volume)) / (log(second.volume) - log(first.volume))
+            weights = (1 - t, t)
+        } else {
+            weights = (0, 1)
+        }
+        return nodes.enumerated().map { i, node in
+            let (t, n) = Self.frame(nodes, at: i)
+            let along = weights.0 * first.tangential[i] + weights.1 * second.tangential[i]
+            let out = weights.0 * first.normal[i] + weights.1 * second.normal[i]
+            var corrected = node + along * t + out * n
+            if i == nodes.count - 1 { corrected.x = 0 }
+            return corrected
+        }
+    }
+
+    /// Catmull–Rom points between meridian nodes at the display rings, then the pole.
+    private static func displayMeridian(_ nodes: [SIMD2<Double>]) -> [SIMD2<Double>] {
+        var result: [SIMD2<Double>] = []
+        let last = nodes.count - 1
+        for i in 0..<last {
+            let p0 = nodes[Swift.max(i - 1, 0)], p1 = nodes[i], p2 = nodes[i + 1], p3 = nodes[Swift.min(i + 2, last)]
+            for step in 0..<ringSubdivision {
+                let t = Double(step) / Double(ringSubdivision)
+                let t2 = t * t, t3 = t2 * t
+                let a = 2 * p1
+                let b = p2 - p0
+                let c = 2 * p0 - 5 * p1 + 4 * p2 - p3
+                let d = 3 * p1 - p0 - 3 * p2 + p3
+                result.append(0.5 * (a + b * t + c * t2 + d * t3))
+            }
+        }
+        result.append(nodes[last])
+        return result
+    }
+
+    /// The membrane's midsurface rings (display resolution) and pole, in the handoff's axes.
+    private func midsurface(_ pose: Pose) -> (rings: [[SIMD3<Double>]], pole: SIMD3<Double>) {
+        guard let equilibrium = pose.equilibrium else { return slackMidsurface(collapse: pose.collapse) }
+        let meridian = Self.displayMeridian(displayedNodes(equilibrium))
+        return lathe(meridian)
+    }
+
+    private func lathe(_ meridian: [SIMD2<Double>]) -> (rings: [[SIMD3<Double>]], pole: SIMD3<Double>) {
+        let rings = meridian.dropLast().map { point in columns.map { SIMD3(point.x * cos($0), point.x * sin($0), point.y) } }
+        return (rings, SIMD3(0, 0, meridian.last!.y))
+    }
+
+    private func slackMidsurface(collapse: Double) -> (rings: [[SIMD3<Double>]], pole: SIMD3<Double>) {
+        let rest = zip(membrane.restR, membrane.restZ).map { SIMD2($0, $1) }
+        let puffedShape = lathe(Self.displayMeridian(rest))
+        guard collapse > 0 else { return puffedShape }
+        let rings = zip(puffedShape.rings, deflatedRings).map { p, d in zip(p, d).map { $0 + collapse * ($1 - $0) } }
+        return (rings, puffedShape.pole + collapse * (deflatedPole - puffedShape.pole))
+    }
+
+    /// Volume enclosed by the membrane and the disk across its attachment ring.
+    private static func meshVolume(_ surface: (rings: [[SIMD3<Double>]], pole: SIMD3<Double>)) -> Double {
+        let rings = surface.rings
+        let origin = rings[0].reduce(SIMD3<Double>.zero, +) / Double(rings[0].count)
+        var total = 0.0
+        func add(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>) {
+            total += simd_dot(a - origin, simd_cross(b - origin, c - origin)) / 6
+        }
+        let n = rings[0].count
+        for k in 0..<rings.count {
+            let lower = rings[k]
+            for j in 0..<n {
+                let j1 = (j + 1) % n
+                if k + 1 < rings.count {
+                    let upper = rings[k + 1]
+                    add(lower[j], lower[j1], upper[j1])
+                    add(lower[j], upper[j1], upper[j])
+                } else {
+                    add(lower[j], lower[j1], surface.pole)
+                }
+            }
+        }
+        return abs(total)
+    }
+
+    /// Wall thickness at the display rings, thinned by the membrane's areal stretch.
+    private func thickness(_ pose: Pose) -> [Double] {
+        let count = Self.membraneRingCount + 1
+        guard let equilibrium = pose.equilibrium else { return Array(repeating: Self.wallThickness, count: count) }
+        let stretches = membrane.stretches(equilibrium.state).map { $0.meridional * $0.hoop }
+        return (0..<count).map { ring in
+            let element = Swift.min(ring / Self.ringSubdivision, stretches.count - 1)
+            return Self.wallThickness / Swift.max(stretches[element], 1e-6)
+        }
+    }
+
+    /// Height of the top of the balloon above the mouth, and its widest diameter, metres.
+    func extent(_ pose: Pose) -> (height: Double, width: Double) {
+        let surface = midsurface(pose)
+        var width = 0.0
+        for ring in surface.rings {
+            for p in ring { width = Swift.max(width, 2 * Swift.max(abs(p.x), abs(p.y))) }
+        }
+        return (surface.pole.z, width)
+    }
+
+    /// Both walls and the rim end as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin.
+    func mesh(_ pose: Pose) -> PhotoMesh {
+        let surface = midsurface(pose)
+        let rings = lip + surface.rings
+        let lipCount = lip.count
+        let membraneThickness = thickness(pose)
+        let n = columns.count
+        let ringCount = rings.count
+        func point(_ k: Int, _ j: Int) -> SIMD3<Double> { k < ringCount ? rings[k][(j + n) % n] : surface.pole }
+        // Midsurface normals from central differences along the ring and the meridian.
+        var normals = [SIMD3<Double>](repeating: .zero, count: ringCount * n)
+        for k in 0..<ringCount {
+            for j in 0..<n {
+                let around = point(k, j + 1) - point(k, j - 1)
+                let up = (k + 1 <= ringCount ? point(k + 1, j) : point(k, j)) - point(Swift.max(k - 1, 0), j)
+                let normal = simd_cross(around, up)
+                normals[k * n + j] = simd_length_squared(normal) > 0 ? simd_normalize(normal) : .zero
+            }
+        }
+        // Orient so the widest ring's normals point away from the axis.
+        let widest = (0..<ringCount).max { simd_length_squared(rings[$0][0]) < simd_length_squared(rings[$1][0]) }!
+        let probe = rings[widest][0]
+        let sign: Double = simd_dot(normals[widest * n], SIMD3(probe.x, probe.y, 0)) >= 0 ? 1 : -1
+        let poleNormal = SIMD3<Double>(0, 0, 1)
+
+        var positions: [SIMD3<Float>] = []
+        var vertexNormals: [SIMD3<Float>] = []
+        positions.reserveCapacity(2 * (ringCount * n + 1))
+        vertexNormals.reserveCapacity(positions.capacity)
+        func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
+        for wall in [1.0, -1.0] {
+            for k in 0..<ringCount {
+                let h = k < lipCount ? Self.wallThickness : membraneThickness[Swift.min(k - lipCount, membraneThickness.count - 1)]
+                for j in 0..<n {
+                    let normal = sign * normals[k * n + j]
+                    positions.append(app(rings[k][j] + wall * h / 2 * normal))
+                    vertexNormals.append(app(wall * normal))
+                }
+            }
+            positions.append(app(surface.pole + wall * membraneThickness.last! / 2 * poleNormal))
+            vertexNormals.append(app(wall * poleNormal))
+        }
+        let wallSize = UInt32(ringCount * n + 1)
+        var indices: [UInt32] = []
+        indices.reserveCapacity(2 * 6 * ringCount * n + 6 * n)
+        func index(_ wall: Int, _ k: Int, _ j: Int) -> UInt32 {
+            UInt32(wall) * wallSize + (k == ringCount ? UInt32(ringCount * n) : UInt32(k * n + (j + n) % n))
+        }
+        // Choose the winding that makes the outer wall's faces agree with its outward normals.
+        let a = positions[Int(index(0, widest, 0))], b = positions[Int(index(0, widest, 1))]
+        let c = positions[Int(index(0, widest + 1, 0))]
+        let outwardWinding = simd_dot(simd_cross(b - a, c - a), vertexNormals[Int(index(0, widest, 0))]) > 0
+        func quad(_ wall: Int, _ k: Int, _ j: Int, flip: Bool) {
+            let p00 = index(wall, k, j), p01 = index(wall, k, j + 1), p10 = index(wall, k + 1, j), p11 = index(wall, k + 1, j + 1)
+            if k + 1 == ringCount {
+                indices += flip ? [p00, p10, p01] : [p00, p01, p10]
+            } else {
+                indices += flip ? [p00, p10, p11, p00, p11, p01] : [p00, p01, p11, p00, p11, p10]
+            }
+        }
+        for wall in 0..<2 {
+            let flip = (wall == 0) != outwardWinding
+            for k in 0..<ringCount { for j in 0..<n { quad(wall, k, j, flip: flip) } }
+        }
+        // The material end at the rim joins the two walls.
+        let rimFlip = !outwardWinding
+        for j in 0..<n {
+            let o0 = index(0, 0, j), o1 = index(0, 0, j + 1), i0 = index(1, 0, j), i1 = index(1, 0, j + 1)
+            indices += rimFlip ? [o0, o1, i1, o0, i1, i0] : [o0, i1, o1, o0, i0, i1]
+        }
+        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals)
+    }
+
+    // MARK: Fitting
+
+    enum FitError: LocalizedError {
+        case noEquilibrium
+
+        var errorDescription: String? { "无法从交接的四个端点求得充气平衡。" }
+    }
+
+    private static func stiffness(controls: [Double], count: Int) -> [Double] {
+        (0..<count).map { j in
+            let s = (Double(j) + 0.5) / Double(count) * Double(controls.count - 1)
+            let k = Swift.min(Int(s), controls.count - 2)
+            let t = s - Double(k)
+            return referenceStiffness * exp((1 - t) * controls[k] + t * controls[k + 1])
+        }
+    }
+
+    /// Fits log-stiffness at evenly spaced control points along the rest meridian, and the
+    /// Gent limit, by Levenberg–Marquardt on the distance of each node to the approved meridians.
+    private static func fitStiffness(_ membrane: inout InflationMembrane, normal: [SIMD2<Double>],
+                                     max: [SIMD2<Double>]) throws -> Fit {
+        let normalVolume = volume(normal), maxVolume = volume(max)
+        let normalScale = normal.map(\.x).max()!, maxScale = max.map(\.x).max()!
+        var parameters = [Double](repeating: 0, count: controlPoints) + [log(150.0)]
+
+        func configured(_ parameters: [Double]) -> InflationMembrane {
+            var copy = membrane
+            copy.stiffness = stiffness(controls: Array(parameters.prefix(controlPoints)), count: meridianElements)
+            copy.material.limit = exp(parameters[controlPoints])
+            return copy
+        }
+        func solve(_ model: InflationMembrane, from base: (InflationMembrane.Equilibrium, InflationMembrane.Equilibrium)?)
+            -> (InflationMembrane.Equilibrium, InflationMembrane.Equilibrium)? {
+            if let base,
+               let n = model.equilibrium(volume: normalVolume, from: base.0),
+               let m = model.equilibrium(volume: maxVolume, from: base.1) {
+                return (n, m)
+            }
+            guard let n = model.continuation(to: normalVolume, steps: 60),
+                  let m = model.continuation(to: maxVolume, from: n, steps: 30) else { return nil }
+            return (n, m)
+        }
+        func residuals(_ parameters: [Double], _ solved: (InflationMembrane.Equilibrium, InflationMembrane.Equilibrium))
+            -> [Double] {
+            var values: [Double] = []
+            for (equilibrium, target, scale) in [(solved.0, normal, normalScale), (solved.1, max, maxScale)] {
+                for (r, z) in zip(equilibrium.state.r, equilibrium.state.z) {
+                    values.append(signedDistance(SIMD2(r, z), to: target) / scale)
+                }
+            }
+            // Keep the stiffness smooth along the meridian, and its mean at the reference value:
+            // shapes at fixed volumes cannot tell an overall scale.
+            let controls = parameters.prefix(controlPoints)
+            for k in 1..<(controlPoints - 1) {
+                values.append(0.02 * (controls[k - 1] - 2 * controls[k] + controls[k + 1]))
+            }
+            values.append(controls.reduce(0, +) / Double(controlPoints))
+            return values
+        }
+
+        guard var solved = solve(configured(parameters), from: nil) else { throw FitError.noEquilibrium }
+        var current = residuals(parameters, solved)
+        var damping = 1e-2
+        for _ in 0..<40 {
+            let cost = current.reduce(0) { $0 + $1 * $1 }
+            var jacobian = [[Double]](repeating: [], count: parameters.count)
+            for p in parameters.indices {
+                var shifted = parameters
+                shifted[p] += 1e-4
+                guard let probe = solve(configured(shifted), from: solved) else { throw FitError.noEquilibrium }
+                jacobian[p] = zip(residuals(shifted, probe), current).map { ($0 - $1) / 1e-4 }
+            }
+            var improved = false
+            while damping < 1e8 {
+                let count = parameters.count
+                var normalMatrix = [[Double]](repeating: [Double](repeating: 0, count: count), count: count)
+                var rhs = [Double](repeating: 0, count: count)
+                for a in 0..<count {
+                    rhs[a] = -zip(jacobian[a], current).reduce(0) { $0 + $1.0 * $1.1 }
+                    for b in 0..<count { normalMatrix[a][b] = zip(jacobian[a], jacobian[b]).reduce(0) { $0 + $1.0 * $1.1 } }
+                    normalMatrix[a][a] *= 1 + damping
+                    normalMatrix[a][a] += 1e-12
+                }
+                guard let step = solveDense(normalMatrix, rhs) else { damping *= 10; continue }
+                let trial = zip(parameters, step).map { $0 + Swift.max(-0.5, Swift.min(0.5, $1)) }
+                if let trialSolved = solve(configured(trial), from: solved) {
+                    let trialResiduals = residuals(trial, trialSolved)
+                    if trialResiduals.reduce(0, { $0 + $1 * $1 }) < cost {
+                        parameters = trial
+                        solved = trialSolved
+                        current = trialResiduals
+                        damping = Swift.max(damping / 3, 1e-6)
+                        improved = true
+                        break
+                    }
+                }
+                damping *= 10
+            }
+            if !improved || cost - current.reduce(0, { $0 + $1 * $1 }) < 1e-10 { break }
+        }
+        membrane = configured(parameters)
+        func worst(_ equilibrium: InflationMembrane.Equilibrium, _ target: [SIMD2<Double>]) -> Double {
+            zip(equilibrium.state.r, equilibrium.state.z).map { abs(signedDistance(SIMD2($0, $1), to: target)) }.max() ?? 0
+        }
+        return Fit(controls: Array(parameters.prefix(controlPoints)), limit: exp(parameters[controlPoints]),
+                   normal: solved.0, max: solved.1, normalError: worst(solved.0, normal), maxError: worst(solved.1, max))
+    }
+
+    // MARK: Curves
+
+    static func resample(_ curve: [SIMD2<Double>], count: Int) -> [SIMD2<Double>] {
+        var lengths = [0.0]
+        for i in 1..<curve.count { lengths.append(lengths.last! + simd_distance(curve[i], curve[i - 1])) }
+        let total = lengths.last!
+        var result: [SIMD2<Double>] = []
+        var k = 0
+        for i in 0...count {
+            let s = total * Double(i) / Double(count)
+            while k < curve.count - 2 && lengths[k + 1] < s { k += 1 }
+            let t = (s - lengths[k]) / Swift.max(lengths[k + 1] - lengths[k], 1e-15)
+            result.append(curve[k] + Swift.min(Swift.max(t, 0), 1) * (curve[k + 1] - curve[k]))
+        }
+        result[count] = curve.last!
+        return result
+    }
+
+    /// The volume of revolution under a meridian, closed by the disk at its first point.
+    static func volume(_ curve: [SIMD2<Double>]) -> Double {
+        var total = 0.0
+        for i in 0..<(curve.count - 1) {
+            let a = curve[i].x, b = curve[i + 1].x
+            total += .pi / 3 * (curve[i + 1].y - curve[i].y) * (a * a + a * b + b * b)
+        }
+        return total
+    }
+
+    /// Distance to a meridian, positive outside (away from the axis side of its travel direction).
+    static func signedDistance(_ point: SIMD2<Double>, to curve: [SIMD2<Double>]) -> Double {
+        var best = Double.infinity
+        var sign = 1.0
+        for i in 0..<(curve.count - 1) {
+            let a = curve[i], b = curve[i + 1]
+            let edge = b - a
+            let t = Swift.min(Swift.max(simd_dot(point - a, edge) / Swift.max(simd_length_squared(edge), 1e-18), 0), 1)
+            let offset = point - (a + t * edge)
+            let distance = simd_length(offset)
+            if distance < best {
+                best = distance
+                // Travelling up the meridian, the outside is to the right: normal (dz, −dr).
+                sign = simd_dot(offset, SIMD2(edge.y, -edge.x)) >= 0 ? 1 : -1
+            }
+        }
+        return sign * best
+    }
+
+    private static func solveDense(_ matrix: [[Double]], _ rhs: [Double]) -> [Double]? {
+        var a = matrix
+        var b = rhs
+        let n = b.count
+        for k in 0..<n {
+            guard let pivot = (k..<n).max(by: { abs(a[$0][k]) < abs(a[$1][k]) }), abs(a[pivot][k]) > 0 else { return nil }
+            a.swapAt(k, pivot)
+            b.swapAt(k, pivot)
+            for i in (k + 1)..<n {
+                let factor = a[i][k] / a[k][k]
+                for j in k..<n { a[i][j] -= factor * a[k][j] }
+                b[i] -= factor * b[k]
+            }
+        }
+        var x = [Double](repeating: 0, count: n)
+        for k in stride(from: n - 1, through: 0, by: -1) {
+            var sum = b[k]
+            for j in (k + 1)..<n { sum -= a[k][j] * x[j] }
+            x[k] = sum / a[k][k]
+        }
+        return x.allSatisfy(\.isFinite) ? x : nil
+    }
+}
