@@ -34,7 +34,7 @@ enum ObjectExportFormat: String, CaseIterable, Sendable, Hashable {
             let encoded = NSMutableData()
             guard let encoder = CGImageDestinationCreateWithData(encoded, contentType.identifier as CFString, 1, nil)
             else { throw PhotoCheckError("无法开始编码透明 PNG。") }
-            CGImageDestinationAddImage(encoder, image, nil)
+            CGImageDestinationAddImage(encoder, image, PhotoPNGCompression.imageIOProperties as CFDictionary)
             try Task.checkCancellation()
             let finished = CGImageDestinationFinalize(encoder)
             try Task.checkCancellation()

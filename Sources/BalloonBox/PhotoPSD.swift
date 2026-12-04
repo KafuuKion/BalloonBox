@@ -250,8 +250,8 @@ enum PhotoPSD {
                             let last = band == bands - 1 && (separate || index == count - 1)
                             let start = index * plane * 4
                             results.buffer[band * count + index] = sampled.flatMap { _ in
-                                Result { try deflatePiece(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + plane * 4)]),
-                                                          final: last) }
+                                Result { try DeflatePiece.compress(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + plane * 4)]),
+                                                                   level: Z_BEST_SPEED, final: last) }
                             }
                         }
                     }
@@ -274,38 +274,6 @@ enum PhotoPSD {
             }
         }
         return streams
-    }
-
-    /// One piece of a ZIP stream: `bytes` as raw deflate at the fastest level, ending with a sync flush (or the end
-    /// of the stream when `final`), and its Adler-32.
-    private static func deflatePiece(_ bytes: UnsafeRawBufferPointer, final: Bool) throws -> (Data, UInt) {
-        var stream = z_stream()
-        guard deflateInit2_(&stream, Z_BEST_SPEED, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, zlibVersion(),
-                            Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-            throw PhotoCheckError("无法启动PSD通道压缩。")
-        }
-        defer { deflateEnd(&stream) }
-        let input = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
-        stream.next_in = UnsafeMutablePointer(mutating: input)
-        stream.avail_in = UInt32(bytes.count)
-        // The bound covers a finished stream; a sync flush adds a few bytes, and a short buffer just takes another round.
-        var output = Data(count: Int(deflateBound(&stream, UInt(bytes.count))) + 64)
-        var produced = 0
-        while true {
-            if produced == output.count { output.count += 64 * 1024 }
-            let (status, left) = output.withUnsafeMutableBytes { buffer -> (Int32, Int) in
-                stream.next_out = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self).advanced(by: produced)
-                stream.avail_out = UInt32(buffer.count - produced)
-                let status = deflate(&stream, final ? Z_FINISH : Z_SYNC_FLUSH)
-                return (status, Int(stream.avail_out))
-            }
-            produced = output.count - left
-            if final, status == Z_STREAM_END { break }
-            guard status == Z_OK || status == Z_BUF_ERROR else { throw PhotoCheckError("无法压缩PSD通道。") }
-            if !final, left > 0, stream.avail_in == 0 { break }
-        }
-        output.count = produced
-        return (output, adler32(1, input, UInt32(bytes.count)))
     }
 }
 

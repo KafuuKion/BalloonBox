@@ -73,11 +73,10 @@ struct PhotoExportSnapshot: Sendable {
             guard let destination = CGImageDestinationCreateWithURL(nativePNG as CFURL, UTType.png.identifier as CFString, 1, nil) else {
                 throw PhotoCheckError("无法开始编码PNG。")
             }
-            let properties = includeCaptureMetadata ? captureMetadata?.imageProperties : nil
+            let properties = PhotoPNGCompression.imageIOProperties(adding: includeCaptureMetadata ? captureMetadata?.imageProperties : nil)
             let metadata = try PhotoCompositionMetadata.make(projection: projection, width: image.width, height: image.height)
             let raster = try hdr ? PhotoOutput.hdrPNGImage(image) : PhotoOutput.sdrPNGImage(image)
-            CGImageDestinationAddImageAndMetadata(destination, raster, metadata,
-                                                  properties as CFDictionary?)
+            CGImageDestinationAddImageAndMetadata(destination, raster, metadata, properties as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { throw PhotoCheckError("无法完成PNG编码。") }
             let encoded = try Data(contentsOf: nativePNG, options: .alwaysMapped)
             return try compression.recompress(encoded, requiringHDRSignal: hdr)
