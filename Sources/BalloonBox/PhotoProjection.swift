@@ -297,17 +297,16 @@ func projectPhotoObjects(
                             owners: raster.owners, layerSources: sources)
 }
 
-/// The pixel rectangle `projectPhotoObjects` records for each subject's layer sources (the union of its triangles'
-/// pixel bounds after near-plane clipping and culling), without rasterizing a pixel. The GPU layer capture uses it
-/// so the PSD's layer rectangles and tight crops match the CPU's.
-func projectedLayerSourceBounds(_ objects: [PhotoObject], frame: PhotoCameraGeometry,
-                                owners: [UUID: Int32]) throws -> [UUID: PhotoPixelBounds] {
+/// `projectPhotoObjects`' layer sources without rasterizing a pixel of the frame: each subject's rectangle (the union
+/// of its triangles' pixel bounds after near-plane clipping and culling) and the CPU raster of the subject alone. The
+/// GPU layer capture takes the rectangles, so the PSD's layer rectangles and tight crops match the CPU's, and visits
+/// these sources only for a layer whose GPU source fails.
+func projectedLayerSourcesOnCPU(_ objects: [PhotoObject], frame: PhotoCameraGeometry, lighting: PhotoLighting?,
+                                owners: [UUID: Int32]) throws -> PhotoLayerSources {
     let canvas = PhotoPixelBounds(top: 0, left: 0, bottom: Int(frame.dimensions.y), right: Int(frame.dimensions.x))
     let raster = try rasterizePhotoObjects(objects, frame: frame, region: canvas, lighting: nil, ownersByID: owners,
                                            boundsOnly: true)
-    var regions: [UUID: PhotoPixelBounds] = [:]
-    for (subject, owner) in owners { regions[subject] = raster.layerBounds[owner] }
-    return regions
+    return projectedLayerSources(objects, frame: frame, lighting: lighting, bounds: raster.layerBounds, owners: owners)
 }
 
 /// Reuses only an unchanged leading portion of a single dragging gesture.

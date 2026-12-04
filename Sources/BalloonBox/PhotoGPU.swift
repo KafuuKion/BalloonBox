@@ -1365,19 +1365,31 @@ extension PhotoGPU {
                 width: width, height: height, virtualDepth: virtualDepth,
                 resolvedPhotoRegion: occlusion == nil ? nil : (columns, sampleRows), retainVirtualDepth: true)
             // Each object's own sources trace it alone on the frame's lights, over transparency and without the photo's
-            // depth or the ground receiver (`trace` with `subject`).
+            // depth, the ground receiver or coloured membrane shadows (`trace` with `subject`: shadows of the subject
+            // alone, as opaque). A zero plate row with stride zero serves every pixel.
             var sourceInputs = inputs
             sourceInputs.uniforms.receiverInfo.y = 0
             sourceInputs.uniforms.options.y = 0
             sourceInputs.uniforms.options.w = 0
+            sourceInputs.uniforms.counts.w = 0
             let zero = try makeBuffer(length: max(1, width) * MemoryLayout<SIMD4<Float16>>.stride)
             memset(zero.contents(), 0, zero.length)
             let tracer = PhotoGPULayerSourceTracer(gpu: self, scene: scene, inputs: FrameInputs(
                 scene: scene, uniforms: sourceInputs.uniforms, emitters: inputs.emitters, keyDisk: inputs.keyDisk,
                 pattern: inputs.pattern, plate: zero))
             let bounds = try photoEditableSourceBounds(objects, membranes: membranes, in: geometry)
+            // A layer whose GPU trace fails (cancellation aside) traces its sources on the CPU.
+            let fallback = photoCPULayerSources(objects, membranes: membranes, camera: geometry, lighting: lighting,
+                                                receiver: receiver, membraneShadows: membraneShadows, keyLightArea: keyLightArea,
+                                                focus: SIMD3<Double>(camera.focus), quality: editingQuality)
             let sources = PhotoLayerSources(bounds: bounds) { subject, region, needsSource, emit in
-                try tracer.visit(subject, region, needsSource, emit)
+                do {
+                    try tracer.visit(subject, region, needsSource, emit)
+                } catch {
+                    if error is CancellationError || Task.isCancelled { throw error }
+                    Self.log("CPU: the GPU layer source failed: \(error.localizedDescription)")
+                    try fallback(subject, region, needsSource, emit)
+                }
             }
             layerCapture.result.withLock {
                 $0 = .init(pixels: layers, background: layeredPlate, depth: registered, sources: sources)

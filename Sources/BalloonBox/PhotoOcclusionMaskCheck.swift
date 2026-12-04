@@ -457,7 +457,7 @@ enum PhotoOcclusionMaskCheck {
 }
 
 /// Reads BalloonBox's own 32-bit PSD: layer records, ZIP channels and masks.
-private struct PSDReader {
+struct PSDReader {
     struct Layer {
         let name: String
         let bounds: PhotoPixelBounds

@@ -70,7 +70,7 @@ final class PhotoBackground {
         fileprivate let photoDepth: PhotoDepthSnapshot?
         fileprivate let photoObjects: [PhotoObject]
         fileprivate let incompleteModels: [String]
-        fileprivate let layerSubjects: [PhotoLayerSubject]
+        let layerSubjects: [PhotoLayerSubject]
         fileprivate let camera: WorkspaceCamera
         fileprivate let avatars: [VRMPhotoSubject]
         let mode: RenderMode

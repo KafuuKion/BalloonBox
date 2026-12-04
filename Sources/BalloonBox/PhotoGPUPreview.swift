@@ -542,14 +542,24 @@ extension PhotoGPUPreview {
                                                         height: height, virtualDepth: result.virtualDepth ?? [],
                                                         retainVirtualDepth: true)
         }
-        let bounds = try projectedLayerSourceBounds(sourceObjects, frame: frame, owners: capture.indices)
+        let cpu = try projectedLayerSourcesOnCPU(sourceObjects, frame: frame, lighting: lighting, owners: capture.indices)
+        let bounds = cpu.bounds
         var parts: [UUID: [PhotoObject]] = [:]
         for object in sourceObjects {
             if let id = object.objectID, bounds[id] != nil { parts[id, default: []].append(object) }
         }
         let sources = PhotoLayerSources(bounds: bounds) { [self, parts] subject, region, needsSource, emit in
             guard let objects = parts[subject], !region.isEmpty else { return }
-            let values = try isolatedSource(objects, frame: frame, lighting: lighting, region: region)
+            let values: [SIMD4<Float>]
+            do {
+                values = try isolatedSource(objects, frame: frame, lighting: lighting, region: region)
+            } catch {
+                // A layer whose GPU source fails (cancellation aside) rasterizes it on the CPU.
+                if error is CancellationError || Task.isCancelled { throw error }
+                PhotoGPU.log("preview layer source on the CPU: \(error)")
+                try cpu.visit(subject, region, needsSource, emit)
+                return
+            }
             for y in region.top..<region.bottom {
                 try Task.checkCancellation()
                 for x in region.left..<region.right where needsSource(x, y) {
