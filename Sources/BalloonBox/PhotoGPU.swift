@@ -1047,6 +1047,8 @@ extension PhotoGPU {
         var lastEnd: CFTimeInterval = 0
         var slices = 0, retried = 0
         let flag = UncheckedSendablePointer(cancel.contents().bindMemory(to: UInt32.self, capacity: 4))
+        // Giving up on any error leaves slices queued; the flag drops them, so they do not run beside the CPU frame.
+        defer { flag.pointer.pointee = 1 }
         try await withTaskCancellationHandler {
             while true {
                 while inFlight.count < 64 {

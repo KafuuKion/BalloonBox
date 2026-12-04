@@ -1553,6 +1553,8 @@ func renderPhotoTransmission(
         } catch let error as CancellationError {
             throw error
         } catch {
+            // A frame nobody waits for any more is not traced again on the CPU, whatever stopped the GPU.
+            try Task.checkCancellation()
             PhotoGPU.log("CPU: the GPU frame failed: \(error.localizedDescription)")
         }
     }
