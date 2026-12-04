@@ -165,6 +165,14 @@ inline float ulpOf(float x) {
 
 inline float maxAbs(float3 v) { return max(fabs(v.x), max(fabs(v.y), fabs(v.z))); }
 
+/// Where a ray leaving a see-through face from the exact hit point may next hit: once it is `lift` off the face's plane,
+/// but never later than `latest`. The hit point's single-precision error is a few ulps of the coordinates and the
+/// distance travelled, so the re-hit of the face or its neighbours lies within that lift of the plane. A fixed distance
+/// along the ray (64 ulps, 7.6 µm within 2 m) would also pass over the inner wall of an inflated balloon (5–8 µm).
+inline float continuationMinimum(float3 dir, float3 normal, float lift, float latest) {
+    return min(latest, lift / max(1e-3f, fabs(dot(dir, normal))));
+}
+
 inline float3 toLinearSRGB(float3 rgb) {
     return float3x3(float3(1.22494018f, -0.04205695f, -0.01963755f),
                     float3(-0.22494018f, 1.04205695f, -0.07863605f),
@@ -658,11 +666,14 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
     if (q.get_committed_intersection_type() == intersection_type::triangle) return float3(0);
     float minimum = roundoff;
     uint2 previous = exclude;
+    // The ray stays the same, so a second report of one crossing (a neighbouring face at a shared edge) lies within a
+    // few ulps of its distance. The inner wall of an inflated balloon lies 5–8 µm on, and must still be counted.
+    float window = roundoff / 8;
     for (int i = 0; i < hits; i++) {
         float distance = hitDistance[i];
         if (!(distance > minimum)) continue;
         membraneCrossing(s, state, dir, hitID[i].x, hitID[i].y, hitBary[i], distance);
-        minimum = distance + max(roundoff, 64 * ulpOf(distance));
+        minimum = distance + max(window, 8 * ulpOf(distance));
         previous = hitID[i];
     }
     if (!overflow) return state.transmission;
@@ -672,7 +683,7 @@ NOINLINE float3 membraneShadow(instance_acceleration_structure accel, thread con
         device const SurfaceRecord& sf = s.surfaces[surfaceIndex(s.objects[h.inst], h.prim)];
         if (sf.kind != SURFACE_OPTICS || sf.owner == 0) return float3(0);
         membraneCrossing(s, state, dir, h.inst, h.prim, h.bary, h.distance);
-        minimum = h.distance + max(roundoff, 64 * ulpOf(h.distance));
+        minimum = h.distance + max(window, 8 * ulpOf(h.distance));
         previous = uint2(h.inst, h.prim);
     }
     return state.transmission;
@@ -1411,6 +1422,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
         Dielectric scatter = dielectricDirections(o, sf, tri, w, path.direction, opposing, 1 / ior);
         float reflectance = slabReflectance(scatter.reflectance);
         float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
+        float lift = 8 * ulpOf(max(1.0f, max(maxAbs(point), max(maxAbs(path.origin), hit.distance))));
         t.passedCount = 0;
         float reflectedWeight = path.weight * reflectance;
         if (reflectedWeight >= MIN_BRANCH_WEIGHT && t.pendingCount < MAX_PENDING) {
@@ -1418,7 +1430,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
             reflected.origin = point;
             reflected.direction = glossyReflection(path.direction, scatter.reflected, scatter.normal, alpha, sample,
                                                    path.interfaces);
-            reflected.minimum = roundoff;
+            reflected.minimum = continuationMinimum(reflected.direction, opposing, lift, roundoff);
             reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
             reflected.previous = hitID;
             reflected.weight = reflectedWeight;
@@ -1441,7 +1453,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
             lightChange += float4(path.weight * path.filter - before, 0) * base;
         }
         path.origin = point;
-        path.minimum = roundoff;
+        path.minimum = continuationMinimum(path.direction, opposing, lift, roundoff);
         path.maximum -= hit.distance;
         path.previous = hitID;
         path.interfaces += 1;
@@ -1450,8 +1462,10 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
     float from = entering ? 1.0f : ior;
     float to = entering ? ior : 1.0f;
     Dielectric scatter = dielectricDirections(o, sf, tri, w, path.direction, opposing, from / to);
-    // Reject numerical re-hits without shifting either wall's physical intersection.
-    path.minimum = 64 * ulpOf(max(1.0f, maxAbs(point)));
+    // Reject numerical re-hits without shifting either wall's physical intersection, so the path inside the wall
+    // keeps its length; the inner wall of an inflated balloon lies only 5–8 µm behind the outer one.
+    float roundoff = 64 * ulpOf(max(1.0f, maxAbs(point)));
+    float lift = 8 * ulpOf(max(1.0f, max(maxAbs(point), max(maxAbs(path.origin), hit.distance))));
     path.previous = hitID;
     t.passedCount = 0;
     path.interfaces += 1;
@@ -1463,6 +1477,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
             reflected.origin = point;
             reflected.direction = glossyReflection(incident, scatter.reflected, scatter.normal, alpha, sample,
                                                    path.interfaces);
+            reflected.minimum = continuationMinimum(reflected.direction, opposing, lift, roundoff);
             reflected.maximum = limitAtPhoto(s, point, reflected.direction, depth, sample);
             reflected.weight = reflectedWeight;
             reflected.firstReflection = path.firstReflection >= 0 ? path.firstReflection : path.interfaces - 1;
@@ -1485,6 +1500,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
         path.direction = scatter.reflected;
     }
     path.origin = point;
+    path.minimum = continuationMinimum(path.direction, opposing, lift, roundoff);
     path.maximum = limitAtPhoto(s, point, path.direction, depth, sample);
     return SEGMENT_CONTINUES;
 }
