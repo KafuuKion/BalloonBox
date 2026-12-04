@@ -37,12 +37,15 @@ enum ShellOpenCache {
         if let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
             if let snapshot = try? decode(data, fingerprint: source.fingerprint), snapshot.family == source.family,
                safeToRebuild(snapshot), let model = ShellOpenInflation(snapshot: snapshot) {
+                removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
                 return model
             }
             try? FileManager.default.removeItem(at: file)
         }
         let model = try ShellOpenInflation(source: source, progress: progress)
-        store(encode(model.snapshot, fingerprint: source.fingerprint), at: file)
+        if store(encode(model.snapshot, fingerprint: source.fingerprint), at: file) {
+            removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
+        }
         return model
     }
 
@@ -65,16 +68,32 @@ enum ShellOpenCache {
             .appendingPathComponent("\(fingerprint)-d\(derivation).bbshell")
     }
 
-    /// Writes beside the target, then renames over it, so readers never see a partial file. Failures are ignored.
-    private static func store(_ data: Data, at file: URL) {
+    /// Writes beside the target, then renames over it, so readers never see a partial file. Returns whether it was
+    /// stored; failures are otherwise ignored.
+    @discardableResult
+    private static func store(_ data: Data, at file: URL) -> Bool {
         let folder = file.deletingLastPathComponent()
         let temporary = folder.appendingPathComponent(".\(UUID().uuidString).tmp")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: temporary)
             guard rename(temporary.path, file.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            return true
         } catch {
             try? FileManager.default.removeItem(at: temporary)
+            return false
+        }
+    }
+
+    /// Once this derivation's file for a handoff is in place, the files earlier derivations wrote for it (about 20 MB
+    /// each) are never read again, so they go. Later derivations stay: a newer build of the program may still use them.
+    private static func removeEarlierDerivations(beside file: URL, fingerprint: String) {
+        let folder = file.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        let prefix = "\(fingerprint)-d", suffix = ".bbshell"
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(suffix) {
+            guard let earlier = Int(name.dropFirst(prefix.count).dropLast(suffix.count)), earlier < derivation else { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }
 
