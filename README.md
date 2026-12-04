@@ -126,7 +126,7 @@ bash Scripts/build_app.sh
 
 `BBOX_CONFIGURATION=debug`改用调试配置，`BBOX_BUILD_DIR`指定其他构建目录。受管工具会话若限制SwiftPM创建嵌套沙盒，在命令后追加`--disable-sandbox -Xswiftc -disable-sandbox`。
 
-发布的应用不含检查命令。无窗口验收使用单独的诊断版，`BBOX_OFFSCREEN=1`在同一构建目录生成`BalloonBox-Offscreen.app`，两版的编译缓存互不影响。诊断命令不激活应用、不显示窗口，不抢占前台。
+发布的应用不含检查命令。无窗口验收使用单独的诊断版，`BBOX_OFFSCREEN=1`在同一构建目录生成`BalloonBox-Offscreen.app`，两版的编译缓存互不影响。`--offscreen-*`诊断命令不激活应用、不显示窗口，不抢占前台；只有两个`--onscreen-*`命令例外，见本节末尾。
 
 ```sh
 BBOX_OFFSCREEN=1 BBOX_CONFIGURATION=debug bash Scripts/build_app.sh
@@ -176,6 +176,8 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。照片类命令所需的深度HEIC由[`make_fixtures.swift`](Experiments/FixedCameraDepth/README.md#复跑)生成，VRM类命令的合成人物由`Experiments/VRMProbe/make_*.py`生成。
 
 摄影渲染的诊断开关只在诊断版读取，发布版总是优先用GPU：`BBOX_PHOTO_RENDERER=cpu|gpu`强制摄影所用的设备，`BBOX_PHOTO_GPU_LOG=1`打印每帧分段耗时和改走CPU的原因，`BBOX_PHOTO_GPU_HEATMAP=1`把写实画面换成每个像素的路径开销，`BBOX_OCCLUSION_EDGE=off`和`BBOX_OCCLUSION_DECONTAMINATE=off`分别恢复旧遮挡边缘和关闭边缘去色，只作前后对照。`--offscreen-photo-gpu-check`在CPU和GPU上渲染同一请求并比较差异。
+
+`--onscreen-frame-rate`和`--onscreen-ui-check`在前台打开可见的活跃窗口，测量120 Hz屏上实际呈现的帧率，或用应用自己的事件队列模拟真实点击和按键（改名、灯光列表、深度与照片画布的键盘取点、蒙版撤回、导出结果表、EDR呈现）。运行约半分钟，期间不要操作Mac；结果写入给定目录。只在获准占用屏幕时运行。
 
 ## 现场验收清单
 
