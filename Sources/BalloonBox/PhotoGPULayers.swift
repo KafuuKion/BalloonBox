@@ -1,13 +1,23 @@
 import Metal
 
-/// `LayerEntry` of PhotoGPULayerShader: one contribution of a mixed pixel in the GPU layer pool.
+/// `LayerEntry` of PhotoGPULayerShader: one contribution of a mixed pixel in the GPU layer pool, 32 bytes as in the
+/// shader. (A `SIMD3<Int32>` pad would be 16-byte aligned and make the Swift stride 48.)
 struct GPULayerEntry {
     var value: SIMD4<Float> = .zero
     var owner: Int32 = 0
-    var padding: SIMD3<Int32> = .zero
+    var pad0: Int32 = 0
+    var pad1: Int32 = 0
+    var pad2: Int32 = 0
 
     /// `LAYER_MAX_OWNERS`: the owners one pixel's list holds. A pixel with more sends the frame to the CPU.
     static let maximumOwners = 8
+
+    /// Layer capture on the GPU needs the shader's layout; otherwise the frame goes to the CPU.
+    static func checkLayout() throws {
+        guard MemoryLayout<Self>.stride == 32, MemoryLayout<Self>.offset(of: \.owner) == 16 else {
+            throw PhotoGPUError("图层记录布局与着色器不一致")
+        }
+    }
 }
 
 extension PhotoLayerPixels {

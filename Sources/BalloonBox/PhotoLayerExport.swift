@@ -85,12 +85,14 @@ struct PhotoLayerExport: Sendable {
             let layerRect = bounds.isEmpty ? PhotoPixelBounds(top: 0, left: 0, bottom: 1, right: 1) : bounds.relative(to: source)
             func visiblePixel(x: Int, y: Int) -> SIMD4<Float> {
                 let pixel = sourceIndex(x: x, y: y)
-                if capture.pixels.owners[pixel] == owner {
+                let code = capture.pixels.owners[pixel]
+                if code == owner {
                     var value = Self.straight(sharp[pixel])
                     value.w = 1
                     return value
                 }
-                guard let mixture = capture.pixels.mixtures[pixel],
+                // Only a weighted pixel has a mixture; skip the lookup for the plate and other owners.
+                guard code == PhotoLayerPixels.weighted, let mixture = capture.pixels.mixtures[pixel],
                       let sample = mixture.first(where: { $0.owner == owner }) else { return .zero }
                 // Order may change across pixels. Earlier layers have already
                 // claimed their share, so express this mask in the remainder.

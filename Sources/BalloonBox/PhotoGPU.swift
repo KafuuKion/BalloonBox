@@ -1135,6 +1135,7 @@ extension PhotoGPU {
         var layeredPlate = layerCapture == nil ? nil : background
         var layerTracing: (pipeline: MTLComputePipelineState, subjects: MTLBuffer, shadow: UInt32)?
         if let layerCapture {
+            try GPULayerEntry.checkLayout()
             var table = [Int32](repeating: -1, count: scene.owners.count + 1)
             for (id, owner) in scene.owners { table[Int(owner)] = layerCapture.indices[id] ?? -1 }
             layerTracing = (try Self.layerTracer(), try makeBuffer(table), UInt32(layerCapture.shadow))

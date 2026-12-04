@@ -612,7 +612,15 @@ enum PhotoGPUCheck {
                 // Each export action renders its own capture, so its time includes one capture.
                 times[name, default: [:]][device] = capture + milliseconds(since: start)
             }
-            try export("single.png", [objects[0]], .png, .tight)
+            // The first object with visible pixels, as a tight PNG.
+            for object in objects {
+                do {
+                    try export("single.png", [object], .png, .tight)
+                    break
+                } catch PhotoObjectLayerError.noVisiblePixels {
+                    continue
+                }
+            }
             try export("merged.png", objects, .png, .tight)
             try export("merged.psd", objects, .psd, .canvas)
             let batchStart = ContinuousClock.now

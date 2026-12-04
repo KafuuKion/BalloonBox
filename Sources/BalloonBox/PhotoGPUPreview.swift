@@ -908,6 +908,7 @@ extension PhotoGPUPreview {
         var layerOutputs: (codes: MTLBuffer, entries: MTLBuffer, status: MTLBuffer, capacity: Int)?
         var encodeLayers: ((MTLComputeCommandEncoder, MatteUniforms?, MTLBuffer?, MTLBuffer?) -> Void)?
         if capturesLayers, let ownerTarget {
+            try GPULayerEntry.checkLayout()
             let hint = layerHints.withLock { $0[count] }.map { $0 + $0 / 4 }
             let capacity = layerCapacity ?? max(65_536, hint ?? count / 16)
             let codes = try buffer(count * 4, shared: true)
