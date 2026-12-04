@@ -101,6 +101,10 @@ final class CameraLensGPU: @unchecked Sendable {
         guard let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else {
             throw PhotoGPUError("无法编码镜头")
         }
+        // Metal aborts the process when an encoder is released without being ended: end it on every early exit,
+        // a cancellation or a failed allocation while encoding, so those still reach the caller as errors.
+        var encoding = true
+        defer { if encoding { encoder.endEncoding() } }
         commands.label = "BalloonBox lens"
         // The gather's copy of the source, highlight gain applied, in half precision.
         guard let boosted = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
@@ -182,6 +186,7 @@ final class CameraLensGPU: @unchecked Sendable {
             }
         }
         encoder.endEncoding()
+        encoding = false
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
         commands.commit()

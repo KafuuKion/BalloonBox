@@ -1053,6 +1053,9 @@ extension PhotoGPUPreview {
         let hard = try scratch(count * 4), mapDepth = try scratch(count * 4)
 
         guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码遮挡蒙版") }
+        // Ended on every exit: Metal aborts the process when an encoder is released unended, so a failed scratch
+        // allocation below must still reach the caller as an error (and the frame the CPU).
+        defer { encoder.endEncoding() }
         func setUniforms(_ encoder: MTLComputeCommandEncoder) {
             encoder.setBytes(&uniforms, length: MemoryLayout<MatteUniforms>.stride, index: 0)
         }
@@ -1252,7 +1255,6 @@ extension PhotoGPUPreview {
                 encoder.setTexture(depth, index: 1)
             }
         }
-        encoder.endEncoding()
         return (hard, soft)
     }
 }
