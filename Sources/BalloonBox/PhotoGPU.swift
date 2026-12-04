@@ -952,6 +952,10 @@ extension PhotoGPU {
         let pipeline = layers?.pipeline ?? self.pipeline
         let width = pipeline.threadExecutionWidth
         let group = MTLSize(width: width * max(1, min(4, pipeline.maxTotalThreadsPerThreadgroup / width)), height: 1, depth: 1)
+        // Counts the requests the slice's threads have taken. Allocated before the encoder: Metal aborts the
+        // process when an encoder is released unended, so nothing may throw while it is open.
+        let work = try makeBuffer(length: 16)
+        memset(work.contents(), 0, 16)
         guard let encoder = commands.makeComputeCommandEncoder() else { throw PhotoGPUError("无法编码光线追踪") }
         var uniforms = inputs.uniforms
         uniforms.options.z = plateWhenUntouched ? 1 : 0
@@ -973,9 +977,6 @@ extension PhotoGPU {
         encoder.setBuffer(colors, offset: 0, index: 13)
         encoder.setBuffer(depths, offset: 0, index: 14)
         encoder.setBuffer(cancel, offset: 0, index: 15)
-        // Counts the requests the slice's threads have taken.
-        let work = try makeBuffer(length: 16)
-        memset(work.contents(), 0, 16)
         encoder.setBuffer(work, offset: 0, index: 16)
         if let layers {
             var options = layers.options

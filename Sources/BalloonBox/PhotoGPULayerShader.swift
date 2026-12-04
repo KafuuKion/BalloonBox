@@ -327,7 +327,9 @@ inline void layerBlend(thread LayerList& list, float4 observed, float keep, thre
 
 /// Layer records of the preview composite (`compositeLinear` with `layerCapture`, hard per-pixel depth test), moved
 /// to the BX-39 matte where it changes the occlusion (`PhotoOcclusionMatte.apply` with layers). Runs before
-/// `matteApply`, on the composite's own colour.
+/// `matteApply`, on the composite's own colour. Where `matteApply` decontaminates an edge pixel (BB-D30), the
+/// background layer's colour behind the layers goes to `plates` (`PhotoLayerPixels.plates`); every other pixel of the
+/// matte region gets NaN there.
 kernel void previewLayers(constant CompositeFrame& c [[buffer(0)]],
                           constant MatteFrame& m [[buffer(1)]],
                           constant uint4& options [[buffer(2)]],      // has matte, pool capacity, has fragments
@@ -343,6 +345,9 @@ kernel void previewLayers(constant CompositeFrame& c [[buffer(0)]],
                           device int* codes [[buffer(12)]],
                           device LayerEntry* entries [[buffer(13)]],
                           device atomic_uint* status [[buffer(14)]],
+                          device const float* alpha [[buffer(15)]],
+                          device const float* foregroundLanes [[buffer(16)]],
+                          device float4* plates [[buffer(17)]],
                           texture2d<half, access::read> color [[texture(0)]],
                           texture2d<float, access::read> depth [[texture(1)]],
                           texture2d<int, access::read> owners [[texture(2)]],
@@ -372,7 +377,9 @@ kernel void previewLayers(constant CompositeFrame& c [[buffer(0)]],
     }
     int x = int(gid.x) - m.region.y, y = int(gid.y) - m.region.x;
     int rw = matteWidth(m), rh = matteHeight(m);
-    if (options.x != 0 && x >= 0 && y >= 0 && x < rw && y < rh && isfinite(virtualDepth[pixel])) {
+    bool inMatte = options.x != 0 && x >= 0 && y >= 0 && x < rw && y < rh;
+    float4 replacement = float4(NAN);
+    if (inMatte && isfinite(virtualDepth[pixel])) {
         int local = y * rw + x;
         float target = soft[local];
         if (fabs(target - hard[local]) > 1e-4f) {
@@ -394,8 +401,10 @@ kernel void previewLayers(constant CompositeFrame& c [[buffer(0)]],
                 float occlusion = min(1.0f, max(0.0f, dot(observed - open, background - open) / length));
                 LayerList toward;
                 layerClear(toward);
+                bool moves = true;
                 if (target >= occlusion) {
-                    if (occlusion < 1) layerBlend(list, observed, (1 - target) / (1 - occlusion), toward, false);
+                    moves = occlusion < 1;
+                    if (moves) layerBlend(list, observed, (1 - target) / (1 - occlusion), toward, false);
                 } else {
                     if (head == LIST_END) {
                         if (openOwner >= 0) layerAdd(toward, openOwner, openOpaque);
@@ -404,9 +413,20 @@ kernel void previewLayers(constant CompositeFrame& c [[buffer(0)]],
                     }
                     layerBlend(list, observed, target / occlusion, toward, true);
                 }
+                // BB-D30: `blend` with `foreground` — the plate's own share behind the layers takes c·F.
+                float4 cleaned = moves ? matteDecontaminate(m, alpha, foregroundLanes, local, gid, target, background.xyz)
+                                       : float4(0);
+                float4 foreground = cleaned.w > 0 ? cleaned.w * float4(cleaned.xyz, background.w) : float4(0);
+                if (foreground.w > 0) {
+                    float covered = 0;
+                    for (uint i = 0; i < list.count; i++) covered += list.values[i].w;
+                    float rest = 1 - covered;
+                    if (rest > 1e-6f) replacement = background + (foreground - foreground.w * background) / rest;
+                }
             }
         }
     }
+    if (inMatte) plates[y * rw + x] = replacement;
     layerRecord(list, pixel, codes, entries, status, options.y);
 }
 

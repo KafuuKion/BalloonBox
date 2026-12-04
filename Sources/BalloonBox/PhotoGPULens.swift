@@ -11,12 +11,17 @@ final class CameraLensGPU: @unchecked Sendable {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let kernels: [String: MTLComputePipelineState]
-    private static let kernelNames = ["lensBoost", "lensBlockReach", "lensSourceKeys", "lensScatter", "lensRowSpread",
+    private static let kernelNames = ["lensBoost", "lensPackKeys", "lensRuns", "lensGather", "lensRowSpread",
                                       "lensColumnSpread"]
 
     private init(gpu: PhotoGPU) throws {
         device = gpu.device
-        queue = gpu.queue
+        // A queue of its own: a lens frame's command buffer cannot be stopped once committed (about a second at full
+        // size), and on the tracer's queue a cancelled one held back the next drag frame's raster until it ended.
+        // The lens shares no resources with the raster or the tracer.
+        guard let queue = device.makeCommandQueue() else { throw PhotoGPUError("无法创建镜头命令队列") }
+        queue.label = "BalloonBox lens"
+        self.queue = queue
         let options = MTLCompileOptions()
         options.languageVersion = .version3_1
         options.mathMode = .safe
@@ -27,6 +32,11 @@ final class CameraLensGPU: @unchecked Sendable {
         for name in Self.kernelNames {
             guard let function = library.makeFunction(name: name) else { throw PhotoGPUError("缺少\(name)") }
             kernels[name] = try device.makeComputePipelineState(function: function)
+        }
+        // The gather's tiles assume 32-wide simdgroups and 256 threads per threadgroup.
+        guard let gather = kernels["lensGather"], gather.threadExecutionWidth == 32,
+              gather.maxTotalThreadsPerThreadgroup >= 256 else {
+            throw PhotoGPUError("镜头聚集需要32宽的SIMD组")
         }
         self.kernels = kernels
         PhotoGPU.log("compiled the lens for \(device.name) in \(Int(((ContinuousClock.now - started) / .milliseconds(1)).rounded())) ms")
@@ -101,6 +111,10 @@ final class CameraLensGPU: @unchecked Sendable {
         guard let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else {
             throw PhotoGPUError("无法编码镜头")
         }
+        // Metal aborts the process when an encoder is released without being ended: end it on every early exit,
+        // a cancellation or a failed allocation while encoding, so those still reach the caller as errors.
+        var encoding = true
+        defer { if encoding { encoder.endEncoding() } }
         commands.label = "BalloonBox lens"
         // The gather's copy of the source, highlight gain applied, in half precision.
         guard let boosted = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
@@ -113,6 +127,7 @@ final class CameraLensGPU: @unchecked Sendable {
             encoder.setBuffer(boosted, offset: 0, index: 2)
         }
         var retained: [MTLBuffer] = []
+        var kernelTime = Duration.zero
         if separable {
             let plan = CameraLensRender.approximatePlan(halo: halo, width: width, height: height, lens: lens)
             frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(plan.boxHalo), 0)
@@ -146,18 +161,21 @@ final class CameraLensGPU: @unchecked Sendable {
         } else {
             // The balanced tier scatters bladed or rotated pupils with banded rows once they are wide.
             let preview = simplified && halo * 2 + 1 > CameraLensRender.previewBandLimit
-            let kernels = CameraLensRender.denseKernels(radii: radii, width: width, height: height, lens: lens, preview: preview)
+            let building = ContinuousClock.now
+            let pupilKernels = CameraLensRender.gatherKernels(radii: radii, width: width, height: height, lens: lens,
+                                                              preview: preview)
+            kernelTime = ContinuousClock.now - building
             try Task.checkCancellation()
             frame.size = SIMD4(UInt32(width), UInt32(height), UInt32(halo), preview ? 1 : 0)
-            let keys = try buffer(kernels.index), tables = try buffer(kernels.tables)
-            let fieldX = try buffer(kernels.fieldX), fieldY = try buffer(kernels.fieldY)
-            let blocks = (width + 31) / 32
-            guard let reach = device.makeBuffer(length: max(16, blocks * height), options: .storageModePrivate),
-                  let packed = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
+            let keys = try buffer(pupilKernels.index), rows = try buffer(pupilKernels.rows)
+            let steps = try buffer(pupilKernels.steps), cursor = try buffer(pupilKernels.cursor)
+            let fieldX = try buffer(pupilKernels.fieldX), fieldY = try buffer(pupilKernels.fieldY)
+            guard let packed = device.makeBuffer(length: count * 4, options: .storageModePrivate),
+                  let runEnd = device.makeBuffer(length: count * 2, options: .storageModePrivate) else {
                 throw PhotoGPUError("无法分配镜头范围")
             }
-            retained = [keys, tables, fieldX, fieldY, reach, packed]
-            dispatch(encoder, "lensSourceKeys", width: width, height: height) { encoder in
+            retained = [keys, rows, steps, cursor, fieldX, fieldY, packed, runEnd]
+            dispatch(encoder, "lensPackKeys", width: width, height: height) { encoder in
                 encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
                 encoder.setBuffer(radiiBuffer, offset: 0, index: 1)
                 encoder.setBuffer(keys, offset: 0, index: 2)
@@ -165,23 +183,29 @@ final class CameraLensGPU: @unchecked Sendable {
                 encoder.setBuffer(fieldY, offset: 0, index: 4)
                 encoder.setBuffer(packed, offset: 0, index: 5)
             }
-            dispatch(encoder, "lensBlockReach", width: blocks, height: height) { encoder in
+            dispatch(encoder, "lensRuns", width: height) { encoder in
                 encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
-                encoder.setBuffer(radiiBuffer, offset: 0, index: 1)
-                encoder.setBuffer(reach, offset: 0, index: 2)
+                encoder.setBuffer(packed, offset: 0, index: 1)
+                encoder.setBuffer(runEnd, offset: 0, index: 2)
             }
-            dispatch(encoder, "lensScatter", width: width, height: height) { encoder in
-                encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
-                encoder.setBuffer(sourceBuffer, offset: 0, index: 1)
-                encoder.setBuffer(boosted, offset: 0, index: 2)
-                encoder.setBuffer(radiiBuffer, offset: 0, index: 3)
-                encoder.setBuffer(packed, offset: 0, index: 4)
-                encoder.setBuffer(tables, offset: 0, index: 5)
-                encoder.setBuffer(reach, offset: 0, index: 8)
-                encoder.setBuffer(output, offset: 0, index: 9)
-            }
+            // One 32 × 8 threadgroup per tile: a simdgroup is one output row (see the shader).
+            guard let gather = kernels["lensGather"] else { throw PhotoGPUError("缺少lensGather") }
+            encoder.setComputePipelineState(gather)
+            encoder.setBytes(&frame, length: MemoryLayout<Frame>.stride, index: 0)
+            encoder.setBuffer(sourceBuffer, offset: 0, index: 1)
+            encoder.setBuffer(boosted, offset: 0, index: 2)
+            encoder.setBuffer(radiiBuffer, offset: 0, index: 3)
+            encoder.setBuffer(packed, offset: 0, index: 4)
+            encoder.setBuffer(runEnd, offset: 0, index: 5)
+            encoder.setBuffer(rows, offset: 0, index: 6)
+            encoder.setBuffer(steps, offset: 0, index: 7)
+            encoder.setBuffer(cursor, offset: 0, index: 8)
+            encoder.setBuffer(output, offset: 0, index: 9)
+            encoder.dispatchThreadgroups(MTLSize(width: (width + 31) / 32, height: (height + 7) / 8, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
         }
         encoder.endEncoding()
+        encoding = false
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
         commands.commit()
@@ -193,9 +217,16 @@ final class CameraLensGPU: @unchecked Sendable {
         let result = Array(UnsafeBufferPointer(start: output.contents().bindMemory(to: SIMD4<Float>.self, capacity: count), count: count))
         if PhotoGPU.logsTimings {
             func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
-            PhotoGPU.log("lens \(width)x\(height) halo \(halo) \(separable ? "separable" : "scatter"): encode \(ms(encoded - started)) ms, " +
+            let total = ContinuousClock.now
+            // A fingerprint of the exact output, to compare runs and processes.
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            result.withUnsafeBytes { bytes in
+                for word in bytes.bindMemory(to: UInt64.self) { hash = (hash ^ word) &* 0x100_0000_01b3 }
+            }
+            PhotoGPU.log("lens \(width)x\(height) halo \(halo) \(separable ? "separable" : "scatter"): encode \(ms(encoded - started)) ms " +
+                         "(kernels \(ms(kernelTime)) ms), " +
                          "GPU \(String(format: "%.1f", (commands.gpuEndTime - commands.gpuStartTime) * 1000)) ms, " +
-                         "total \(ms(ContinuousClock.now - started)) ms (read back \(ms(ContinuousClock.now - finished)) ms)")
+                         "total \(ms(total - started)) ms (read back \(ms(total - finished)) ms), output \(String(hash, radix: 16))")
         }
         return result
     }

@@ -10,6 +10,7 @@ import simd
 // 2015, "Fast Guided Filter"). The filtered matte follows colour edges; where colour cannot tell the two sides
 // apart it is a smooth ramp, which a local contrast stretch around 0.5 narrows to `ramp` pixels. In-focus edges
 // therefore keep at most about a pixel of anti-aliasing, and the photo's measured blur (BX-39) applies on top.
+// The partly covering edge pixels then show the photo's foreground colour without its background (BB-D30, below).
 // The CPU and the GPU (PhotoGPUPreviewShader) run the same steps in single precision.
 
 /// The refinement's parameters for one output size, or nil where the depth test needs no refinement.
@@ -41,6 +42,15 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
 
     /// Margin around the virtual layer that keeps every window of a present pixel inside the matte's region.
     var reach: Int { (2 * blockRadius + 3) * step + 2 }
+
+    /// Window radii, in blocks, of the foreground estimate (BB-D30): the wide and narrow passes, about four depth cells
+    /// and one block like the wide and narrow windows of Forte and Pitié's two passes; and the band around the refined
+    /// edge where colour sets the coverage, the guide's own window (two depth cells, the misregistration it corrects).
+    var foregroundRadii: (wide: Int, narrow: Int, band: Int) { (2 * blockRadius, 1, blockRadius) }
+
+    /// The extra margin the foreground estimate needs: a present pixel's colour reads the narrow pass's blocks, whose
+    /// pixels read the wide pass's blocks, and those pixels' matte reads the guide's windows within `reach`.
+    var foregroundReach: Int { (foregroundRadii.wide + foregroundRadii.narrow + 4) * step }
 
     /// The block grid of a region: frame-aligned, so the result does not depend on where the region starts.
     func blocks(_ region: PhotoPixelBounds) -> PhotoPixelBounds {
@@ -156,6 +166,126 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
         return refined
     }
 
+    /// Block means of α, α·F, 1 − α and (1 − α)·B over `region` on this guide's grid. Without `wide` (the wide pass)
+    /// F and B are the photo itself; with it, the wide pass's foreground estimate and window background at each pixel.
+    /// The GPU's `matteForegroundBlocks` sums in the same order.
+    private func blockMeans(alpha: [Float], plate: LinearPhotoImage, region: PhotoPixelBounds,
+                            wide: UnsafeBufferPointer<Float>?) -> [Float] {
+        let (rw, s, grid) = (region.width, step, blocks(region))
+        let (bw, bh) = (grid.width, grid.height)
+        let count = bw * bh
+        var lanes = [Float](repeating: 0, count: PhotoOcclusionForeground.laneCount * count)
+        lanes.withUnsafeMutableBufferPointer { buffer in
+            let output = UncheckedSendableBuffer(buffer)
+            let source = wide.map { UncheckedSendableBuffer(UnsafeMutableBufferPointer(mutating: $0)) }
+            alpha.withUnsafeBufferPointer { alphaBuffer in
+                let matte = UncheckedSendableBuffer(UnsafeMutableBufferPointer(mutating: alphaBuffer))
+                plate.withUnsafeStorage { pixels in
+                    let stored = UncheckedSendablePointer(UnsafeMutablePointer(mutating: pixels.baseAddress!))
+                    DispatchQueue.concurrentPerform(iterations: bh) { row in
+                        let by = grid.top + row
+                        let top = max(region.top, by * s), bottom = min(region.bottom, by * s + s)
+                        for column in 0..<bw {
+                            let bx = grid.left + column
+                            let left = max(region.left, bx * s), right = min(region.right, bx * s + s)
+                            var fa: Float = 0, ba: Float = 0, f = SIMD3<Float>.zero, b = SIMD3<Float>.zero
+                            for y in top..<bottom {
+                                for x in left..<right {
+                                    let a = matte.buffer[(y - region.top) * rw + x - region.left]
+                                    let value = SIMD4<Float>(stored.pointer[y * plate.width + x])
+                                    let pixel = SIMD3(value.x, value.y, value.z)
+                                    var foreground = pixel, background = pixel
+                                    if let source {
+                                        // A fully covered pixel is its own foreground; an uncovered one needs only B̂.
+                                        let lanes = UnsafeBufferPointer(source.buffer)
+                                        if a <= 0 {
+                                            let l = Self.upsample(UnsafeBufferPointer(rebasing: lanes[(4 * count)...]),
+                                                                  x: x, y: y, step: s, grid: grid)
+                                            background = PhotoOcclusionForeground.windowMean(l, pixel: pixel)
+                                        } else if a < 1 {
+                                            let l = Self.upsample8(lanes, x: x, y: y, step: s, grid: grid)
+                                            (foreground, background) = PhotoOcclusionForeground.estimate(l, alpha: a, pixel: pixel)
+                                        }
+                                    }
+                                    fa += a
+                                    f += a * foreground
+                                    ba += 1 - a
+                                    b += (1 - a) * background
+                                }
+                            }
+                            let n = Float((bottom - top) * (right - left))
+                            let i = row * bw + column, o = output.buffer
+                            o[i] = fa / n; o[count + i] = f.x / n; o[2 * count + i] = f.y / n; o[3 * count + i] = f.z / n
+                            o[4 * count + i] = ba / n; o[5 * count + i] = b.x / n; o[6 * count + i] = b.y / n
+                            o[7 * count + i] = b.z / n
+                        }
+                    }
+                }
+            }
+        }
+        return lanes
+    }
+
+    /// The wide pass of the foreground estimate over the refined edge (BB-D30): box means of `blockMeans` over the
+    /// wide window, and the edge's own block mean over the band window, which locates the band around the edge.
+    func foregroundWide(edge: [Float], plate: LinearPhotoImage, region: PhotoPixelBounds) -> (lanes: [Float], band: [Float])? {
+        let (rw, rh) = (region.width, region.height)
+        guard rw > 0, rh > 0, edge.count == rw * rh, edge.contains(where: { $0 != edge[0] }) else { return nil }
+        let grid = blocks(region)
+        let (bw, bh) = (grid.width, grid.height)
+        var lanes = blockMeans(alpha: edge, plate: plate, region: region, wide: nil)
+        var band = Array(lanes[0..<(bw * bh)])
+        Self.box(&band, lanes: 1, width: bw, height: bh, radius: foregroundRadii.band)
+        Self.box(&lanes, lanes: PhotoOcclusionForeground.laneCount, width: bw, height: bh, radius: foregroundRadii.wide)
+        return (lanes, band)
+    }
+
+    /// The refined edge with its coverage taken from colour in the band around it (`PhotoOcclusionForeground.coverage`),
+    /// where the occluder is in focus: its measured blur `sigma` (negative beyond the blur's reach) is under half a
+    /// pixel, or there is no measured blur. An out-of-focus occluder's edge is the measured blur's.
+    func cover(edge: [Float], wide: (lanes: [Float], band: [Float]), sigma: [Float]?, plate: LinearPhotoImage,
+               region: PhotoPixelBounds) -> [Float] {
+        let (rw, rh, s, grid) = (region.width, region.height, step, blocks(region))
+        var covered = edge
+        covered.withUnsafeMutableBufferPointer { buffer in
+            let output = UncheckedSendableBuffer(buffer)
+            wide.lanes.withUnsafeBufferPointer { lanesBuffer in
+                let lanes = UncheckedSendableBuffer(UnsafeMutableBufferPointer(mutating: lanesBuffer))
+                wide.band.withUnsafeBufferPointer { bandBuffer in
+                    let band = UncheckedSendableBuffer(UnsafeMutableBufferPointer(mutating: bandBuffer))
+                    plate.withUnsafeStorage { pixels in
+                        let stored = UncheckedSendablePointer(UnsafeMutablePointer(mutating: pixels.baseAddress!))
+                        DispatchQueue.concurrentPerform(iterations: rh) { row in
+                            let y = region.top + row
+                            for x in region.left..<region.right {
+                                let local = row * rw + x - region.left
+                                if let sigma, abs(sigma[local]) >= 0.5 { continue }
+                                let m = Self.upsample1(UnsafeBufferPointer(band.buffer), x: x, y: y, step: s, grid: grid)
+                                guard m > 0, m < 1 else { continue }
+                                let l = Self.upsample8(UnsafeBufferPointer(lanes.buffer), x: x, y: y, step: s, grid: grid)
+                                let value = SIMD4<Float>(stored.pointer[y * plate.width + x])
+                                output.buffer[local] = PhotoOcclusionForeground.coverage(
+                                    l, band: m, edge: edge[local], pixel: SIMD3(value.x, value.y, value.z))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return covered
+    }
+
+    /// The photo's foreground colour estimate over `region` from the automatic matte (BB-D30): the narrow pass on the
+    /// wide pass's estimate. Nil without a partially covered pixel.
+    func foreground(alpha: [Float], wide: [Float], plate: LinearPhotoImage, region: PhotoPixelBounds) -> PhotoOcclusionForeground? {
+        guard alpha.count == region.width * region.height, alpha.contains(where: { $0 > 0 && $0 < 1 }) else { return nil }
+        let grid = blocks(region)
+        var narrow = wide.withUnsafeBufferPointer { blockMeans(alpha: alpha, plate: plate, region: region, wide: $0) }
+        Self.box(&narrow, lanes: PhotoOcclusionForeground.laneCount, width: grid.width, height: grid.height,
+                 radius: foregroundRadii.narrow)
+        return PhotoOcclusionForeground(region: region, step: step, grid: grid, alpha: alpha, lanes: narrow)
+    }
+
     @inline(__always) static func coefficients(mean: SIMD3<Float>, meanP: Float,
                                                products: (Float, Float, Float, Float, Float, Float),
                                                guideTimesP: SIMD3<Float>) -> SIMD4<Float> {
@@ -194,6 +324,42 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
         return result
     }
 
+    /// `upsample` of one lane.
+    @inline(__always) static func upsample1(_ lane: UnsafeBufferPointer<Float>, x: Int, y: Int, step: Int,
+                                            grid: PhotoPixelBounds) -> Float {
+        let (bw, bh) = (grid.width, grid.height)
+        let u = (Float(x) + 0.5) / Float(step) - 0.5 - Float(grid.left)
+        let v = (Float(y) + 0.5) / Float(step) - 0.5 - Float(grid.top)
+        let fu = floor(u), fv = floor(v)
+        let x0 = min(bw - 1, max(0, Int(fu))), x1 = min(bw - 1, max(0, Int(fu) + 1))
+        let y0 = min(bh - 1, max(0, Int(fv))), y1 = min(bh - 1, max(0, Int(fv) + 1))
+        let tx = u - fu, ty = v - fv
+        let top = lane[y0 * bw + x0] * (1 - tx) + lane[y0 * bw + x1] * tx
+        let bottom = lane[y1 * bw + x0] * (1 - tx) + lane[y1 * bw + x1] * tx
+        return top * (1 - ty) + bottom * ty
+    }
+
+    /// `upsample` of the foreground estimate's eight lanes.
+    @inline(__always) static func upsample8(_ lanes: UnsafeBufferPointer<Float>, x: Int, y: Int, step: Int,
+                                            grid: PhotoPixelBounds) -> SIMD8<Float> {
+        let (bw, bh) = (grid.width, grid.height)
+        let count = bw * bh
+        let u = (Float(x) + 0.5) / Float(step) - 0.5 - Float(grid.left)
+        let v = (Float(y) + 0.5) / Float(step) - 0.5 - Float(grid.top)
+        let fu = floor(u), fv = floor(v)
+        let x0 = min(bw - 1, max(0, Int(fu))), x1 = min(bw - 1, max(0, Int(fu) + 1))
+        let y0 = min(bh - 1, max(0, Int(fv))), y1 = min(bh - 1, max(0, Int(fv) + 1))
+        let tx = u - fu, ty = v - fv
+        var result = SIMD8<Float>.zero
+        for k in 0..<8 {
+            let base = k * count
+            let top = lanes[base + y0 * bw + x0] * (1 - tx) + lanes[base + y0 * bw + x1] * tx
+            let bottom = lanes[base + y1 * bw + x0] * (1 - tx) + lanes[base + y1 * bw + x1] * tx
+            result[k] = top * (1 - ty) + bottom * ty
+        }
+        return result
+    }
+
     @inline(__always) static func sharpen(_ q: [Float], column: Int, row: Int, width: Int, height: Int) -> Float {
         let i = row * width + column
         let value = q[i]
@@ -209,7 +375,7 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
     }
 
     /// Mean over each clamped (2r + 1)² window, separable: rows, then columns. Taps add in the GPU's order.
-    private static func box(_ channels: inout [Float], lanes: Int, width: Int, height: Int, radius: Int) {
+    static func box(_ channels: inout [Float], lanes: Int, width: Int, height: Int, radius: Int) {
         let count = width * height
         var rows = [Float](repeating: 0, count: channels.count)
         rows.withUnsafeMutableBufferPointer { buffer in
@@ -244,5 +410,97 @@ struct PhotoOcclusionEdgeGuide: Sendable, Equatable {
                 }
             }
         }
+    }
+}
+
+// BX-39 (BB-D30): the photo's own colour at the occluder's partially covering pixels.
+//
+// An edge pixel of the photo mixes its foreground with whatever lay behind it, I = αF + (1 − α)B. Composited over a
+// virtual object by the matte alone, the background in B (a pug's wall) stays in front of the object as a light fringe.
+// Mature matting tools fix this in two steps, which this follows. First the coverage near the edge comes from colour
+// (Photoshop's edge detection radius, a trimap's unknown band): the refined edge squeezes the photo's soft fur ramp
+// into a pixel, so in a band of two depth cells around it a pixel's coverage is its position between the local
+// background and foreground colours, where those differ and the pixel lies between them. Then "Decontaminate Colors":
+// the foreground colour F is estimated and composited over the object instead of the pixel. The estimate is the
+// blur-fusion estimator of Forte and Pitié (2021, "Approximate Fast Foreground Colour Estimation"): with window means
+// F̂ = mean(αI) / mean(α) and B̂ = mean((1 − α)I) / mean(1 − α), F = F̂ + α(I − αF̂ − (1 − α)B̂); a wide pass on the
+// photo, then a narrow one on the wide pass's F and B̂. F stays between the pixel and its local foreground mean, so a
+// matte that is off by a pixel cannot invent a colour or ring along a solid edge.
+
+/// The foreground colour estimate over a matte's region: the automatic matte and the narrow pass's window means.
+struct PhotoOcclusionForeground: Sendable {
+    /// Lanes per block: α, α·F (rgb), 1 − α, (1 − α)·B (rgb).
+    static let laneCount = 8
+    /// A window side with less mean weight than this has no samples; its mean falls back to the pixel itself.
+    static let minimumWeight: Float = 1e-6
+
+    let region: PhotoPixelBounds
+    let step: Int
+    let grid: PhotoPixelBounds
+    /// The automatic matte (edge refinement and measured blur, before painting): the photo's own coverage.
+    let alpha: [Float]
+    /// The narrow pass's box-filtered block means, channel-major.
+    let lanes: [Float]
+
+    /// A window mean from its weight and weighted colour lanes, or the pixel itself without samples.
+    @inline(__always) static func windowMean(_ l: SIMD4<Float>, pixel: SIMD3<Float>) -> SIMD3<Float> {
+        l[0] > minimumWeight ? SIMD3(l[1], l[2], l[3]) / l[0] : pixel
+    }
+
+    /// The blur-fusion foreground and the window background of one pixel from its upsampled lanes.
+    @inline(__always) static func estimate(_ l: SIMD8<Float>, alpha a: Float, pixel: SIMD3<Float>)
+        -> (foreground: SIMD3<Float>, background: SIMD3<Float>) {
+        let mean = windowMean(l.lowHalf, pixel: pixel)
+        let background = windowMean(l.highHalf, pixel: pixel)
+        let residual = pixel - a * mean - (1 - a) * background
+        let foreground = mean + a * residual
+        return (simd_clamp(foreground, simd_min(pixel, mean), simd_max(pixel, mean)), background)
+    }
+
+    /// Squared colour separation (linear) at which the two sides' colours set half of the coverage.
+    static let separation: Float = 0.01
+
+    /// The coverage of a pixel near the refined edge `q` from colour: its position on the line from the wide window's
+    /// background colour B̂ to its foreground colour F̂, as the sampling matting methods estimate α in a trimap's unknown
+    /// band. It takes over in proportion to how near the pixel is to the edge (`band`, the edge's mean over the band
+    /// window, 0.5 on the edge), how far apart F̂ and B̂ are, how well the pixel lies on their line, and how far within
+    /// it; elsewhere the refined edge stays. The GPU's `matteCoverage` computes the same.
+    @inline(__always) static func coverage(_ l: SIMD8<Float>, band m: Float, edge q: Float, pixel: SIMD3<Float>) -> Float {
+        let fa = l[0], ba = l[4]
+        guard fa > minimumWeight, ba > minimumWeight else { return q }
+        let foreground = SIMD3(l[1], l[2], l[3]) / fa, background = SIMD3(l[5], l[6], l[7]) / ba
+        let axis = foreground - background
+        let spread = simd_dot(axis, axis)
+        guard spread > 0 else { return q }
+        let offset = pixel - background
+        let along = simd_dot(offset, axis) / spread
+        let across = offset - along * axis
+        let distortion = simd_dot(across, across)
+        let outside = max(0, max(-along, along - 1))
+        let closeness = min(1, max(0, 2 - 2 * abs(2 * m - 1)))
+        let weight = closeness * (spread / (spread + separation)) * (spread / (spread + 4 * distortion)) *
+            min(1, max(0, 1 - 2 * outside)) * min(1, max(0, 20 * min(fa, ba)))
+        return q + weight * (min(1, max(0, along)) - q)
+    }
+
+    /// The share c of the foreground colour in the composite at matte target t with photo coverage α. Without paint
+    /// (t = α) the pixel becomes αF + (1 − α)·object. Paint that hides more (t > α) adds the photo's own background
+    /// up to the plate itself at t = 1; paint that reveals (t < α) thins the foreground to t.
+    @inline(__always) static func weight(target t: Float, alpha a: Float) -> Float {
+        t <= a ? t : a * (1 - t) / (1 - a)
+    }
+
+    /// The decontaminated foreground at a frame pixel and its share c of the composite, where the photo there partly
+    /// covers the object. Adding c · (F − plate) to the composite moves that share of the plate to its foreground.
+    func decontaminate(pixel: Int, frameWidth: Int, target: Float, plate: SIMD4<Float>) -> (weight: Float, color: SIMD4<Float>)? {
+        let x = pixel % frameWidth, y = pixel / frameWidth
+        let local = (y - region.top) * region.width + x - region.left
+        let a = alpha[local]
+        guard a > 0, a < 1 else { return nil }
+        let c = Self.weight(target: target, alpha: a)
+        guard c > 0 else { return nil }
+        let l = lanes.withUnsafeBufferPointer { PhotoOcclusionEdgeGuide.upsample8($0, x: x, y: y, step: step, grid: grid) }
+        let f = Self.estimate(l, alpha: a, pixel: SIMD3(plate.x, plate.y, plate.z)).foreground
+        return (c, SIMD4(f, plate.w))
     }
 }

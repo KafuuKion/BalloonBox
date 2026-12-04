@@ -70,7 +70,9 @@ struct PhotoLayerExport: Sendable {
         if let backdrop = capture.background {
             layers.append(.init(name: "背景", bounds: frameRect, hidden: needsLensReplacement,
                                 coverage: plateHasAlpha ? .transparency : .opaque) { x, y in
-                Self.straight(backdrop[sourceIndex(x: x, y: y)])
+                // BB-D30: behind an object, an occluding edge pixel shows the photo's foreground colour.
+                let i = sourceIndex(x: x, y: y)
+                return Self.straight(capture.pixels.plates[i] ?? backdrop[i])
             })
         }
         let names = subjects.map(\.name) + (capture.background == nil ? [] : ["背景落影"])

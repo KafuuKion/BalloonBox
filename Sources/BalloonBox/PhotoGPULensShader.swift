@@ -3,9 +3,10 @@ import Foundation
 /// BX-41 stage 3: Metal source of the photographic lens, compiled on its own. Every kernel mirrors a CPU routine in
 /// single precision and in a fixed summation order, so a frame is the same in every process:
 /// - `lensBoost`: the highlight gain `CameraBokehPupil.boosted` of each source pixel;
-/// - `lensBlockReach`: the widest pupil in each row block, which bounds a pixel's gather;
-/// - `lensScatter`: `CameraLensRender.scatter` (and its preview pupil) as a gather over the same kernel tables:
-///   each output pixel sums every source whose pupil covers it, near and far kept apart, then composites them;
+/// - `lensPackKeys` / `lensRuns`: each source's kernel as one word, and where its run of equal kernels ends in its row;
+/// - `lensGather`: `CameraLensRender.scatter` (and its preview pupil) as a gather over the same kernels: each output
+///   pixel sums every source whose pupil covers it, near and far kept apart, then composites them. A threadgroup
+///   shares each source row's prefix sums; a run of equal kernels adds a kernel row as one term per constant span;
 /// - `lensRowSpread` / `lensColumnSpread`: the two separable box spreads of `approximateBokeh`.
 enum PhotoGPULensShader {
     static let source = #"""
@@ -14,7 +15,6 @@ using namespace metal;
 
 constant int INVALID_RADIUS = -128;
 constant int MAX_RADIUS = 40;
-constant int REACH_BLOCK = 32;
 
 struct LensFrame {
     uint4 size;      // width, height, halo, banded preview kernel (1) or one kernel row per pixel row (0)
@@ -39,42 +39,6 @@ kernel void lensBoost(constant LensFrame& f [[buffer(0)]],
     }
     // The gather reads half precision: the frame's own storage precision, and half the memory traffic.
     boosted[gid] = half4(clamp(pixel, -65504.0f, 65504.0f));
-}
-
-/// The largest |radius| in each row's blocks of 32 columns.
-kernel void lensBlockReach(constant LensFrame& f [[buffer(0)]],
-                           device const char* radii [[buffer(1)]],
-                           device uchar* reach [[buffer(2)]],
-                           uint2 gid [[thread_position_in_grid]]) {
-    uint blocks = (f.size.x + REACH_BLOCK - 1) / REACH_BLOCK;
-    if (gid.x >= blocks || gid.y >= f.size.y) return;
-    int widest = 0;
-    uint start = gid.x * REACH_BLOCK, end = min(f.size.x, start + REACH_BLOCK);
-    for (uint x = start; x < end; x++) {
-        int r = radii[gid.y * f.size.x + x];
-        if (r != INVALID_RADIUS) widest = max(widest, abs(r));
-    }
-    reach[gid.y * blocks + gid.x] = uchar(widest);
-}
-
-/// Each source's kernel for the gather in one load: the table offset, and |radius| · 2 + near, or -1 where the
-/// source spreads nothing (in focus, invalid, or no table).
-kernel void lensSourceKeys(constant LensFrame& f [[buffer(0)]],
-                           device const char* radii [[buffer(1)]],
-                           device const int* keys [[buffer(2)]],
-                           device const char* fieldX [[buffer(3)]],
-                           device const char* fieldY [[buffer(4)]],
-                           device int2* packed [[buffer(5)]],
-                           uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= f.size.x || gid.y >= f.size.y) return;
-    uint index = gid.y * f.size.x + gid.x;
-    int r = radii[index];
-    int2 value = int2(0, -1);
-    if (r != 0 && r != INVALID_RADIUS) {
-        int key = keys[((r + MAX_RADIUS) * 9 + int(fieldX[gid.x]) + 4) * 9 + int(fieldY[gid.y]) + 4];
-        if (key >= 0) value = int2(key, abs(r) * 2 + (r > 0 ? 1 : 0));
-    }
-    packed[index] = value;
 }
 
 /// `CameraLensRender.sharpBackdrop`: the nearest ring of sharp pixels around a near edge, averaged.
@@ -102,61 +66,229 @@ inline bool sharpBackdrop(int x, int y, int radius, int width, int height, devic
     return false;
 }
 
-/// One output pixel of `CameraLensRender.scatter`. The CPU spreads each source's kernel rows into near or far
-/// difference rows; here each pixel gathers the same kernel weights from every source within the halo, in a
-/// fixed order. `tables` holds each used kernel (radius, field) densely, (2R + 1) rows by (2R + 1) columns.
-kernel void lensScatter(constant LensFrame& f [[buffer(0)]],
-                        device const float4* source [[buffer(1)]],
-                        device const half4* boosted [[buffer(2)]],
-                        device const char* radii [[buffer(3)]],
-                        device const int2* packed [[buffer(4)]],
-                        device const float* tables [[buffer(5)]],
-                        device const uchar* reach [[buffer(8)]],
-                        device float4* output [[buffer(9)]],
-                        uint2 gid [[thread_position_in_grid]]) {
+constant uint NO_KERNEL = 0xffffffffu;
+// The gather's threadgroup: one simdgroup per output row, and each simdgroup loads one source row of a batch.
+#define TILE_WIDTH 32
+#define TILE_HEIGHT 8
+#define BATCH_ROWS TILE_HEIGHT
+#define SEGMENT_MAX (TILE_WIDTH + 2 * 40)
+#define SEGMENT_CHUNKS ((SEGMENT_MAX + 31) / 32)
+
+/// One row of a kernel (`CameraLensRender.GatherKernels.Row`): its nonzero columns lo...hi (lo > hi when empty) as
+/// `count` contiguous constant spans from `steps`, the first and last span weights, the row's total weight and the
+/// cursor entry of its column 0.
+struct KernelRow {
+    short lo;
+    short hi;
+    uint steps;
+    uint count;
+    uint cursor;
+    float first;
+    float last;
+    float total;
+    float pad;
+};
+
+/// A constant span of a kernel row and the change from the previous span's weight.
+struct KernelStep {
+    short first;
+    short last;
+    float weight;
+    float delta;
+};
+
+/// Each source's kernel as one word: its first kernel row << 7 | |radius| << 1 | near, or NO_KERNEL where the source
+/// spreads nothing (in focus, invalid, or no kernel).
+kernel void lensPackKeys(constant LensFrame& f [[buffer(0)]],
+                         device const char* radii [[buffer(1)]],
+                         device const int* keys [[buffer(2)]],
+                         device const char* fieldX [[buffer(3)]],
+                         device const char* fieldY [[buffer(4)]],
+                         device uint* packed [[buffer(5)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= f.size.x || gid.y >= f.size.y) return;
+    uint index = gid.y * f.size.x + gid.x;
+    int r = radii[index];
+    uint value = NO_KERNEL;
+    if (r != 0 && r != INVALID_RADIUS) {
+        int key = keys[((r + MAX_RADIUS) * 9 + int(fieldX[gid.x]) + 4) * 9 + int(fieldY[gid.y]) + 4];
+        if (key >= 0) value = (uint(key) << 7) | (uint(abs(r)) << 1) | (r > 0 ? 1u : 0u);
+    }
+    packed[index] = value;
+}
+
+/// The last column of each source's run of equal kernels in its row.
+kernel void lensRuns(constant LensFrame& f [[buffer(0)]],
+                     device const uint* packed [[buffer(1)]],
+                     device ushort* runEnd [[buffer(2)]],
+                     uint row [[thread_position_in_grid]]) {
+    if (row >= f.size.y) return;
+    int width = int(f.size.x);
+    device const uint* keys = packed + row * width;
+    device ushort* ends = runEnd + row * width;
+    int end = width - 1;
+    uint next = keys[width - 1];
+    ends[width - 1] = ushort(end);
+    for (int x = width - 2; x >= 0; x--) {
+        uint key = keys[x];
+        if (key != next) end = x;
+        next = key;
+        ends[x] = ushort(end);
+    }
+}
+
+/// The source row segment of one threadgroup, prefetched by one simdgroup.
+struct SegmentLoad {
+    uint key[SEGMENT_CHUNKS];
+    ushort end[SEGMENT_CHUNKS];
+    half4 color[SEGMENT_CHUNKS];
+};
+
+inline void loadSegment(thread SegmentLoad& load, int sourceRow, int segmentStart, int width, int height, uint lane,
+                        device const uint* packed, device const ushort* runEnd, device const half4* boosted) {
+    int iy = clamp(sourceRow, 0, height - 1);
+    for (int k = 0; k < SEGMENT_CHUNKS; k++) {
+        int i = iy * width + clamp(segmentStart + k * 32 + int(lane), 0, width - 1);
+        load.key[k] = packed[i];
+        load.end[k] = runEnd[i];
+        load.color[k] = boosted[i];
+    }
+}
+
+/// One output pixel of `CameraLensRender.scatter`. A 32 × 8 threadgroup reads each source row once for the tile's
+/// columns ± halo (the border repeated, as on the CPU), with inclusive prefix sums of the boosted colour and where
+/// each run of equal kernels ends. A simdgroup is one output row; for each source row it walks the runs in its window
+/// together, and every lane adds the run's kernel row as one term per constant span: the sources dx = a...b sum to
+/// q[-a] - q[-b - 1], and contiguous spans share their ends, so a row is its first weight at lo, a weight step at each
+/// inner span start and its last weight past hi. Rows are summed in a fixed order, with no atomics.
+kernel void lensGather(constant LensFrame& f [[buffer(0)]],
+                       device const float4* source [[buffer(1)]],
+                       device const half4* boosted [[buffer(2)]],
+                       device const char* radii [[buffer(3)]],
+                       device const uint* packed [[buffer(4)]],
+                       device const ushort* runEnd [[buffer(5)]],
+                       device const KernelRow* rows [[buffer(6)]],
+                       device const KernelStep* steps [[buffer(7)]],
+                       device const uchar2* cursor [[buffer(8)]],
+                       device float4* output [[buffer(9)]],
+                       uint2 group [[threadgroup_position_in_grid]],
+                       uint2 local [[thread_position_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]],
+                       uint simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup uint segmentKey[BATCH_ROWS][SEGMENT_MAX];
+    threadgroup uchar segmentEnd[BATCH_ROWS][SEGMENT_MAX];
+    threadgroup float4 segmentPrefix[BATCH_ROWS][SEGMENT_MAX + 1];
+    threadgroup int segmentReach[BATCH_ROWS];
+
     int width = int(f.size.x), height = int(f.size.y), halo = int(f.size.z);
-    int x = int(gid.x), y = int(gid.y);
+    bool banded = f.size.w != 0;
+    int segment = TILE_WIDTH + 2 * halo;
+    int x0 = int(group.x) * TILE_WIDTH, y0 = int(group.y) * TILE_HEIGHT;
+    int x = x0 + int(local.x), y = y0 + int(local.y);
+    int segmentStart = x0 - halo, lastRow = y0 + TILE_HEIGHT - 1 + halo;
+    float4 nearColor = float4(0), farColor = float4(0);
+    float nearWeight = 0, farWeight = 0;
+
+    // Each simdgroup prefetches one source row of the next batch while the current batch is summed.
+    SegmentLoad load;
+    int batch = y0 - halo;
+    loadSegment(load, batch + int(simd), segmentStart, width, height, lane, packed, runEnd, boosted);
+    for (; batch <= lastRow; batch += BATCH_ROWS) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        int sourceRow = batch + int(simd);
+        float4 carry = float4(0);
+        int widest = -1;
+        if (sourceRow <= lastRow) {
+            widest = 0;
+            for (int k = 0; k < SEGMENT_CHUNKS; k++) {
+                if (k * 32 >= segment) break;
+                int e = k * 32 + int(lane);
+                bool inside = e < segment;
+                float4 inclusive = simd_prefix_inclusive_sum(inside ? float4(load.color[k]) : float4(0));
+                if (inside) {
+                    int last = int(load.end[k]);
+                    // A run reaching the right border continues into the repeated border.
+                    int end = last == width - 1 ? segment - 1 : min(segment - 1, last - segmentStart);
+                    segmentEnd[simd][e] = uchar(end);
+                    segmentKey[simd][e] = load.key[k];
+                    segmentPrefix[simd][e + 1] = carry + inclusive;
+                    if (load.key[k] != NO_KERNEL) widest = max(widest, int((load.key[k] >> 1) & 63u));
+                }
+                carry += simd_broadcast(inclusive, 31);
+            }
+            widest = simd_max(widest);
+        }
+        if (lane == 0) {
+            segmentPrefix[simd][0] = float4(0);
+            segmentReach[simd] = widest;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (batch + BATCH_ROWS <= lastRow) {
+            int next = batch + BATCH_ROWS + int(simd);
+            loadSegment(load, next, segmentStart, width, height, lane, packed, runEnd, boosted);
+        }
+        for (int j = 0; j < BATCH_ROWS; j++) {
+            int reach = segmentReach[j];
+            int dy = y - (batch + j);
+            if (abs(dy) > reach) continue;
+            int span = reach;
+            if (!banded) {
+                // Every pupil lies inside its circle of radius R + 0.5 (squeeze, cat's eye and blades only cut it).
+                float extent = float(reach) + 0.5f;
+                span = min(span, int(sqrt(max(0.0f, extent * extent - float(dy * dy)))) + 1);
+            }
+            int centre = int(local.x) + halo;
+            threadgroup const float4* q = &segmentPrefix[j][centre + 1];
+            int e = halo - span, windowEnd = TILE_WIDTH - 1 + halo + span;
+            while (e <= windowEnd) {
+                uint key = segmentKey[j][e];
+                int last = min(int(segmentEnd[j][e]), windowEnd);
+                int R = int((key >> 1) & 63u);
+                if (key != NO_KERNEL && abs(dy) <= R) {
+                    KernelRow row = rows[(key >> 7) + uint(dy + R)];
+                    int dxHi = min(int(row.hi), centre - e), dxLo = max(int(row.lo), centre - last);
+                    if (dxLo <= dxHi) {
+                        float4 color;
+                        float weight;
+                        if (dxLo == int(row.lo) && dxHi == int(row.hi)) {
+                            // The run covers the whole kernel row.
+                            color = q[-dxLo] * row.first - q[-dxHi - 1] * row.last;
+                            weight = row.total;
+                            for (uint s = row.steps + 1; s < row.steps + row.count; s++) {
+                                KernelStep step = steps[s];
+                                color += q[-int(step.first)] * step.delta;
+                            }
+                        } else {
+                            uint first = row.steps + cursor[row.cursor + dxLo].x;
+                            uint stop = row.steps + cursor[row.cursor + dxHi].y;
+                            KernelStep head = steps[first], tail = steps[stop - 1];
+                            color = q[-dxLo] * head.weight - q[-dxHi - 1] * tail.weight;
+                            weight = float(dxHi + 1) * tail.weight - float(dxLo) * head.weight;
+                            for (uint s = first + 1; s < stop; s++) {
+                                KernelStep step = steps[s];
+                                color += q[-int(step.first)] * step.delta;
+                                weight -= float(step.first) * step.delta;
+                            }
+                        }
+                        if ((key & 1u) != 0) {
+                            nearColor += color;
+                            nearWeight += weight;
+                        } else {
+                            farColor += color;
+                            farWeight += weight;
+                        }
+                    }
+                }
+                e = last + 1;
+            }
+        }
+    }
     if (x >= width || y >= height) return;
     int index = y * width + x;
     int own = radii[index];
     if (own == INVALID_RADIUS) {
         output[index] = source[index];
         return;
-    }
-    int blocks = (width + REACH_BLOCK - 1) / REACH_BLOCK;
-    int firstBlock = max(0, x - halo) / REACH_BLOCK, lastBlock = min(width - 1, x + halo) / REACH_BLOCK;
-    float4 nearColor = float4(0), farColor = float4(0);
-    float nearWeight = 0, farWeight = 0;
-    for (int dy = -halo; dy <= halo; dy++) {
-        // Row offset of this output pixel in the kernel of a source `dy` rows above it.
-        int iy = clamp(y - dy, 0, height - 1);
-        int rowReach = 0;
-        for (int b = firstBlock; b <= lastBlock; b++) rowReach = max(rowReach, int(reach[iy * blocks + b]));
-        if (rowReach < abs(dy)) continue;
-        int span = min(halo, rowReach);
-        if (f.size.w == 0) {
-            // Every pupil lies inside its circle of radius R + 0.5 (squeeze, cat's eye and blades only cut it), so
-            // this row's weights sit within |dx| < sqrt((R + 0.5)^2 - dy^2). A banded preview row uses its band's centre.
-            float extent = float(rowReach) + 0.5f;
-            span = min(span, int(sqrt(max(0.0f, extent * extent - float(dy * dy)))) + 1);
-        }
-        for (int dx = -span; dx <= span; dx++) {
-            int ix = clamp(x - dx, 0, width - 1);
-            int2 source = packed[iy * width + ix];
-            if (source.y < 0) continue;
-            int R = source.y >> 1;
-            if (abs(dy) > R || abs(dx) > R) continue;
-            float w = tables[source.x + (dy + R) * (2 * R + 1) + dx + R];
-            if (w == 0) continue;
-            float4 color = float4(boosted[iy * width + ix]);
-            if ((source.y & 1) != 0) {
-                nearColor += color * w;
-                nearWeight += w;
-            } else {
-                farColor += color * w;
-                farWeight += w;
-            }
-        }
     }
     float4 base = source[index];
     if (own != 0 && farWeight > 1e-8f) base = farColor / farWeight;

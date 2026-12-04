@@ -239,11 +239,42 @@ enum CameraLensRender {
         return output
     }
 
-    /// The scatter's kernels for the GPU gather (BX-41): every (radius, field) the frame uses, its spans expanded to
-    /// a dense (2R + 1) × (2R + 1) table of weights, and an index of 81 radii × 9 × 9 fields giving each table's
-    /// offset (-1 where unused). The spans and their weights are this file's own `kernel`.
-    static func denseKernels(radii: [Int8], width: Int, height: Int, lens: CameraLensSettings, preview: Bool)
-        -> (index: [Int32], tables: [Float], fieldX: [Int8], fieldY: [Int8]) {
+    /// The scatter's kernels for the GPU gather (BX-41), from this file's own `kernel` spans: every (radius, field) the
+    /// frame uses, each kernel row as its nonzero columns in contiguous constant spans (a zero gap inside a row is a
+    /// span of weight 0). `index` gives each of 81 radii × 9 × 9 fields its first row (-1 where unused); for each row
+    /// and column, `cursor` counts from the row's first span to the span holding the column (or the next one) and to
+    /// the first span past it. Layouts are shared with the shader's `KernelRow` and `KernelStep`.
+    struct GatherKernels {
+        struct Row {
+            var lo: Int16 = 1
+            var hi: Int16 = 0
+            var steps: UInt32 = 0
+            var count: UInt32 = 0
+            var cursor: UInt32 = 0
+            var first: Float = 0
+            var last: Float = 0
+            var total: Float = 0
+            var pad: Float = 0
+        }
+
+        struct Step {
+            var first: Int16
+            var last: Int16
+            var weight: Float
+            /// The weight minus the previous span's in the row.
+            var delta: Float
+        }
+
+        var index: [Int32]
+        var rows: [Row] = []
+        var steps: [Step] = []
+        var cursor: [SIMD2<UInt8>] = []
+        var fieldX: [Int8]
+        var fieldY: [Int8]
+    }
+
+    static func gatherKernels(radii: [Int8], width: Int, height: Int, lens: CameraLensSettings,
+                              preview: Bool) -> GatherKernels {
         let diagonal = hypot(Double(width), Double(height))
         let useField = lens.catsEye != 0 || lens.rotationRadians != 0
         func field(_ coordinate: Int, dimension: Int) -> Int {
@@ -270,26 +301,88 @@ enum CameraLensRender {
                 }
             }
         }
-        var index = [Int32](repeating: -1, count: 81 * 81)
-        var tables: [Float] = []
-        for key in 0..<(81 * 81) {
+        let keys = (0..<(81 * 81)).filter { key in
             let word = key / 64, bit = UInt64(1) << UInt64(key % 64)
-            guard (0..<bands).contains(where: { used[$0 * words + word] & bit != 0 }) else { continue }
-            let radius = key / 81 - 40, fx = (key / 9) % 9 - 4, fy = key % 9 - 4
-            let spans = kernel(Key(radius: radius, fieldX: fx, fieldY: fy), lens, preview: preview)
-            let r = abs(radius), size = 2 * r + 1
-            index[key] = Int32(tables.count)
-            var table = [Float](repeating: 0, count: size * size)
-            for span in spans {
-                for row in span.rows where (-r...r).contains(row) {
-                    for column in max(-r, span.first)..<min(r + 1, span.end) {
-                        table[(row + r) * size + column + r] = Float(span.weight)
-                    }
-                }
-            }
-            tables += table
+            return (0..<bands).contains { used[$0 * words + word] & bit != 0 }
         }
-        return (index, tables, fieldX, fieldY)
+        // Each kernel on its own core, joined in key order.
+        var parts = [GatherKernels](repeating: GatherKernels(index: [], fieldX: [], fieldY: []), count: keys.count)
+        parts.withUnsafeMutableBufferPointer { storage in
+            let output = UncheckedSendableBuffer(storage)
+            DispatchQueue.concurrentPerform(iterations: keys.count) { item in
+                output.buffer[item] = gatherRows(key: keys[item], lens: lens, preview: preview)
+            }
+        }
+        var result = GatherKernels(index: [Int32](repeating: -1, count: 81 * 81), fieldX: fieldX, fieldY: fieldY)
+        result.rows.reserveCapacity(parts.reduce(0) { $0 + $1.rows.count })
+        result.steps.reserveCapacity(parts.reduce(0) { $0 + $1.steps.count })
+        result.cursor.reserveCapacity(parts.reduce(0) { $0 + $1.cursor.count })
+        for (key, part) in zip(keys, parts) {
+            result.index[key] = Int32(result.rows.count)
+            let steps = UInt32(result.steps.count), cursor = UInt32(result.cursor.count)
+            for var row in part.rows {
+                row.steps += steps
+                row.cursor += cursor
+                result.rows.append(row)
+            }
+            result.steps += part.steps
+            result.cursor += part.cursor
+        }
+        return result
+    }
+
+    /// One kernel's rows, steps and cursor, indexed from zero.
+    private static func gatherRows(key: Int, lens: CameraLensSettings, preview: Bool) -> GatherKernels {
+        let radius = key / 81 - 40, fx = (key / 9) % 9 - 4, fy = key % 9 - 4
+        let spans = kernel(Key(radius: radius, fieldX: fx, fieldY: fy), lens, preview: preview)
+        let r = abs(radius), size = 2 * r + 1
+        var rowSpans = [[Span]](repeating: [], count: size)
+        for span in spans {
+            for row in span.rows where (-r...r).contains(row) { rowSpans[row + r].append(span) }
+        }
+        var result = GatherKernels(index: [], fieldX: [], fieldY: [])
+        result.rows.reserveCapacity(size)
+        result.cursor.reserveCapacity(size * size)
+        for spansInRow in rowSpans {
+            var row = GatherKernels.Row()
+            row.steps = UInt32(result.steps.count)
+            row.cursor = UInt32(result.cursor.count + r)
+            var previous: Float = 0
+            var total = 0.0
+            var next: Int?
+            for span in spansInRow.sorted(by: { $0.first < $1.first }) {
+                let first = max(-r, span.first), last = min(r, span.end - 1)
+                guard first <= last else { continue }
+                if let next, first > next {
+                    result.steps.append(.init(first: Int16(next), last: Int16(first - 1), weight: 0, delta: -previous))
+                    previous = 0
+                }
+                let weight = Float(span.weight)
+                result.steps.append(.init(first: Int16(first), last: Int16(last), weight: weight,
+                                          delta: weight - previous))
+                total += Double(weight) * Double(last - first + 1)
+                previous = weight
+                next = last + 1
+            }
+            let start = Int(row.steps), count = result.steps.count - start
+            if count > 0 {
+                let head = result.steps[start], tail = result.steps[start + count - 1]
+                row.lo = head.first
+                row.hi = tail.last
+                row.count = UInt32(count)
+                row.first = head.weight
+                row.last = tail.weight
+                row.total = Float(total)
+            }
+            var holding = 0, past = 0
+            for column in -r...r {
+                while holding < count, Int(result.steps[start + holding].last) < column { holding += 1 }
+                while past < count, Int(result.steps[start + past].first) <= column { past += 1 }
+                result.cursor.append(SIMD2(UInt8(holding), UInt8(past)))
+            }
+            result.rows.append(row)
+        }
+        return result
     }
 
     static func sharpBackdrop(_ x: Int, _ y: Int, _ radius: Int, _ width: Int, _ height: Int,
