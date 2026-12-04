@@ -169,7 +169,11 @@ final class PhotoFrameImage: @unchecked Sendable {
     )
 
     static func headroom(of stored: UnsafeBufferPointer<SIMD4<Float16>>, width: Int, height: Int) -> Float {
-        headroom(width: width, height: height) { SIMD4<Float>(stored[$0]) }
+        // Component by component, as `LinearPhotoImage`'s subscript: the generic SIMD conversion is about six times slower.
+        headroom(width: width, height: height) {
+            let value = stored[$0]
+            return SIMD4<Float>(Float(value.x), Float(value.y), Float(value.z), Float(value.w))
+        }
     }
 
     static func headroom(of pixels: UnsafeBufferPointer<SIMD4<Float>>, width: Int, height: Int) -> Float {

@@ -344,7 +344,8 @@
   - 原因：视口 body 读取全部膜表面，按压每一步都让 SwiftUI 重算视口 body，并对每个物体走一遍 `updateNSView` → `WorkspaceARView.update`。选中物体的编辑标记也经膜表面读取作画层。
   - 改动：`SceneState` 的膜表面改存不受观察的存储，另设每次变化都加一的 `membraneSurfaceRevision`；作画层单独成为受观察的小表，只在层变化时更新。视口不再在 body 里读膜表面，`WorkspaceARView` 像物体姿态一样直接观察这个计数，按主线程每轮合并一次，只给已有实体换膜网格并更新标记。`update` 仍在新增物体、开关试验膜和压垫细化就绪时处理同一段膜代码（共用一个函数）。照片预览、检查面板和其他读取者照旧观察膜表面。
   - 结果（`--onscreen-frame-rate <目录> round.usdz heart.usdz`，无用户输入）：Round P 按压出图 100.6 → 118.8 FPS、显示链接 82.6 → 102.2、主线程每次刷新 p95 11.5 → 8.3 ms；Heart Normal #2 101.5 → 119.4、81.7 → 108.2、9.0 → 3.7 ms。5 s 内看到新膜形状的刷新 248 与 255 次（约每秒 50 次，早前记录约 35 次）。空闲、拖动、环绕、接触仍约 120。
-  - 验证：`--offscreen-balloon-surface-check`（torus 压具，Round P 与 Heart）、`--offscreen-free-balloon-check`（Round P）、`--offscreen-check`、`--offscreen-layout-check`、`--self-check` 通过，发行版编译通过。
+  - 验证：`--offscreen-balloon-surface-check`（torus 压具，Round P 与 Heart）、`--offscreen-balloon-surface-frame-check`（Round P，185 帧与单步一致）、`--offscreen-free-balloon-check`（Round P）、`--offscreen-check`、`--offscreen-layout-check`、`--self-check` 通过，发行版编译通过。
+- 预览帧交给面板前的转换（BX-30，2026-12-04）：720×960 拖动帧在渲染后还要约 1.5 ms 才交给面板。微基准拆开：为面板新建并填充共享 Metal 缓冲约 0.46 ms；测量余量（headroom）采样 172k 个半精度像素，用通用 `SIMD4<Float>(SIMD4<Float16>)` 转换约 1.3 ms，按分量转换 0.23 ms（`LinearPhotoImage` 下标早已这样做）。改为按分量转换，结果逐位相同（半精度到单精度无舍入）。`--offscreen-photo-present-check`（iPhone 人像）46 帧中位 1.5 → 0.9 ms，所有 PNG 逐字节相同、余量值相同。复用面板缓冲可再省约 0.3 ms，但要等 GPU 用完才能回收，未做。反方向（单精度到半精度）两种写法同速，未改。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
   1. 未固定气球上的持续施力、塑形与锚点（BX-33、BX-07）——进行中（Opus）。
   2. 写实材质只给导入 USDZ，内置气球、球体、方块不可选，也没有可调参数（BX-05）。
