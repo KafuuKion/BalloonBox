@@ -61,6 +61,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
 
             var isImported: Bool { self == .usdProp || self == .usdBalloon }
             var isBalloon: Bool { self == .balloon || self == .usdBalloon || self == .roundOpenBalloon }
+            /// Kinds whose mesh has real walls, so a research preset (`PhotoConfiguration.materials`) applies.
+            var hasWalls: Bool { isImported || self == .roundOpenBalloon }
         }
 
         let id: UUID
@@ -379,7 +381,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             return camera.isValid && studioLighting?.isValid != false && lens?.isValid != false &&
                 savedStudioFocalLengthMM.map(WorkspaceCamera.isValidEquivalentFocalLength) != false &&
                 importedCameraAdjustment?.isValid != false && Set(ids).count == ids.count &&
-                materials.allSatisfy { kinds[$0.objectID]?.isImported == true } &&
+                materials.allSatisfy { kinds[$0.objectID]?.hasWalls == true } &&
                 (customMaterials ?? []).allSatisfy { kinds[$0.objectID] != nil && $0.parameters.isValid }
         }
     }

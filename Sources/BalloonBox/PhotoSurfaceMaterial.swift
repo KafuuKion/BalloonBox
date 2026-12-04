@@ -108,7 +108,7 @@ enum PhotoMaterialStart: String, CaseIterable, Identifiable, Sendable {
 
 /// The photoreal material assigned to one scene object.
 enum PhotoObjectMaterial: Equatable, Hashable, Sendable {
-    /// An unmodified research preset for an imported model with real walls.
+    /// An unmodified research preset for a model with real walls: an imported model or an open balloon.
     case preset(PhotoMembraneMaterial)
     case custom(PhotoMaterialParameters)
 

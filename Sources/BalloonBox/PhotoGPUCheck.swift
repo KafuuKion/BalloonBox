@@ -43,14 +43,18 @@ enum PhotoGPUCheck {
     /// `gpuOnly` times the GPU frames alone, for timing runs after a comparison has checked the pixels.
     /// `only` keeps the scenes whose names start with it; `previewsOnly` skips the full-size exports.
     /// `layers` compares the PSD and object exports of each scene instead (BX-41 stage 5), in the mode `lightweight` picks.
+    /// Each of `openBalloons` (a Round v11, Donut or Treble OPEN handoff) adds its walled photoreal checks and scenes.
     static func run(output: URL, roundModel: URL, vrm: URL?, photo: URL?, cpuExports: Bool, gpuOnly: Bool = false,
                     only: String? = nil, previewsOnly: Bool = false, lightweight: Bool = false,
-                    edgePhotos: [URL] = [], layers: Bool = false) async throws {
+                    edgePhotos: [URL] = [], layers: Bool = false, openBalloons: [URL] = []) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         guard PhotoGPU.shared != nil else { throw PhotoCheckError("这台机器没有可用的GPU光线追踪。") }
         var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
         if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
         if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
+        if !lightweight, !layers {
+            for url in openBalloons { scenarios += try await openBalloonScenarios(url, output: output) }
+        }
         if !lightweight, !layers, let vrm, let photo {
             // A photoreal frame's lens over unaligned relative depth focuses on the GPU raster's virtual depth.
             scenarios.append(try await vrmPhotoScenario(vrm, photo: photo, lens: .bladed, aligned: false, photoreal: true))
@@ -164,6 +168,184 @@ enum PhotoGPUCheck {
         let prefix = photoreal ? "" : "preview-"
         return [Scenario(name: prefix + "studio-three-lights", request: wide, depthRevision: photography.depthEditRevision),
                 Scenario(name: prefix + "round-p-closeup", request: close, depthRevision: photography.depthEditRevision)]
+    }
+
+    /// What the light passing straight through both walls of an open balloon (four refractions, none reflected,
+    /// ending on the wall behind) carries, over the rays of one CPU evidence render. Its green and blue against red
+    /// is the wall's tint alone: Fresnel and the surface layer take the same share of every channel.
+    private struct WallPass: Encodable {
+        var rays = 0
+        var latexMicrons = 0.0
+        var greenOverRed = 0.0
+        var blueOverRed = 0.0
+        /// Mean 8-bit sRGB of those pixels in the same render.
+        var pixelRGB: [Double] = []
+    }
+
+    private struct OpenBalloonReport: Encodable {
+        var family = ""
+        var latexCubicCentimetres: [String: Double] = [:]
+        var previewOpaqueRays = 0
+        var pink: [String: WallPass] = [:]
+        var customStart: [String: WallPass] = [:]
+        var projectBytes = 0
+    }
+
+    /// BX-05 × BX-42/43: an open balloon's drawn outer and inner walls and its bead are one closed latex solid, traced
+    /// as walls like an imported balloon's. Checks the menu and the walled custom start, the mesh's outward winding,
+    /// that the default stays opaque, that a preset survives undo, redo, save and reopen, and (CPU ray evidence) that
+    /// light through both walls is less tinted at MAX than at Normal because the walls are thinner. Returns the Round P
+    /// pink preset at Normal and at MAX in front of a wall and stripes, over a floor with membrane shadows, for the
+    /// CPU and GPU comparison.
+    private static func openBalloonScenarios(_ url: URL, output: URL) async throws -> [Scenario] {
+        let balloon = try await OpenBalloon.load(from: url)
+        let family: String
+        switch balloon.model {
+        case .round: family = "round"
+        case .shell(let shell): family = shell.family.rawValue
+        }
+        let scene = SceneState()
+        scene.isPaused = true
+        if let heart = scene.selectedObject?.id { scene.removeObjectFromScene(heart) }
+        let id = scene.placeOpenBalloon(balloon)
+        let envelope = balloon.envelope
+        let centre = SIMD3<Float>(0, 0.1 + envelope.y / 2, 0)
+        scene.setPosition(centre, for: id)
+        let back = -(envelope.z / 2 + 0.25)
+        let wall = SceneObject(kind: .box, name: "Wall", position: [0, 0.9, back - 0.3], size: [3, 1.8, 0.1])
+        let setPieces = [SceneObject(kind: .box, name: "Floor", position: [0, -0.05, 0], size: [3, 0.1, 3]), wall] +
+            (0..<7).map { index in
+                SceneObject(kind: .sphere, name: "Stripe \(index)", position: [Float(index - 3) * 0.16, 0.5, back],
+                            size: [0.05, 1.0, 0.05])
+            }
+        let camera = WorkspaceCamera(focus: centre, yaw: 0.35, tilt: 0.12, distance: max(1, envelope.y * 2.4))
+        scene.editorCamera = camera
+        let photography = PhotoBackground()
+        photography.presentScene(camera: camera)
+        photography.setPhotorealistic(true)
+        photography.setPhotoLightingEnabled(true)
+        photography.setMembraneShadowsEnabled(true)
+        var report = OpenBalloonReport(family: family)
+
+        // The menu: the walled presets (not Normal H, whose face roles belong to one carrier), and a walled start.
+        let kind = try OffscreenCheck.value(scene.workspaceObject(id)?.kind, "the open balloon's kind")
+        try OffscreenCheck.require(PhotoMaterialChoice.available(for: kind) == [.none, .preset(.clear), .preset(.roundPink), .custom] &&
+                                   !PhotoMaterialChoice.singleSurface(kind), "an open balloon offers the walled presets")
+        let start = PhotoMaterialChoice.startingParameters(for: kind, current: nil)
+        try OffscreenCheck.require(start == PhotoMaterialStart.redLatex.parameters(singleSurface: false) &&
+                                   PhotoMaterialChoice.startingParameters(for: kind, current: .preset(.roundPink)).filmThicknessMM == nil,
+                                   "an open balloon's custom material starts as latex through its own walls")
+
+        // Both tracers decide entering and leaving the latex from the winding: the solid must face outward.
+        for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
+            let mesh = try OffscreenCheck.value(balloon.mesh(air: balloon.air(at: endpoint)), "the \(endpoint.rawValue) mesh")
+            let p = mesh.positions.map(SIMD3<Double>.init)
+            var volume = 0.0
+            for i in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                volume += simd_dot(p[Int(mesh.indices[i])], simd_cross(p[Int(mesh.indices[i + 1])], p[Int(mesh.indices[i + 2])])) / 6
+            }
+            report.latexCubicCentimetres[endpoint.rawValue] = volume * 1e6
+            try OffscreenCheck.require(volume > 0, "the \(endpoint.rawValue) walls enclose positive latex")
+        }
+
+        // Undo and redo through the workspace history snapshot, then save and reopen.
+        let panels = WorkspacePanelActions()
+        let pink = try OffscreenCheck.value(PhotoMaterialChoice.preset(.roundPink).material(for: kind, current: nil), "the pink choice")
+        let before = try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
+        photography.setPhotoMaterial(pink, for: id)
+        let after = try ProjectHistorySnapshot.capture(scene: scene, photography: photography, panels: panels)
+        try before.restore(scene: scene, photography: photography, panels: panels)
+        try OffscreenCheck.require(photography.photoMaterials[id] == nil, "undo takes the open balloon's preset off")
+        try after.restore(scene: scene, photography: photography, panels: panels)
+        try OffscreenCheck.require(photography.photoMaterials[id] == pink, "redo puts it back")
+        let file = output.appendingPathComponent("open-\(family)-material.bbproj")
+        try scene.makeProjectDocument(photography: photography, panelLayout: panels.layout).write(to: file)
+        report.projectBytes = try Data(contentsOf: file).count
+        let document = try SceneDocument.read(from: file)
+        try OffscreenCheck.require(document.checkpoint?.photoConfiguration?.materials.contains { $0.objectID == id && $0.value == .roundPink } == true,
+                                   "the project records the open balloon's preset")
+        let reopenedScene = SceneState()
+        let reopened = PhotoBackground()
+        do {
+            reopenedScene.beginDocumentOperation()
+            defer { reopenedScene.endDocumentOperation() }
+            let backdrop = try await PhotoBackground.prepareDocumentPhotography(document.photography)
+            try await reopenedScene.open(document, projectURL: file)
+            let configuration = try OffscreenCheck.value(document.checkpoint?.photoConfiguration, "the saved photo configuration")
+            reopened.applyDocumentPhotography(backdrop, workspaceCamera: reopenedScene.editorCamera, configuration: configuration)
+        }
+        try OffscreenCheck.require(reopenedScene.workspaceObject(id)?.kind.roundOpenBalloon != nil && reopened.photoMaterials[id] == pink,
+                                   "reopen keeps the open balloon and its preset")
+
+        func evidence(_ material: PhotoObjectMaterial?, at endpoint: RoundOpenSource.Endpoint, name: String)
+            async throws -> (PhotoTransmissionEvidence, RGBAImage) {
+            photography.setPhotoMaterial(material, for: id)
+            scene.setInflationTarget(balloon.air(at: endpoint), for: id)
+            let frame = try await photography.render(objects: scene.objects + setPieces, longestEdge: 240,
+                                                     mode: .photorealistic(membranes: photography.photoMaterials),
+                                                     captureEvidence: true)
+            try OffscreenCheck.require(frame.incompleteModels.isEmpty, "render the open balloon")
+            try write(frame.image, to: output.appendingPathComponent("open-\(family)-\(name)-\(endpoint.rawValue)-evidence.png"))
+            return (try OffscreenCheck.value(frame.transmission, "\(name) ray evidence"), try RGBAImage(frame.image))
+        }
+        func wallPass(_ material: PhotoObjectMaterial, at endpoint: RoundOpenSource.Endpoint, name: String) async throws -> WallPass {
+            let (rays, image) = try await evidence(material, at: endpoint, name: name)
+            let through = rays.rays.filter { _, ray in
+                ray.terminalObject == wall.id && ray.interfaces.count == 4 && !ray.interfaces.contains(where: \.reflected)
+            }
+            func median(_ values: [Double]) -> Double { values.isEmpty ? .nan : values.sorted()[values.count / 2] }
+            let throughputs = through.values.compactMap(\.terminalThroughput).filter { $0.x > 0 }
+            let pixels = Array(through.keys)
+            let sum = pixels.reduce(SIMD3<Double>.zero) { sum, index in
+                let pixel = image[index]
+                return sum + SIMD3(Double(pixel.x), Double(pixel.y), Double(pixel.z))
+            } / Double(max(1, pixels.count))
+            return WallPass(rays: through.count, latexMicrons: median(through.values.map(\.membraneDistance)) * 1e6,
+                            greenOverRed: median(throughputs.map { $0.y / $0.x }), blueOverRed: median(throughputs.map { $0.z / $0.x }),
+                            pixelRGB: [sum.x, sum.y, sum.z])
+        }
+
+        // The default stays the opaque preview colour: camera rays stop on the balloon's outer wall.
+        let (preview, _) = try await evidence(nil, at: .normal, name: "preview")
+        let opaque = preview.rays.values.filter { $0.terminalObject == id }
+        report.previewOpaqueRays = opaque.count
+        try OffscreenCheck.require(opaque.count > 500 && opaque.allSatisfy(\.interfaces.isEmpty), "the preview appearance stays opaque")
+
+        // Thinner walls pass light with less tint: more transmission in green and blue against red.
+        for endpoint in [RoundOpenSource.Endpoint.puffed, .normal, .max] {
+            report.pink[endpoint.rawValue] = try await wallPass(pink, at: endpoint, name: "pink")
+        }
+        for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
+            report.customStart[endpoint.rawValue] = try await wallPass(.custom(start), at: endpoint, name: "custom-start")
+        }
+        for passes in [report.pink, report.customStart] {
+            let normal = try OffscreenCheck.value(passes["normal"], "the Normal pass"), max = try OffscreenCheck.value(passes["max"], "the MAX pass")
+            try OffscreenCheck.require(normal.rays > 100 && max.rays > 100 && max.latexMicrons < normal.latexMicrons &&
+                                       max.greenOverRed > normal.greenOverRed && max.blueOverRed > normal.blueOverRed,
+                                       "the walls pass more light at MAX than at Normal")
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        try encoder.encode(report).write(to: output.appendingPathComponent("open-\(family).json"), options: .atomic)
+        func line(_ pass: WallPass?) -> String {
+            guard let pass else { return "-" }
+            return String(format: "%d rays, latex %.1f µm, G/R %.4f, B/R %.4f, pixels (%.1f, %.1f, %.1f)", pass.rays, pass.latexMicrons,
+                          pass.greenOverRed, pass.blueOverRed, pass.pixelRGB[0], pass.pixelRGB[1], pass.pixelRGB[2])
+        }
+        print("open \(family): latex \(report.latexCubicCentimetres.map { "\($0.key) \(String(format: "%.3f", $0.value)) cm³" }.sorted()), " +
+              "preview opaque rays \(report.previewOpaqueRays), project \(report.projectBytes) bytes")
+        for endpoint in ["puffed", "normal", "max"] { print("  pink \(endpoint): \(line(report.pink[endpoint]))") }
+        for endpoint in ["normal", "max"] { print("  custom start \(endpoint): \(line(report.customStart[endpoint]))") }
+
+        photography.setPhotoMaterial(pink, for: id)
+        var scenarios: [Scenario] = []
+        for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
+            scene.setInflationTarget(balloon.air(at: endpoint), for: id)
+            let request = try photography.prepareRender(objects: scene.objects + setPieces, mode: photography.renderMode)
+            scenarios.append(Scenario(name: "open-\(family)-pink-\(endpoint.rawValue)", request: request,
+                                      depthRevision: photography.depthEditRevision))
+        }
+        return scenarios
     }
 
     /// A user VRM with MToon textures and outlines beside a film balloon, under the key, fill and two lights.

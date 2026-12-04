@@ -210,10 +210,10 @@ enum OffscreenCommands {
             try await PhotoMaterialLightCheck.run(output: url(2), roundModel: arguments.count == 4 ? url(3) : nil)
         case "--offscreen-photo-gpu-check":
             // <output-directory> <round.usdz> [--vrm <model.vrm>] [--photo <depth.heic>] [--cpu-exports] [--gpu-only]
-            // [--only <scene-prefix>] [--previews-only]
+            // [--only <scene-prefix>] [--previews-only] [--open-balloon <handoff.zip|folder>]…
             guard arguments.count >= 4 else {
                 usage("--offscreen-photo-gpu-check <output-directory> <round.usdz> [--vrm <model.vrm>] [--photo <depth.heic>] " +
-                      "[--cpu-exports] [--gpu-only] [--only <scene-prefix>] [--previews-only]")
+                      "[--cpu-exports] [--gpu-only] [--only <scene-prefix>] [--previews-only] [--open-balloon <handoff.zip|folder>]…")
             }
             func value(_ name: String) -> String? {
                 arguments.firstIndex(of: name).flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
@@ -222,14 +222,18 @@ enum OffscreenCommands {
             // in-focus occluding edge of that depth photo, with full-size crops of both devices. --layers compares the
             // full PSD and the object exports (single, merged, batch) read back, with timings and GPU file digests
             // (with --gpu-only, only those digests, for comparing processes).
-            let edgePhotos = arguments.indices.filter { arguments[$0] == "--edge-photo" && $0 + 1 < arguments.count }
-                .map { URL(fileURLWithPath: arguments[$0 + 1]) }
+            // Each --open-balloon (photoreal only) checks that inflatable balloon's walled materials, their history and
+            // project file, and its wall tint at Normal and MAX, then compares its pink preset at both on CPU and GPU.
+            func values(_ name: String) -> [URL] {
+                arguments.indices.filter { arguments[$0] == name && $0 + 1 < arguments.count }
+                    .map { URL(fileURLWithPath: arguments[$0 + 1]) }
+            }
             try await PhotoGPUCheck.run(output: url(2), roundModel: url(3), vrm: value("--vrm").map(URL.init(fileURLWithPath:)),
                                         photo: value("--photo").map(URL.init(fileURLWithPath:)),
                                         cpuExports: arguments.contains("--cpu-exports"), gpuOnly: arguments.contains("--gpu-only"),
                                         only: value("--only"), previewsOnly: arguments.contains("--previews-only"),
-                                        lightweight: arguments.contains("--lightweight"), edgePhotos: edgePhotos,
-                                        layers: arguments.contains("--layers"))
+                                        lightweight: arguments.contains("--lightweight"), edgePhotos: values("--edge-photo"),
+                                        layers: arguments.contains("--layers"), openBalloons: values("--open-balloon"))
         case "--offscreen-photo-occlusion-mask-check":
             guard arguments.count == 4 else { usage("--offscreen-photo-occlusion-mask-check <depth-photo> <output-directory>") }
             try await PhotoOcclusionMaskCheck.run(photoURL: url(2), output: url(3))

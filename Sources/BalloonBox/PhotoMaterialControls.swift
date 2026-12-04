@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import simd
 
-/// The material menu entries for one object. Presets need an imported model with its own walls.
+/// The material menu entries for one object. Presets need a model with its own walls: an imported model, or an
+/// open balloon's drawn outer and inner walls and bead.
 @MainActor
 enum PhotoMaterialChoice: Hashable {
     case none
@@ -18,9 +19,16 @@ enum PhotoMaterialChoice: Hashable {
     }
 
     static func available(for kind: SceneObject.Kind) -> [Self] {
-        guard case .imported(let model) = kind else { return [.none, .custom] }
-        return [.none] + PhotoMembraneMaterial.allCases.filter { $0 != .roundNormalH || model.supportsRoundNormalH }.map(Self.preset)
-            + [.custom]
+        switch kind {
+        case .imported(let model):
+            return [.none] + PhotoMembraneMaterial.allCases.filter { $0 != .roundNormalH || model.supportsRoundNormalH }
+                .map(Self.preset) + [.custom]
+        case .roundOpen:
+            // Clear and pink apply to any walls. Normal H needs the face roles authored for one carrier mesh.
+            return [.none, .preset(.clear), .preset(.roundPink), .custom]
+        default:
+            return [.none, .custom]
+        }
     }
 
     func title(for kind: SceneObject.Kind) -> String {
@@ -35,10 +43,14 @@ enum PhotoMaterialChoice: Hashable {
 
     static func supports(_ kind: SceneObject.Kind) -> Bool { kind != .vrm }
 
-    /// Built-in objects are one closed surface: a balloon is a film, a prop starts as a solid.
+    /// Built-in objects are one closed surface: a balloon is a film, a prop starts as a solid. Imported models and
+    /// open balloons have real walls: the latex between the outer and inner wall (and an open balloon's bead) is a
+    /// closed solid, so light refracts at each wall and is absorbed along its actual path inside.
     static func singleSurface(_ kind: SceneObject.Kind) -> Bool {
-        if case .imported = kind { return false }
-        return true
+        switch kind {
+        case .imported, .roundOpen: false
+        default: true
+        }
     }
 
     /// The parameters a custom material starts from: the applied preset, or a kind-appropriate start.
@@ -52,6 +64,8 @@ enum PhotoMaterialChoice: Hashable {
             switch kind {
             case .balloon: return PhotoMaterialStart.redLatex.parameters(singleSurface: true)
             case .sphere, .box: return PhotoMaterialStart.glass.parameters(singleSurface: true)
+            // The same red as its preview, through its own walls: the tint lightens as they thin with the gas.
+            case .roundOpen: return PhotoMaterialStart.redLatex.parameters(singleSurface: false)
             default: return PhotoMaterialStart.clear.parameters(singleSurface: false)
             }
         }
