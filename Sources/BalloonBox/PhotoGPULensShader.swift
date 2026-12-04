@@ -171,6 +171,7 @@ kernel void lensGather(constant LensFrame& f [[buffer(0)]],
                        device const KernelStep* steps [[buffer(7)]],
                        device const uchar2* cursor [[buffer(8)]],
                        device float4* output [[buffer(9)]],
+                       device atomic_uint* cancelled [[buffer(10)]],
                        uint2 group [[threadgroup_position_in_grid]],
                        uint2 local [[thread_position_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]],
@@ -179,6 +180,13 @@ kernel void lensGather(constant LensFrame& f [[buffer(0)]],
     threadgroup uchar segmentEnd[BATCH_ROWS][SEGMENT_MAX];
     threadgroup float4 segmentPrefix[BATCH_ROWS][SEGMENT_MAX + 1];
     threadgroup int segmentReach[BATCH_ROWS];
+    threadgroup uint stopped;
+
+    // A cancelled frame's tiles not yet started are dropped; its output is never read. One read per tile keeps
+    // the whole threadgroup on the same side of its barriers.
+    if (local.x == 0 && local.y == 0) stopped = atomic_load_explicit(cancelled, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (stopped != 0) return;
 
     int width = int(f.size.x), height = int(f.size.y), halo = int(f.size.z);
     bool banded = f.size.w != 0;

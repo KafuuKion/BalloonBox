@@ -108,6 +108,11 @@ final class CameraLensGPU: @unchecked Sendable {
         guard let output = device.makeBuffer(length: count * 16, options: .storageModeShared) else {
             throw PhotoGPUError("无法分配镜头画面")
         }
+        // Raised when the task is cancelled while the GPU runs: the gather skips the tiles it has not started.
+        guard let cancel = device.makeBuffer(length: 16, options: .storageModeShared) else {
+            throw PhotoGPUError("无法分配镜头取消标志")
+        }
+        memset(cancel.contents(), 0, 16)
         guard let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else {
             throw PhotoGPUError("无法编码镜头")
         }
@@ -201,6 +206,7 @@ final class CameraLensGPU: @unchecked Sendable {
             encoder.setBuffer(steps, offset: 0, index: 7)
             encoder.setBuffer(cursor, offset: 0, index: 8)
             encoder.setBuffer(output, offset: 0, index: 9)
+            encoder.setBuffer(cancel, offset: 0, index: 10)
             encoder.dispatchThreadgroups(MTLSize(width: (width + 31) / 32, height: (height + 7) / 8, depth: 1),
                                          threadsPerThreadgroup: MTLSize(width: 32, height: 8, depth: 1))
         }
@@ -208,8 +214,15 @@ final class CameraLensGPU: @unchecked Sendable {
         encoding = false
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
+        let done = DispatchSemaphore(value: 0)
+        commands.addCompletedHandler { _ in done.signal() }
         commands.commit()
-        commands.waitUntilCompleted()
+        // A committed command buffer cannot be withdrawn, and a full-size frame runs for a few hundred milliseconds.
+        // The wait is synchronous, so it looks for cancellation itself and raises the kernels' flag.
+        let flag = cancel.contents().bindMemory(to: UInt32.self, capacity: 4)
+        while done.wait(timeout: .now() + .milliseconds(4)) == .timedOut {
+            if Task.isCancelled { flag.pointee = 1 }
+        }
         withExtendedLifetime(retained) {}
         if commands.status == .error { throw commands.error ?? PhotoGPUError("镜头命令缓冲失败") }
         try Task.checkCancellation()
