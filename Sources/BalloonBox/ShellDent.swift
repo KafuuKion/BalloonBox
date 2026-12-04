@@ -32,6 +32,11 @@ struct ShellDent: Sendable {
     static let margin = 0.04
     /// The held neck: nodes within this of the mouth, metres.
     static let support = 0.1
+    /// How much of the neck past its edge the factorized region keeps as held rows, metres, so the edge can move out
+    /// this far as the balloon fills before the region (and its symbolic factorization) is formed again.
+    static let neckBand = 0.01
+    /// Within this of a prop, metres, a solve's predicted start keeps the last wall where it stood (`state(predicting:)`).
+    static let blend = 0.01
     /// How far a loaded prop may sink before the wall is taken not to hold it up, metres.
     static let slideLimit = 0.1
 
@@ -42,6 +47,8 @@ struct ShellDent: Sendable {
     fileprivate let nodeTriangles: [[Int32]]
     let neighbours: [[Int32]]
     fileprivate let capVolume: Double
+    /// Regions' patterns and symbolic factorizations, shared by the solves at every gas.
+    let topologies = DentTopologies()
 
     init(shell: InflationShell) {
         self.shell = shell
@@ -315,18 +322,27 @@ struct ShellDent: Sendable {
         /// Per node, the rotation taking its one-ring on the physics into its one-ring as drawn: a physics move `m`
         /// shows as `frames[i] * m` (deformation transfer, Sumner and Popović 2004, reduced to a rotation per node).
         let frames: [simd_double3x3]
-        /// Nodes of the held neck.
-        let supported: [Bool]
+        /// Each node's distance from the mouth, metres: those within `support` are the held neck.
+        let fromMouth: [Double]
         /// What solves at this base reuse.
         let cache = DentCache()
     }
 
-    /// The base at a table pose, with each node's frame and support worked out once.
-    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double, support: Double = ShellDent.support) -> Base {
-        let frames = (0..<physics.count).map { DentContext.frame($0, model: self, physics: physics, drawn: drawn) }
+    /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth.
+    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double) -> Base {
+        let n = physics.count, chunk = 256
+        var frames = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
+        frames.withUnsafeMutableBufferPointer { buffer in
+            let out = UncheckedSendableBuffer(buffer)
+            DispatchQueue.concurrentPerform(iterations: (n + chunk - 1) / chunk) { part in
+                for i in (part * chunk)..<Swift.min(n, (part + 1) * chunk) {
+                    out.buffer[i] = DentContext.frame(i, model: self, physics: physics, drawn: drawn)
+                }
+            }
+        }
         let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
-        let supported = drawn.map { p in mouth.contains { simd_distance_squared($0, p) < support * support } }
-        return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, supported: supported)
+        let fromMouth = drawn.map { p in mouth.reduce(Double.infinity) { Swift.min($0, simd_distance($1, p)) } }
+        return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, fromMouth: fromMouth)
     }
 
     struct Dent: Sendable {
@@ -348,6 +364,8 @@ struct ShellDent: Sendable {
         var forces: [SIMD3<Double>]
         /// The props as solved for, so the next solve can slide them from here.
         var obstacles: [Obstacle]
+        /// Where the dented wall draws each node, metres, so a solve at another gas can start from it.
+        var wall: [SIMD3<Double>]
 
         /// The largest move, metres.
         var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
@@ -449,25 +467,40 @@ struct ShellDent: Sendable {
             }
         }
         let state = plain.state(from: start)
-        if plain.admits(state) { return try plain.run(from: state, budget: budget, tolerance: tolerance) }
+        if plain.admits(state) { countProfiled("start: same dent", 1); return try plain.run(from: state, budget: budget, tolerance: tolerance) }
+        // At a new gas the same dent may reach into the props (the wall grew into them), and a prop moved since may
+        // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
+        // a prop that moved, and carries the dent with the base elsewhere; failing that, the last dented wall where it
+        // stood cleared the props where they were, as each IPC step starts from the last intersection-free state.
+        if let start {
+            let predicted = plain.state(predicting: start)
+            if plain.admits(predicted) {
+                countProfiled("start: predicted", 1)
+                return try plain.run(from: predicted, budget: budget, tolerance: tolerance)
+            }
+            let held = plain.state(holding: start)
+            if plain.admits(held) { countProfiled("start: same wall", 1); return try plain.run(from: held, budget: budget, tolerance: tolerance) }
+        }
         // A prop the wall passes into starts backed out and is driven in: from where it was at the last solve, which
         // that dent cleared, or else out along the wall's normal.
         func drive(_ moves: [SIMD3<Double>]) throws -> Dent? {
             // A loaded prop already slides along its load, and starts back along it as far as it moved that way.
             let backed = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin,
                                      backed: obstacles.indices.map { obstacles[$0].load == .zero ? moves[$0] : .zero })
-            var backedState = backed.state(from: start)
-            for (o, unknown) in backed.shiftUnknown.enumerated() where unknown >= 0 && moves[o] != .zero {
-                let along = obstacles[o].load == .zero ? simd_length(moves[o]) : Swift.max(0, simd_dot(moves[o], backed.directions[o]))
-                backedState.shifts[unknown - backed.nodeUnknowns] = -along
+            for var backedState in [backed.state(from: start)] + (start.map { [backed.state(holding: $0)] } ?? []) {
+                for (o, unknown) in backed.shiftUnknown.enumerated() where unknown >= 0 && moves[o] != .zero {
+                    let along = obstacles[o].load == .zero ? simd_length(moves[o]) : Swift.max(0, simd_dot(moves[o], backed.directions[o]))
+                    backedState.shifts[unknown - backed.nodeUnknowns] = -along
+                }
+                if backed.admits(backedState) { countProfiled("start: prop driven in", 1); return try backed.run(from: backedState, budget: budget, tolerance: tolerance) }
             }
-            guard backed.admits(backedState) else { return nil }
-            return try backed.run(from: backedState, budget: budget, tolerance: tolerance)
+            return nil
         }
         if let start, start.obstacles.count == obstacles.count {
             let moves = obstacles.indices.compactMap { obstacles[$0].translation(from: start.obstacles[$0]) }
             if moves.count == obstacles.count, let dent = try drive(moves) { return dent }
         }
+        countProfiled("start: backed out", 1)
         guard let backing = plain.backing(state), let dent = try drive(backing) else { throw Failure.crossing }
         return dent
     }
@@ -611,12 +644,13 @@ extension ShellDent {
             hi[1][0] -= 1 / jj
             hi[0][1] -= 1 / jj
             hi[2][2] += 2 / jj
-            let d = [d0, d1, d2], g = [g0, g1, g2]
             for n in 0..<3 {
+                let dn = pick(n, d0, d1, d2), gn = pick(n, g0, g1, g2)
                 for m in 0..<3 {
+                    let dm = pick(m, d0, d1, d2), gm = pick(m, g0, g1, g2)
                     let sw = di.x * 2 * a[n] * a[m] + di.y * 2 * b[n] * b[m] + di.z * (a[n] * b[m] + b[n] * a[m])
-                    let outer = simd_double3x3(columns: (g[n] * g[m].x, g[n] * g[m].y, g[n] * g[m].z))
-                    hessian[3 * n + m] = w2 * outer + w1 * (d[n] * hi * d[m].transpose + sw * matrix_identity_double3x3)
+                    let outer = simd_double3x3(columns: (gn * gm.x, gn * gm.y, gn * gm.z))
+                    hessian[3 * n + m] = w2 * outer + w1 * (dn * hi * dm.transpose + sw * matrix_identity_double3x3)
                 }
             }
         }
@@ -625,6 +659,9 @@ extension ShellDent {
 }
 
 // MARK: - One solve
+
+/// The `i`th of three, without an array.
+@inline(__always) private func pick<T>(_ i: Int, _ a: T, _ b: T, _ c: T) -> T { i == 0 ? a : i == 1 ? b : c }
 
 /// Sparse lower-triangular pattern over a region's node unknowns (three per node) and the props' slides.
 private struct Pattern {
@@ -693,22 +730,32 @@ private struct Pattern {
 }
 
 #if DENT_PROFILE
-nonisolated(unsafe) var dentProfile: [String: Double] = [:]
+private let dentProfileLock = NSLock()
+nonisolated(unsafe) private var dentProfile: [String: Double] = [:]
 @inline(__always) func profiled<T>(_ key: String, _ body: () -> T) -> T {
-    let t = Date(); let r = body(); dentProfile[key, default: 0] += Date().timeIntervalSince(t); return r
+    let t = Date(); let r = body(); let d = Date().timeIntervalSince(t)
+    dentProfileLock.withLock { dentProfile[key, default: 0] += d }
+    return r
 }
+func countProfiled(_ key: String, _ amount: Double) { dentProfileLock.withLock { dentProfile[key, default: 0] += amount } }
+/// The seconds spent per key since the last call, and counts.
+func takeDentProfile() -> [String: Double] { dentProfileLock.withLock { let p = dentProfile; dentProfile = [:]; return p } }
 #else
-@inline(__always) private func profiled<T>(_ key: String, _ body: () -> T) -> T { body() }
+@inline(__always) func profiled<T>(_ key: String, _ body: () -> T) -> T { body() }
+@inline(__always) func countProfiled(_ key: String, _ amount: Double) {}
 #endif
 
-/// LDLᵀ of a fixed pattern: symbolic once (nested-dissection order, which suits a surface mesh), numeric per step;
-/// with the gas's rank-one term and the inertia check of `InflationShell` (at most one negative pivot, which the
-/// rank-one term must lift).
+/// LDLᵀ of a fixed pattern: symbolic once (nested-dissection order, which suits a surface mesh), numeric per step
+/// into storage kept from the last (refactoring, as interactive solvers reuse a factorization's memory); with the
+/// gas's rank-one term and the inertia check of `InflationShell` (at most one negative pivot, which the rank-one term
+/// must lift). One solve at a time.
 private final class Factorizer: @unchecked Sendable {
     private let n: Int
     private let starts: UnsafeMutablePointer<Int>
     private let rows: UnsafeMutablePointer<Int32>
     private let symbolic: SparseOpaqueSymbolicFactorization
+    private var numeric: SparseOpaqueFactorization_Double?
+    private let lock = NSLock()
 
     init(pattern: Pattern) {
         n = pattern.unknownCount
@@ -732,6 +779,7 @@ private final class Factorizer: @unchecked Sendable {
     }
 
     deinit {
+        if let numeric { SparseCleanup(numeric) }
         SparseCleanup(symbolic)
         starts.deallocate()
         rows.deallocate()
@@ -742,10 +790,21 @@ private final class Factorizer: @unchecked Sendable {
         var values = values
         let structure = Self.structure(n, starts, rows)
         let n = n
+        lock.lock()
+        defer { lock.unlock() }
         return values.withUnsafeMutableBufferPointer { buffer -> [Double]? in
-            let factor = SparseFactor(symbolic, SparseMatrix_Double(structure: structure, data: buffer.baseAddress!))
-            defer { SparseCleanup(factor) }
-            guard factor.status == SparseStatusOK else { return nil }
+            let matrix = SparseMatrix_Double(structure: structure, data: buffer.baseAddress!)
+            if numeric == nil {
+                numeric = SparseFactor(symbolic, matrix)
+            } else {
+                SparseRefactor(matrix, &numeric!)
+            }
+            guard let factor = numeric, factor.status == SparseStatusOK else {
+                // A failed factorization (a zero pivot) is not kept to refactor from.
+                if let failed = numeric { SparseCleanup(failed) }
+                numeric = nil
+                return nil
+            }
             let d = SparseCreateSubfactor(SparseSubfactorD, factor)
             defer { SparseCleanup(d) }
             var pivots = [Double](repeating: 1, count: n)
@@ -768,14 +827,14 @@ private final class Factorizer: @unchecked Sendable {
     }
 }
 
-/// What solves over one region at one base share: the region, its pattern and symbolic factorization, each triangle's
-/// Hessian slots, and the contact-free state's volume and leftover force.
-private final class Prepared: @unchecked Sendable {
+/// What solves over one region share at every gas: the region, its pattern and symbolic factorization, the triangles
+/// it moves, their Hessian slots and colours. Only the mesh's connectivity enters, so a new gas reuses them.
+private final class Topology: @unchecked Sendable {
     let region: [Int]
     let local: [Int32]
-    /// Triangles with a node in the region, and the rest's constant volume.
+    /// Triangles with a node in the region; the rest keep their volume.
     let active: [Int32]
-    let farVolume: Double
+    let isActive: [Bool]
     let pattern: Pattern
     let factorizer: Factorizer
     /// Per active triangle and node pair n·3+m with both in the region and kₙ > kₘ, kₙ's place among kₘ's upper
@@ -783,13 +842,8 @@ private final class Prepared: @unchecked Sendable {
     let places: [Int32]
     /// The active triangles (as indices into `active`) by colour: no two of one colour share a node.
     let colours: [[Int32]]
-    let turn: [simd_double3x3]
-    let nodeArea: Double
-    /// Filled by the first solve: the contact-free volume and the force the table pose leaves over.
-    var restVolume = 0.0
-    var balance: [Double] = []
 
-    init(model: ShellDent, base: ShellDent.Base, region: [Int], shiftRows: Int) {
+    init(model: ShellDent, region: [Int], shiftRows: Int) {
         let shell = model.shell
         let n = shell.rest.count
         self.region = region
@@ -801,11 +855,7 @@ private final class Prepared: @unchecked Sendable {
         for i in region { for t in model.nodeTriangles[i] where !mark[Int(t)] { mark[Int(t)] = true; active.append(t) } }
         active.sort()
         self.active = active
-        var far = model.capVolume
-        for (t, tri) in shell.triangles.enumerated() where !mark[t] {
-            far += simd_dot(base.physics[Int(tri.x)], simd_cross(base.physics[Int(tri.y)], base.physics[Int(tri.z)])) / 6
-        }
-        farVolume = far
+        isActive = mark
         let pattern = Pattern(region: region, local: local, neighbours: model.neighbours, shiftRows: shiftRows)
         self.pattern = pattern
         factorizer = Factorizer(pattern: pattern)
@@ -833,15 +883,108 @@ private final class Prepared: @unchecked Sendable {
             colours[colour].append(Int32(a))
         }
         self.colours = colours
-        turn = region.map { base.frames[$0] }
-        var area = 0.0
+    }
+}
+
+/// What solves over one region at one base share besides its topology: each node's frame, which of the region's
+/// nodes the neck holds at this gas, the volume of the wall outside the region, the mean area per node, and once
+/// solved, the contact-free state's volume and leftover force.
+private final class Prepared: @unchecked Sendable {
+    let topology: Topology
+    let farVolume: Double
+    let turn: [simd_double3x3]
+    let nodeArea: Double
+    /// Per local node, whether the neck holds it here: a held node keeps its row in the factorization, as an identity
+    /// row with no gradient (constrained degrees of freedom kept in the system, as finite-element codes keep them), so a
+    /// held set that moves with the gas does not change the pattern.
+    let held: [Bool]
+    let freeCount: Int
+    /// The Hessian slots of held rows and columns: cleared, and their diagonals set to one.
+    let clearSlots: [Int32]
+    let unitSlots: [Int32]
+    /// Filled by the first solve: the contact-free volume and the force the table pose leaves over.
+    var restVolume = 0.0
+    var balance: [Double] = []
+
+    init(model: ShellDent, base: ShellDent.Base, topology: Topology, free: [Bool]) {
+        self.topology = topology
+        let triangles = model.shell.triangles
+        var far = model.capVolume
+        for (t, tri) in triangles.enumerated() where !topology.isActive[t] {
+            far += simd_dot(base.physics[Int(tri.x)], simd_cross(base.physics[Int(tri.y)], base.physics[Int(tri.z)])) / 6
+        }
+        farVolume = far
+        turn = topology.region.map { base.frames[$0] }
+        let held = topology.region.map { !free[$0] }
+        self.held = held
+        freeCount = held.reduce(0) { $0 + ($1 ? 0 : 1) }
+        // The triangles a free node moves, as the region was before held rows.
+        var area = 0.0, counted = 0
         let c0 = base.drawn
-        for t in active {
-            let tri = shell.triangles[Int(t)]
+        for t in topology.active {
+            let tri = triangles[Int(t)]
+            guard free[Int(tri.x)] || free[Int(tri.y)] || free[Int(tri.z)] else { continue }
             area += simd_length(simd_cross(c0[Int(tri.y)] - c0[Int(tri.x)], c0[Int(tri.z)] - c0[Int(tri.x)])) / 2
+            counted += 1
         }
         // About two triangles per node.
-        nodeArea = area / Double(Swift.max(active.count, 1)) * 2
+        nodeArea = area / Double(Swift.max(counted, 1)) * 2
+        let pattern = topology.pattern
+        func heldUnknown(_ u: Int) -> Bool { u < pattern.nodeUnknowns && held[u / 3] }
+        var clear: [Int32] = [], unit: [Int32] = []
+        if held.contains(true) {
+            for column in 0..<pattern.unknownCount {
+                for slot in pattern.columnStarts[column]..<pattern.columnStarts[column + 1] {
+                    let row = Int(pattern.rowIndices[slot])
+                    guard heldUnknown(row) || heldUnknown(column) else { continue }
+                    clear.append(Int32(slot))
+                    if row == column { unit.append(Int32(slot)) }
+                }
+            }
+        }
+        clearSlots = clear
+        unitSlots = unit
+    }
+}
+
+/// Region topologies in use, shared by every base: pumping changes the base each solve, not the region.
+final class DentTopologies: @unchecked Sendable {
+    fileprivate struct Key: Hashable {
+        let region: [Int]
+        let shiftRows: Int
+    }
+    private let lock = NSLock()
+    private var entries: [Key: Topology] = [:]
+    private var order: [Key] = []
+    private var last: (region: [Int], mask: [Bool])?
+
+    /// The nodes a solve's factorization covers, given which nodes are `free` and which the region may cover at most
+    /// (`within`) or should cover when made anew (`made`): the last region while it holds every free node and nothing
+    /// past `within`, else `made`. As a broad phase keeps a fattened box while its object stays inside it, the neck's
+    /// edge, which moves out as the balloon fills, re-forms the region only every so often.
+    func region(free: [Bool], within: [Bool], made: () -> [Int]) -> [Int] {
+        if let last = lock.withLock({ last }),
+           free.indices.allSatisfy({ !free[$0] || last.mask[$0] }), last.region.allSatisfy({ within[$0] }) {
+            return last.region
+        }
+        let region = made()
+        var mask = [Bool](repeating: false, count: free.count)
+        for i in region { mask[i] = true }
+        lock.withLock { last = (region, mask) }
+        return region
+    }
+
+    fileprivate func topology(_ key: Key, make: () -> Topology) -> Topology {
+        if let hit = lock.withLock({ entries[key] }) { return hit }
+        let made = profiled("topology", make)
+        lock.withLock {
+            if entries[key] == nil {
+                entries[key] = made
+                order.append(key)
+                if order.count > 4 { entries[order.removeFirst()] = nil }
+            }
+        }
+        return made
     }
 }
 
@@ -850,6 +993,7 @@ final class DentCache: @unchecked Sendable {
     fileprivate struct Key: Hashable {
         let region: [Int]
         let shiftRows: Int
+        let free: [Bool]
     }
     private let lock = NSLock()
     private var entries: [Key: Prepared] = [:]
@@ -909,20 +1053,22 @@ private struct DentContext {
     let springs: [Double]
     var kappa = 0.0
 
-    var region: [Int] { prepared.region }
-    var local: [Int32] { prepared.local }
-    var active: [Int32] { prepared.active }
-    var pattern: Pattern { prepared.pattern }
+    var topology: Topology { prepared.topology }
+    var region: [Int] { prepared.topology.region }
+    var local: [Int32] { prepared.topology.local }
+    var active: [Int32] { prepared.topology.active }
+    var pattern: Pattern { prepared.topology.pattern }
     var turn: [simd_double3x3] { prepared.turn }
-    var nodeUnknowns: Int { prepared.pattern.nodeUnknowns }
+    var nodeUnknowns: Int { prepared.topology.pattern.nodeUnknowns }
 
     /// A fixed prop's spring, newtons per metre: about a micrometre off its place under ten newtons.
     static let spring = 1e7
 
-    /// The region is every free node off the held neck, and the neck's nodes a prop reaches. A free prop slides along
-    /// its load; a fixed prop with a `backed` move (into the wall, the length how far it starts backed out) slides along
-    /// it too, held at its place by a stiff spring, so it can start clear of the wall and be driven in (moving boundary
-    /// conditions as IPC has them).
+    /// The free nodes are every node off the held neck (within `support` of the mouth at this gas), and the neck's nodes
+    /// a prop reaches. The factorized region holds them all and up to `neckBand` more of the neck (`DentTopologies`),
+    /// held there. A free prop slides along its load; a fixed prop with a `backed` move (into the wall, the length how
+    /// far it starts backed out) slides along it too, held at its place by a stiff spring, so it can start clear of the
+    /// wall and be driven in (moving boundary conditions as IPC has them).
     init(model: ShellDent, base: ShellDent.Base, obstacles: [Obstacle], margin: Double, backed: [SIMD3<Double>] = []) {
         let shell = model.shell
         let backed = backed.isEmpty ? [SIMD3<Double>](repeating: .zero, count: obstacles.count) : backed
@@ -931,15 +1077,22 @@ private struct DentContext {
             let slide = obstacles[o].load == .zero ? simd_abs(backed[o]) : SIMD3(repeating: margin)
             return (b.lower - margin - slide, b.upper + margin + slide)
         }
-        let region = (0..<shell.rest.count).filter { i in
-            guard !shell.fixed[i] else { return false }
-            guard base.supported[i] else { return true }
-            let p = base.drawn[i]
-            return boxes.contains { simd_reduce_max($0.0 - p) <= 0 && simd_reduce_max(p - $0.1) <= 0 }
+        let n = shell.rest.count
+        let reached = base.drawn.map { p in boxes.contains { simd_reduce_max($0.0 - p) <= 0 && simd_reduce_max(p - $0.1) <= 0 } }
+        func off(_ support: Double) -> [Bool] {
+            (0..<n).map { !shell.fixed[$0] && (base.fromMouth[$0] >= support || reached[$0]) }
+        }
+        let free = off(ShellDent.support)
+        let region = model.topologies.region(free: free, within: off(ShellDent.support - 2 * ShellDent.neckBand)) {
+            let wider = off(ShellDent.support - ShellDent.neckBand)
+            return (0..<n).filter { wider[$0] }
         }
         let sliding = obstacles.indices.filter { obstacles[$0].load != .zero || backed[$0] != .zero }
-        prepared = base.cache.prepared(DentCache.Key(region: region, shiftRows: sliding.count)) {
-            Prepared(model: model, base: base, region: region, shiftRows: sliding.count)
+        prepared = base.cache.prepared(DentCache.Key(region: region, shiftRows: sliding.count, free: free)) {
+            let topology = model.topologies.topology(DentTopologies.Key(region: region, shiftRows: sliding.count)) {
+                Topology(model: model, region: region, shiftRows: sliding.count)
+            }
+            return profiled("prepare") { Prepared(model: model, base: base, topology: topology, free: free) }
         }
         self.model = model
         self.base = base
@@ -1207,11 +1360,10 @@ private struct DentContext {
         }
         energy.buffer[a] = value
         volume.buffer[a] = simd_dot(p0, simd_cross(p1, p2)) / 6
-        let g = [g0, g1, g2], v = [simd_cross(p1, p2) / 6, simd_cross(p2, p0) / 6, simd_cross(p0, p1) / 6]
-        let ps = [p0, p1, p2]
-        let k = [Int(local[Int(tri.x)]), Int(local[Int(tri.y)]), Int(local[Int(tri.z)])]
+        let v0 = simd_cross(p1, p2) / 6, v1 = simd_cross(p2, p0) / 6, v2 = simd_cross(p0, p1) / 6
+        let k = SIMD3<Int>(Int(local[Int(tri.x)]), Int(local[Int(tri.y)]), Int(local[Int(tri.z)]))
         for n in 0..<3 where k[n] >= 0 {
-            let gt = turn[k[n]] * g[n], vt = turn[k[n]] * v[n]
+            let gt = turn[k[n]] * pick(n, g0, g1, g2), vt = turn[k[n]] * pick(n, v0, v1, v2)
             for r in 0..<3 {
                 gradient.buffer[3 * k[n] + r] += gt[r]
                 volumeGradient.buffer[3 * k[n] + r] += vt[r]
@@ -1225,7 +1377,7 @@ private struct DentContext {
                 var hv = simd_double3x3()
                 if m == (n + 1) % 3 || n == (m + 1) % 3 {
                     let forward = m == (n + 1) % 3
-                    let o = ps[forward ? (n + 2) % 3 : (m + 2) % 3]
+                    let o = pick(forward ? (n + 2) % 3 : (m + 2) % 3, p0, p1, p2)
                     let skew = simd_double3x3(columns: ([0, o.z, -o.y], [-o.z, 0, o.x], [o.y, -o.x, 0]))
                     hv = turn[k[n]] * (skew * (forward ? -1.0 / 6 : 1.0 / 6)) * turn[k[m]].transpose
                 }
@@ -1264,7 +1416,7 @@ private struct DentContext {
                             volumeHessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
                             gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count))
         // Triangles of one colour share no node, so each colour's run in parallel without two writing one entry.
-        let places = prepared.places, turn = turn, local = local, active = active, model = model
+        let places = topology.places, turn = turn, local = local, active = active, model = model
         var energies = [Double](repeating: 0, count: active.count), volumes = [Double](repeating: 0, count: active.count)
         system.gradient.withUnsafeMutableBufferPointer { gradient in
         system.volumeGradient.withUnsafeMutableBufferPointer { volumeGradient in
@@ -1275,7 +1427,7 @@ private struct DentContext {
             let g = UncheckedSendableBuffer(gradient), vg = UncheckedSendableBuffer(volumeGradient)
             let h = UncheckedSendableBuffer(hessian), vh = UncheckedSendableBuffer(volumeHessian)
             let e = UncheckedSendableBuffer(energyOut), v = UncheckedSendableBuffer(volumeOut)
-            for colour in prepared.colours {
+            for colour in topology.colours {
                 let chunk = 96
                 DispatchQueue.concurrentPerform(iterations: (colour.count + chunk - 1) / chunk) { part in
                     withUnsafeTemporaryAllocation(of: simd_double3x3.self, capacity: 9) { blocks in
@@ -1301,7 +1453,7 @@ private struct DentContext {
             for k in 0..<nodeUnknowns { system.gradient[k] -= balance[k] }
         }
         guard system.volume > 0 else { return nil }
-        guard contact else { return system }
+        guard contact else { return constrained(system) }
 
         // Slides do work against the loads; a fixed prop's spring pulls it to its place.
         let offsets = offsets(s)
@@ -1342,6 +1494,26 @@ private struct DentContext {
                 }
             }
             if slide >= 0 { system.hessian[pattern.diagonal[slide]] += h * gs * gs }
+        }
+        return constrained(system)
+    }
+
+    /// `system` with the held nodes' rows and columns made identity rows with no gradient and no volume change.
+    private func constrained(_ system: System) -> System {
+        guard !prepared.clearSlots.isEmpty else { return system }
+        var system = system
+        for (k, held) in prepared.held.enumerated() where held {
+            for r in 0..<3 {
+                system.gradient[3 * k + r] = 0
+                system.volumeGradient[3 * k + r] = 0
+            }
+        }
+        if !system.hessian.isEmpty {
+            for slot in prepared.clearSlots {
+                system.hessian[Int(slot)] = 0
+                system.volumeHessian[Int(slot)] = 0
+            }
+            for slot in prepared.unitSlots { system.hessian[Int(slot)] = 1 }
         }
         return system
     }
@@ -1427,7 +1599,42 @@ private struct DentContext {
     func state(from start: ShellDent.Dent?) -> State {
         var state = zero
         guard let start else { return state }
-        for (k, i) in region.enumerated() { state.dent[k] = start.displacement[i] }
+        for (k, i) in region.enumerated() where !prepared.held[k] { state.dent[k] = start.displacement[i] }
+        return state
+    }
+
+    /// The start a dent at another gas, or with props since moved, predicts: within `ShellDent.blend` of a prop where it
+    /// was, the wall where it stood, moved as that prop moved; farther out, the dent carried with this base (which holds
+    /// the new gas); blended between. Near the props it is the last intersection-free wall, elsewhere close to the new
+    /// equilibrium, so Newton starts near both.
+    func state(predicting start: ShellDent.Dent) -> State {
+        var state = zero
+        let moves = obstacles.indices.map { o in
+            start.obstacles.count == obstacles.count ? obstacles[o].translation(from: start.obstacles[o]) ?? .zero : .zero
+        }
+        let blend = ShellDent.blend
+        let boxes = start.obstacles.map { old in (old.bounds.lower - blend, old.bounds.upper + blend) }
+        for (k, i) in region.enumerated() where !prepared.held[k] {
+            let stood = start.wall[i], carried = base.drawn[i] + start.displacement[i]
+            var weight = 0.0, move = SIMD3<Double>.zero
+            for (o, old) in start.obstacles.enumerated()
+            where simd_reduce_max(boxes[o].0 - stood) <= 0 && simd_reduce_max(stood - boxes[o].1) <= 0 {
+                guard let hit = old.nearest(to: stood, offset: .zero, limit: blend) else { continue }
+                let w = 1 - Swift.min((hit.inside ? 0 : hit.distance) / blend, 1)
+                if w > weight {
+                    weight = w
+                    move = o < moves.count ? moves[o] : .zero
+                }
+            }
+            state.dent[k] = carried + weight * (stood + move - carried) - base.drawn[i]
+        }
+        return state
+    }
+
+    /// The start that keeps a dent's wall where it stood, at this base's gas.
+    func state(holding start: ShellDent.Dent) -> State {
+        var state = zero
+        for (k, i) in region.enumerated() where !prepared.held[k] { state.dent[k] = start.wall[i] - base.drawn[i] }
         return state
     }
 
@@ -1437,7 +1644,8 @@ private struct DentContext {
         var context = self
         let atmosphere = InflationShell.atmosphere, air = base.freeAir
         if prepared.balance.isEmpty {
-            guard let rest = context.assemble(zero, hessian: false, contact: false) else { throw ShellDent.Failure.noEquilibrium }
+            guard let rest = profiled("balance", { context.assemble(zero, hessian: false, contact: false) })
+            else { throw ShellDent.Failure.noEquilibrium }
             let pressure = atmosphere * (air / rest.volume - 1)
             prepared.restVolume = rest.volume
             prepared.balance = (0..<nodeUnknowns).map { rest.gradient[$0] - pressure * rest.volumeGradient[$0] }
@@ -1460,7 +1668,7 @@ private struct DentContext {
         var current = residual(system)
         var iterations = 0, damping = 0.0
         var done = converged(system, current)
-        let factorizer = prepared.factorizer
+        let factorizer = topology.factorizer
         while !done && iterations < 100 && Date().timeIntervalSince(began) < budget {
             iterations += 1
             let p = atmosphere * (air / system.volume - 1)
@@ -1474,14 +1682,20 @@ private struct DentContext {
                 matrix[slot] = Swift.max(matrix[slot], loads[o] / ShellDent.reach)
             }
             let alpha = atmosphere * air / (system.volume * system.volume)
-            let diagonal = pattern.diagonal.reduce(0) { $0 + abs(matrix[$1]) } / Double(pattern.diagonal.count)
+            // The mean diagonal of the rows that move (held rows are identity rows).
+            var diagonalSum = 0.0, diagonalCount = 0
+            for (u, slot) in pattern.diagonal.enumerated() where u >= nodeUnknowns || !prepared.held[u / 3] {
+                diagonalSum += abs(matrix[slot])
+                diagonalCount += 1
+            }
+            let diagonal = diagonalSum / Double(Swift.max(diagonalCount, 1))
             var accepted = false
             while damping < 1e9 {
                 var regularized = matrix
                 if damping > 0 { for slot in pattern.diagonal { regularized[slot] += damping * diagonal } }
                 guard let step = profiled("factor", { factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha) }),
                       step.allSatisfy(\.isFinite), dot(step, current) < 0 else {
-                    damping = Swift.max(1e-8, damping * 10)
+                    countProfiled("retries", 1); damping = Swift.max(1e-8, damping * 10)
                     continue
                 }
                 let slope = dot(step, current)
@@ -1520,10 +1734,12 @@ private struct DentContext {
                     factor /= 2
                 }
                 if accepted {
-                    damping = damping < 1e-7 ? 0 : damping / 10
+                    // Lowered gently: a wall that needs damping (a crease under compression) needs it again next step,
+                    // and every refused try costs a factorization.
+                    damping = damping < 1e-7 ? 0 : damping / 2
                     break
                 }
-                damping = Swift.max(1e-8, damping * 10)
+                countProfiled("retries", 1); damping = Swift.max(1e-8, damping * 10)
             }
             if !accepted { break }
             // A loaded prop the wall does not hold up slides away along its load.
@@ -1533,13 +1749,16 @@ private struct DentContext {
             }
             done = converged(system, current)
         }
+        countProfiled("runs", 1)
+        countProfiled("iterations", Double(iterations))
         var displacement = [SIMD3<Double>](repeating: .zero, count: base.drawn.count)
         for (k, i) in region.enumerated() { displacement[i] = state.dent[k] }
         let shifts = obstacles.indices.map { shiftUnknown[$0] < 0 ? 0 : state.shifts[shiftUnknown[$0] - nodeUnknowns] }
         return ShellDent.Dent(displacement: displacement, baseVolume: prepared.restVolume, basePressure: basePressure,
                               volume: system.volume, pressure: atmosphere * (air / system.volume - 1), shifts: shifts,
-                              iterations: iterations, regionNodes: region.count, converged: done, gap: system.gap,
-                              forces: system.forces, obstacles: obstacles)
+                              iterations: iterations, regionNodes: prepared.freeCount, converged: done, gap: system.gap,
+                              forces: system.forces, obstacles: obstacles,
+                              wall: base.drawn.indices.map { base.drawn[$0] + displacement[$0] })
     }
 }
 

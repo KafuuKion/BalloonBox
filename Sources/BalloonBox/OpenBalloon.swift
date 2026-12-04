@@ -54,7 +54,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// Donut and Treble dent where fixed props press (BB-D36); Round's wall stays rigid.
     private let dentModel: ShellDent?
     /// Dent bases at the gases solved for, newest last.
-    private var dentBases: [(air: Double, base: ShellDent.Base)] = []
+    private var dentBases: [(air: Double, base: ShellDent.Base, taut: ShellOpenDisplay.Taut)] = []
     /// The dent the scene shows, the newest dent solved (the next solve starts from it), and the newest request with
     /// its outcome once solved.
     private var shownDent: Dent?
@@ -248,6 +248,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let contact: ImportedRigidContact
         /// The solve's wall-clock time with its mesh and contact surface, seconds.
         let seconds: Double
+        /// Of that, the dent solve's own (with the base at a new gas), seconds.
+        let solveSeconds: Double
     }
 
     enum DentOutcome: Sendable {
@@ -355,23 +357,25 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
     }
 
-    /// The dent base at `air`, built once.
-    private func dentBase(air: Double, pose: Pose) -> ShellDent.Base? {
-        if let known = lock.withLock({ dentBases.last(where: { $0.air == air })?.base }) { return known }
+    /// The dent base at `air`, built once, with the undented drawn surface every dented mesh at that gas starts from.
+    private func dentBase(air: Double, pose: Pose) -> (base: ShellDent.Base, taut: ShellOpenDisplay.Taut)? {
+        if let known = lock.withLock({ dentBases.last(where: { $0.air == air }) }) { return (known.base, known.taut) }
         guard let dentModel, case .shell(let shell) = model, case .shell(let p) = pose.state,
-              let physics = shell.positions(p), let drawn = shell.drawnNodes(p) else { return nil }
-        let base = dentModel.base(physics: physics, drawn: drawn, freeAir: p.freeAir)
+              let physics = shell.positions(p), let taut = profiled("taut", { shell.taut(p) }) else { return nil }
+        let base = profiled("frames") { dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir) }
         lock.withLock {
-            dentBases.append((air, base))
+            dentBases.append((air, base, taut))
             if dentBases.count > 2 { dentBases.removeFirst() }
         }
-        return base
+        return (base, taut)
     }
 
     private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
         let began = Date()
-        guard let dentModel, case .shell(let shell) = model, let pose = pose(air: air), case .shell(let p) = pose.state,
-              let base = dentBase(air: air, pose: pose) else { return .failed(air: air, key: key) }
+        guard let dentModel, case .shell(let shell) = model, let pose = profiled("pose", { self.pose(air: air) }),
+              case .shell = pose.state, let based = profiled("base", { self.dentBase(air: air, pose: pose) })
+        else { return .failed(air: air, key: key) }
+        let (base, taut) = based
         let start = lock.withLock { lastDent }
         var obstacles = obstacles
         let result: ShellDent.Dent?
@@ -397,7 +401,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             return .failed(air: air, key: key)
         }
         lock.withLock { lastDent = result }
-        guard let local = shell.mesh(p, dent: result.displacement, outside: obstacles) else { return .failed(air: air, key: key) }
+        let solveSeconds = Date().timeIntervalSince(began)
+        let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: obstacles) }
         let mouth = mouth
         var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
         mesh.normals = local.normals
@@ -408,13 +413,23 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         var nodes = PhotoMesh(positions: rows, indices: [])
         nodes.normals = local.normals.map { Array($0.prefix(rows.count)) }
-        let contact = contactTopology.surface(of: nodes)
-        return .dent(Dent(air: air, key: key, result: result, mesh: mesh, contact: contact, seconds: Date().timeIntervalSince(began)))
+        let contact = profiled("contact") { contactTopology.surface(of: nodes) }
+        return .dent(Dent(air: air, key: key, result: result, mesh: mesh, contact: contact, seconds: Date().timeIntervalSince(began),
+                          solveSeconds: solveSeconds))
     }
 
     /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas waits on it
     /// (lockstep), so this bounds how long a running inflation can stall.
     static let dentBudget = 1.0
+
+    #if BALLOONBOX_OFFSCREEN
+    /// What a shown dent is checked against: the same gas and props solved afresh from the undented wall, to a tolerance
+    /// a thousand times tighter. Call with no solve running.
+    func referenceDent(for dent: Dent) -> ShellDent.Dent? {
+        guard let dentModel, let pose = pose(air: dent.air), let based = dentBase(air: dent.air, pose: pose) else { return nil }
+        return try? dentModel.solve(base: based.base, obstacles: dent.result.obstacles, budget: 10, tolerance: 1e-9)
+    }
+    #endif
 
     /// Which drawn vertices the contact surface keeps, and how they join. The drawn mesh starts with the outer wall.
     /// A Donut or Treble keeps the membrane's own nodes: the drawn wall subdivides the membrane twice, and each

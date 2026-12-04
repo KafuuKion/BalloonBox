@@ -393,16 +393,19 @@ struct ShellOpenInflation: Sendable {
         return display.mesh(collapse: pose.collapse)
     }
 
-    /// Where a taut pose draws the membrane's nodes (handoff axes); nil while slack.
-    func drawnNodes(_ pose: Pose) -> [SIMD3<Double>]? {
-        guard let nodes = positions(pose), let span = pose.span else { return nil }
-        return display.drawnNodes(taut: nodes, volume: pose.volume, upper: upper(span))
-    }
-
     /// A taut pose's mesh with its drawn nodes moved by `dent`, kept outside `obstacles` (BB-D36); nil while slack.
     func mesh(_ pose: Pose, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh? {
+        taut(pose).map { mesh($0, dent: dent, outside: obstacles) }
+    }
+
+    /// A taut pose's undented outer surface and wall thickness, which its dents start from; nil while slack.
+    func taut(_ pose: Pose) -> ShellOpenDisplay.Taut? {
         guard let nodes = positions(pose), let span = pose.span else { return nil }
-        return display.mesh(taut: nodes, volume: pose.volume, upper: upper(span), dent: dent, outside: obstacles)
+        return display.taut(nodes: nodes, volume: pose.volume, upper: upper(span))
+    }
+
+    func mesh(_ taut: ShellOpenDisplay.Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
+        display.mesh(taut, dent: dent, outside: obstacles)
     }
 
     /// Half-widths across X and Y and the height of the top above the mouth, metres, in the handoff's axes.

@@ -478,8 +478,14 @@ enum OnscreenFrameRate {
             var last = before
             var refreshes = 0, sampledAt = 0
             var lags: [Double] = []
+            // Dents shown (BX-34: content updates while contact changes), first to last.
+            var revision = balloon.shown.revision
+            var dentTimes: [Date] = []
             try await measure(name, summary, { _ in
                 refreshes += 1
+                let shown = balloon.shown
+                if shown.revision != revision, shown.dent != nil { dentTimes.append(Date()) }
+                revision = shown.revision
                 let air = state.workspaceObject(id)?.inflation?.air ?? last
                 let step = abs(air - last)
                 if air != last { changes += 1 }
@@ -496,6 +502,9 @@ enum OnscreenFrameRate {
                 return ["loadSeconds": String(format: "%.2f", loadSeconds),
                         "gasLitres": String(format: "%.3f → %.3f", before * 1000, last * 1000),
                         "displayFramesWithGasChange": "\(changes)",
+                        "dentsShown": dentTimes.count < 2 ? "\(dentTimes.count)" : String(
+                            format: "%d, %.1f per second", dentTimes.count,
+                            Double(dentTimes.count - 1) / dentTimes.last!.timeIntervalSince(dentTimes.first!)),
                         "gasHeldByFixedProp": "\(state.inflationStoppedIDs.contains(id))",
                         "viewportTrailsGasByRefreshes": sorted.isEmpty ? "unsampled" : String(
                             format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),

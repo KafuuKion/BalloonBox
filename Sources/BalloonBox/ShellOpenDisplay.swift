@@ -263,7 +263,7 @@ struct ShellOpenDisplay: Sendable {
         let (a, b) = (corrections[0], corrections[1])
         let w = share(a.logVolume, b.logVolume)
         var offsets = zip(a.offsets, b.offsets).map { $0 + w * ($1 - $0) }
-        smooth(&offsets, strength: Swift.min(1, 8 * w * (1 - w)))
+        profiled("smooth") { smooth(&offsets, strength: Swift.min(1, 8 * w * (1 - w))) }
         return zip(stencil.apply(nodes), offsets).map { $0 + $1 }
     }
 
@@ -311,25 +311,39 @@ struct ShellOpenDisplay: Sendable {
         return mesh(surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) })
     }
 
+    /// A taut state's undented outer surface and the wall's thickness over it: every dent at that gas starts from them.
+    struct Taut: Sendable {
+        let surface: [SIMD3<Double>]
+        let thickness: [Double]
+        /// Where the membrane's nodes are drawn: the surface's first rows.
+        let nodeCount: Int
+        var drawnNodes: [SIMD3<Double>] { Array(surface.prefix(nodeCount)) }
+    }
+
+    func taut(nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> Taut {
+        let surface = outerSurface(taut: nodes, volume: volume, upper: upper)
+        let area = Self.vertexAreas(surface, stencil)
+        return Taut(surface: surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) },
+                    nodeCount: nodes.count)
+    }
+
     /// The same with the membrane's nodes as drawn moved by `dent` (BB-D36): the subdivision carries the move to the
     /// fine surface as it carries the nodes, and a fine vertex the smoothing leaves inside a box or sphere is put back on
     /// its face, so the drawn wall shows no prop sunk into it. `dent` and `obstacles` are in handoff axes.
     func mesh(taut nodes: [SIMD3<Double>], volume: Double, upper: Bool, dent: [SIMD3<Double>],
               outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
-        var surface = outerSurface(taut: nodes, volume: volume, upper: upper)
-        let area = Self.vertexAreas(surface, stencil)
+        mesh(taut(nodes: nodes, volume: volume, upper: upper), dent: dent, outside: obstacles)
+    }
+
+    func mesh(_ taut: Taut, dent: [SIMD3<Double>], outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
+        var surface = taut.surface
         let moved = stencil.apply(dent)
         for v in surface.indices where moved[v] != .zero {
             surface[v] += moved[v]
             for obstacle in obstacles { surface[v] = obstacle.keepingOutside(surface[v]) }
         }
         // The wall keeps the thickness of the undented surface: the dent's own stretch is a few per cent at most.
-        return mesh(surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) })
-    }
-
-    /// The outer surface's first rows: where the membrane's nodes are drawn.
-    func drawnNodes(taut nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> [SIMD3<Double>] {
-        Array(outerSurface(taut: nodes, volume: volume, upper: upper).prefix(nodes.count))
+        return mesh(surface, thickness: taut.thickness)
     }
 
     func mesh(collapse: Double) -> PhotoMesh {
@@ -353,9 +367,17 @@ struct ShellOpenDisplay: Sendable {
         }
         var indices: [UInt32] = []
         indices.reserveCapacity(6 * stencil.triangles.count + bead.indices.count + joins.count)
-        for t in stencil.triangles { indices += [UInt32(t.x), UInt32(t.y), UInt32(t.z)] }
+        for t in stencil.triangles {
+            indices.append(UInt32(t.x))
+            indices.append(UInt32(t.y))
+            indices.append(UInt32(t.z))
+        }
         let inner = UInt32(count)
-        for t in stencil.triangles { indices += [inner + UInt32(t.x), inner + UInt32(t.z), inner + UInt32(t.y)] }
+        for t in stencil.triangles {
+            indices.append(inner + UInt32(t.x))
+            indices.append(inner + UInt32(t.z))
+            indices.append(inner + UInt32(t.y))
+        }
         indices += bead.indices
         indices += joins
         return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals)
