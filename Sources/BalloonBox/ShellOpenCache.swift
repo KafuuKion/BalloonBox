@@ -18,7 +18,7 @@ import simd
 /// The decoder treats files as untrusted: every count is checked against the bytes left, and trailing bytes fail.
 enum ShellOpenCache {
     /// Bump when the derivation changes what it produces (fit, table, display); old files are then ignored.
-    static let derivation = 2
+    static let derivation = 4
     static let formatVersion: UInt32 = 1
     static let magic: [UInt8] = Array("BBSHELL\0".utf8)
 
@@ -109,6 +109,8 @@ enum ShellOpenCache {
         w.scalar(Int64(d.levels))
         w.scalar(d.restThickness)
         w.scalar(d.mouthRadius)
+        w.array(d.lowerLogVolumes)
+        w.vectors(d.normalDrawn)
         w.array(d.correctionLogVolumes)
         w.nested(d.correctionOffsets)
         w.vectors(d.slackPuffed)
@@ -213,6 +215,7 @@ enum ShellOpenCache {
 
             let display = ShellOpenDisplay.Snapshot(
                 levels: try r.int(), restThickness: try r.double(), mouthRadius: try r.double(),
+                lowerLogVolumes: try r.array(Double.self), normalDrawn: try r.vectors(),
                 correctionLogVolumes: try r.array(Double.self), correctionOffsets: try r.nested(),
                 slackPuffed: try r.vectors(), slackDeflated: try r.vectors(), loopCentre: try r.vector(),
                 beadPositions: try r.floatVectors(), beadNormals: try r.floatVectors(),

@@ -3,8 +3,8 @@ import AppKit
 import Foundation
 import simd
 
-/// `--offscreen-shell-open-check`: loads the Donut OPEN inflatable balloon (BX-43) as the app does, checks its
-/// cache, fit, endpoints and one inflate-and-release cycle, then runs Round's scene part on it.
+/// `--offscreen-shell-open-check`: loads a Donut or Treble OPEN inflatable balloon (BX-43) as the app does, checks
+/// its cache, fit, endpoints, the seam at Normal and one inflate-and-release cycle, then runs Round's scene part on it.
 @MainActor
 enum ShellOpenInflationCheck {
     static func run(source url: URL, output: URL) async throws {
@@ -40,7 +40,8 @@ enum ShellOpenInflationCheck {
             return String(format: "%.2f / %.2f / %.2f", values[values.count / 2] * 1000,
                           values[Int(0.9 * Double(values.count - 1))] * 1000, values.last! * 1000)
         }
-        var lines = ["# Donut OPEN inflation check", "",
+        let family = model.family == .treble ? "Treble" : "Donut"
+        var lines = ["# \(family) OPEN inflation check", "",
                      "- source fingerprint \(source.fingerprint.prefix(16)); first load \(String(format: "%.1f", firstLoad)) s, second load \(String(format: "%.2f", secondLoad)) s",
                      "- cache round trip (\(data.count) bytes): \(roundTrip)",
                      String(format: "- fit: Gent limit %.1f after %d iterations", model.fit.limit, model.fit.iterations),
@@ -64,6 +65,15 @@ enum ShellOpenInflationCheck {
                                 e.halfX * 1000, e.halfY * 1000, e.height * 1000,
                                 approved.x * 1000, approved.y * 1000, approved.z * 1000, difference * 1000))
             if endpoint != .deflated && difference > 0.003 { failures.append("\(name) is off its approved extent by \(String(format: "%.1f", difference * 1000)) mm") }
+        }
+
+        // Normal from just below and at its gas: the two segments' corrections must meet there.
+        let normalAir = model.endpointAir[.normal]!
+        if let below = model.pose(freeAir: normalAir * (1 - 1e-7)), let at = model.pose(freeAir: normalAir) {
+            let a = model.mesh(below).positions, b = model.mesh(at).positions
+            let seam = zip(a, b).map { Double(simd_distance($0, $1)) }.max() ?? .infinity
+            lines += ["", String(format: "- seam at Normal: drawn surface just below and at its gas %.3f mm apart at most", seam * 1000)]
+            if seam > 0.002 { failures.append(String(format: "the drawn surface jumps %.1f mm at Normal", seam * 1000)) }
         }
 
         // One cycle: pump from D to MAX at 2 L/s, then let go and squeeze the slack balloon empty at 0.2 L/s.
@@ -140,7 +150,7 @@ enum ShellOpenInflationCheck {
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "shell-open-check.md"), atomically: true, encoding: .utf8)
         print(lines.joined(separator: "\n"))
-        guard failures.isEmpty else { throw PhotoCheckError("Donut OPEN inflation check failed") }
+        guard failures.isEmpty else { throw PhotoCheckError("\(family) OPEN inflation check failed") }
     }
 
     /// Front view (X right, height up) of the approved outer walls in grey and the cycle's poses in colour:

@@ -8,9 +8,10 @@ import simd
 /// about 4000 nodes, an incompressible Gent membrane unstressed at P and holding an isothermal gas. Its
 /// stiffness is a smooth field fitted once so that the equilibria at the approved Normal and MAX volumes take
 /// the approved shapes (`ShellOpenFit`). The equilibria from P to MAX are solved once, in order of gas, into a
-/// table that poses interpolate, so the gas can change every frame. The display subdivides the membrane and
-/// adds a correction that is exact at P, Normal and MAX; the bead below the membrane stays as drawn. Below P
-/// the membrane is slack, and the shape follows the volume from P to the approved deflated endpoint D.
+/// table that poses interpolate, so the gas can change every frame. The way on from Normal to MAX starts from the
+/// fit's own Normal state, which pumping from P may not reach (Treble's snaps to it only past Normal). The display
+/// (`ShellOpenDisplay`) is exact at P, Normal and MAX; the bead below the membrane stays as drawn. Below P the
+/// membrane is slack, and the shape follows the volume from P to the approved deflated endpoint D.
 struct ShellOpenInflation: Sendable {
     typealias Endpoint = RoundOpenSource.Endpoint
 
@@ -58,6 +59,8 @@ struct ShellOpenInflation: Sendable {
     private(set) var endpointAir: [Endpoint: Double]
     /// Taut equilibria from P to MAX in order of gas.
     private let samples: [Sample]
+    /// The table's sample at Normal's gas reached from P; when the fit's Normal state differs, it follows at the same gas.
+    private let normalIndex: Int
     private let display: ShellOpenDisplay
     /// Volume of the slack shape at evenly spaced collapse fractions, P (0) to D (1).
     private let collapseVolumes: [Double]
@@ -141,13 +144,28 @@ struct ShellOpenInflation: Sendable {
         func air(_ e: InflationShell.Equilibrium) -> Double { e.volume * (1 + e.pressure / InflationShell.atmosphere) }
         let restVolume = shell.volume(shell.rest)
 
-        // The table: pumped from P through Normal's gas to MAX's, each sample continued from the one before.
+        // The table: pumped from P to Normal's gas, then from the fit's Normal state to MAX's, each sample continued from
+        // the one before. Pumping from P can reach Normal on another branch than the fit's (Treble's plain lemon, which
+        // snaps to the approved twist only past Normal); starting the rest of the way from the fit's state puts that
+        // snap at Normal itself, where the display meets the approved shape from both sides.
         progress?("求充气路径")
         let stops = [air(fitted.equilibria[0]), air(fitted.equilibria[1])]
         var table = [Sample(air: restVolume, volume: restVolume, pressure: 0, positions: shell.rest)]
         var current = InflationShell.Equilibrium(positions: shell.rest, pressure: 0, volume: restVolume)
         var gas = restVolume
-        for stop in stops {
+        var normalIndex = 0
+        for (index, stop) in stops.enumerated() {
+            if index == 1 {
+                normalIndex = table.count - 1
+                let fittedNormal = fitted.equilibria[0]
+                let apart = zip(fittedNormal.positions, current.positions).map { simd_distance($0, $1) }.max() ?? 0
+                if apart > 1e-3 {
+                    note(String(format: "Normal: pumped from P %.1f mm from the fit's state; continuing from the fit's", apart * 1000))
+                    current = fittedNormal
+                    table.append(Sample(air: gas, volume: fittedNormal.volume, pressure: fittedNormal.pressure,
+                                        positions: fittedNormal.positions))
+                }
+            }
             var step = Self.tableStep
             while gas < stop * (1 - 1e-12) {
                 try Task.checkCancellation()
@@ -164,15 +182,27 @@ struct ShellOpenInflation: Sendable {
             }
         }
         samples = table
+        self.normalIndex = normalIndex
         note("table: \(table.count) samples to \(String(format: "%.2f", gas * 1000)) L")
 
         endpointAir = [.puffed: restVolume, .normal: stops[0], .max: stops[1]]
         progress?("生成显示网格")
-        let normalSample = table.firstIndex { $0.air >= stops[0] * (1 - 1e-12) }!
+        let lower = table[normalIndex], upper = table[normalIndex + 1 < table.count && table[normalIndex + 1].air == lower.air ? normalIndex + 1 : normalIndex]
+        // Normal's registration may start from its own poses or from larger ones on the way to MAX, scaled about the mouth
+        // to Normal's size: the physics can squeeze a feature at Normal that the approved shape keeps open.
+        var normalStarts = [lower.positions]
+        if upper.positions != lower.positions { normalStarts.append(upper.positions) }
+        let firstAbove = table.firstIndex { $0.air > lower.air } ?? table.count
+        for k in stride(from: firstAbove, to: table.count, by: 2) where table[k].volume < 3 * upper.volume {
+            let factor = Foundation.cbrt(upper.volume / table[k].volume)
+            normalStarts.append(table[k].positions.enumerated().map { shell.fixed[$0.offset] ? $0.element : $0.element * factor })
+        }
         let drawn = try ShellOpenDisplay(shell: shell, source: source, cut: Self.cut, outer: outer, surfaces: surfaces,
                                          innerPuffed: puffedWalls[1],
-                                         endpoints: [(restVolume, shell.rest), (table[normalSample].volume, table[normalSample].positions),
-                                                     (table.last!.volume, table.last!.positions)],
+                                         lowerVolumes: (restVolume, lower.volume),
+                                         upper: (.init(volume: upper.volume, positions: upper.positions),
+                                                 .init(volume: table.last!.volume, positions: table.last!.positions)),
+                                         starts: [.puffed: [shell.rest], .normal: normalStarts, .max: [table.last!.positions]],
                                          levels: Self.subdivisionLevels)
         display = drawn
         note("display: \(drawn.vertexCount) vertices")
@@ -275,21 +305,13 @@ struct ShellOpenInflation: Sendable {
         endpointAir = Dictionary(uniqueKeysWithValues: zip(Endpoint.allCases, s.endpointAir))
         samples = s.sampleAir.indices.map { Sample(air: s.sampleAir[$0], volume: s.sampleVolume[$0], pressure: s.samplePressure[$0],
                                                    positions: s.samplePositions[$0]) }
+        let normalAir = s.endpointAir[Endpoint.allCases.firstIndex(of: .normal)!]
+        guard let normalIndex = s.sampleAir.firstIndex(where: { $0 >= normalAir * (1 - 1e-12) }) else { return nil }
+        self.normalIndex = normalIndex
         guard let display = ShellOpenDisplay(snapshot: s.display, shell: shell) else { return nil }
         self.display = display
         collapseVolumes = s.collapseVolumes
         mouthArea = s.mouthArea
-    }
-
-    /// How far the table's state at each approved gas lies from the fitted one, metres: the largest node distance.
-    /// Nonzero when pumping from P reaches another branch than the fit's continuation did.
-    func tableDrift(normal: InflationShell.Equilibrium, max: InflationShell.Equilibrium) -> (Double, Double) {
-        func worst(_ positions: [SIMD3<Double>], _ air: Double) -> Double {
-            guard let pose = pose(freeAir: air), let span = pose.span else { return .infinity }
-            let lower = samples[span.lower].positions, upper = samples[span.upper].positions
-            return positions.indices.map { simd_distance(positions[$0], lower[$0] + span.share * (upper[$0] - lower[$0])) }.max() ?? 0
-        }
-        return (worst(normal.positions, endpointAir[.normal]!), worst(max.positions, endpointAir[.max]!))
     }
 
     // MARK: Poses
@@ -328,6 +350,9 @@ struct ShellOpenInflation: Sendable {
         return collapseVolumes[k] + (x - Double(k)) * (collapseVolumes[k + 1] - collapseVolumes[k])
     }
 
+    /// Whether a span of the table lies from Normal on, where the display draws the physics, rather than below it.
+    private func upper(_ span: (lower: Int, upper: Int, share: Double)) -> Bool { span.upper > normalIndex }
+
     /// The membrane nodes of a taut pose.
     func positions(_ pose: Pose) -> [SIMD3<Double>]? {
         guard let span = pose.span else { return nil }
@@ -361,15 +386,16 @@ struct ShellOpenInflation: Sendable {
 
     /// Both walls, the bead and the joins as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin.
     func mesh(_ pose: Pose) -> PhotoMesh {
-        if let nodes = positions(pose) {
-            return display.mesh(taut: nodes, volume: pose.volume)
+        if let nodes = positions(pose), let span = pose.span {
+            return display.mesh(taut: nodes, volume: pose.volume, upper: upper(span))
         }
         return display.mesh(collapse: pose.collapse)
     }
 
     /// Half-widths across X and Y and the height of the top above the mouth, metres, in the handoff's axes.
     func extent(_ pose: Pose) -> (halfX: Double, halfY: Double, height: Double) {
-        let surface = positions(pose).map { display.outerSurface(taut: $0, volume: pose.volume) } ?? display.slackSurface(collapse: pose.collapse)
+        let surface = positions(pose).map { display.outerSurface(taut: $0, volume: pose.volume, upper: upper(pose.span!)) }
+            ?? display.slackSurface(collapse: pose.collapse)
         var extent = (halfX: 0.0, halfY: 0.0, height: 0.0)
         for p in surface {
             extent.halfX = Swift.max(extent.halfX, abs(p.x))

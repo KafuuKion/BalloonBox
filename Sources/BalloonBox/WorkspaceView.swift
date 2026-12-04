@@ -167,7 +167,7 @@ struct BalloonWorkspaceView: View {
                     BalloonIcon.label("导入USDZ气球…")
                 }
                 Button { chooseFile(.roundOpen) } label: {
-                    BalloonIcon.label("导入充放气气球（Round v11、Donut）…")
+                    BalloonIcon.label("导入充放气气球（Round v11、Donut、Treble）…")
                 }
                 Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
                 Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }

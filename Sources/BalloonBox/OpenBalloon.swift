@@ -156,7 +156,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         case unrecognized
 
         var errorDescription: String? {
-            "所选文件不是可充放气气球的交接包。请选择 Round v11 解开态交接包，或 Donut D20 v5 解开态物理补充包（zip 或解压后的文件夹）。"
+            "所选文件不是可充放气气球的交接包。请选择 Round v11 解开态交接包，或 Donut D20 v5、Treble 解开态物理补充包（zip 或解压后的文件夹）。"
         }
     }
 
@@ -181,10 +181,6 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                     throw LoadError.unrecognized
                 }
                 try Task.checkCancellation()
-                // Treble's physics solves, but its display still tears at the upper loop and the inner fold.
-                guard source.family != .treble else {
-                    throw ShellOpenInflation.BuildError.unsupported("Treble 上环与内折处的显示修正尚未完成（BX-43 按 Round → Donut → Treble 推进）")
-                }
                 let model = try ShellOpenCache.model(for: source) { stage in
                     progress?("首次导入 \(source.family == .treble ? "Treble" : "Donut")，需几分钟：\(stage)")
                 }

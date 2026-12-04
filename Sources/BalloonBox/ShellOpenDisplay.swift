@@ -1,10 +1,19 @@
+import Accelerate
 import Foundation
 import simd
 
-/// The drawn form of a mesh-based OPEN balloon (BX-43): the membrane subdivided twice, a correction that puts
-/// it on the approved surface at P, Normal and MAX, both walls of the latex, and the approved bead below the
-/// membrane, joined to the walls along their cut loops. Below P the membrane is slack and the drawn surface
-/// moves from P's to D's, the approved deflated shape, point for point.
+/// The drawn form of a mesh-based OPEN balloon (BX-43): the membrane subdivided twice and put on the approved
+/// surface at P, Normal and MAX, both walls of the latex, and the approved bead below the membrane, joined to the
+/// walls along their cut loops. Each node is registered onto each approved outer wall once, so it is the same
+/// material point on all three.
+///
+/// From P to Normal the drawn surface moves straight from P to Normal point for point, paced by size (the cube root
+/// of the volume), so it holds about the physics' volume all the way. The physics' own shapes there are not drawn:
+/// the membrane is barely tense and inflates unevenly (Donut's ring lumpy and off centre), or, for Treble, takes
+/// another branch than the approved one (a plain lemon that rounds off the curl and squeezes the eye shut).
+/// From Normal to MAX the physics is on the approved branch and is drawn, with a correction that blends by size
+/// from Normal's to MAX's. Below P the membrane is slack and the drawn surface moves from P's to D's, the
+/// approved deflated shape, point for point.
 struct ShellOpenDisplay: Sendable {
     let stencil: SubdivisionStencil
     /// Subdivisions of the membrane for drawing.
@@ -14,13 +23,15 @@ struct ShellOpenDisplay: Sendable {
     /// Radius of the neck's inside at the cut, metres.
     let mouthRadius: Double
 
-    private let proxyTriangles: [SIMD3<Int32>]
-    private let proxyRestArea: [Double]
-    private let proxyNodeCount: Int
-    /// Per drawn vertex, a fixed neighbour that sets the first tangent of its correction frame.
-    private let neighbour: [Int32]
-    /// Corrections at P, Normal and MAX, per drawn vertex along its normal and two tangents.
+    /// Per drawn vertex, a third of the area of its triangles on P as drawn: the wall thins as this grows.
+    private let restArea: [Double]
+    /// Log volumes of P and Normal, the ends of the straight segment.
+    private let lowerLogVolumes: [Double]
+    /// Normal as drawn: every vertex on the approved Normal surface.
+    private let normalDrawn: [SIMD3<Double>]
+    /// From Normal to MAX: the moves from the physics' pose to the approved surface at Normal and at MAX.
     private let corrections: [(logVolume: Double, offsets: [SIMD3<Double>])]
+    /// P as drawn, the start of both the straight segment and the slack one.
     private let slackPuffed: [SIMD3<Double>]
     private let slackDeflated: [SIMD3<Double>]
     private let loopCentre: SIMD3<Double>
@@ -30,41 +41,44 @@ struct ShellOpenDisplay: Sendable {
 
     var vertexCount: Int { 2 * stencil.vertexCount + bead.positions.count }
 
+    /// A physics pose where the drawn surface is the approved one.
+    struct Key {
+        var volume: Double
+        var positions: [SIMD3<Double>]
+    }
+
+    /// `lowerVolumes` are the volumes at P and at Normal from below; `upper` the poses at Normal from above and at MAX.
+    /// `starts` gives, per approved endpoint, the poses its registration may start from (scaled to its size); the one
+    /// that lands closest is kept.
     init(shell: InflationShell, source: ShellOpenSource, cut: Double, outer: [RoundOpenSource.Endpoint: ShellWalls.Wall],
          surfaces: [RoundOpenSource.Endpoint: TriangleTree], innerPuffed: ShellWalls.Wall,
-         endpoints: [(volume: Double, positions: [SIMD3<Double>])], levels: Int) throws {
+         lowerVolumes: (puffed: Double, normal: Double), upper: (normal: Key, max: Key),
+         starts: [RoundOpenSource.Endpoint: [[SIMD3<Double>]]], levels: Int) throws {
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: levels)
         self.stencil = stencil
-        proxyTriangles = shell.triangles
-        proxyNodeCount = shell.rest.count
         self.levels = levels
-        proxyRestArea = Self.areas(shell)
-        let fixedNeighbour = Self.neighbours(stencil)
-        neighbour = fixedNeighbour
 
-        // Corrections: the fitted equilibrium registered onto the approved outer wall, first the membrane as a whole,
-        // then each drawn vertex by the little that is left.
-        var corrections: [(logVolume: Double, offsets: [SIMD3<Double>])] = []
-        for (endpoint, state) in zip([RoundOpenSource.Endpoint.puffed, .normal, .max], endpoints) {
+        // Where each node lies on each approved outer wall: the membrane registered as a whole from the best of its
+        // starts, then each drawn vertex by the little that is left.
+        var targets: [RoundOpenSource.Endpoint: [SIMD3<Double>]] = [:]
+        for endpoint in [RoundOpenSource.Endpoint.puffed, .normal, .max] {
             let surface = surfaces[endpoint]!
-            let drawn = stencil.apply(state.positions)
-            let moved = stencil.apply(Self.register(state.positions, triangles: shell.triangles, fixed: shell.fixed, onto: surface,
-                                                    rounds: [100, 30, 10, 3, 1]))
-            let target = Self.register(moved, triangles: stencil.triangles, fixed: stencil.boundary, onto: surface, rounds: [1, 0.3, 0.1])
-            let normals = ShellOpenFit.vertexNormals(drawn, stencil.triangles)
-            var offsets = [SIMD3<Double>](repeating: .zero, count: drawn.count)
-            for v in drawn.indices where !stencil.boundary[v] {
-                let (n, t1, t2) = Self.frame(drawn, normals, v, Int(fixedNeighbour[v]))
-                let offset = target[v] - drawn[v]
-                offsets[v] = SIMD3(simd_dot(offset, n), simd_dot(offset, t1), simd_dot(offset, t2))
-            }
-            corrections.append((Foundation.log(state.volume), offsets))
+            let coarse = Self.registered(onto: surface, rest: shell.rest, starts: starts[endpoint]!, triangles: shell.triangles,
+                                         fixed: shell.fixed)
+            targets[endpoint] = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
+                                              onto: surface, rounds: [1, 0.3, 0.1])
         }
-        self.corrections = corrections
+        lowerLogVolumes = [Foundation.log(lowerVolumes.puffed), Foundation.log(lowerVolumes.normal)]
+        normalDrawn = targets[.normal]!
+        corrections = [(upper.normal, RoundOpenSource.Endpoint.normal), (upper.max, .max)].map { key, endpoint in
+            let drawn = stencil.apply(key.positions), target = targets[endpoint]!
+            return (Foundation.log(key.volume), drawn.indices.map { stencil.boundary[$0] ? .zero : target[$0] - drawn[$0] })
+        }
 
         // Slack: P as drawn, and each of its points carried to D: scaled by the walls' extents above the cut, then
         // onto D's outer wall. The cut loop stays on the bead.
-        let puffedDrawn = Self.corrected(stencil.apply(shell.rest), corrections[0].offsets, stencil: stencil, neighbour: fixedNeighbour)
+        let puffedDrawn = targets[.puffed]!
+        restArea = Self.vertexAreas(puffedDrawn, stencil)
         func extent(_ wall: ShellWalls.Wall) -> SIMD3<Double> {
             wall.vertices.reduce(SIMD3<Double>(0, 0, cut)) { SIMD3(Swift.max($0.x, abs($1.x)), Swift.max($0.y, abs($1.y)), Swift.max($0.z, $1.z)) }
         }
@@ -139,7 +153,10 @@ struct ShellOpenDisplay: Sendable {
         var levels: Int
         var restThickness: Double
         var mouthRadius: Double
-        /// P, Normal, MAX.
+        /// P and Normal.
+        var lowerLogVolumes: [Double]
+        var normalDrawn: [SIMD3<Double>]
+        /// Normal from above and MAX.
         var correctionLogVolumes: [Double]
         var correctionOffsets: [[SIMD3<Double>]]
         var slackPuffed: [SIMD3<Double>]
@@ -153,7 +170,7 @@ struct ShellOpenDisplay: Sendable {
 
     var snapshot: Snapshot {
         Snapshot(levels: levels, restThickness: restThickness, mouthRadius: mouthRadius,
-                 correctionLogVolumes: corrections.map(\.logVolume), correctionOffsets: corrections.map(\.offsets),
+                 lowerLogVolumes: lowerLogVolumes, normalDrawn: normalDrawn, correctionLogVolumes: corrections.map(\.logVolume), correctionOffsets: corrections.map(\.offsets),
                  slackPuffed: slackPuffed, slackDeflated: slackDeflated, loopCentre: loopCentre,
                  beadPositions: bead.positions, beadNormals: bead.normals, beadIndices: bead.indices, joins: joins)
     }
@@ -163,7 +180,7 @@ struct ShellOpenDisplay: Sendable {
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: s.levels)
         let count = stencil.vertexCount
         let vertexLimit = UInt32(2 * count + s.beadPositions.count)
-        guard s.correctionLogVolumes.count == s.correctionOffsets.count, s.correctionOffsets.count >= 2,
+        guard s.lowerLogVolumes.count == 2, s.normalDrawn.count == count, s.correctionLogVolumes.count == 2, s.correctionOffsets.count == 2,
               s.correctionOffsets.allSatisfy({ $0.count == count }), s.slackPuffed.count == count, s.slackDeflated.count == count,
               s.beadNormals.count == s.beadPositions.count, s.beadIndices.count % 3 == 0, s.joins.count % 3 == 0,
               (s.beadIndices + s.joins).allSatisfy({ $0 < vertexLimit }) else { return nil }
@@ -171,42 +188,43 @@ struct ShellOpenDisplay: Sendable {
         levels = s.levels
         restThickness = s.restThickness
         mouthRadius = s.mouthRadius
-        proxyTriangles = shell.triangles
-        proxyNodeCount = shell.rest.count
-        proxyRestArea = Self.areas(shell)
-        neighbour = Self.neighbours(stencil)
+        lowerLogVolumes = s.lowerLogVolumes
+        normalDrawn = s.normalDrawn
         corrections = zip(s.correctionLogVolumes, s.correctionOffsets).map { ($0, $1) }
         slackPuffed = s.slackPuffed
+        restArea = Self.vertexAreas(s.slackPuffed, stencil)
         slackDeflated = s.slackDeflated
         loopCentre = s.loopCentre
         bead = (s.beadPositions, s.beadNormals, s.beadIndices)
         joins = s.joins
     }
 
-    private static func areas(_ shell: InflationShell) -> [Double] {
-        shell.triangles.map { t in
-            simd_length(simd_cross(shell.rest[Int(t.y)] - shell.rest[Int(t.x)], shell.rest[Int(t.z)] - shell.rest[Int(t.x)])) / 2
+    /// Per vertex, a third of the area of the triangles around it.
+    private static func vertexAreas(_ x: [SIMD3<Double>], _ stencil: SubdivisionStencil) -> [Double] {
+        var area = [Double](repeating: 0, count: x.count)
+        for t in stencil.triangles {
+            let a = simd_length(simd_cross(x[Int(t.y)] - x[Int(t.x)], x[Int(t.z)] - x[Int(t.x)])) / 6
+            for k in 0..<3 { area[Int(t[k])] += a }
         }
-    }
-
-    private static func neighbours(_ stencil: SubdivisionStencil) -> [Int32] {
-        var neighbour = [Int32](repeating: -1, count: stencil.vertexCount)
-        for t in stencil.triangles { for k in 0..<3 where neighbour[Int(t[k])] < 0 { neighbour[Int(t[k])] = t[(k + 1) % 3] } }
-        return neighbour
+        return area
     }
 
     // MARK: Surfaces
 
-    /// The drawn outer surface of a taut state, handoff axes.
-    func outerSurface(taut nodes: [SIMD3<Double>], volume: Double) -> [SIMD3<Double>] {
-        let logVolume = Foundation.log(volume)
-        var lower = 0
-        while lower < corrections.count - 2 && logVolume > corrections[lower + 1].logVolume { lower += 1 }
-        let span = corrections[lower + 1].logVolume - corrections[lower].logVolume
-        let share = Swift.min(Swift.max((logVolume - corrections[lower].logVolume) / Swift.max(span, 1e-12), 0), 1)
-        let a = corrections[lower].offsets, b = corrections[lower + 1].offsets
-        let blended = a.indices.map { a[$0] + share * (b[$0] - a[$0]) }
-        return Self.corrected(stencil.apply(nodes), blended, stencil: stencil, neighbour: neighbour)
+    /// The drawn outer surface of a taut state, handoff axes: from P to Normal (`upper` false) straight between them,
+    /// from Normal on the physics' `nodes` corrected. Both go by size, the cube root of the volume.
+    func outerSurface(taut nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> [SIMD3<Double>] {
+        func share(_ low: Double, _ high: Double) -> Double {
+            let (a, b) = (Foundation.exp(low / 3), Foundation.exp(high / 3))
+            return Swift.min(Swift.max((Foundation.cbrt(volume) - a) / Swift.max(b - a, 1e-12), 0), 1)
+        }
+        guard upper else {
+            let w = share(lowerLogVolumes[0], lowerLogVolumes[1])
+            return zip(slackPuffed, normalDrawn).map { $0 + w * ($1 - $0) }
+        }
+        let (a, b) = (corrections[0], corrections[1])
+        let w = share(a.logVolume, b.logVolume)
+        return zip(stencil.apply(nodes), zip(a.offsets, b.offsets)).map { $0 + $1.0 + w * ($1.1 - $1.0) }
     }
 
     func slackSurface(collapse: Double) -> [SIMD3<Double>] {
@@ -226,15 +244,11 @@ struct ShellOpenDisplay: Sendable {
 
     // MARK: Meshes
 
-    func mesh(taut nodes: [SIMD3<Double>], volume: Double) -> PhotoMesh {
-        // Areal stretch per node, from its triangles, thins the wall.
-        var stretch = [Double](repeating: 0, count: proxyNodeCount), weight = [Double](repeating: 0, count: proxyNodeCount)
-        for (index, t) in proxyTriangles.enumerated() {
-            let area = simd_length(simd_cross(nodes[Int(t.y)] - nodes[Int(t.x)], nodes[Int(t.z)] - nodes[Int(t.x)])) / 2
-            for k in 0..<3 { stretch[Int(t[k])] += area; weight[Int(t[k])] += proxyRestArea[index] }
-        }
-        let ratio = stencil.apply(zip(stretch, weight).map { $1 > 0 ? $0 / $1 : 1 })
-        return mesh(outerSurface(taut: nodes, volume: volume), thickness: ratio.map { restThickness / Swift.max($0, 1e-6) })
+    func mesh(taut nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> PhotoMesh {
+        // The latex keeps its volume, so the wall thins as the drawn surface's area grows over P's.
+        let surface = outerSurface(taut: nodes, volume: volume, upper: upper)
+        let area = Self.vertexAreas(surface, stencil)
+        return mesh(surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) })
     }
 
     func mesh(collapse: Double) -> PhotoMesh {
@@ -273,15 +287,6 @@ struct ShellOpenDisplay: Sendable {
 
     /// Handoff axes (Z up) to BalloonBox axes (Y up), a proper rotation.
     private static func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
-
-    private static func frame(_ x: [SIMD3<Double>], _ normals: [SIMD3<Double>], _ v: Int, _ other: Int)
-        -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
-        let n = normals[v]
-        var t1 = x[Swift.max(other, 0)] - x[v]
-        t1 -= simd_dot(t1, n) * n
-        t1 = simd_length_squared(t1) > 0 ? simd_normalize(t1) : SIMD3(1, 0, 0)
-        return (n, t1, simd_cross(n, t1))
-    }
 
     /// Non-rigid registration of a surface onto an approved one. Each round draws every free vertex toward its
     /// nearest point on `surface`, trusted as far as the two surfaces face alike, so a nearest point on a sheet
@@ -399,16 +404,184 @@ struct ShellOpenDisplay: Sendable {
         return zip(x, d).map { $0 + $1 }
     }
 
-    private static func corrected(_ drawn: [SIMD3<Double>], _ offsets: [SIMD3<Double>], stencil: SubdivisionStencil,
-                                  neighbour: [Int32]) -> [SIMD3<Double>] {
-        let normals = ShellOpenFit.vertexNormals(drawn, stencil.triangles)
-        var result = drawn
-        for v in drawn.indices where !stencil.boundary[v] {
-            let (n, t1, t2) = frame(drawn, normals, v, Int(neighbour[v]))
-            let c = offsets[v]
-            result[v] += c.x * n + c.y * t1 + c.z * t2
+    /// The membrane registered onto `surface` from each of `starts`, keeping the result that lies closest both ways:
+    /// the nodes to the surface, and the surface to the membrane. The physics' own pose at an endpoint is one start;
+    /// larger poses scaled down are others, as the physics may round off a feature the approved shape keeps
+    /// (Treble's eye is a slit at Normal and open beyond it), and every pose holds the same material points.
+    static func registered(onto surface: TriangleTree, rest: [SIMD3<Double>], starts: [[SIMD3<Double>]],
+                           triangles: [SIMD3<Int32>], fixed: [Bool]) -> [SIMD3<Double>] {
+        let probes = Array(stride(from: 0, to: surface.vertices.count, by: Swift.max(1, surface.vertices.count / 20000)))
+        var results = [(score: Double, positions: [SIMD3<Double>])](repeating: (.infinity, []), count: starts.count)
+        results.withUnsafeMutableBufferPointer { buffer in
+            let out = Rows(base: buffer.baseAddress!)
+            DispatchQueue.concurrentPerform(iterations: starts.count) { k in
+                let x = registerFromRest(rest: rest, start: starts[k], triangles: triangles, fixed: fixed, onto: surface,
+                                         stiffnesses: [1, 0.5, 0.25])
+                var near = x.indices.filter { !fixed[$0] }.map { surface.closest(to: x[$0]).distanceSquared.squareRoot() }
+                let tree = TriangleTree(vertices: x, triangles: triangles)
+                var cover = probes.map { tree.closest(to: surface.vertices[$0]).distanceSquared.squareRoot() }
+                near.sort()
+                cover.sort()
+                let score = near[near.count * 99 / 100] + cover[cover.count * 99 / 100] + 0.1 * (near.last! + cover.last!)
+                out.base[k] = (score.isFinite ? score : .infinity, x)
+            }
         }
-        return result
+        return results.min { $0.score < $1.score }!.positions
+    }
+
+    /// Locally affine non-rigid registration with P as the reference, after Amberg, Romdhani and Vetter (2007),
+    /// "Optimal step nonrigid ICP algorithms for surface registration". Every node carries an affine map of the
+    /// rest shape near it, starting from `start`'s deformation gradient there, and a stiffness on the differences
+    /// between neighbours' maps relaxes round by round. Even stretching, turning and growth of P cost nothing, so a
+    /// region the start squeezed (a closed eye) opens again rather than tearing, and a fold forms without fins.
+    /// Matches as in `register`: nearest points trusted as far as the surfaces face alike, and surface samples
+    /// pulling their nearest node. Held nodes stay where `start` has them.
+    static func registerFromRest(rest: [SIMD3<Double>], start: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool],
+                                 onto surface: TriangleTree, stiffnesses: [Double], iterations: Int = 4) -> [SIMD3<Double>] {
+        let n = rest.count
+        // Each side in its own units, centred and scaled to unit spread, so the stiffness means the same for any size.
+        func normalisation(_ x: [SIMD3<Double>]) -> (centre: SIMD3<Double>, scale: Double) {
+            let centre = x.reduce(SIMD3<Double>.zero, +) / Double(n)
+            return (centre, Swift.max((x.reduce(0) { $0 + simd_distance_squared($1, centre) } / Double(n)).squareRoot(), 1e-9))
+        }
+        let (restCentre, restScale) = normalisation(rest), (centre, scale) = normalisation(start)
+        let v = rest.map { ($0 - restCentre) / restScale }, y = start.map { ($0 - centre) / scale }
+        var neighbours = [Set<Int>](repeating: [], count: n)
+        for t in triangles {
+            for k in 0..<3 { neighbours[Int(t[k])].insert(Int(t[(k + 1) % 3])); neighbours[Int(t[(k + 1) % 3])].insert(Int(t[k])) }
+        }
+        let sorted = neighbours.map { $0.sorted() }
+        // Each node's map, as the rows p = x·m[0] + y·m[1] + z·m[2] + m[3]; first the least-squares fit taking its
+        // rest one-ring and normal to `start`'s.
+        let restNormals = ShellOpenFit.vertexNormals(v, triangles), startNormals = ShellOpenFit.vertexNormals(y, triangles)
+        var maps = [[SIMD3<Double>]](repeating: [], count: n)
+        for i in 0..<n {
+            var moment = simd_double3x3(0), cross = simd_double3x3(0)
+            var reach = 0.0, stretch = 0.0
+            func add(_ e: SIMD3<Double>, _ f: SIMD3<Double>) {
+                moment += simd_double3x3(columns: (e * e.x, e * e.y, e * e.z))
+                cross += simd_double3x3(columns: (f * e.x, f * e.y, f * e.z))
+            }
+            for j in sorted[i] {
+                let e = v[j] - v[i], f = y[j] - y[i]
+                add(e, f)
+                reach += simd_length(e)
+                stretch += simd_length(f) / Swift.max(simd_length(e), 1e-12)
+            }
+            let count = Double(Swift.max(sorted[i].count, 1))
+            add(restNormals[i] * reach / count, startNormals[i] * reach / count * stretch / count)
+            let map = abs(moment.determinant) > 1e-30 ? cross * moment.inverse : simd_double3x3(diagonal: SIMD3(repeating: 1))
+            maps[i] = [map.columns.0, map.columns.1, map.columns.2, y[i] - map * v[i]]
+        }
+        // The normal equations' lower triangle, 4 unknowns a node, columns node by node: a node's own block, then
+        // one block per neighbour after it.
+        let size = 4 * n
+        var columnStarts = [Int](repeating: 0, count: size + 1)
+        var rowIndices: [Int32] = []
+        for j in 0..<n {
+            for b in 0..<4 {
+                columnStarts[4 * j + b] = rowIndices.count
+                for a in b..<4 { rowIndices.append(Int32(4 * j + a)) }
+                for i in sorted[j] where i > j { for a in 0..<4 { rowIndices.append(Int32(4 * i + a)) } }
+            }
+        }
+        columnStarts[size] = rowIndices.count
+        let samples = Array(stride(from: 0, to: surface.vertices.count, by: Swift.max(1, surface.vertices.count / Swift.max(2 * n, 1))))
+        let surfaceNormals = ShellOpenFit.vertexNormals(surface.vertices, surface.triangles)
+        let free = (0..<n).filter { !fixed[$0] }
+        func positions() -> [SIMD3<Double>] {
+            (0..<n).map { i in centre + scale * (maps[i][0] * v[i].x + maps[i][1] * v[i].y + maps[i][2] * v[i].z + maps[i][3]) }
+        }
+        for stiffness in stiffnesses {
+            for _ in 0..<iterations {
+                let current = positions()
+                let normals = ShellOpenFit.vertexNormals(current, triangles)
+                var weight = [Double](repeating: 0, count: n)
+                var goal = [SIMD3<Double>](repeating: .zero, count: n)
+                for i in 0..<n {
+                    if fixed[i] { (weight[i], goal[i]) = (100, start[i]); continue }
+                    let hit = surface.closest(to: current[i])
+                    guard hit.triangle >= 0 else { continue }
+                    let t = surface.triangles[hit.triangle], s = surface.vertices
+                    let face = simd_cross(s[Int(t.y)] - s[Int(t.x)], s[Int(t.z)] - s[Int(t.x)])
+                    let agree = simd_length_squared(face) > 0 ? simd_dot(normals[i], simd_normalize(face)) : 0
+                    if agree > 0 { (weight[i], goal[i]) = (agree * agree, hit.point) }
+                }
+                let tree = TriangleTree(vertices: current, triangles: triangles)
+                var pull = [SIMD3<Double>](repeating: .zero, count: n), pulls = [Double](repeating: 0, count: n)
+                for k in samples {
+                    let point = surface.vertices[k]
+                    let hit = tree.closest(to: point)
+                    guard hit.triangle >= 0 else { continue }
+                    let t = triangles[hit.triangle]
+                    let i = Int((0..<3).map { t[$0] }.min { simd_distance_squared(current[Int($0)], point) <
+                                                             simd_distance_squared(current[Int($1)], point) }!)
+                    let agree = simd_dot(normals[i], surfaceNormals[k])
+                    guard !fixed[i], agree > 0 else { continue }
+                    pull[i] += agree * agree * point
+                    pulls[i] += agree * agree
+                }
+                let expected = Double(samples.count) / Double(Swift.max(free.count, 1))
+                for i in free where pulls[i] > 0 {
+                    let reverse = Swift.min(pulls[i] / expected, 1)
+                    goal[i] = (weight[i] * goal[i] + reverse * pull[i] / pulls[i]) / (weight[i] + reverse)
+                    weight[i] += reverse
+                }
+                // (stiffness² · L ⊗ I + Σ w d dᵀ) X = Σ w d uᵀ, with d = (rest position, 1) and u the goal.
+                let s2 = stiffness * stiffness
+                var values = [Double](repeating: 0, count: rowIndices.count)
+                var rhs = [[Double]](repeating: [Double](repeating: 0, count: size), count: 3)
+                for j in 0..<n {
+                    let d = SIMD4(v[j].x, v[j].y, v[j].z, 1), u = (goal[j] - centre) / scale
+                    for b in 0..<4 {
+                        var slot = columnStarts[4 * j + b]
+                        for a in b..<4 {
+                            values[slot] = weight[j] * d[a] * d[b] + (a == b ? s2 * Double(sorted[j].count) : 0)
+                            slot += 1
+                        }
+                        for i in sorted[j] where i > j {
+                            values[slot + b] = -s2
+                            slot += 4
+                        }
+                        let r = weight[j] * d[b] * u
+                        for c in 0..<3 { rhs[c][4 * j + b] = r[c] }
+                    }
+                }
+                guard let solved = solveDefinite(columnStarts: columnStarts, rowIndices: rowIndices, values: values, rhs: rhs) else { break }
+                for i in 0..<n { for a in 0..<4 { maps[i][a] = SIMD3(solved[0][4 * i + a], solved[1][4 * i + a], solved[2][4 * i + a]) } }
+            }
+        }
+        return positions()
+    }
+
+    /// Solves a sparse symmetric positive definite system, given as its lower triangle, for each right-hand side.
+    private static func solveDefinite(columnStarts: [Int], rowIndices: [Int32], values: [Double], rhs: [[Double]]) -> [[Double]]? {
+        let size = columnStarts.count - 1
+        var starts = columnStarts, rows = rowIndices, values = values
+        return starts.withUnsafeMutableBufferPointer { starts in
+            rows.withUnsafeMutableBufferPointer { rows in
+                values.withUnsafeMutableBufferPointer { values -> [[Double]]? in
+                    var attributes = SparseAttributes_t()
+                    attributes.triangle = SparseLowerTriangle
+                    attributes.kind = SparseSymmetric
+                    let structure = SparseMatrixStructure(rowCount: Int32(size), columnCount: Int32(size), columnStarts: starts.baseAddress!,
+                                                          rowIndices: rows.baseAddress!, attributes: attributes, blockSize: 1)
+                    let factor = SparseFactor(SparseFactorizationCholesky, SparseMatrix_Double(structure: structure, data: values.baseAddress!))
+                    defer { SparseCleanup(factor) }
+                    guard factor.status == SparseStatusOK else { return nil }
+                    return rhs.map { b in
+                        var b = b, x = [Double](repeating: 0, count: size)
+                        b.withUnsafeMutableBufferPointer { b in
+                            x.withUnsafeMutableBufferPointer { x in
+                                SparseSolve(factor, DenseVector_Double(count: Int32(size), data: b.baseAddress!),
+                                            DenseVector_Double(count: Int32(size), data: x.baseAddress!))
+                            }
+                        }
+                        return x
+                    }
+                }
+            }
+        }
     }
 
     /// The open loops of a mesh, each as its vertices in order.
