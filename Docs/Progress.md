@@ -483,6 +483,7 @@
   - 验证（诊断版 `--offscreen-shell-open-check`，空缓存，同时有两个子代理在编译）：
     - 推导号 8（`4a203d8`）：Treble 首次载入 187 s（无负载时 161 s），第二次 0.39 s；Gent 极限 145.3，27 轮；N 2940 Pa，MAX 4327 Pa。Donut 首次 124 s（无负载时 93 s），Gent 极限 109.7，7 轮；N 3896 Pa，MAX 20375 Pa。均通过。
     - 推导号 9（加眼一带的平滑）：Treble 首次载入 224 s，第二次 0.50 s；Gent 极限 145.5，29 轮；四个端点差 ≤0.1 mm；N 2930 Pa，MAX 4300 Pa；Normal 接缝 0.002 mm；放开 6.3 s 到松弛；Normal 网格闭合。Donut 首次 147 s，第二次 0.64 s；Gent 极限 109.7，7 轮；端点差 ≤0.1 mm；接缝 0.002 mm；放开 4.4 s 到松弛。均通过。首次载入比无负载时慢约一半，是因为同时在编译。
+    - 旧缓存清理（`0106184`）：每次推导号变动，每份交接包会在「缓存」里留下一份不再读取的旧文件，约 20 MB。现在读到或写好当前推导号的文件后，删掉同一交接包更早推导号的文件；更晚的保留，留给可能还在用它的新版程序（并行开发的工作树也靠这一点不互相删）。
   - 前台帧率（2026-12-05，`--onscreen-frame-rate <目录> --round-open <交接包>` 直接接受 Donut、Treble 包，读缓存 0.5–0.7 s；M1 Pro 120 Hz，真实工作区窗口；同时有子代理在编译，负载 11–22）：
     - Treble 以 5 L/s 充到 MAX 98.5 FPS、放开 99.7 FPS；Donut 100.6、104.5 FPS。超过 33 ms 的帧都是 0；主线程每次刷新中位 2.6–7.0 ms；视口比气量晚约 2 次刷新。
     - 与 Round v11 在无负载时的 106／112 FPS、主线程 5–6 ms 同一水平，不另作优化。（后来查出主线程多出的几毫秒是检查器读数引起的表单重新布局，已改，三族都约 119 FPS，见下一条「接触」里的前台帧率。）
@@ -762,6 +763,48 @@
     - 深度 HEIC：`swiftc -O Experiments/FixedCameraDepth/make_fixtures.swift -o make-fixtures && ./make-fixtures <目录> [带增益图的实拍HDR.heic]`。原 `main.swift` 的编译行已不能编译。第二个参数用 openize iOS 18 样张（`iphone-test/openize-ios18`），另写 `hdr-depth.heic`：保留原 EXIF 与增益图，加入合成相对视差。
     - 气球收据：`python3 Scripts/make_balloon_receipt.py <目录> <气球.usdz>…`，用 `usdcat` 读出尺寸与气嘴。与过渡包清单自带的 3 件（Bunny MAX v9、Rabbit-cookie MAX v7／Normal）一致；单网格逐顶点法线的 14 件另有网格哈希，本轮只用 Round P 的网格哈希跑过 `--offscreen-imported-balloon-check`。
     - USDZ：`/usr/bin/usdzip --arkitAsset` 打包 `Tests/Fixtures` 的三个 usda；VRM：`python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本互相导入）。
+- 诊断命令全量回归（2026-12-05 02:02–02:19，基于 `5b1c797`，release 诊断版，M1 Pro，同机其他会话负载约 6–14）：`OffscreenCommands.swift` 除两条 `--onscreen-*` 外的 43 个命令各以正确输入跑一遍，共 67 次进程（18 个过渡包气球、检查点四种重开、EXIF 三阶段、Donut 与 Treble 两个交接包、GPU 两种组合分别计）。一轮全部通过，无重跑。耗时为单进程墙钟秒数。夹具按上一轮做法重新生成在项目外；Round P 即过渡包 `Core/Assets/round.usdz`，Heart Normal #2 即 `heart.usdz`。
+
+  | 命令 | 输入 | 结果 | 耗时 s |
+  |---|---|---|---|
+  | `--self-check`、`--check-packaged-resources` | 无 | 通过 | 0.6、0.0 |
+  | `--offscreen-check`、`--offscreen-layout-check`、`--offscreen-named-camera-view-selection` | 输出 PNG／无 | 通过 | 0.5、0.5、0.0 |
+  | `--offscreen-import-check` | ContactPads.usdz | 通过 | 0.8 |
+  | `--offscreen-workspace-navigation-check` | depth.heic | 通过 | 1.6 |
+  | `--offscreen-action-history-check` | ContactPads.usdz、depth.heic | 通过 | 0.4 |
+  | `--offscreen-object-png-check`、`--offscreen-fixed-photo-object-edit-check` | 输出目录（后者加 depth.heic） | 通过 | 0.4、0.8 |
+  | `--offscreen-prop-rigid-interaction-check` | 无 | 通过 | 0.1 |
+  | `--offscreen-membrane-check`、`--offscreen-membrane-photo-check` | ContactPads.usdz | 通过 | 0.4、2.6 |
+  | `--offscreen-notched-ramp-check` | NotchedRamp.usdz | 通过 | 0.7 |
+  | `--offscreen-imported-balloon-check` | Core Round P＋含网格哈希的收据 | 通过 | 1.0 |
+  | `--offscreen-static-balloon-import-check` | 过渡包 Core 9＋Additional 9 个气球，各配收据 | 18/18 通过 | 0.6–2.9 |
+  | `--offscreen-balloon-surface-check` | torus 压具，Round P、Heart Normal #2 | 通过 | 8.5 |
+  | `--offscreen-balloon-surface-frame-check` | torus 压具，Round P | 通过 | 4.5 |
+  | `--offscreen-free-balloon-check` | Round P、Heart Normal #2、round_knot、dense_sphere | 通过 | 7.9 |
+  | `--offscreen-carrier-regression-check` | donut.usdz、ContactRod_4mm.usdz、round_normal_open.usdz、WidePad_r866.usdz | 通过 | 34.9 |
+  | `--offscreen-round-open-check` | Round v11 交接包 zip | 通过 | 34.6 |
+  | `--offscreen-shell-open-check` | Donut D20 v5 交接包 zip；Treble 交接包 zip | 2/2 通过（拟合缓存已热） | 36.8、34.1 |
+  | `--offscreen-shell-check` | Round v11 交接包 zip | 通过，102 % MAX 处两条路径相距 0.38 mm | 30.1 |
+  | `--offscreen-project-checkpoint-save`／`-reopen`（原样、`--expect-wrong-usdz`、`--relink-physical-usdz`） | ContactPads.usdz 副本、spring-world.vrm；重开前把副本换成同名 NotchedRamp | 4/4 通过 | 0.4、0.4、0.1、0.4 |
+  | `--offscreen-photo-check` | 照片夹具目录＋ContactPads.usdz | 通过 | 0.5 |
+  | `--offscreen-photo-set-check` | PhotoSet.usdz | 通过 | 0.6 |
+  | `--offscreen-camera-lens-check` | depth.heic | 通过 | 0.9 |
+  | `--offscreen-photo-export-check` | depth.heic | 通过 | 0.5 |
+  | `--offscreen-photo-exif-check` first／off／on | hdr-depth.heic（openize iOS 18 样张＋合成视差） | 3/3 通过 | 0.9×3 |
+  | `--offscreen-photo-hdr-read` | EXIF 检查写出的 first.heic | 通过，峰值 Y 2.65，sRGB 外 51 像素 | 0.2 |
+  | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check` | depth.heic | 通过 | 0.5、0.4、0.6 |
+  | `--offscreen-photo-occlusion-mask-check`、`--offscreen-photo-present-check` | openize 人像（iPhone 14 Pro） | 通过 | 2.7、9.8 |
+  | `--offscreen-photo-material-light-check` | Core Round P | 通过 | 49.5 |
+  | `--offscreen-photo-gpu-check` | Round P、`--vrm` Alicia 0.51、`--photo` openize 人像 | 通过，18 帧对比 p99 均为 0，超过 8/255 最多 0.0015 % | 376 |
+  | `--offscreen-photo-gpu-check --only open-` | Round P＋`--open-balloon` Donut、Round、Treble 三个交接包 | 通过，24 帧对比 p99 均为 0，超过 8/255 最多 0.0020 %，深度不符 0 | 168 |
+  | `--offscreen-vrm-photo-check` | pose-0/1.vrm 等合成 VRM、depth.heic | 通过 | 0.6 |
+  | `--offscreen-vrm-limb-history-check` | Alicia 0.51 | 通过 | 0.4 |
+  | `--offscreen-vrm-spring-check` | spring-world.vrm | 通过 | 40.9 |
+  | `--offscreen-vrm-spring-photo`（含 `--geometry-only`） | Alicia 0.51 | 通过，12 步变化 7,495 像素，其中超过 1/255 的 925 | 0.3、0.2 |
+  | `--offscreen-vrm-spring-collider-check` | spring-colliders／-control.vrm | 通过 | 0.5 |
+  | `--onscreen-frame-rate`、`--onscreen-ui-check` | — | 未跑：会占用屏幕，本轮只跑离屏 | — |
+
+  - 与上一轮比：`--offscreen-photo-material-light-check` 从 476 s 降到 49.5 s（未查原因）；`--offscreen-vrm-spring-photo` 超过 1/255 的变化像素 925（上一轮 922），仍在已知漂移内。
 - Delete 按焦点作用（`db0e976`）：摄影灯光列表的行（可访问性改动后为可聚焦按钮）有键盘焦点时按 ⌫ 会删掉选中的场景物体。原因是灯光列表在弹出框里，弹出框是独立的键窗口；它未处理的 ⌫ 经弹出框锚点进入工作区窗口，那里 SwiftUI 的焦点仍在场景列表，于是触发列表的 `onDeleteCommand`，而 `WorkspaceSceneSelectionCommand` 只排除了文本框、面板和表单。现按 Finder 的做法，Delete 作用于焦点所在视图：场景列表的 Delete 与 Esc 命令只在列表本身是键窗口第一响应者时生效；灯光行自己处理 Delete，删除添加的灯（同减号按钮），主光、补光行不响应。隐藏窗口不能成为键窗口，弹出框路由未能离屏复现；已确认 SwiftUI 列表底层是 `NSTableView`（`SwiftUIOutlineListView`），构建与全量回归通过。真实窗口待验。
 - 公开 iPhone 实拍照片的摄影管线验证（2026-12-03，release 诊断版，macOS 27.2.1）：
   - 照片存放在项目外的 `/private/tmp/claude-501/bbwork/iphone-test/`，不入库。来源、许可和 SHA-256 见同目录 `SOURCES.txt`：

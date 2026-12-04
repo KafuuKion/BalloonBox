@@ -71,7 +71,7 @@ out="$(mktemp -d)"
 | 面板呈现（HDR／SDR） | `--offscreen-photo-present-check <深度照片> $out` | |
 | VRM | `--offscreen-vrm-photo-check`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check`、`--offscreen-vrm-spring-photo`、`--offscreen-vrm-spring-collider-check` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成 |
 
-完整列表和参数见 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift)。最近一次全量回归是 43 条全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
+完整列表和参数见 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift)。最近一次全量回归（2026-12-05，`5b1c797`）是 43 条命令、67 次进程全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
 
 ### GPU 与 CPU 对照
 
