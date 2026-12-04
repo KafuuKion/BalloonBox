@@ -4,7 +4,7 @@ import Foundation
 
 /// Command-line diagnostics for the separate offscreen build (`BBOX_OFFSCREEN=1 bash Scripts/build_app.sh`).
 /// Every mode runs without an activated application or a visible window, so it never takes focus,
-/// except `--onscreen-frame-rate`, which shows the workspace in front for about a minute.
+/// except `--onscreen-frame-rate` and `--onscreen-ui-check`, which show the workspace in front for up to a minute.
 @MainActor
 enum OffscreenCommands {
     /// Returns false when the first argument is not an offscreen command, so the normal app starts.
@@ -23,6 +23,7 @@ enum OffscreenCommands {
         "--self-check", "--check-packaged-resources",
         "--offscreen-check", "--offscreen-import-check", "--offscreen-layout-check",
         "--offscreen-workspace-navigation-check", "--offscreen-action-history-check", "--onscreen-frame-rate",
+        "--onscreen-ui-check",
         "--offscreen-named-camera-view-selection", "--offscreen-object-png-check",
         "--offscreen-fixed-photo-object-edit-check", "--offscreen-prop-rigid-interaction-check",
         "--offscreen-membrane-check", "--offscreen-membrane-photo-check", "--offscreen-notched-ramp-check",
@@ -83,6 +84,11 @@ enum OffscreenCommands {
             }
             try await OnscreenFrameRate.run(output: url(2), round: arguments.count >= 4 ? url(3) : nil,
                                             heart: arguments.count == 5 ? url(4) : nil)
+        case "--onscreen-ui-check":
+            guard (4...5).contains(arguments.count) else {
+                usage("--onscreen-ui-check <output-directory> <depth-photo> [hdr-photo]")
+            }
+            try OnscreenUICheck.run(output: url(2), photo: url(3), hdrPhoto: arguments.count == 5 ? url(4) : nil)
         case "--offscreen-named-camera-view-selection":
             try await ProjectActionHistoryCheck.checkNamedCameraViewSelection()
         case "--offscreen-object-png-check":

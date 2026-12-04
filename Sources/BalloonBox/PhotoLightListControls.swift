@@ -101,6 +101,7 @@ struct PhotoLightList: View {
                     .foregroundStyle(enabled ? .primary : .secondary)
             }
             .buttonStyle(.plain)
+            .onscreenCheckFrame("light row " + title)
             .accessibilityAddTraits(selection == value ? .isSelected : [])
             .accessibilityHint("在下方编辑此灯")
             Spacer()
