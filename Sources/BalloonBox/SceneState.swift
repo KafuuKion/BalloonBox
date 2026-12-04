@@ -197,8 +197,39 @@ final class SceneState {
     private(set) var unavailableResources: [SceneDocument.Object] = []
     private(set) var viewportRevision = UUID()
     private(set) var membraneSurfaces: [UUID: MembraneSnapshot] = [:]
-    private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] = [:]
-    private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] = [:]
+    @ObservationIgnored private var membraneDisplayStorage: [UUID: MembraneSnapshot.Display] = [:]
+    @ObservationIgnored private var importedMembraneStorage: [UUID: ImportedMembraneSurface] = [:]
+    /// Changes with any shown membrane surface, on every step of a running press. The workspace
+    /// viewport applies the surfaces itself (see WorkspaceARView.observeMembranes), so a press
+    /// re-evaluates no viewport body.
+    private(set) var membraneSurfaceRevision = 0
+    /// The authoring layers of each deformed import, observed apart from its changing surface.
+    private(set) var importedMembraneAuthoringLayers: [UUID: ImportedMembraneSurface.AuthoringLayers] = [:]
+    private(set) var membraneDisplaySurfaces: [UUID: MembraneSnapshot.Display] {
+        get {
+            _ = membraneSurfaceRevision
+            return membraneDisplayStorage
+        }
+        set {
+            membraneDisplayStorage = newValue
+            membraneSurfaceRevision &+= 1
+        }
+    }
+    private(set) var importedMembraneSurfaces: [UUID: ImportedMembraneSurface] {
+        get {
+            _ = membraneSurfaceRevision
+            return importedMembraneStorage
+        }
+        set {
+            importedMembraneStorage = newValue
+            membraneSurfaceRevision &+= 1
+            let layers = newValue.mapValues(\.authoringLayers)
+            if layers != importedMembraneAuthoringLayers { importedMembraneAuthoringLayers = layers }
+        }
+    }
+    /// The current surfaces, unobserved; for the viewport, which follows `membraneSurfaceRevision`.
+    var membraneDisplaySurfacesIgnoringChanges: [UUID: MembraneSnapshot.Display] { membraneDisplayStorage }
+    var importedMembraneSurfacesIgnoringChanges: [UUID: ImportedMembraneSurface] { importedMembraneStorage }
     private(set) var importedSurfaceForceRevision = UUID()
     struct VRMForceDraft {
         let actor: UUID
@@ -1839,7 +1870,7 @@ final class SceneState {
         if importedMembranes[id]?.surface != nil {
             // A held pad only suppresses a marker if the corresponding layer
             // was actually parked. The compositor already made that decision.
-            let layers = importedMembraneSurfaces[id]?.authoringLayers ?? []
+            let layers = importedMembraneAuthoringLayers[id] ?? []
             force = pendingForce ?? (layers.contains(.force) ? importedSurfaceForceControl(for: id)?.anchor : nil)
             sculpt = layers.contains(.sculpt) ? importedSurfaceSculptPlacement(for: id)?.anchor : nil
         } else {

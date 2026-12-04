@@ -158,8 +158,6 @@ struct SceneViewport: View {
             state: state,
             objectStructure: state.objectStructureRevision,
             avatarIDs: state.vrm.subjectsIgnoringPose.map(\.id),
-            membranes: state.membraneDisplaySurfaces,
-            importedMembranes: state.importedMembraneSurfaces,
             preparedRoundPads: state.readyRoundPadRefinements,
             enabledImportedMembranes: state.enabledImportedMembranes,
             placementPenetrationIDs: state.penetrationHighlightIDs,
@@ -298,8 +296,6 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let objectStructure: Int
     /// Only invalidates the representable when avatars appear or leave; `updateNSView` reads the current ones.
     let avatarIDs: [UUID]
-    let membranes: [UUID: MembraneSnapshot.Display]
-    let importedMembranes: [UUID: ImportedMembraneSurface]
     let preparedRoundPads: [UUID: RoundPadRefinement.Basis]
     let enabledImportedMembranes: Set<UUID>
     let placementPenetrationIDs: Set<UUID>
@@ -332,7 +328,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
                     surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, showsOverlays: showsOverlays, framingRequest: framingRequest,
-                    membranes: membranes, importedMembranes: importedMembranes, preparedRoundPads: preparedRoundPads,
+                    preparedRoundPads: preparedRoundPads,
                     enabledImportedMembranes: enabledImportedMembranes, cameraRevision: cameraRevision,
                     navigationEnabled: navigationEnabled,
                     placementPenetrationIDs: placementPenetrationIDs, onObjectTransformEnded: onObjectTransformEnded)
@@ -374,6 +370,9 @@ final class WorkspaceARView: ARView {
     private var rotationHandles = Entity()
     private weak var state: SceneState?
     private weak var poseObservedState: SceneState?
+    private weak var membraneObservedState: SceneState?
+    private var preparedRoundPads: [UUID: RoundPadRefinement.Basis] = [:]
+    private var enabledImportedMembranes: Set<UUID> = []
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
     private var vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = []
@@ -467,8 +466,6 @@ final class WorkspaceARView: ARView {
         combinesMoveAndRotate: Bool = false,
         showsOverlays: Bool = true,
         framingRequest: Int,
-        membranes: [UUID: MembraneSnapshot.Display] = [:],
-        importedMembranes: [UUID: ImportedMembraneSurface] = [:],
         preparedRoundPads: [UUID: RoundPadRefinement.Basis] = [:],
         enabledImportedMembranes: Set<UUID> = [],
         cameraRevision: UUID? = nil,
@@ -511,6 +508,9 @@ final class WorkspaceARView: ARView {
         self.tool = tool
         self.combinesMoveAndRotate = combinesMoveAndRotate
         observeObjectPoses(of: state)
+        observeMembranes(of: state)
+        self.preparedRoundPads = preparedRoundPads
+        self.enabledImportedMembranes = enabledImportedMembranes
 
         let identifiers = Set(objects.map(\.id))
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
@@ -535,25 +535,12 @@ final class WorkspaceARView: ARView {
             frames.submit(avatar, to: objectRoot)
             if let bridge = frames.bridge { entities[avatar.id] = bridge.root }
         }
+        let membranes = state.membraneDisplaySurfacesIgnoringChanges
+        let importedMembranes = state.importedMembraneSurfacesIgnoringChanges
         for object in objects where object.kind != .vrm {
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
-            if object.kind == .balloon {
-                let experimental = membranes[object.id]
-                if let experimental {
-                    updateImportedMembrane(nil, enabled: false, on: entity, object: object)
-                    updateMembrane(experimental, on: entity, object: object)
-                } else {
-                    updateMembrane(nil, on: entity, object: object)
-                    updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
-                                           on: entity, object: object)
-                }
-            }
-            if object.importedAsBalloon {
-                if let basis = preparedRoundPads[object.id] { prepareImportedMembraneVisual(basis, on: entity, object: object) }
-                updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
-                                       on: entity, object: object)
-            }
+            updateMembranes(of: object, on: entity, membranes: membranes, importedMembranes: importedMembranes)
         }
 
         prepareSelectedMembraneViewport(in: state)
@@ -617,6 +604,54 @@ final class WorkspaceARView: ARView {
         }
         if let id = selectedObject?.id, let current = state.workspaceObjectIgnoringPose(id) { selectedObject = current }
         updateGizmo()
+        updateSurfaceMarkers()
+    }
+
+    private func updateMembranes(of object: SceneObject, on entity: Entity,
+                                 membranes: [UUID: MembraneSnapshot.Display],
+                                 importedMembranes: [UUID: ImportedMembraneSurface]) {
+        if object.kind == .balloon {
+            if let experimental = membranes[object.id] {
+                updateImportedMembrane(nil, enabled: false, on: entity, object: object)
+                updateMembrane(experimental, on: entity, object: object)
+            } else {
+                updateMembrane(nil, on: entity, object: object)
+                updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
+                                       on: entity, object: object)
+            }
+        }
+        if object.importedAsBalloon {
+            if let basis = preparedRoundPads[object.id] { prepareImportedMembraneVisual(basis, on: entity, object: object) }
+            updateImportedMembrane(importedMembranes[object.id], enabled: enabledImportedMembranes.contains(object.id),
+                                   on: entity, object: object)
+        }
+    }
+
+    /// A running press changes the membrane surfaces on every step. Apply them here, coalesced to
+    /// one pass per main-actor turn, instead of through SwiftUI and `update`.
+    private func observeMembranes(of state: SceneState) {
+        guard membraneObservedState !== state else { return }
+        membraneObservedState = state
+        withObservationTracking {
+            _ = state.membraneSurfaceRevision
+        } onChange: { [weak self, weak state] in
+            Task { @MainActor [weak self, weak state] in
+                guard let self, let state, self.state === state, self.membraneObservedState === state else { return }
+                self.membraneObservedState = nil
+                self.applyMembranes(of: state)
+            }
+        }
+    }
+
+    private func applyMembranes(of state: SceneState) {
+        observeMembranes(of: state)
+        let membranes = state.membraneDisplaySurfacesIgnoringChanges
+        let importedMembranes = state.importedMembraneSurfacesIgnoringChanges
+        // `update` adds and removes entities; this follows the surfaces of those it placed.
+        for object in state.workspaceObjectsIgnoringPose where object.kind == .balloon || object.importedAsBalloon {
+            guard let entity = entities[object.id] else { continue }
+            updateMembranes(of: object, on: entity, membranes: membranes, importedMembranes: importedMembranes)
+        }
         updateSurfaceMarkers()
     }
 
@@ -2925,8 +2960,7 @@ extension WorkspaceARView {
                localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
                springPosePick: state.selectedVRMSpringPosePick, tool: .move,
                showsOverlays: !viewPreferences.bool(forKey: SceneViewport.drawingReferencePreference),
-               framingRequest: 0, membranes: state.membraneDisplaySurfaces,
-               importedMembranes: state.importedMembraneSurfaces, enabledImportedMembranes: state.enabledImportedMembranes,
+               framingRequest: 0, enabledImportedMembranes: state.enabledImportedMembranes,
                navigationEnabled: navigationEnabled,
                placementPenetrationIDs: state.penetrationHighlightIDs)
     }
