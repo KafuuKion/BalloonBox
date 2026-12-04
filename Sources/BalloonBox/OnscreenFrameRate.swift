@@ -22,11 +22,20 @@ enum OnscreenFrameRate {
     /// With `photo`, only the photography scenario runs: that depth photo as the fixed-camera
     /// background, the 3D object editor beside it, and a balloon dragged at each preview tier.
     static func run(output: URL, round: URL?, heart: URL?, photo: URL? = nil) async throws {
+        try runInAppEventLoop(output: output, inputs: [round, heart, photo].compactMap(\.self)) { app in
+            try await measureWorkspace(app: app, output: output, round: round, heart: heart, photo: photo)
+        }
+    }
+
+    /// Checks the screen and inputs, then runs `work` inside the app's own event loop and quits when it ends.
+    /// Shared with `OnscreenUICheck`.
+    static func runInAppEventLoop(output: URL, inputs: [URL],
+                                  _ work: @escaping @MainActor (NSApplication) async throws -> Void) throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         try OffscreenCheck.require(session?["CGSSessionScreenIsLocked"] as? Bool != true,
                                    "screen is unlocked (RealityKit does not present while it is locked)")
-        for url in [round, heart, photo].compactMap(\.self) {
+        for url in inputs {
             try OffscreenCheck.require(FileManager.default.isReadableFile(atPath: url.path), "read \(url.path)")
         }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -34,11 +43,11 @@ enum OnscreenFrameRate {
         let app = NSApplication.shared
         try OffscreenCheck.require(app.activationPolicy() == .regular || app.setActivationPolicy(.regular),
                                    "regular activation policy")
-        // The app's own event loop, as `BalloonBoxApp.main()` runs it; the measurement is a main-actor task inside it.
+        // The app's own event loop, as `BalloonBoxApp.main()` runs it; the work is a main-actor task inside it.
         let outcome = Outcome()
         Task { @MainActor in
             do {
-                try await measureWorkspace(app: app, output: output, round: round, heart: heart, photo: photo)
+                try await work(app)
             } catch {
                 outcome.error = error
             }
@@ -59,8 +68,9 @@ enum OnscreenFrameRate {
         var finished = false
     }
 
-    private static func measureWorkspace(app: NSApplication, output: URL, round: URL?, heart: URL?,
-                                         photo: URL?) async throws {
+    /// The real workspace in a visible window in front, key and active (or only visible, when `mustBeActive` is
+    /// false and another app keeps the front). Shared with `OnscreenUICheck`.
+    static func showWorkspace(app: NSApplication, mustBeActive: Bool = true) async throws -> (window: NSWindow, screen: NSScreen) {
         // The same root view and minimum size as the app's workspace window.
         let controller = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
             .frame(minWidth: 850, minHeight: 560))
@@ -86,8 +96,13 @@ enum OnscreenFrameRate {
         while !window.isKeyWindow, CACurrentMediaTime() - activationStart < 5 {
             try await Task.sleep(for: .milliseconds(50))
         }
-        try requireActive(window)
+        if mustBeActive { try requireActive(window) }
+        return (window, screen)
+    }
 
+    private static func measureWorkspace(app: NSApplication, output: URL, round: URL?, heart: URL?,
+                                         photo: URL?) async throws {
+        let (window, screen) = try await showWorkspace(app: app)
         let driver = FrameDriver()
         driver.attach(to: window)
         let busy = MainThreadBusy()
@@ -521,7 +536,7 @@ enum OnscreenFrameRate {
 
     // MARK: Input
 
-    private static func requireActive(_ window: NSWindow) throws {
+    static func requireActive(_ window: NSWindow) throws {
         guard !window.isKeyWindow else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
         throw OffscreenCheck(step: "the measured window is active (\(frontmost) is in front; run again while the Mac is idle)")
@@ -557,7 +572,7 @@ enum OnscreenFrameRate {
         return hit === view || hit.isDescendant(of: view)
     }
 
-    private static func findViewport(in view: NSView) -> WorkspaceARView? {
+    static func findViewport(in view: NSView) -> WorkspaceARView? {
         if let viewport = view as? WorkspaceARView { return viewport }
         return view.subviews.lazy.compactMap { findViewport(in: $0) }.first
     }

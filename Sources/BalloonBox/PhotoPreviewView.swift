@@ -293,6 +293,7 @@ private struct PhotoPreviewView: View {
                         if photography.unavailableDocumentPhotography == nil {
                             Button(photography.isStudio ? "摄影棚灯光" : "照片估光", systemImage: "lightbulb") { showsLightingControls.toggle() }
                                 .disabled(isEditingGroundShadow)
+                                .onscreenCheckFrame("lighting button")
                                 .popover(isPresented: $showsLightingControls) {
                                     if let lighting = photography.photoLighting {
                                         PhotoLightingControls(scene: scene, photography: photography, lighting: lighting,
@@ -385,6 +386,7 @@ private struct PhotoPreviewView: View {
                         if canEditDepth {
                             Button("编辑深度", systemImage: "paintbrush.pointed", action: beginDepthEdit)
                                 .disabled(isSelectingOnPhoto)
+                                .onscreenCheckFrame("depth edit button")
                         }
                         if exporting {
                             ProgressView().controlSize(.small)
@@ -1514,5 +1516,18 @@ private struct PhotoLightingControls: View {
             guard let rgb = NSColor(color).usingColorSpace(.extendedSRGB) else { return }
             draft[keyPath: key] = [Double(rgb.redComponent), Double(rgb.greenComponent), Double(rgb.blueComponent)]
         }
+    }
+}
+
+extension View {
+    /// Diagnostic builds record where this control is shown, so `--onscreen-ui-check` can click it as the user does:
+    /// without an assistive client SwiftUI exposes no accessibility tree to find it by. Other builds leave it as is.
+    @ViewBuilder
+    func onscreenCheckFrame(_ name: String) -> some View {
+        #if BALLOONBOX_OFFSCREEN
+        background(OnscreenControlMarker(name: name))
+        #else
+        self
+        #endif
     }
 }

@@ -112,8 +112,18 @@ struct WorkspaceObjectExport: Sendable {
         objects.count == 1 ? Self.filenameBase(objects[0].name) : "BalloonBox-所选物体"
     }
 
+    #if BALLOONBOX_OFFSCREEN
+    /// `--onscreen-ui-check` answers the save panel with this folder, so the export runs without a person.
+    @MainActor static var offscreenDestinationFolder: URL?
+    #endif
+
     @MainActor
     func chooseDestination(window: NSWindow?) async -> URL? {
+        #if BALLOONBOX_OFFSCREEN
+        if let folder = Self.offscreenDestinationFolder {
+            return layout == .merged ? folder.appendingPathComponent(suggestedName + "." + format.rawValue) : folder
+        }
+        #endif
         let panel: NSSavePanel
         switch layout {
         case .merged:
