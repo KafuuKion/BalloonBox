@@ -322,8 +322,14 @@
     - iPhone 写实 GPU：带图层的帧 22.4 s，不带图层的普通导出 21.2 s（记图层约多 6%）；写 PSD 4.2 s。CPU 数按文件时间估：渲染约 4 min，写 PSD 时单线程追可揭回像素约 12 min；会话额度用尽，合并 PSD 之后未跑完，已停止。
     - CPU 写实的整帧 PSD 里，渲染之外还有一大段是写 PSD 时逐层单线程追可揭回像素（棚拍 63 s）；GPU 上这一步并在写入的 0.2 s 里。
     - 现在的瓶颈：轻量原尺寸是 PSD 写入（iPhone GPU 渲染 0.24 s、写入约 7.5 s，其中 ZIP 约四成、逐像素闭包与混合表查找约三成，`LinearPhotoImage` 读像素时 `SIMD4<Float16>` 转 `SIMD4<Float>` 的系统版本检查约一成）；写实原尺寸是光追本身（iPhone 22 s）。
-  - 合入 BB-D30 后（2026-12-04）：`previewLayers` 照 `matteApply` 做同样的净化，蒙版区域内写背景替换值（`PhotoLayerPixels.plates`），写实路径由 CPU 的 `apply` 记录。合入后的构建编译通过，但上面的精度、确定性与检查都是合入前测的；BB-D30 的背景替换在 GPU 轻量路径上尚未与 CPU 比较，需重跑 `--layers --lightweight`（iPhone 人像、巴哥犬）与 `--offscreen-photo-occlusion-mask-check`。
+  - 合入 BB-D30 后（2026-12-04）：`previewLayers` 照 `matteApply` 做同样的净化，蒙版区域内写背景替换值（`PhotoLayerPixels.plates`），写实路径由 CPU 的 `apply` 记录。合入后的构建编译通过，但上面的精度、确定性与检查都是合入前测的；合流到工作分支后补测（`d3a0819`）：`--offscreen-photo-gpu-check --layers --lightweight --edge-photo 巴哥犬 --edge-photo iPhone人像`（涂写蒙版加 BB-D30 净化，各 5 个文件）层数、名称、顺序、矩形与通道全部一致，五通道 p99 都是 0，>2/255 ≤0.0016%，蒙版 >2/255 为 0；`--offscreen-photo-occlusion-mask-check`（巴哥犬）默认与强制 CPU 输出相同；冒烟各项通过。
   - 其他验证（合入 BB-D30 前）：`--offscreen-object-png-check`、`--offscreen-photo-occlusion-mask-check`（巴哥犬，默认与强制 CPU，各项计数与前几阶段相同：失焦边缘 806、导出 6451、涂写隐藏 961／显示 920、写实失焦 336／合焦 0）、`--offscreen-photo-material-light-check`（Round P；地面阴影 3660／4868／16333、心形透光 9057/9057、玻璃折射 11945/12074）、`--offscreen-photo-gpu-check`（三灯棚拍写实三档，p99 0，>2/255 ≤0.0028%）通过。
+- 均衡、流畅档照片拖动只有约 48 帧（BX-30，2026-12-04 下午；release 诊断版，120 Hz 内建屏，iPhone 14 Pro 人像）：
+  - 排查：三档拖动帧尺寸与管线相同（都按流畅档 960 边长），把档位倒序跑，标准档排最后仍是 119 帧、均衡与流畅仍约 58 帧，与顺序无关。主线程取样：约一半时间在 SwiftUI 事务里重排整窗：照片面板每出一帧都重跑整个面板的 body，均衡与流畅档工具栏上「更新预览／生成完整画面」的分体按钮（SwiftUI `Menu` 带 `primaryAction`，AppKit 里是 `NSSegmentedControl`）每次都被重建并要求更新约束；三个面板的 `NSHostingController` 又会发布自身尺寸，于是根视图每帧向分栏控制器要 Auto Layout 特征，走遍整个分栏子树。
+  - 改动：分体按钮单独成视图，按显示内容（模型、写实、档位）比较，内容不变时 SwiftUI 不再重建它（操作闭包只指向长期存在的模型和视图状态）；三个面板的宿主不再发布尺寸（`sizingOptions = []`，宽度与最小宽度本来由分栏项给定），`WorkspacePanels` 直接按窗口给的尺寸回答 `sizeThatFits`（窗口最小尺寸仍由根视图的 850×560 决定）。
+  - 结果（同一照片拖动，前台，无用户输入）：照片每秒新帧 均衡 48.1 → 116.9、流畅 49.0 → 112.5，标准 110.6（改前上午一次为 84.5，倒序跑时 118.9，标准档本来不受此影响）；姿态到显示延迟中位 11.6–11.7 ms（p95 12.0–16.1 ms，原均衡、流畅 30.5–31.7 ms）；显示链接 113–118 FPS（原均衡、流畅约 56）；主线程每次刷新 p95 7.3–7.5 ms（原 26 ms）；旧帧回退 0。只改面板宿主尺寸时均衡、流畅为 65–68 帧，两处合起来才到 110 以上。
+  - 真实气球按压也受益：Round P 出图 85.1 → 100.6 FPS、显示链接 74.7 → 82.6；Heart Normal #2 91.2 → 101.5、58.3 → 81.7；主线程每次刷新 p95 12.6 → 11.5 ms、10.3 → 9.0 ms；空闲、拖动、环绕、接触仍约 120。剩余主要是 RealityKit 在主线程等帧节拍与按压步进。
+  - 验证：`--offscreen-check`、`--offscreen-layout-check`（侧栏宽度 224/331 不变，命名布局与窄窗通过）、`--offscreen-workspace-navigation-check`（iPhone 人像）、`--onscreen-ui-check` 9 项全部通过（第一次运行时用户正在操作 Mac，灯光弹出框、深度画布取点和蒙版笔画 3 项受干扰失败，空闲时重跑全过），发行版编译通过。
 - 2026-12-03 需求对照（A 区与代码）找到的缺口，按用户影响排序：
   1. 未固定气球上的持续施力、塑形与锚点（BX-33、BX-07）——进行中（Opus）。
   2. 写实材质只给导入 USDZ，内置气球、球体、方块不可选，也没有可调参数（BX-05）。
