@@ -402,6 +402,11 @@ final class SceneState {
         let crossing: Set<UUID>
         /// Set while a fixed prop holds the gas: whether it was rising.
         var stoppedRising: Bool?
+        /// A wall that dents (BB-D36): the request being solved for `pending`, the props the gas holds for, and a
+        /// request that found no dented state, not asked again.
+        var pendingKey: [Double]?
+        var heldProps: [Double]?
+        var failedKey: [Double]?
     }
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
     /// Inflatable balloons whose running gas a fixed prop holds (BB-D33), for the inspector.
@@ -783,10 +788,32 @@ final class SceneState {
         let interval = Double(min(delta, 4 * Self.step))
         let hasFreeProp = updated.contains { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.supportsFixing }
         var stopped: Set<UUID> = []
+        var dentShown = false
         for index in updated.indices {
             guard let inflation = updated[index].inflation, updated[index].participatesInPhysics,
                   let balloon = updated[index].kind.roundOpenBalloon else { continue }
             let id = updated[index].id
+            // Donut and Treble dent where props press (BB-D36). With none left, a shown dent is let go at once, without
+            // waiting on a solve still running, and the gas moves as with no dent.
+            if balloon.dents {
+                let pressing = propsPressing(updated[index], among: updated)
+                if pressing.isEmpty, balloon.shown.dent != nil {
+                    balloon.show(.clear(air: inflation.air, key: []))
+                    inflationSteps[id]?.pending = nil
+                    inflationSteps[id]?.pendingKey = nil
+                    dentShown = true
+                }
+                if !pressing.isEmpty {
+                    let (air, held, shown) = stepDentedInflation(of: updated[index], balloon, pressing: pressing, interval: interval)
+                    if held { stopped.insert(id) }
+                    if shown { dentShown = true }
+                    if let air, air != inflation.air {
+                        updated[index].inflation?.air = air
+                        changed = true
+                    }
+                    continue
+                }
+            }
             let fixed = fixedProps(reaching: updated[index], among: updated)
             // With no prop to meet, the gas moves every frame as drawn.
             guard hasFreeProp || !fixed.isEmpty else {
@@ -805,8 +832,132 @@ final class SceneState {
                 changed = true
             }
         }
-        if changed { objects = updated }
+        if changed {
+            objects = updated
+        } else if dentShown {
+            // A new dent at the same gas: the viewport redraws the wall and the placement check sees it.
+            objectPoseRevision &+= 1
+            schedulePlacementValidation()
+        }
         if inflationStoppedIDs != stopped { inflationStoppedIDs = stopped }
+    }
+
+    /// Running inflation of a balloon whose wall dents (BB-D36). As `stepInflation`, a new state is published only once
+    /// it is solved off the main actor, so the running contact, the drawn wall and a pause check see the same wall; but
+    /// the state is the gas together with the dent the props press into the wall at it. A prop that moves re-solves the
+    /// dent at the same gas; the gas holds only when no dented state is found, until a prop moves or the target turns
+    /// back. Returns the gas to publish, whether the gas is held, and whether a new dent was shown.
+    private func stepDentedInflation(of object: SceneObject, _ balloon: OpenBalloon, pressing: [SceneObject],
+                                     interval: Double) -> (air: Double?, held: Bool, shown: Bool) {
+        guard let inflation = object.inflation else { return (nil, false, false) }
+        let id = object.id
+        let frame = MembranePose(object)
+        var step = inflationSteps[id] ?? InflationStep(pending: nil, obstacles: [], placement: frame, crossing: [])
+        defer { inflationSteps[id] = step }
+        let air = inflation.air, target = inflation.target
+        step.elapsed = min(step.elapsed + interval, 8 * Double(Self.step))
+        // A gas set meanwhile (while paused, or a target turned back) leaves a request for another gas behind, as in
+        // `stepInflation`; it is dropped, not published.
+        if let pendingAir = step.pending, pendingAir != air, (pendingAir - air) * (target - air) <= 0 {
+            step.pending = nil
+            step.pendingKey = nil
+        }
+        if let key = step.pendingKey, let pendingAir = step.pending {
+            guard let outcome = balloon.dentOutcome(for: key) else { return (nil, step.stoppedRising != nil, false) }
+            step.pendingKey = nil
+            step.pending = nil
+            if case .failed = outcome {
+                step.failedKey = key
+                if pendingAir != air {
+                    step.stoppedRising = pendingAir > air
+                    step.heldProps = Array(key.dropFirst())
+                }
+                return (nil, true, false)
+            }
+            step.failedKey = nil
+            balloon.show(outcome)
+            return (pendingAir, false, true)
+        }
+        let props = dentKey(of: pressing, on: frame)
+        if let rising = step.stoppedRising {
+            if air != target && rising == (target > air) && step.heldProps == props { return (nil, true, false) }
+            step.stoppedRising = nil
+            step.heldProps = nil
+        }
+        var next = air
+        if air != target, let pose = balloon.advance(air: air, toward: target, rate: inflation.rate, by: step.elapsed) {
+            next = pose.freeAir
+        }
+        let key = [next] + props
+        guard key != balloon.shownDentKey else {
+            if next == air { step.elapsed = 0 }
+            return (nil, false, false)
+        }
+        guard key != step.failedKey else { return (nil, true, false) }
+        step.elapsed = 0
+        step.pending = next
+        step.pendingKey = key
+        balloon.requestDent(air: next, obstacles: dentObstacles(pressing, on: balloon, frame: frame), key: key)
+        return (nil, false, false)
+    }
+
+    /// Props that press an inflatable balloon's wall where it dents (BB-D36): fixed props and the one being dragged
+    /// whose bounds reach its MAX box, and free props held up off the floor there, which press with their weight.
+    private func propsPressing(_ balloon: SceneObject, among objects: [SceneObject]) -> [SceneObject] {
+        objects.filter { prop in
+            guard !prop.isBalloon, prop.participatesInPhysics, prop.supportsFixing,
+                  let shape = PropRigidDynamics.finitePlacementMesh(for: prop) ?? Self.pressShape(for: prop)?.shape,
+                  Self.reaches(shape, at: MembranePose(prop), inflatable: balloon) else { return false }
+            return prop.fixed || prop.id == manipulatedID || prop.position.y - prop.collisionRadius > 0.001
+        }
+    }
+
+    /// What a dent is solved for besides the gas, flattened so a change in any of it asks for a new solve: the
+    /// balloon's pose, and each prop's shape, pose, size and whether it presses with its weight.
+    private func dentKey(of props: [SceneObject], on frame: MembranePose) -> [Double] {
+        func values(_ pose: MembranePose) -> [Double] {
+            let q = pose.rotation.vector
+            return [pose.origin.x, pose.origin.y, pose.origin.z, q.x, q.y, q.z, q.w]
+        }
+        var key = values(frame)
+        for prop in props {
+            let shape: Double = switch prop.kind {
+            case .box: 0
+            case .sphere: 1
+            default: 2 + Double(PropRigidDynamics.finitePlacementMesh(for: prop)?.surfaceVertices.count ?? 0)
+            }
+            key += [shape] + values(MembranePose(prop))
+            key += [Double(prop.size.x), Double(prop.size.y), Double(prop.size.z), prop.fixed || prop.id == manipulatedID ? 1 : 0]
+        }
+        return key
+    }
+
+    /// The pressing props in the dent solve's frame. A free prop presses with its weight, of the mass the rigid step
+    /// gives it.
+    private func dentObstacles(_ props: [SceneObject], on balloon: OpenBalloon, frame: MembranePose) -> [ShellDent.Obstacle] {
+        let down = OpenBalloon.membraneDirection(frame.rotation.inverse.act([0, -1, 0]))
+        return props.compactMap { prop in
+            let pose = MembranePose(prop)
+            let origin = frame.local(pose.origin), rotation = frame.rotation.inverse * pose.rotation
+            var obstacle: ShellDent.Obstacle
+            let mass: Double
+            switch prop.kind {
+            case .box:
+                obstacle = balloon.dentObstacle(box: SIMD3<Double>(prop.size) / 2, origin: origin, rotation: rotation)
+                mass = Double(prop.size.x * prop.size.y * prop.size.z)
+            case .sphere:
+                let radius = Double(prop.collisionRadius)
+                obstacle = balloon.dentObstacle(sphere: radius, origin: origin)
+                mass = 4 / 3 * .pi * radius * radius * radius
+            default:
+                guard let shape = PropRigidDynamics.finitePlacementMesh(for: prop) ?? Self.pressShape(for: prop)?.shape else { return nil }
+                obstacle = balloon.dentObstacle(vertices: shape.surfaceVertices, triangles: shape.surfaceTriangles, origin: origin,
+                                                rotation: rotation)
+                mass = Double(prop.size.x * prop.size.y * prop.size.z)
+            }
+            if !prop.fixed && prop.id != manipulatedID { obstacle.load = down * (mass * 9.81) }
+            return obstacle
+        }
     }
 
     /// Running inflation of a balloon that props can meet (BB-D33). Its next gas is published only once the contact

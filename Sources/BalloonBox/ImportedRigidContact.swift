@@ -254,6 +254,9 @@ struct ImportedRigidContact: Sendable {
     }
 
     private var vertices: [SIMD3<Float>] = []
+    /// The surface's vertices and triangles as built, for a solve that takes the prop as a mesh (BB-D36).
+    var surfaceVertices: [SIMD3<Float>] { vertices }
+    var surfaceTriangles: [SIMD3<Int32>] { triangles.map { SIMD3<Int32>(truncatingIfNeeded: $0.corners) } }
     private(set) var triangles: [IndexedTriangle] = []
     private(set) var nodes: [Node] = []
     private var samples: [Point] = []

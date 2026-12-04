@@ -1,0 +1,1596 @@
+import Accelerate
+import Foundation
+import simd
+
+/// Props denting a 3D inflation membrane (BX-42, BX-43, contact step two; BB-D36).
+///
+/// The membrane of `InflationShell` (incompressible Gent triangles holding an isothermal gas) is solved again near the
+/// props with their contact as one more energy term, so a pressed region dents, the gas's volume shrinks and its
+/// pressure rises, as airbag solvers treat a control volume in contact (LS-DYNA, Abaqus). The contact energy is the
+/// clamped log barrier of incremental potential contact (Li et al. 2020): zero beyond the activation distance `reach`,
+/// growing without bound as the wall nears a prop, over the vertex–face and edge–edge pairs of the two surfaces, so a
+/// step the line search accepts never lets them cross. Each step is cut short of the first pair it would close by more
+/// than four fifths (additive CCD, Li et al. 2021).
+///
+/// The contact geometry is the drawn wall, not the physics: between P and Normal the display draws a straight blend
+/// of the approved shapes, and from Normal on it adds corrections to the physics, so a prop meets the surface the person
+/// sees. Node `i` is drawn at `drawn[i]` and moves by `displacement[i]`; the physics moves by the same displacement
+/// turned from the drawn one-ring's frame into the physics' (each node's best rotation between the two, as deformation
+/// transfer and as-rigid-as-possible fitting take it). The interpolated table pose is not an exact equilibrium, so its
+/// leftover force is cancelled as a constant load: with no prop within reach the dent is exactly zero.
+///
+/// The neck is held: nodes within `support` of the mouth keep their place unless a prop reaches them, as a balloon on
+/// its stand or in a hand. Every other node is solved, so the whole wall takes up the volume the dent pushes out at its
+/// own stiffness and the pressure rise needs no far-field model. A free prop resting on the wall presses it with its
+/// weight and may sink along it; one the wall meets more from the side than from below is left to the rigid step. Past
+/// a dent (`giveRatio`) the balloon would buckle on its neck, and a wall squeezed flat would fold through itself; neither
+/// is simulated: the solve fails and the scene keeps the wall as it was.
+struct ShellDent: Sendable {
+    /// Activation distance of the barrier, metres: no force from farther than this.
+    static let reach = 0.5e-3
+    /// Nodes of the held neck within this of a prop's bounds join the solve, metres.
+    static let margin = 0.04
+    /// The held neck: nodes within this of the mouth, metres.
+    static let support = 0.1
+    /// How far a loaded prop may sink before the wall is taken not to hold it up, metres.
+    static let slideLimit = 0.1
+
+    let shell: InflationShell
+    fileprivate let wa: [SIMD3<Double>]
+    fileprivate let wb: [SIMD3<Double>]
+    fileprivate let scale: [Double]
+    fileprivate let nodeTriangles: [[Int32]]
+    let neighbours: [[Int32]]
+    fileprivate let capVolume: Double
+
+    init(shell: InflationShell) {
+        self.shell = shell
+        let x = shell.rest
+        var wa: [SIMD3<Double>] = [], wb: [SIMD3<Double>] = [], scale: [Double] = []
+        for (index, t) in shell.triangles.enumerated() {
+            let x0 = x[Int(t.x)], e1 = x[Int(t.y)] - x0, e2 = x[Int(t.z)] - x0
+            let u = simd_normalize(e1)
+            let normal = simd_cross(e1, e2)
+            let v = simd_normalize(simd_cross(simd_normalize(normal), u))
+            let a = simd_dot(e1, u), b = simd_dot(e2, u), c = simd_dot(e1, v), d = simd_dot(e2, v)
+            let det = a * d - b * c
+            let g00 = d / det, g01 = -b / det, g10 = -c / det, g11 = a / det
+            wa.append([-(g00 + g10), g00, g10])
+            wb.append([-(g01 + g11), g01, g11])
+            scale.append(shell.stiffness[index] * simd_length(normal) / 2)
+        }
+        self.wa = wa
+        self.wb = wb
+        self.scale = scale
+        var around = [[Int32]](repeating: [], count: x.count)
+        var ring = [Set<Int32>](repeating: [], count: x.count)
+        for (index, t) in shell.triangles.enumerated() {
+            for k in 0..<3 {
+                around[Int(t[k])].append(Int32(index))
+                ring[Int(t[k])].insert(t[(k + 1) % 3])
+                ring[Int(t[(k + 1) % 3])].insert(t[k])
+            }
+        }
+        nodeTriangles = around
+        neighbours = ring.map { $0.sorted() }
+        var directed = Set<SIMD2<Int32>>()
+        for t in shell.triangles { for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert([a, b]) } }
+        var cap = 0.0
+        for t in shell.triangles {
+            for edge in [SIMD2(t.x, t.y), SIMD2(t.y, t.z), SIMD2(t.z, t.x)] where !directed.contains([edge.y, edge.x]) {
+                cap += simd_dot(x[Int(edge.y)], simd_cross(x[Int(edge.x)], shell.capCentre)) / 6
+            }
+        }
+        capVolume = cap
+    }
+
+    // MARK: Inputs and results
+
+    /// A prop in the membrane's frame (handoff axes, metres).
+    struct Obstacle: Sendable {
+        enum Shape: Sendable {
+            /// Unit axes as columns.
+            case box(centre: SIMD3<Double>, axes: simd_double3x3, half: SIMD3<Double>)
+            case sphere(centre: SIMD3<Double>, radius: Double)
+            case mesh(Mesh)
+        }
+        var shape: Shape
+        /// A free prop's push on the wall, newtons: it may then slide along it while the membrane gives. Zero holds it.
+        var load: SIMD3<Double>
+
+        init(_ shape: Shape, load: SIMD3<Double> = .zero) {
+            self.shape = shape
+            self.load = load
+        }
+
+        /// Triangles of a closed prop surface, with a grid for nearest-point queries.
+        struct Mesh: Sendable {
+            let vertices: [SIMD3<Double>]
+            let triangles: [SIMD3<Int32>]
+            let edges: [SIMD2<Int32>]
+            let lower: SIMD3<Double>
+            let upper: SIMD3<Double>
+            private let cell: Double
+            private let counts: SIMD3<Int32>
+            private let buckets: [[Int32]]
+
+            init(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) {
+                self.vertices = vertices
+                self.triangles = triangles
+                var unique = Set<SIMD2<Int32>>()
+                for t in triangles { for k in 0..<3 { unique.insert(SIMD2(Swift.min(t[k], t[(k + 1) % 3]), Swift.max(t[k], t[(k + 1) % 3]))) } }
+                edges = unique.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+                let low = vertices.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
+                let high = vertices.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
+                lower = low
+                upper = high
+                let size = simd_max(high - low, SIMD3(repeating: 1e-6))
+                let cell = size.max() / 48
+                self.cell = cell
+                let counts = SIMD3<Int32>(simd_min(simd_max((size / cell).rounded(.up), SIMD3(repeating: 1)), SIMD3(repeating: 48)))
+                self.counts = counts
+                var buckets = [[Int32]](repeating: [], count: Int(counts.x * counts.y * counts.z))
+                for (index, t) in triangles.enumerated() {
+                    let a = vertices[Int(t.x)], b = vertices[Int(t.y)], c = vertices[Int(t.z)]
+                    let lo = Self.cellOf(simd_min(a, simd_min(b, c)), low, cell, counts)
+                    let hi = Self.cellOf(simd_max(a, simd_max(b, c)), low, cell, counts)
+                    for k in lo.z...hi.z { for j in lo.y...hi.y { for i in lo.x...hi.x {
+                        buckets[Int((k * counts.y + j) * counts.x + i)].append(Int32(index))
+                    } } }
+                }
+                self.buckets = buckets
+            }
+
+            private static func cellOf(_ p: SIMD3<Double>, _ low: SIMD3<Double>, _ cell: Double, _ counts: SIMD3<Int32>) -> SIMD3<Int32> {
+                let raw = simd_clamp((p - low) / cell, SIMD3(repeating: 0), SIMD3<Double>(counts &- 1))
+                return SIMD3<Int32>(raw.rounded(.down))
+            }
+
+            /// Triangles in the cells the box from `low` to `high` meets.
+            func triangles(near low: SIMD3<Double>, _ high: SIMD3<Double>) -> [Int32] {
+                guard simd_reduce_max(low - upper) <= 0, simd_reduce_max(lower - high) <= 0 else { return [] }
+                let a = Self.cellOf(low, lower, cell, counts), b = Self.cellOf(high, lower, cell, counts)
+                var found = Set<Int32>()
+                for k in a.z...b.z { for j in a.y...b.y { for i in a.x...b.x {
+                    found.formUnion(buckets[Int((k * counts.y + j) * counts.x + i)])
+                } } }
+                return found.sorted()
+            }
+
+            func nearest(to p: SIMD3<Double>, limit: Double) -> (distance: Double, point: SIMD3<Double>)? {
+                var best: (distance: Double, point: SIMD3<Double>)?
+                for t in triangles(near: p - limit, p + limit) {
+                    let tri = triangles[Int(t)]
+                    let q = closestOnTriangle(p, vertices[Int(tri.x)], vertices[Int(tri.y)], vertices[Int(tri.z)]).point
+                    let d = simd_distance(p, q)
+                    if d < (best?.distance ?? limit) { best = (d, q) }
+                }
+                return best
+            }
+
+            /// Inside by the parity of crossings along a skewed ray.
+            func encloses(_ p: SIMD3<Double>) -> Bool {
+                guard simd_reduce_max(p - upper) < 0, simd_reduce_max(lower - p) < 0 else { return false }
+                let far = p + simd_normalize(SIMD3<Double>(0.5772, 0.6181, 0.5329)) * (simd_length(upper - lower) * 2 + 1)
+                var odd = false
+                for t in triangles where segmentCrossesTriangle(p, far, vertices[Int(t.x)], vertices[Int(t.y)], vertices[Int(t.z)]) {
+                    odd.toggle()
+                }
+                return odd
+            }
+        }
+
+        /// `p`, or for a point inside a box or sphere the nearest point a hundredth of a millimetre outside it: for the
+        /// drawn wall only. A mesh prop leaves it as it is.
+        func keepingOutside(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            switch shape {
+            case .box, .sphere:
+                guard let hit = nearest(to: p, offset: .zero, limit: 0), hit.inside else { return p }
+                let out = hit.point - p
+                let length = simd_length(out)
+                return length > 0 ? hit.point + out / length * 1e-5 : p
+            case .mesh:
+                return p
+            }
+        }
+
+        /// How far this prop is from `old` when it is the same prop moved without turning; nil otherwise.
+        func translation(from old: Obstacle) -> SIMD3<Double>? {
+            switch (shape, old.shape) {
+            case let (.box(centre, axes, half), .box(oldCentre, oldAxes, oldHalf)) where axes == oldAxes && half == oldHalf:
+                return centre - oldCentre
+            case let (.sphere(centre, radius), .sphere(oldCentre, oldRadius)) where radius == oldRadius:
+                return centre - oldCentre
+            case let (.mesh(mesh), .mesh(oldMesh)) where mesh.vertices.count == oldMesh.vertices.count && !mesh.vertices.isEmpty:
+                let move = mesh.vertices[0] - oldMesh.vertices[0]
+                let tolerance = 1e-9 * Swift.max(1, simd_length(mesh.upper - mesh.lower))
+                for k in stride(from: 0, to: mesh.vertices.count, by: Swift.max(1, mesh.vertices.count / 16))
+                where simd_length(mesh.vertices[k] - oldMesh.vertices[k] - move) > tolerance {
+                    return nil
+                }
+                return move
+            default:
+                return nil
+            }
+        }
+
+        var bounds: (lower: SIMD3<Double>, upper: SIMD3<Double>) {
+            switch shape {
+            case .box(let centre, let axes, let half):
+                let extent = simd_abs(axes[0]) * half.x + simd_abs(axes[1]) * half.y + simd_abs(axes[2]) * half.z
+                return (centre - extent, centre + extent)
+            case .sphere(let centre, let radius):
+                return (centre - radius, centre + radius)
+            case .mesh(let mesh):
+                return (mesh.lower, mesh.upper)
+            }
+        }
+
+        /// Corners and edges of the prop's surface, shifted by `offset`; a sphere has none.
+        fileprivate func features(offset: SIMD3<Double>, near low: SIMD3<Double>, _ high: SIMD3<Double>)
+            -> (points: [SIMD3<Double>], edges: [(SIMD3<Double>, SIMD3<Double>)]) {
+            switch shape {
+            case .box(let centre, let axes, let half):
+                let corners = (0..<8).map { k -> SIMD3<Double> in
+                    centre + offset + axes * (SIMD3<Double>(k & 1 == 0 ? -1 : 1, k & 2 == 0 ? -1 : 1, k & 4 == 0 ? -1 : 1) * half)
+                }
+                var lines: [(SIMD3<Double>, SIMD3<Double>)] = []
+                for a in 0..<8 { for bit in [1, 2, 4] where a & bit == 0 { lines.append((corners[a], corners[a | bit])) } }
+                return (corners, lines)
+            case .sphere:
+                return ([], [])
+            case .mesh(let mesh):
+                let near = mesh.triangles(near: low - offset, high - offset)
+                var points = Set<Int32>(), lines = Set<SIMD2<Int32>>()
+                for t in near {
+                    let tri = mesh.triangles[Int(t)]
+                    for k in 0..<3 {
+                        points.insert(tri[k])
+                        lines.insert(SIMD2(Swift.min(tri[k], tri[(k + 1) % 3]), Swift.max(tri[k], tri[(k + 1) % 3])))
+                    }
+                }
+                return (points.sorted().map { mesh.vertices[Int($0)] + offset },
+                        lines.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+                            .map { (mesh.vertices[Int($0.x)] + offset, mesh.vertices[Int($0.y)] + offset) })
+            }
+        }
+
+        /// Distance from `p` to the shifted prop's surface when below `limit`, the nearest point, and whether `p` is inside.
+        fileprivate func nearest(to p: SIMD3<Double>, offset: SIMD3<Double>, limit: Double)
+            -> (distance: Double, point: SIMD3<Double>, inside: Bool)? {
+            switch shape {
+            case .box(let centre, let axes, let half):
+                let local = axes.transpose * (p - centre - offset)
+                let clamped = simd_clamp(local, -half, half)
+                let d = simd_length(local - clamped)
+                if d == 0 {
+                    // Inside: the nearest face.
+                    let depth = half - simd_abs(local)
+                    var axis = depth.x < depth.y ? 0 : 1
+                    if depth.z < depth[axis] { axis = 2 }
+                    var face = local
+                    face[axis] = local[axis] < 0 ? -half[axis] : half[axis]
+                    return (depth[axis], centre + offset + axes * face, true)
+                }
+                guard d < limit else { return nil }
+                return (d, centre + offset + axes * clamped, false)
+            case .sphere(let centre, let radius):
+                let c = centre + offset
+                let r = simd_distance(p, c)
+                guard r - radius < limit else { return nil }
+                let direction = r > 0 ? (p - c) / r : SIMD3<Double>(0, 0, 1)
+                return (abs(r - radius), c + direction * radius, r < radius)
+            case .mesh(let mesh):
+                let inside = mesh.encloses(p - offset)
+                return mesh.nearest(to: p - offset, limit: inside ? .infinity : limit).map { ($0.distance, $0.point + offset, inside) }
+            }
+        }
+
+        /// Prop triangles near the box from `low` to `high`, shifted by `offset`.
+        fileprivate func faces(offset: SIMD3<Double>, near low: SIMD3<Double>, _ high: SIMD3<Double>)
+            -> [(SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)] {
+            switch shape {
+            case .box:
+                let corners = features(offset: offset, near: low, high).points
+                let quads = [(0, 2, 6, 4), (1, 5, 7, 3), (0, 4, 5, 1), (2, 3, 7, 6), (0, 1, 3, 2), (4, 6, 7, 5)]
+                return quads.flatMap { q in [(corners[q.0], corners[q.1], corners[q.2]), (corners[q.0], corners[q.2], corners[q.3])] }
+            case .sphere:
+                return []
+            case .mesh(let mesh):
+                return mesh.triangles(near: low - offset, high - offset).map { t in
+                    let tri = mesh.triangles[Int(t)]
+                    return (mesh.vertices[Int(tri.x)] + offset, mesh.vertices[Int(tri.y)] + offset, mesh.vertices[Int(tri.z)] + offset)
+                }
+            }
+        }
+    }
+
+    /// The contact-free state a dent is taken from.
+    struct Base: Sendable {
+        /// The physics' membrane nodes at this gas (the table pose).
+        let physics: [SIMD3<Double>]
+        /// Where the display draws each node at this gas without contact: the drawn outer wall's node rows.
+        let drawn: [SIMD3<Double>]
+        let freeAir: Double
+        /// Per node, the rotation taking its one-ring on the physics into its one-ring as drawn: a physics move `m`
+        /// shows as `frames[i] * m` (deformation transfer, Sumner and Popović 2004, reduced to a rotation per node).
+        let frames: [simd_double3x3]
+        /// Nodes of the held neck.
+        let supported: [Bool]
+        /// What solves at this base reuse.
+        let cache = DentCache()
+    }
+
+    /// The base at a table pose, with each node's frame and support worked out once.
+    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double, support: Double = ShellDent.support) -> Base {
+        let frames = (0..<physics.count).map { DentContext.frame($0, model: self, physics: physics, drawn: drawn) }
+        let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
+        let supported = drawn.map { p in mouth.contains { simd_distance_squared($0, p) < support * support } }
+        return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, supported: supported)
+    }
+
+    struct Dent: Sendable {
+        /// Per node, how far its drawn position moves, metres.
+        var displacement: [SIMD3<Double>]
+        /// Contact-free and dented gas volume and gauge pressure.
+        var baseVolume: Double
+        var basePressure: Double
+        var volume: Double
+        var pressure: Double
+        /// Per loaded obstacle, how far it slid along its load, metres.
+        var shifts: [Double]
+        var iterations: Int
+        var regionNodes: Int
+        var converged: Bool
+        /// Nearest gap between the wall and a prop, metres.
+        var gap: Double
+        /// Each obstacle's push on the wall, newtons, in the membrane's frame.
+        var forces: [SIMD3<Double>]
+        /// The props as solved for, so the next solve can slide them from here.
+        var obstacles: [Obstacle]
+
+        /// The largest move, metres.
+        var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
+    }
+
+    enum Failure: Error {
+        /// The props cross the wall at the start and pushing the wall out of them did not clear it.
+        case crossing
+        /// No valid state on the way (Gent's limit, a flipped triangle).
+        case noEquilibrium
+        /// A loaded prop sank past `slideLimit`: the wall does not hold it up.
+        case slides
+        /// The wall moved farther than the props reach into it, or passed through itself: the balloon gives way
+        /// instead of denting.
+        case givesWay
+    }
+
+    /// A dent may move the wall at most this many times as far as the props reach into the contact-free wall, plus
+    /// `giveSlack`. A balloon held only at its neck sways a little as it dents (a Treble's top 1.3 times under a 0.34 kg
+    /// box); pressed harder it buckles: past about 24 N on a Donut's top at 11.4 L its push on the prop falls while the
+    /// wall runs on, 1.9 times and more, into a fold through itself, which needs self-contact and the floor.
+    static let giveRatio = 1.5
+    static let giveSlack = 0.003
+
+    /// How far the contact-free wall reaches into the props where `dent` leaves them, metres: the deepest drawn node
+    /// inside one.
+    func reach(into dent: Dent, base: Base) -> Double {
+        var deepest = 0.0
+        for (o, obstacle) in dent.obstacles.enumerated() {
+            let offset = obstacle.load == .zero ? SIMD3<Double>.zero : simd_normalize(obstacle.load) * dent.shifts[o]
+            let b = obstacle.bounds
+            for p in base.drawn where simd_reduce_max(b.lower + offset - p) <= 0 && simd_reduce_max(p - b.upper - offset) <= 0 {
+                if let hit = obstacle.nearest(to: p, offset: offset, limit: 0), hit.inside { deepest = Swift.max(deepest, hit.distance) }
+            }
+        }
+        return deepest
+    }
+
+    /// Whether `dent` turns a triangle of the wall, at least half the mean size, more than 120° from where it faces
+    /// without contact: the wall folding over or through itself. A dent, even one the balloon sways into, only tilts them.
+    func folds(_ dent: Dent, base: Base) -> Bool {
+        let d = dent.displacement, y = base.drawn
+        var total = 0.0
+        for tri in shell.triangles { total += simd_length(simd_cross(y[Int(tri.y)] - y[Int(tri.x)], y[Int(tri.z)] - y[Int(tri.x)])) }
+        let small = 0.5 * total / Double(shell.triangles.count)
+        for tri in shell.triangles where d[Int(tri.x)] != .zero || d[Int(tri.y)] != .zero || d[Int(tri.z)] != .zero {
+            let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+            let before = simd_cross(b - a, c - a)
+            // Slivers in a crease the approved shape already folds (a Treble's curl) turn over under any dent.
+            guard simd_length(before) >= small else { continue }
+            let after = simd_cross(b + d[Int(tri.y)] - a - d[Int(tri.x)], c + d[Int(tri.z)] - a - d[Int(tri.x)])
+            if simd_dot(before, after) < -0.5 * simd_length(before) * simd_length(after) { return true }
+        }
+        return false
+    }
+
+    /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Nil when the props are
+    /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
+    /// seconds, for this and the retry together; the result is then the last iterate, clear of the props but not
+    /// converged. A start that fails (a dent from another gas past Gent's limit here, or one leading the wall to give
+    /// way) is dropped once for the contact-free wall.
+    func solve(base: Base, obstacles: [Obstacle], start: Dent? = nil, budget: Double = .infinity,
+               tolerance: Double = 1e-6) throws -> Dent? {
+        // The first try and a retry share the time limit.
+        let deadline = Date().addingTimeInterval(budget)
+        func checked(_ start: Dent?) throws -> Dent? {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 0 else { throw Failure.noEquilibrium }
+            guard let dent = try solveOnce(base: base, obstacles: obstacles, start: start, budget: left, tolerance: tolerance)
+            else { return nil }
+            guard dent.depth <= Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else { throw Failure.givesWay }
+            // A wall squeezed flat (a Treble's curl under a box) would fold through itself: no self-contact holds it.
+            guard !folds(dent, base: base) else { throw Failure.givesWay }
+            return dent
+        }
+        guard start != nil else { return try checked(nil) }
+        do {
+            return try checked(start)
+        } catch Failure.slides {
+            throw Failure.slides
+        } catch {
+            return try checked(nil)
+        }
+    }
+
+    private func solveOnce(base: Base, obstacles: [Obstacle], start: Dent?, budget: Double, tolerance: Double) throws -> Dent? {
+        guard !obstacles.isEmpty else { return nil }
+        let plain = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin)
+        guard !plain.clearWithoutDent() else { return nil }
+        // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
+        // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once.
+        if let near = plain.pairs(base.drawn, offsets: [SIMD3<Double>](repeating: .zero, count: obstacles.count),
+                                  limit: ShellDent.reach + 0.002) {
+            for (o, obstacle) in obstacles.enumerated() where obstacle.load != .zero {
+                let support = near.filter { $0.obstacle == o }.reduce(SIMD3<Double>.zero) { $0 - simd_normalize($1.g0 + $1.g1 + $1.g2) }
+                if simd_length(support) > 0, simd_dot(simd_normalize(support), -simd_normalize(obstacle.load)) < 0.5 {
+                    throw Failure.slides
+                }
+            }
+        }
+        let state = plain.state(from: start)
+        if plain.admits(state) { return try plain.run(from: state, budget: budget, tolerance: tolerance) }
+        // A prop the wall passes into starts backed out and is driven in: from where it was at the last solve, which
+        // that dent cleared, or else out along the wall's normal.
+        func drive(_ moves: [SIMD3<Double>]) throws -> Dent? {
+            // A loaded prop already slides along its load, and starts back along it as far as it moved that way.
+            let backed = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin,
+                                     backed: obstacles.indices.map { obstacles[$0].load == .zero ? moves[$0] : .zero })
+            var backedState = backed.state(from: start)
+            for (o, unknown) in backed.shiftUnknown.enumerated() where unknown >= 0 && moves[o] != .zero {
+                let along = obstacles[o].load == .zero ? simd_length(moves[o]) : Swift.max(0, simd_dot(moves[o], backed.directions[o]))
+                backedState.shifts[unknown - backed.nodeUnknowns] = -along
+            }
+            guard backed.admits(backedState) else { return nil }
+            return try backed.run(from: backedState, budget: budget, tolerance: tolerance)
+        }
+        if let start, start.obstacles.count == obstacles.count {
+            let moves = obstacles.indices.compactMap { obstacles[$0].translation(from: start.obstacles[$0]) }
+            if moves.count == obstacles.count, let dent = try drive(moves) { return dent }
+        }
+        guard let backing = plain.backing(state), let dent = try drive(backing) else { throw Failure.crossing }
+        return dent
+    }
+
+    // MARK: Geometry
+
+    /// The point of triangle abc nearest `p` and its barycentric weights (Ericson, Real-Time Collision Detection 5.1.5).
+    static func closestOnTriangle(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>)
+        -> (point: SIMD3<Double>, weights: SIMD3<Double>) {
+        let ab = b - a, ac = c - a, ap = p - a
+        let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)
+        if d1 <= 0 && d2 <= 0 { return (a, [1, 0, 0]) }
+        let bp = p - b
+        let d3 = simd_dot(ab, bp), d4 = simd_dot(ac, bp)
+        if d3 >= 0 && d4 <= d3 { return (b, [0, 1, 0]) }
+        let vc = d1 * d4 - d3 * d2
+        if vc <= 0 && d1 >= 0 && d3 <= 0 {
+            let v = d1 / (d1 - d3)
+            return (a + v * ab, [1 - v, v, 0])
+        }
+        let cp = p - c
+        let d5 = simd_dot(ab, cp), d6 = simd_dot(ac, cp)
+        if d6 >= 0 && d5 <= d6 { return (c, [0, 0, 1]) }
+        let vb = d5 * d2 - d1 * d6
+        if vb <= 0 && d2 >= 0 && d6 <= 0 {
+            let w = d2 / (d2 - d6)
+            return (a + w * ac, [1 - w, 0, w])
+        }
+        let va = d3 * d6 - d5 * d4
+        if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+            return (b + w * (c - b), [0, 1 - w, w])
+        }
+        let denominator = 1 / (va + vb + vc)
+        let v = vb * denominator, w = vc * denominator
+        return (a + ab * v + ac * w, [1 - v - w, v, w])
+    }
+
+    /// Closest points of segments p0p1 and q0q1 as parameters along each (Ericson 5.1.9).
+    static func closestOnSegments(_ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ q0: SIMD3<Double>, _ q1: SIMD3<Double>)
+        -> (s: Double, t: Double) {
+        let d1 = p1 - p0, d2 = q1 - q0, r = p0 - q0
+        let a = simd_dot(d1, d1), e = simd_dot(d2, d2), f = simd_dot(d2, r)
+        let epsilon = 1e-30
+        if a <= epsilon && e <= epsilon { return (0, 0) }
+        var s: Double, t: Double
+        if a <= epsilon {
+            s = 0
+            t = Swift.min(Swift.max(f / e, 0), 1)
+        } else {
+            let c = simd_dot(d1, r)
+            if e <= epsilon {
+                t = 0
+                s = Swift.min(Swift.max(-c / a, 0), 1)
+            } else {
+                let b = simd_dot(d1, d2)
+                let denominator = a * e - b * b
+                s = denominator > 1e-14 * a * e ? Swift.min(Swift.max((b * f - c * e) / denominator, 0), 1) : 0
+                t = (b * s + f) / e
+                if t < 0 {
+                    t = 0
+                    s = Swift.min(Swift.max(-c / a, 0), 1)
+                } else if t > 1 {
+                    t = 1
+                    s = Swift.min(Swift.max((b - c) / a, 0), 1)
+                }
+            }
+        }
+        return (s, t)
+    }
+
+    /// Whether segment pq passes through the interior of triangle abc (Möller–Trumbore).
+    static func segmentCrossesTriangle(_ p: SIMD3<Double>, _ q: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>,
+                                       _ c: SIMD3<Double>) -> Bool {
+        let direction = q - p, e1 = b - a, e2 = c - a
+        let h = simd_cross(direction, e2)
+        let det = simd_dot(e1, h)
+        guard abs(det) > 1e-30 else { return false }
+        let inverse = 1 / det
+        let s = p - a
+        let u = inverse * simd_dot(s, h)
+        guard u >= 0, u <= 1 else { return false }
+        let qv = simd_cross(s, e1)
+        let v = inverse * simd_dot(direction, qv)
+        guard v >= 0, u + v <= 1 else { return false }
+        let t = inverse * simd_dot(e2, qv)
+        return t >= 0 && t <= 1
+    }
+
+    /// The clamped log barrier and its first two derivatives, zero from `reach` on.
+    @inline(__always)
+    static func barrier(_ d: Double) -> (value: Double, first: Double, second: Double) {
+        let h = reach
+        guard d < h else { return (0, 0, 0) }
+        let l = Foundation.log(d / h), e = d - h
+        return (-e * e * l, -2 * e * l - e * e / d, -2 * l - 4 * e / d + e * e / (d * d))
+    }
+}
+
+
+extension ShellDent {
+    /// The Gent energy of triangle `t` with its nodes at p0, p1, p2 (as `InflationShell` has it); nil past Gent's limit
+    /// or for a flipped triangle.
+    func elasticEnergy(_ t: Int, _ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ p2: SIMD3<Double>) -> Double? {
+        let a = wa[t], b = wb[t]
+        let f0 = a.x * p0 + a.y * p1 + a.z * p2, f1 = b.x * p0 + b.y * p1 + b.z * p2
+        let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
+        let j = c11 * c22 - c12 * c12
+        guard j > 1e-18 else { return nil }
+        let q = 1 - (c11 + c22 + 1 / j - 3) / shell.limit
+        guard q > 1e-9 else { return nil }
+        return scale[t] * -0.5 * shell.limit * Foundation.log(q)
+    }
+
+    /// The same with its gradient over the three nodes and, into `hessian` when given, its nine 3×3 blocks by node pair
+    /// (row node × 3 + column node).
+    func elastic(_ t: Int, _ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ p2: SIMD3<Double>,
+                 hessian: UnsafeMutablePointer<simd_double3x3>?) -> (Double, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)? {
+        let limit = shell.limit
+        let a = wa[t], b = wb[t]
+        let f0 = a.x * p0 + a.y * p1 + a.z * p2, f1 = b.x * p0 + b.y * p1 + b.z * p2
+        let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
+        let j = c11 * c22 - c12 * c12
+        guard j > 1e-18 else { return nil }
+        let q = 1 - (c11 + c22 + 1 / j - 3) / limit
+        guard q > 1e-9 else { return nil }
+        let s = scale[t]
+        let energy = s * -0.5 * limit * Foundation.log(q)
+        let w1 = s * 0.5 / q, w2 = s * 0.5 / (limit * q * q)
+        let jj = j * j
+        // I1 against (C11, C22, C12).
+        let di = SIMD3<Double>(1 - c22 / jj, 1 - c11 / jj, 2 * c12 / jj)
+        // dC/dxₙ for C11, C22, C12, as a matrix's columns, and dI1/dxₙ.
+        let d0 = simd_double3x3(columns: (2 * a.x * f0, 2 * b.x * f1, a.x * f1 + b.x * f0))
+        let d1 = simd_double3x3(columns: (2 * a.y * f0, 2 * b.y * f1, a.y * f1 + b.y * f0))
+        let d2 = simd_double3x3(columns: (2 * a.z * f0, 2 * b.z * f1, a.z * f1 + b.z * f0))
+        let g0 = d0 * di, g1 = d1 * di, g2 = d2 * di
+        if let hessian {
+            let dj = SIMD3<Double>(c22, c11, -2 * c12)
+            var hi = simd_double3x3(columns: (dj * dj.x, dj * dj.y, dj * dj.z)) * (2 / (jj * j))
+            hi[1][0] -= 1 / jj
+            hi[0][1] -= 1 / jj
+            hi[2][2] += 2 / jj
+            let d = [d0, d1, d2], g = [g0, g1, g2]
+            for n in 0..<3 {
+                for m in 0..<3 {
+                    let sw = di.x * 2 * a[n] * a[m] + di.y * 2 * b[n] * b[m] + di.z * (a[n] * b[m] + b[n] * a[m])
+                    let outer = simd_double3x3(columns: (g[n] * g[m].x, g[n] * g[m].y, g[n] * g[m].z))
+                    hessian[3 * n + m] = w2 * outer + w1 * (d[n] * hi * d[m].transpose + sw * matrix_identity_double3x3)
+                }
+            }
+        }
+        return (energy, w1 * g0, w1 * g1, w1 * g2)
+    }
+}
+
+// MARK: - One solve
+
+/// Sparse lower-triangular pattern over a region's node unknowns (three per node) and the props' slides.
+private struct Pattern {
+    let columnStarts: [Int]
+    let rowIndices: [Int32]
+    let diagonal: [Int]
+    /// Per local node, its neighbours with higher local numbers, sorted.
+    let upper: [[Int32]]
+    let nodeUnknowns: Int
+    let unknownCount: Int
+    let shiftRows: Int
+
+    init(region: [Int], local: [Int32], neighbours: [[Int32]], shiftRows: Int) {
+        let count = region.count
+        var upper = [[Int32]](repeating: [], count: count)
+        for (k, i) in region.enumerated() {
+            upper[k] = neighbours[i].compactMap { j in local[Int(j)] > Int32(k) ? local[Int(j)] : nil }.sorted()
+        }
+        self.upper = upper
+        nodeUnknowns = 3 * count
+        unknownCount = nodeUnknowns + shiftRows
+        self.shiftRows = shiftRows
+        var starts = [0], rows: [Int32] = [], diagonal: [Int] = []
+        for k in 0..<count {
+            for c in 0..<3 {
+                diagonal.append(rows.count)
+                for r in c..<3 { rows.append(Int32(3 * k + r)) }
+                for j in upper[k] { for r in 0..<3 { rows.append(3 * j + Int32(r)) } }
+                for m in 0..<shiftRows { rows.append(Int32(nodeUnknowns + m)) }
+                starts.append(rows.count)
+            }
+        }
+        // A pair touches one prop, so slides do not couple to each other.
+        for m in 0..<shiftRows {
+            diagonal.append(rows.count)
+            rows.append(Int32(nodeUnknowns + m))
+            starts.append(rows.count)
+        }
+        columnStarts = starts
+        rowIndices = rows
+        self.diagonal = diagonal
+    }
+
+    /// Position of local node `k` among `upper[j]`.
+    func neighbourIndex(_ k: Int, below j: Int) -> Int {
+        let list = upper[j]
+        var low = 0, high = list.count - 1
+        while low < high {
+            let middle = (low + high) / 2
+            if list[middle] < Int32(k) { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    /// The value slot of (row, column), row ≥ column.
+    @inline(__always)
+    func slot(_ row: Int, _ column: Int) -> Int {
+        let start = columnStarts[column]
+        if column >= nodeUnknowns { return start + row - column }
+        let j = column / 3, c = column % 3
+        if row >= nodeUnknowns { return start + (3 - c) + 3 * upper[j].count + (row - nodeUnknowns) }
+        let k = row / 3, r = row % 3
+        if k == j { return start + r - c }
+        return start + (3 - c) + 3 * neighbourIndex(k, below: j) + r
+    }
+}
+
+#if DENT_PROFILE
+nonisolated(unsafe) var dentProfile: [String: Double] = [:]
+@inline(__always) func profiled<T>(_ key: String, _ body: () -> T) -> T {
+    let t = Date(); let r = body(); dentProfile[key, default: 0] += Date().timeIntervalSince(t); return r
+}
+#else
+@inline(__always) private func profiled<T>(_ key: String, _ body: () -> T) -> T { body() }
+#endif
+
+/// LDLᵀ of a fixed pattern: symbolic once (nested-dissection order, which suits a surface mesh), numeric per step;
+/// with the gas's rank-one term and the inertia check of `InflationShell` (at most one negative pivot, which the
+/// rank-one term must lift).
+private final class Factorizer: @unchecked Sendable {
+    private let n: Int
+    private let starts: UnsafeMutablePointer<Int>
+    private let rows: UnsafeMutablePointer<Int32>
+    private let symbolic: SparseOpaqueSymbolicFactorization
+
+    init(pattern: Pattern) {
+        n = pattern.unknownCount
+        starts = .allocate(capacity: pattern.columnStarts.count)
+        starts.initialize(from: pattern.columnStarts, count: pattern.columnStarts.count)
+        rows = .allocate(capacity: pattern.rowIndices.count)
+        rows.initialize(from: pattern.rowIndices, count: pattern.rowIndices.count)
+        let options = SparseSymbolicFactorOptions(control: SparseDefaultControl, orderMethod: SparseOrderMetis, order: nil,
+                                                  ignoreRowsAndColumns: nil, malloc: { malloc($0) }, free: { free($0) },
+                                                  reportError: nil)
+        symbolic = SparseFactor(SparseFactorizationLDLTUnpivoted, Self.structure(n, starts, rows), options)
+    }
+
+    private static func structure(_ n: Int, _ starts: UnsafeMutablePointer<Int>, _ rows: UnsafeMutablePointer<Int32>)
+        -> SparseMatrixStructure {
+        var attributes = SparseAttributes_t()
+        attributes.triangle = SparseLowerTriangle
+        attributes.kind = SparseSymmetric
+        return SparseMatrixStructure(rowCount: Int32(n), columnCount: Int32(n), columnStarts: starts, rowIndices: rows,
+                                     attributes: attributes, blockSize: 1)
+    }
+
+    deinit {
+        SparseCleanup(symbolic)
+        starts.deallocate()
+        rows.deallocate()
+    }
+
+    func solve(_ values: [Double], rhs: [Double], u: [Double], alpha: Double) -> [Double]? {
+        guard symbolic.status == SparseStatusOK else { return nil }
+        var values = values
+        let structure = Self.structure(n, starts, rows)
+        let n = n
+        return values.withUnsafeMutableBufferPointer { buffer -> [Double]? in
+            let factor = SparseFactor(symbolic, SparseMatrix_Double(structure: structure, data: buffer.baseAddress!))
+            defer { SparseCleanup(factor) }
+            guard factor.status == SparseStatusOK else { return nil }
+            let d = SparseCreateSubfactor(SparseSubfactorD, factor)
+            defer { SparseCleanup(d) }
+            var pivots = [Double](repeating: 1, count: n)
+            pivots.withUnsafeMutableBufferPointer { SparseMultiply(d, DenseVector_Double(count: Int32(n), data: $0.baseAddress!)) }
+            let negative = pivots.reduce(0) { $0 + ($1 < 0 ? 1 : 0) }
+            guard negative <= 1 else { return nil }
+            // Both right-hand sides at once.
+            var both = u + rhs
+            both.withUnsafeMutableBufferPointer { b in
+                SparseSolve(factor, DenseMatrix_Double(rowCount: Int32(n), columnCount: 2, columnStride: Int32(n),
+                                                       attributes: SparseAttributes_t(), data: b.baseAddress!))
+            }
+            let w = both[0..<n], y = both[n...]
+            let denominator = 1 + alpha * zip(u, w).reduce(0) { $0 + $1.0 * $1.1 }
+            guard negative == 0 ? denominator > 0 : denominator < 0 else { return nil }
+            let scale = alpha * zip(u, y).reduce(0) { $0 + $1.0 * $1.1 } / denominator
+            let result = zip(y, w).map { $0 - scale * $1 }
+            return result.allSatisfy(\.isFinite) ? result : nil
+        }
+    }
+}
+
+/// What solves over one region at one base share: the region, its pattern and symbolic factorization, each triangle's
+/// Hessian slots, and the contact-free state's volume and leftover force.
+private final class Prepared: @unchecked Sendable {
+    let region: [Int]
+    let local: [Int32]
+    /// Triangles with a node in the region, and the rest's constant volume.
+    let active: [Int32]
+    let farVolume: Double
+    let pattern: Pattern
+    let factorizer: Factorizer
+    /// Per active triangle and node pair n·3+m with both in the region and kₙ > kₘ, kₙ's place among kₘ's upper
+    /// neighbours.
+    let places: [Int32]
+    /// The active triangles (as indices into `active`) by colour: no two of one colour share a node.
+    let colours: [[Int32]]
+    let turn: [simd_double3x3]
+    let nodeArea: Double
+    /// Filled by the first solve: the contact-free volume and the force the table pose leaves over.
+    var restVolume = 0.0
+    var balance: [Double] = []
+
+    init(model: ShellDent, base: ShellDent.Base, region: [Int], shiftRows: Int) {
+        let shell = model.shell
+        let n = shell.rest.count
+        self.region = region
+        var local = [Int32](repeating: -1, count: n)
+        for (k, i) in region.enumerated() { local[i] = Int32(k) }
+        self.local = local
+        var mark = [Bool](repeating: false, count: shell.triangles.count)
+        var active: [Int32] = []
+        for i in region { for t in model.nodeTriangles[i] where !mark[Int(t)] { mark[Int(t)] = true; active.append(t) } }
+        active.sort()
+        self.active = active
+        var far = model.capVolume
+        for (t, tri) in shell.triangles.enumerated() where !mark[t] {
+            far += simd_dot(base.physics[Int(tri.x)], simd_cross(base.physics[Int(tri.y)], base.physics[Int(tri.z)])) / 6
+        }
+        farVolume = far
+        let pattern = Pattern(region: region, local: local, neighbours: model.neighbours, shiftRows: shiftRows)
+        self.pattern = pattern
+        factorizer = Factorizer(pattern: pattern)
+        var places = [Int32](repeating: -1, count: 9 * active.count)
+        for (a, t) in active.enumerated() {
+            let tri = shell.triangles[Int(t)]
+            for nn in 0..<3 {
+                for m in 0..<3 {
+                    let kn = Int(local[Int(tri[nn])]), km = Int(local[Int(tri[m])])
+                    guard km >= 0, kn > km else { continue }
+                    places[9 * a + 3 * nn + m] = Int32(pattern.neighbourIndex(kn, below: km))
+                }
+            }
+        }
+        self.places = places
+        var used = [UInt64](repeating: 0, count: n)
+        var colours: [[Int32]] = []
+        for (a, t) in active.enumerated() {
+            let tri = shell.triangles[Int(t)]
+            let taken = used[Int(tri.x)] | used[Int(tri.y)] | used[Int(tri.z)]
+            let colour = (~taken).trailingZeroBitCount
+            precondition(colour < 64, "more than 64 triangles meet at a node")
+            for k in 0..<3 { used[Int(tri[k])] |= 1 << UInt64(colour) }
+            while colours.count <= colour { colours.append([]) }
+            colours[colour].append(Int32(a))
+        }
+        self.colours = colours
+        turn = region.map { base.frames[$0] }
+        var area = 0.0
+        let c0 = base.drawn
+        for t in active {
+            let tri = shell.triangles[Int(t)]
+            area += simd_length(simd_cross(c0[Int(tri.y)] - c0[Int(tri.x)], c0[Int(tri.z)] - c0[Int(tri.x)])) / 2
+        }
+        // About two triangles per node.
+        nodeArea = area / Double(Swift.max(active.count, 1)) * 2
+    }
+}
+
+/// Per base, the prepared regions in use (usually one: every node off the held neck).
+final class DentCache: @unchecked Sendable {
+    fileprivate struct Key: Hashable {
+        let region: [Int]
+        let shiftRows: Int
+    }
+    private let lock = NSLock()
+    private var entries: [Key: Prepared] = [:]
+    private var order: [Key] = []
+
+    fileprivate func prepared(_ key: Key, make: () -> Prepared) -> Prepared {
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = entries[key] { return hit }
+        let made = make()
+        entries[key] = made
+        order.append(key)
+        if order.count > 3 { entries[order.removeFirst()] = nil }
+        return made
+    }
+}
+
+private struct DentContext {
+    typealias Obstacle = ShellDent.Obstacle
+
+    /// The dent over the region's nodes (drawn frame) and the slides.
+    struct State {
+        var dent: [SIMD3<Double>]
+        var shifts: [Double]
+    }
+
+    struct System {
+        var energy: Double
+        var gradient: [Double]
+        var hessian: [Double]
+        var volume: Double
+        var volumeGradient: [Double]
+        var volumeHessian: [Double]
+        var gap: Double
+        var forces: [SIMD3<Double>]
+    }
+
+    /// A barrier pair: up to three membrane nodes, ∂d over each node's drawn position, and its obstacle.
+    struct Pair {
+        var nodes: SIMD3<Int32>
+        var g0: SIMD3<Double>
+        var g1: SIMD3<Double>
+        var g2: SIMD3<Double>
+        var obstacle: Int
+        var distance: Double
+    }
+
+    let model: ShellDent
+    let base: ShellDent.Base
+    let obstacles: [Obstacle]
+    let prepared: Prepared
+    /// Per obstacle, its slide unknown (or −1), the slide's direction, the load along it, and the spring holding a
+    /// fixed prop at its place (zero slide).
+    let shiftUnknown: [Int]
+    let directions: [SIMD3<Double>]
+    let loads: [Double]
+    let springs: [Double]
+    var kappa = 0.0
+
+    var region: [Int] { prepared.region }
+    var local: [Int32] { prepared.local }
+    var active: [Int32] { prepared.active }
+    var pattern: Pattern { prepared.pattern }
+    var turn: [simd_double3x3] { prepared.turn }
+    var nodeUnknowns: Int { prepared.pattern.nodeUnknowns }
+
+    /// A fixed prop's spring, newtons per metre: about a micrometre off its place under ten newtons.
+    static let spring = 1e7
+
+    /// The region is every free node off the held neck, and the neck's nodes a prop reaches. A free prop slides along
+    /// its load; a fixed prop with a `backed` move (into the wall, the length how far it starts backed out) slides along
+    /// it too, held at its place by a stiff spring, so it can start clear of the wall and be driven in (moving boundary
+    /// conditions as IPC has them).
+    init(model: ShellDent, base: ShellDent.Base, obstacles: [Obstacle], margin: Double, backed: [SIMD3<Double>] = []) {
+        let shell = model.shell
+        let backed = backed.isEmpty ? [SIMD3<Double>](repeating: .zero, count: obstacles.count) : backed
+        let boxes = obstacles.indices.map { o -> (SIMD3<Double>, SIMD3<Double>) in
+            let b = obstacles[o].bounds
+            let slide = obstacles[o].load == .zero ? simd_abs(backed[o]) : SIMD3(repeating: margin)
+            return (b.lower - margin - slide, b.upper + margin + slide)
+        }
+        let region = (0..<shell.rest.count).filter { i in
+            guard !shell.fixed[i] else { return false }
+            guard base.supported[i] else { return true }
+            let p = base.drawn[i]
+            return boxes.contains { simd_reduce_max($0.0 - p) <= 0 && simd_reduce_max(p - $0.1) <= 0 }
+        }
+        let sliding = obstacles.indices.filter { obstacles[$0].load != .zero || backed[$0] != .zero }
+        prepared = base.cache.prepared(DentCache.Key(region: region, shiftRows: sliding.count)) {
+            Prepared(model: model, base: base, region: region, shiftRows: sliding.count)
+        }
+        self.model = model
+        self.base = base
+        self.obstacles = obstacles
+        var shiftUnknown = [Int](repeating: -1, count: obstacles.count)
+        for (k, o) in sliding.enumerated() { shiftUnknown[o] = 3 * region.count + k }
+        self.shiftUnknown = shiftUnknown
+        directions = obstacles.indices.map { o in
+            let load = obstacles[o].load
+            return load != .zero ? simd_normalize(load) : backed[o] != .zero ? simd_normalize(backed[o]) : .zero
+        }
+        loads = obstacles.map { simd_length($0.load) }
+        springs = obstacles.indices.map { obstacles[$0].load == .zero && backed[$0] != .zero ? Self.spring : 0 }
+    }
+
+    /// Whether state `s` is a valid start: no prop crossing the wall or touching it.
+    func admits(_ s: State) -> Bool {
+        let (_, y) = positions(s)
+        let offsets = offsets(s)
+        return pairs(y, offsets: offsets, limit: ShellDent.reach) != nil && crossings(y, offsets: offsets).isEmpty
+    }
+
+    /// For each prop the wall at `s` passes into, the move that takes it back out: along the mean outward normal of the
+    /// wall inside its bounds, doubled from a millimetre until clear. Zero for props already clear; nil when one cannot
+    /// be cleared within a metre.
+    func backing(_ s: State) -> [SIMD3<Double>]? {
+        let shell = model.shell
+        let (_, y) = positions(s)
+        var result = [SIMD3<Double>](repeating: .zero, count: obstacles.count)
+        for (o, obstacle) in obstacles.enumerated() {
+            func clear(_ shift: SIMD3<Double>) -> Bool {
+                var offsets = [SIMD3<Double>](repeating: .zero, count: obstacles.count)
+                offsets[o] = shift
+                return pairs(y, offsets: offsets, limit: ShellDent.reach, only: o) != nil
+                    && crossings(y, offsets: offsets, only: o).isEmpty
+            }
+            guard !clear(.zero) else { continue }
+            let b = obstacle.bounds
+            var normal = SIMD3<Double>.zero
+            for t in active {
+                let tri = shell.triangles[Int(t)]
+                let a = y[Int(tri.x)], bb = y[Int(tri.y)], c = y[Int(tri.z)]
+                let centre = (a + bb + c) / 3
+                guard simd_reduce_max(b.lower - centre) <= 0, simd_reduce_max(centre - b.upper) <= 0 else { continue }
+                normal += simd_cross(bb - a, c - a)
+            }
+            if simd_length(normal) == 0 {
+                let middle = (b.lower + b.upper) / 2
+                normal = middle - y.reduce(.zero, +) / Double(y.count)
+            }
+            guard simd_length(normal) > 0 else { return nil }
+            let out = obstacle.load != .zero ? -simd_normalize(obstacle.load) : simd_normalize(normal)
+            var distance = 1e-3
+            while !clear(out * distance) {
+                distance *= 2
+                if distance > 1 { return nil }
+            }
+            result[o] = -out * distance
+        }
+        return result
+    }
+
+    /// The rotation taking node `i`'s one-ring on the physics into its one-ring as drawn: the rotation nearest the
+    /// cross-covariance (Higham's polar iteration), the normals counted too so a flat ring still has one.
+    static func frame(_ i: Int, model: ShellDent, physics x: [SIMD3<Double>], drawn c: [SIMD3<Double>]) -> simd_double3x3 {
+        let triangles = model.shell.triangles
+        var nx = SIMD3<Double>.zero, nc = SIMD3<Double>.zero
+        for t in model.nodeTriangles[i] {
+            let tri = triangles[Int(t)]
+            nx += simd_cross(x[Int(tri.y)] - x[Int(tri.x)], x[Int(tri.z)] - x[Int(tri.x)])
+            nc += simd_cross(c[Int(tri.y)] - c[Int(tri.x)], c[Int(tri.z)] - c[Int(tri.x)])
+        }
+        guard simd_length(nx) > 0, simd_length(nc) > 0 else { return matrix_identity_double3x3 }
+        var a = simd_double3x3()
+        var spread = 0.0
+        for j in model.neighbours[i] {
+            let e = x[Int(j)] - x[i], f = c[Int(j)] - c[i]
+            a += simd_double3x3(columns: (f * e.x, f * e.y, f * e.z))
+            spread += simd_length_squared(e)
+        }
+        let ux = simd_normalize(nx), uc = simd_normalize(nc)
+        let w = spread / Double(Swift.max(model.neighbours[i].count, 1))
+        a += simd_double3x3(columns: (uc * (ux.x * w), uc * (ux.y * w), uc * (ux.z * w)))
+        guard a.determinant > 0 else { return matrix_identity_double3x3 }
+        let size = (simd_length_squared(a[0]) + simd_length_squared(a[1]) + simd_length_squared(a[2])).squareRoot()
+        var r = a * (3.0.squareRoot() / size)
+        for _ in 0..<40 {
+            let next = 0.5 * (r + r.inverse.transpose)
+            let change = simd_length(next[0] - r[0]) + simd_length(next[1] - r[1]) + simd_length(next[2] - r[2])
+            r = next
+            if change < 1e-13 { break }
+        }
+        return r
+    }
+
+    var zero: State {
+        State(dent: [SIMD3<Double>](repeating: .zero, count: region.count), shifts: [Double](repeating: 0, count: pattern.shiftRows))
+    }
+
+    func positions(_ s: State) -> (x: [SIMD3<Double>], y: [SIMD3<Double>]) {
+        var x = base.physics, y = base.drawn
+        for (k, i) in region.enumerated() {
+            y[i] += s.dent[k]
+            x[i] += turn[k].transpose * s.dent[k]
+        }
+        return (x, y)
+    }
+
+    func offsets(_ s: State) -> [SIMD3<Double>] {
+        obstacles.indices.map { o in shiftUnknown[o] < 0 ? .zero : directions[o] * s.shifts[shiftUnknown[o] - nodeUnknowns] }
+    }
+
+    /// Whether the props are clear of the contact-free wall: nothing within reach, nothing crossing.
+    func clearWithoutDent() -> Bool {
+        let offsets = offsets(zero)
+        guard let near = pairs(base.drawn, offsets: offsets, limit: ShellDent.reach), near.isEmpty else { return false }
+        return crossings(base.drawn, offsets: offsets).isEmpty
+    }
+
+    // MARK: Pairs
+
+    /// The barrier pairs within `limit` (of prop `only`, when given); nil when a prop touches or crosses the wall.
+    func pairs(_ y: [SIMD3<Double>], offsets: [SIMD3<Double>], limit: Double, only: Int? = nil) -> [Pair]? {
+        let triangles = model.shell.triangles
+        var result: [Pair] = []
+        for (o, obstacle) in obstacles.enumerated() where only == nil || only == o {
+            let shift = offsets[o]
+            var low = obstacle.bounds.lower + shift - limit, high = obstacle.bounds.upper + shift + limit
+            // The wall's triangles whose boxes meet the prop's, their nodes and edges.
+            var near: [Int32] = []
+            var wallLow = SIMD3<Double>(repeating: .infinity), wallHigh = SIMD3<Double>(repeating: -.infinity)
+            for t in active {
+                let tri = triangles[Int(t)]
+                let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+                let tl = simd_min(a, simd_min(b, c)), th = simd_max(a, simd_max(b, c))
+                guard simd_reduce_max(low - th) <= 0, simd_reduce_max(tl - high) <= 0 else { continue }
+                near.append(t)
+                wallLow = simd_min(wallLow, tl)
+                wallHigh = simd_max(wallHigh, th)
+            }
+            guard !near.isEmpty else { continue }
+            var nodes = Set<Int32>(), edges = Set<SIMD2<Int32>>()
+            for t in near {
+                let tri = triangles[Int(t)]
+                for k in 0..<3 {
+                    nodes.insert(tri[k])
+                    edges.insert(SIMD2(Swift.min(tri[k], tri[(k + 1) % 3]), Swift.max(tri[k], tri[(k + 1) % 3])))
+                }
+            }
+            if case .sphere(let centre, let radius) = obstacle.shape {
+                // A sphere meets a patch: every triangle within reach of it.
+                let p = centre + shift
+                for t in near {
+                    let tri = triangles[Int(t)]
+                    let (q, w) = ShellDent.closestOnTriangle(p, y[Int(tri.x)], y[Int(tri.y)], y[Int(tri.z)])
+                    let r = simd_distance(p, q), d = r - radius
+                    guard d < limit else { continue }
+                    guard d > 0 else { return nil }
+                    let n = (p - q) / r
+                    result.append(Pair(nodes: tri, g0: -w.x * n, g1: -w.y * n, g2: -w.z * n, obstacle: o, distance: d))
+                }
+                continue
+            }
+            // Nodes against the prop's surface: the nearest point.
+            for i in nodes.sorted() {
+                let p = y[Int(i)]
+                guard simd_reduce_max(low - p) <= 0, simd_reduce_max(p - high) <= 0,
+                      let hit = obstacle.nearest(to: p, offset: shift, limit: limit) else { continue }
+                if hit.inside || hit.distance <= 0 { return nil }
+                result.append(Pair(nodes: [i, -1, -1], g0: (p - hit.point) / hit.distance, g1: .zero, g2: .zero, obstacle: o,
+                                   distance: hit.distance))
+            }
+            low = simd_max(low, wallLow - limit)
+            high = simd_min(high, wallHigh + limit)
+            let features = obstacle.features(offset: shift, near: low, high)
+            // The prop's corners against the wall: the nearest triangle, which is the distance to the wall there.
+            for p in features.points where simd_reduce_max(low - p) <= 0 && simd_reduce_max(p - high) <= 0 {
+                var best: Pair?
+                for t in near {
+                    let tri = triangles[Int(t)]
+                    let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+                    let tl = simd_min(a, simd_min(b, c)) - limit, th = simd_max(a, simd_max(b, c)) + limit
+                    guard simd_reduce_max(tl - p) <= 0, simd_reduce_max(p - th) <= 0 else { continue }
+                    let (q, w) = ShellDent.closestOnTriangle(p, a, b, c)
+                    let d = simd_distance(p, q)
+                    guard d < (best?.distance ?? limit) else { continue }
+                    guard d > 0 else { return nil }
+                    let n = (p - q) / d
+                    best = Pair(nodes: tri, g0: -w.x * n, g1: -w.y * n, g2: -w.z * n, obstacle: o, distance: d)
+                }
+                if let best { result.append(best) }
+            }
+            // The prop's edges against the wall's edges: every pair within reach.
+            let wallEdges = edges.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+            for (p0, p1) in features.edges {
+                let el = simd_min(p0, p1) - limit, eh = simd_max(p0, p1) + limit
+                guard simd_reduce_max(low - eh) <= 0, simd_reduce_max(el - high) <= 0 else { continue }
+                for e in wallEdges {
+                    let a = y[Int(e.x)], b = y[Int(e.y)]
+                    guard simd_reduce_max(el - simd_max(a, b)) <= 0, simd_reduce_max(simd_min(a, b) - eh) <= 0 else { continue }
+                    let (s, t) = ShellDent.closestOnSegments(p0, p1, a, b)
+                    let pp = p0 + s * (p1 - p0), qq = a + t * (b - a)
+                    let d = simd_distance(pp, qq)
+                    guard d < limit else { continue }
+                    guard d > 0 else { return nil }
+                    let n = (pp - qq) / d
+                    result.append(Pair(nodes: [e.x, e.y, -1], g0: -(1 - t) * n, g1: -t * n, g2: .zero, obstacle: o, distance: d))
+                }
+            }
+        }
+        return result
+    }
+
+    /// Whether the prop's edges pass through the wall's triangles or the wall's edges through the prop's faces.
+    func crossings(_ y: [SIMD3<Double>], offsets: [SIMD3<Double>], only: Int? = nil) -> [Int] {
+        let triangles = model.shell.triangles
+        var crossed = Set<Int>()
+        for (o, obstacle) in obstacles.enumerated() where only == nil || only == o {
+            if case .sphere = obstacle.shape { continue }
+            let shift = offsets[o]
+            let low = obstacle.bounds.lower + shift - ShellDent.reach, high = obstacle.bounds.upper + shift + ShellDent.reach
+            let features = obstacle.features(offset: shift, near: low, high)
+            let faces = obstacle.faces(offset: shift, near: low, high)
+            for t in active {
+                let tri = triangles[Int(t)]
+                let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+                let tl = simd_min(a, simd_min(b, c)), th = simd_max(a, simd_max(b, c))
+                guard simd_reduce_max(low - th) <= 0, simd_reduce_max(tl - high) <= 0 else { continue }
+                var hit = false
+                for (p0, p1) in features.edges where ShellDent.segmentCrossesTriangle(p0, p1, a, b, c) {
+                    hit = true
+                    break
+                }
+                if !hit {
+                    // The triangle's edges against the prop's faces.
+                    let sides: [(SIMD3<Double>, SIMD3<Double>)] = [(a, b), (b, c), (c, a)]
+                    sideLoop: for (u, v) in sides {
+                        for f in faces where ShellDent.segmentCrossesTriangle(u, v, f.0, f.1, f.2) {
+                            hit = true
+                            break sideLoop
+                        }
+                    }
+                }
+                if hit { crossed.insert(Int(t)) }
+            }
+        }
+        return crossed.sorted()
+    }
+
+    // MARK: Energy
+
+    /// Active triangle `a`'s elastic energy and volume, and its share of their gradients and second derivatives over
+    /// the region's unknowns. A NaN energy marks a triangle past Gent's limit or flipped.
+    private static func triangle(_ a: Int, model: ShellDent, triangle t: Int, x: [SIMD3<Double>], local: [Int32],
+                                 turn: [simd_double3x3], places: [Int32], starts: [Int],
+                                 blocks: UnsafeMutablePointer<simd_double3x3>?, energy: UncheckedSendableBuffer<Double>,
+                                 volume: UncheckedSendableBuffer<Double>, gradient: UncheckedSendableBuffer<Double>,
+                                 volumeGradient: UncheckedSendableBuffer<Double>, hessian: UncheckedSendableBuffer<Double>,
+                                 volumeHessian: UncheckedSendableBuffer<Double>) {
+        let tri = model.shell.triangles[t]
+        let p0 = x[Int(tri.x)], p1 = x[Int(tri.y)], p2 = x[Int(tri.z)]
+        guard let (value, g0, g1, g2) = model.elastic(t, p0, p1, p2, hessian: blocks) else {
+            energy.buffer[a] = .nan
+            return
+        }
+        energy.buffer[a] = value
+        volume.buffer[a] = simd_dot(p0, simd_cross(p1, p2)) / 6
+        let g = [g0, g1, g2], v = [simd_cross(p1, p2) / 6, simd_cross(p2, p0) / 6, simd_cross(p0, p1) / 6]
+        let ps = [p0, p1, p2]
+        let k = [Int(local[Int(tri.x)]), Int(local[Int(tri.y)]), Int(local[Int(tri.z)])]
+        for n in 0..<3 where k[n] >= 0 {
+            let gt = turn[k[n]] * g[n], vt = turn[k[n]] * v[n]
+            for r in 0..<3 {
+                gradient.buffer[3 * k[n] + r] += gt[r]
+                volumeGradient.buffer[3 * k[n] + r] += vt[r]
+            }
+        }
+        guard let blocks else { return }
+        for n in 0..<3 where k[n] >= 0 {
+            for m in 0..<3 where k[m] >= 0 && k[n] >= k[m] {
+                let h = turn[k[n]] * blocks[3 * n + m] * turn[k[m]].transpose
+                // ∂²V/∂xₙ∂xₙ₊₁ = −[xₙ₊₂]ₓ / 6, and its transpose the other way round.
+                var hv = simd_double3x3()
+                if m == (n + 1) % 3 || n == (m + 1) % 3 {
+                    let forward = m == (n + 1) % 3
+                    let o = ps[forward ? (n + 2) % 3 : (m + 2) % 3]
+                    let skew = simd_double3x3(columns: ([0, o.z, -o.y], [-o.z, 0, o.x], [o.y, -o.x, 0]))
+                    hv = turn[k[n]] * (skew * (forward ? -1.0 / 6 : 1.0 / 6)) * turn[k[m]].transpose
+                }
+                if k[n] == k[m] {
+                    for c in 0..<3 {
+                        for r in c..<3 {
+                            let slot = starts[3 * k[m] + c] + r - c
+                            hessian.buffer[slot] += h[c][r]
+                            volumeHessian.buffer[slot] += hv[c][r]
+                        }
+                    }
+                } else {
+                    let place = Int(places[9 * a + 3 * n + m])
+                    for c in 0..<3 {
+                        let column = starts[3 * k[m] + c] + (3 - c) + 3 * place
+                        for r in 0..<3 {
+                            hessian.buffer[column + r] += h[c][r]
+                            volumeHessian.buffer[column + r] += hv[c][r]
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Elastic, balance, slide and barrier energy with their gradient over the unknowns, the volume with its
+    /// derivatives, and (with `hessian`) the second derivatives (the barrier's as Gauss–Newton). Nil past Gent's limit,
+    /// for a flipped triangle, or with the wall touching or crossing a prop.
+    func assemble(_ s: State, hessian wantHessian: Bool, contact: Bool = true) -> System? {
+        let (x, y) = positions(s)
+        let count = pattern.unknownCount
+        let starts = pattern.columnStarts
+        var system = System(energy: 0, gradient: [Double](repeating: 0, count: count),
+                            hessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
+                            volume: prepared.farVolume, volumeGradient: [Double](repeating: 0, count: count),
+                            volumeHessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
+                            gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count))
+        // Triangles of one colour share no node, so each colour's run in parallel without two writing one entry.
+        let places = prepared.places, turn = turn, local = local, active = active, model = model
+        var energies = [Double](repeating: 0, count: active.count), volumes = [Double](repeating: 0, count: active.count)
+        system.gradient.withUnsafeMutableBufferPointer { gradient in
+        system.volumeGradient.withUnsafeMutableBufferPointer { volumeGradient in
+        system.hessian.withUnsafeMutableBufferPointer { hessian in
+        system.volumeHessian.withUnsafeMutableBufferPointer { volumeHessian in
+        energies.withUnsafeMutableBufferPointer { energyOut in
+        volumes.withUnsafeMutableBufferPointer { volumeOut in
+            let g = UncheckedSendableBuffer(gradient), vg = UncheckedSendableBuffer(volumeGradient)
+            let h = UncheckedSendableBuffer(hessian), vh = UncheckedSendableBuffer(volumeHessian)
+            let e = UncheckedSendableBuffer(energyOut), v = UncheckedSendableBuffer(volumeOut)
+            for colour in prepared.colours {
+                let chunk = 96
+                DispatchQueue.concurrentPerform(iterations: (colour.count + chunk - 1) / chunk) { part in
+                    withUnsafeTemporaryAllocation(of: simd_double3x3.self, capacity: 9) { blocks in
+                        for index in colour[(part * chunk)..<Swift.min(colour.count, (part + 1) * chunk)] {
+                            let a = Int(index)
+                            Self.triangle(a, model: model, triangle: Int(active[a]), x: x, local: local, turn: turn, places: places,
+                                          starts: starts, blocks: wantHessian ? blocks.baseAddress! : nil, energy: e, volume: v,
+                                          gradient: g, volumeGradient: vg, hessian: h, volumeHessian: vh)
+                        }
+                    }
+                }
+            }
+        }}}}}}
+        for a in active.indices {
+            guard energies[a].isFinite else { return nil }
+            system.energy += energies[a]
+            system.volume += volumes[a]
+        }
+        // The table pose's leftover force, balanced.
+        if !prepared.balance.isEmpty {
+            let balance = prepared.balance
+            for k in region.indices { for r in 0..<3 { system.energy -= balance[3 * k + r] * s.dent[k][r] } }
+            for k in 0..<nodeUnknowns { system.gradient[k] -= balance[k] }
+        }
+        guard system.volume > 0 else { return nil }
+        guard contact else { return system }
+
+        // Slides do work against the loads; a fixed prop's spring pulls it to its place.
+        let offsets = offsets(s)
+        for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 {
+            let shift = s.shifts[unknown - nodeUnknowns]
+            system.energy += 0.5 * springs[o] * shift * shift - loads[o] * shift
+            system.gradient[unknown] += springs[o] * shift - loads[o]
+            if wantHessian { system.hessian[pattern.diagonal[unknown]] += springs[o] }
+        }
+        guard let pairs = pairs(y, offsets: offsets, limit: ShellDent.reach) else { return nil }
+        let weight = kappa * prepared.nodeArea
+        for pair in pairs {
+            let (b, b1, b2) = ShellDent.barrier(pair.distance)
+            system.gap = Swift.min(system.gap, pair.distance)
+            system.energy += weight * b
+            let g = [pair.g0, pair.g1, pair.g2]
+            let unknowns = (0..<3).map { pair.nodes[$0] >= 0 ? Int(local[Int(pair.nodes[$0])]) : -1 }
+            let slide = shiftUnknown[pair.obstacle]
+            let gs = slide >= 0 ? -simd_dot(g[0] + g[1] + g[2], directions[pair.obstacle]) : 0
+            for n in 0..<3 where pair.nodes[n] >= 0 {
+                system.forces[pair.obstacle] -= weight * b1 * g[n]
+                guard unknowns[n] >= 0 else { continue }
+                for r in 0..<3 { system.gradient[3 * unknowns[n] + r] += weight * b1 * g[n][r] }
+            }
+            if slide >= 0 { system.gradient[slide] += weight * b1 * gs }
+            guard wantHessian else { continue }
+            let h = weight * b2
+            for n in 0..<3 where unknowns[n] >= 0 {
+                for m in 0..<3 where unknowns[m] >= 0 && unknowns[n] >= unknowns[m] {
+                    for c in 0..<3 {
+                        for r in 0..<3 where unknowns[n] > unknowns[m] || r >= c {
+                            system.hessian[pattern.slot(3 * unknowns[n] + r, 3 * unknowns[m] + c)] += h * g[n][r] * g[m][c]
+                        }
+                    }
+                }
+                if slide >= 0 {
+                    for r in 0..<3 { system.hessian[pattern.slot(slide, 3 * unknowns[n] + r)] += h * gs * g[n][r] }
+                }
+            }
+            if slide >= 0 { system.hessian[pattern.diagonal[slide]] += h * gs * gs }
+        }
+        return system
+    }
+
+    // MARK: Steps
+
+    /// Each node's drawn move and each prop's slide for a step.
+    func motion(_ move: State) -> (nodes: [SIMD3<Double>], slides: [SIMD3<Double>]) {
+        var moved = [SIMD3<Double>](repeating: .zero, count: base.drawn.count)
+        for (k, i) in region.enumerated() { moved[i] = move.dent[k] }
+        let slides = obstacles.indices.map { o in
+            shiftUnknown[o] < 0 ? SIMD3<Double>.zero : directions[o] * move.shifts[shiftUnknown[o] - nodeUnknowns]
+        }
+        return (moved, slides)
+    }
+
+    /// The largest fraction of `move` (from `s`) that closes no contact pair by more than four fifths of its gap:
+    /// additive CCD per pair within reach of the move.
+    func safeFraction(_ s: State, _ move: State) -> Double {
+        let (_, y) = positions(s)
+        let (moved, slides) = motion(move)
+        var largest = 0.0
+        for i in region { largest = Swift.max(largest, simd_length(moved[i])) }
+        let slideLargest = slides.reduce(0) { Swift.max($0, simd_length($1)) }
+        let offsets = offsets(s)
+        guard largest + slideLargest > 0, let near = pairs(y, offsets: offsets, limit: ShellDent.reach + largest + slideLargest)
+        else { return 1 }
+        var fraction = 1.0
+        for pair in near {
+            var reach = 0.0
+            for n in 0..<3 where pair.nodes[n] >= 0 { reach = Swift.max(reach, simd_length(moved[Int(pair.nodes[n])])) }
+            reach += simd_length(slides[pair.obstacle])
+            guard reach > 0 else { continue }
+            let target = 0.2 * pair.distance
+            var t = 0.0
+            var step = (1 - 0.2) * pair.distance / reach
+            for _ in 0..<60 {
+                if t + step >= fraction { break }
+                t += step
+                guard let d = distance(of: pair, at: t, y: y, moved: moved, offsets: offsets, slides: slides), d > target else {
+                    fraction = Swift.min(fraction, t)
+                    break
+                }
+                step = 0.9 * d / reach
+            }
+        }
+        return fraction
+    }
+
+    private func distance(of pair: Pair, at t: Double, y: [SIMD3<Double>], moved: [SIMD3<Double>], offsets: [SIMD3<Double>],
+                          slides: [SIMD3<Double>]) -> Double? {
+        let obstacle = obstacles[pair.obstacle]
+        let shift = offsets[pair.obstacle] + t * slides[pair.obstacle]
+        func at(_ node: Int32) -> SIMD3<Double> { y[Int(node)] + t * moved[Int(node)] }
+        if pair.nodes.y < 0 {
+            guard let hit = obstacle.nearest(to: at(pair.nodes.x), offset: shift, limit: .infinity) else { return nil }
+            return hit.inside ? 0 : hit.distance
+        }
+        if pair.nodes.z < 0 {
+            // Edge–edge: the prop's edge nearest along the pair's normal at the start. Recover it from the prop's edges.
+            let a = at(pair.nodes.x), b = at(pair.nodes.y)
+            var best = Double.infinity
+            let low = simd_min(a, b) - pair.distance - 0.01, high = simd_max(a, b) + pair.distance + 0.01
+            for (p0, p1) in obstacle.features(offset: shift, near: low, high).edges {
+                let (s, u) = ShellDent.closestOnSegments(p0, p1, a, b)
+                best = Swift.min(best, simd_distance(p0 + s * (p1 - p0), a + u * (b - a)))
+            }
+            return best
+        }
+        let a = at(pair.nodes.x), b = at(pair.nodes.y), c = at(pair.nodes.z)
+        if case .sphere(let centre, let radius) = obstacle.shape {
+            return simd_distance(centre + shift, ShellDent.closestOnTriangle(centre + shift, a, b, c).point) - radius
+        }
+        var best = Double.infinity
+        let low = simd_min(a, simd_min(b, c)) - pair.distance - 0.01, high = simd_max(a, simd_max(b, c)) + pair.distance + 0.01
+        for p in obstacle.features(offset: shift, near: low, high).points {
+            best = Swift.min(best, simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point))
+        }
+        return best
+    }
+
+    /// The start a dent gives: its displacement over the region. Props start where the scene has them.
+    func state(from start: ShellDent.Dent?) -> State {
+        var state = zero
+        guard let start else { return state }
+        for (k, i) in region.enumerated() { state.dent[k] = start.displacement[i] }
+        return state
+    }
+
+    /// Newton from `state`, which must be admissible.
+    func run(from start: State, budget: Double, tolerance: Double) throws -> ShellDent.Dent {
+        let began = Date()
+        var context = self
+        let atmosphere = InflationShell.atmosphere, air = base.freeAir
+        if prepared.balance.isEmpty {
+            guard let rest = context.assemble(zero, hessian: false, contact: false) else { throw ShellDent.Failure.noEquilibrium }
+            let pressure = atmosphere * (air / rest.volume - 1)
+            prepared.restVolume = rest.volume
+            prepared.balance = (0..<nodeUnknowns).map { rest.gradient[$0] - pressure * rest.volumeGradient[$0] }
+        }
+        let basePressure = atmosphere * (air / prepared.restVolume - 1)
+        // Pressure balances the barrier at about a quarter of its reach.
+        context.kappa = Swift.max(abs(basePressure), 1000) / (4.3 * ShellDent.reach)
+        var state = start
+        guard var system = context.assemble(state, hessian: true) else { throw ShellDent.Failure.noEquilibrium }
+        func residual(_ s: System) -> [Double] {
+            let p = atmosphere * (air / s.volume - 1)
+            return (0..<pattern.unknownCount).map { s.gradient[$0] - p * s.volumeGradient[$0] }
+        }
+        func norm(_ v: [Double]) -> Double { v.reduce(0) { $0 + $1 * $1 }.squareRoot() }
+        func dot(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } }
+        func converged(_ s: System, _ r: [Double]) -> Bool {
+            let p = atmosphere * (air / s.volume - 1)
+            return norm(r) <= tolerance * (abs(p) + 1_000) * norm(s.volumeGradient)
+        }
+        var current = residual(system)
+        var iterations = 0, damping = 0.0
+        var done = converged(system, current)
+        let factorizer = prepared.factorizer
+        while !done && iterations < 100 && Date().timeIntervalSince(began) < budget {
+            iterations += 1
+            let p = atmosphere * (air / system.volume - 1)
+            var matrix = system.hessian
+            for i in matrix.indices { matrix[i] -= p * system.volumeHessian[i] }
+            // A loaded prop not yet touching has no stiffness along its slide, and the unpivoted factorization stalls on
+            // a zero pivot: until the barrier holds it, its step is taken as if a spring of load over reach did (only in
+            // the step, as modified Newton does), so it moves about `reach` a step.
+            for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && loads[o] > 0 {
+                let slot = pattern.diagonal[unknown]
+                matrix[slot] = Swift.max(matrix[slot], loads[o] / ShellDent.reach)
+            }
+            let alpha = atmosphere * air / (system.volume * system.volume)
+            let diagonal = pattern.diagonal.reduce(0) { $0 + abs(matrix[$1]) } / Double(pattern.diagonal.count)
+            var accepted = false
+            while damping < 1e9 {
+                var regularized = matrix
+                if damping > 0 { for slot in pattern.diagonal { regularized[slot] += damping * diagonal } }
+                guard let step = profiled("factor", { factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha) }),
+                      step.allSatisfy(\.isFinite), dot(step, current) < 0 else {
+                    damping = Swift.max(1e-8, damping * 10)
+                    continue
+                }
+                let slope = dot(step, current)
+                var move = State(dent: region.indices.map { SIMD3(step[3 * $0], step[3 * $0 + 1], step[3 * $0 + 2]) },
+                                 shifts: (0..<pattern.shiftRows).map { step[nodeUnknowns + $0] })
+                var largest = 0.0
+                for d in move.dent { largest = Swift.max(largest, simd_length(d)) }
+                for d in move.shifts { largest = Swift.max(largest, abs(d)) }
+                // No node moves more than 5 mm in a step, and no contact pair closes by more than four fifths. The cap
+                // comes first: a free prop's slide meets no stiffness until it touches, so its full step can be metres,
+                // and contact pairs are only sought within reach of the move.
+                let cap = Swift.min(1, 0.005 / Swift.max(largest, 1e-300))
+                if cap < 1 {
+                    for k in move.dent.indices { move.dent[k] *= cap }
+                    for k in move.shifts.indices { move.shifts[k] *= cap }
+                }
+                var factor = profiled("ccd") { context.safeFraction(state, move) }
+                let first = factor
+                while factor >= first / 64 && factor > 1e-14 {
+                    var trial = state
+                    for k in trial.dent.indices { trial.dent[k] += factor * move.dent[k] }
+                    for k in trial.shifts.indices { trial.shifts[k] += factor * move.shifts[k] }
+                    if let next = profiled("assemble", { context.assemble(trial, hessian: true) }) {
+                        let gas = atmosphere * ((next.volume - system.volume) - air * Foundation.log1p((next.volume - system.volume) / system.volume))
+                        let change = next.energy - system.energy + gas
+                        let nextResidual = residual(next)
+                        let roundoff = 1e-13 * (abs(system.energy) + atmosphere * system.volume)
+                        if change <= 1e-4 * factor * cap * slope || abs(change) <= roundoff && norm(nextResidual) < norm(current) {
+                            state = trial
+                            system = next
+                            current = nextResidual
+                            accepted = true
+                            break
+                        }
+                    }
+                    factor /= 2
+                }
+                if accepted {
+                    damping = damping < 1e-7 ? 0 : damping / 10
+                    break
+                }
+                damping = Swift.max(1e-8, damping * 10)
+            }
+            if !accepted { break }
+            // A loaded prop the wall does not hold up slides away along its load.
+            for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && loads[o] > 0
+            && abs(state.shifts[unknown - nodeUnknowns]) > ShellDent.slideLimit {
+                throw ShellDent.Failure.slides
+            }
+            done = converged(system, current)
+        }
+        var displacement = [SIMD3<Double>](repeating: .zero, count: base.drawn.count)
+        for (k, i) in region.enumerated() { displacement[i] = state.dent[k] }
+        let shifts = obstacles.indices.map { shiftUnknown[$0] < 0 ? 0 : state.shifts[shiftUnknown[$0] - nodeUnknowns] }
+        return ShellDent.Dent(displacement: displacement, baseVolume: prepared.restVolume, basePressure: basePressure,
+                              volume: system.volume, pressure: atmosphere * (air / system.volume - 1), shifts: shifts,
+                              iterations: iterations, regionNodes: region.count, converged: done, gap: system.gap,
+                              forces: system.forces, obstacles: obstacles)
+    }
+}
+
+#if DENT_PROFILE
+extension ShellDent {
+    /// Finite-difference check of the assembled Hessian (debug only).
+    func debugCheck(base: Base, obstacles: [Obstacle], contact: Bool) {
+        var context = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin)
+        context.kappa = 1e6
+        var state = context.zero
+        var generator = SystemRandomNumberGenerator()
+        for k in state.dent.indices {
+            state.dent[k] = SIMD3(Double.random(in: -1...1, using: &generator), Double.random(in: -1...1, using: &generator),
+                                  Double.random(in: -1...1, using: &generator)) * 2e-4
+        }
+        guard let system = context.assemble(state, hessian: true, contact: contact) else { return print("assemble failed") }
+        let n = context.pattern.unknownCount
+        let v = (0..<n).map { _ in Double.random(in: -1...1, using: &generator) }
+        func multiply(_ values: [Double]) -> [Double] {
+            var out = [Double](repeating: 0, count: n)
+            let p = context.pattern
+            for column in 0..<n {
+                for slot in p.columnStarts[column]..<p.columnStarts[column + 1] {
+                    let row = Int(p.rowIndices[slot])
+                    out[row] += values[slot] * v[column]
+                    if row != column { out[column] += values[slot] * v[row] }
+                }
+            }
+            return out
+        }
+        let hv = multiply(system.hessian), vv = multiply(system.volumeHessian)
+        let h = 1e-7
+        func moved(_ sign: Double) -> DentContext.State {
+            var s = state
+            for k in s.dent.indices { s.dent[k] += sign * h * SIMD3(v[3 * k], v[3 * k + 1], v[3 * k + 2]) }
+            for k in s.shifts.indices { s.shifts[k] += sign * h * v[context.nodeUnknowns + k] }
+            return s
+        }
+        let plus = context.assemble(moved(1), hessian: false, contact: contact)!
+        let minus = context.assemble(moved(-1), hessian: false, contact: contact)!
+        var worst = 0.0, size = 0.0, worstV = 0.0, sizeV = 0.0
+        for i in 0..<n {
+            let fd = (plus.gradient[i] - minus.gradient[i]) / (2 * h)
+            worst = Swift.max(worst, abs(fd - hv[i]))
+            size = Swift.max(size, abs(fd))
+            let fv = (plus.volumeGradient[i] - minus.volumeGradient[i]) / (2 * h)
+            worstV = Swift.max(worstV, abs(fv - vv[i]))
+            sizeV = Swift.max(sizeV, abs(fv))
+        }
+        let ge = (plus.energy - minus.energy) / (2 * h), gd = zip(system.gradient, v).reduce(0) { $0 + $1.0 * $1.1 }
+        print("Hv error \(worst) of \(size); volume Hv error \(worstV) of \(sizeV); dE \(ge) vs g·v \(gd); region \(context.region.count)")
+    }
+}
+#endif

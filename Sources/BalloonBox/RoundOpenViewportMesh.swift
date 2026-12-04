@@ -13,24 +13,33 @@ final class RoundOpenViewportMesh {
     let entity: ModelEntity
     private let mesh: LowLevelMesh
     private let indexCount: Int
-    /// The gas the shown vertices were built for.
+    /// The gas the shown vertices were built for, and the balloon's dent count then (BB-D36).
     private(set) var air: Double
+    private var dentRevision = 0
     private var building = false
     private var wanted: (air: Double, balloon: OpenBalloon)?
 
     /// Builds the mesh for `air` away from the main actor and shows it when done. While a build runs,
     /// only the newest request waits; older ones are dropped, so the display trails the gas by one build.
+    /// A new dent shown at the same gas is built too.
     func request(air: Double, from balloon: OpenBalloon) {
-        wanted = air == self.air && !building ? nil : (air, balloon)
+        let current = air == self.air && balloon.shown.revision == dentRevision
+        wanted = current && !building ? nil : (air, balloon)
         guard !building, let next = wanted else { return }
         wanted = nil
         building = true
         Task { [weak self] in
-            let mesh = await Task.detached(priority: .userInitiated) { next.balloon.mesh(air: next.air) }.value
+            let (mesh, revision) = await Task.detached(priority: .userInitiated) {
+                let revision = next.balloon.shown.revision
+                return (next.balloon.mesh(air: next.air), revision)
+            }.value
             guard let self else { return }
             self.building = false
-            if let mesh { self.update(mesh, air: next.air) }
-            if let again = self.wanted, again.air != self.air { self.request(air: again.air, from: again.balloon) }
+            if let mesh {
+                self.update(mesh, air: next.air)
+                self.dentRevision = revision
+            }
+            if let again = self.wanted { self.request(air: again.air, from: again.balloon) }
         }
     }
 

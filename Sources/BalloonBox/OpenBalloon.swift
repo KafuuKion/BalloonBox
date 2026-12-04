@@ -51,11 +51,26 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private var contactWanted = false
     /// Which drawn vertices the contact surface keeps, and its triangles; fixed by the model's drawn topology.
     private let contactTopology: ContactTopology
+    /// Donut and Treble dent where fixed props press (BB-D36); Round's wall stays rigid.
+    private let dentModel: ShellDent?
+    /// Dent bases at the gases solved for, newest last.
+    private var dentBases: [(air: Double, base: ShellDent.Base)] = []
+    /// The dent the scene shows, the newest dent solved (the next solve starts from it), and the newest request with
+    /// its outcome once solved.
+    private var shownDent: Dent?
+    private var lastDent: ShellDent.Dent?
+    private var dentRequest: (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], outcome: DentOutcome?)?
+    private var dentSolving = false
+    /// Changes whenever the shown dent does, so a view drawn for an earlier one knows to redraw.
+    private var dentRevision = 0
+    /// The key of what the scene shows: the shown dent's, or that of the last request found clear.
+    private var shownKey: [Double]?
 
     private init(resource: SceneDocument.Resource, model: Model) throws {
         self.resource = resource
         self.model = model
         contactTopology = ContactTopology(model)
+        if case .shell(let shell) = model { dentModel = ShellDent(shell: shell.shell) } else { dentModel = nil }
         switch model {
         case .round(let round):
             guard let max = round.pose(freeAir: round.endpointAir[.max]!) else {
@@ -145,8 +160,14 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         if recentPoses.count > 4 { recentPoses.removeFirst() }
     }
 
-    /// Both walls in object space (Y up, metres, mouth at `mouth`).
+    /// Both walls in object space (Y up, metres, mouth at `mouth`), dented when the shown dent is at this gas.
     func mesh(air: Double) -> PhotoMesh? {
+        if let dented = lock.withLock({ shownDent?.air == air ? shownDent?.mesh : nil }) { return dented }
+        return undentedMesh(air: air)
+    }
+
+    /// Both walls at `air` without a dent.
+    func undentedMesh(air: Double) -> PhotoMesh? {
         if let cached = lock.withLock({ recentMeshes.last(where: { $0.air == air })?.mesh }) { return cached }
         guard let pose = pose(air: air) else { return nil }
         let local: PhotoMesh
@@ -174,7 +195,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// from a drawn mesh already built, else that mesh's time too.
     func contactSurface(air: Double) -> ImportedRigidContact? {
         if let built = builtContactSurface(air: air) { return built }
-        guard let mesh = mesh(air: air) else { return nil }
+        guard let mesh = undentedMesh(air: air) else { return nil }
         return lock.withLock { () -> ImportedRigidContact in
             if let built = recentContacts.last(where: { $0.air == air }) { return built.surface }
             let surface = contactTopology.surface(of: mesh)
@@ -183,10 +204,11 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
     }
 
-    /// The contact surface at `air` if it is built; never builds.
+    /// The contact surface at `air` if it is built; never builds. The shown dent's at its gas.
     func builtContactSurface(air: Double) -> ImportedRigidContact? {
         lock.withLock {
             contactWanted = true
+            if let shownDent, shownDent.air == air { return shownDent.contact }
             return recentContacts.last(where: { $0.air == air })?.surface
         }
     }
@@ -213,6 +235,186 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         recentContacts.append((air, surface))
         if recentContacts.count > 3 { recentContacts.removeFirst() }
     }
+
+    // MARK: Dents (BB-D36)
+
+    /// A dent the scene can show: the membrane at `air` pressed by `obstacles`, its drawn mesh and contact surface.
+    struct Dent: Sendable {
+        let air: Double
+        /// What the scene asked for: the gas, the balloon's pose and its props' placements, flattened.
+        let key: [Double]
+        let result: ShellDent.Dent
+        let mesh: PhotoMesh
+        let contact: ImportedRigidContact
+        /// The solve's wall-clock time with its mesh and contact surface, seconds.
+        let seconds: Double
+    }
+
+    enum DentOutcome: Sendable {
+        case dent(Dent)
+        /// The props are clear of the undented wall: nothing to press.
+        case clear(air: Double, key: [Double])
+        /// No dented state was found (Gent's limit, or a prop that cannot be backed out of the wall).
+        case failed(air: Double, key: [Double])
+
+        var key: [Double] {
+            switch self { case .dent(let d): d.key; case .clear(_, let key), .failed(_, let key): key }
+        }
+    }
+
+    /// Whether props dent this balloon's wall: Donut and Treble do, Round stays rigid.
+    var dents: Bool { dentModel != nil }
+
+    /// The shown dent and a count that changes with it.
+    var shown: (dent: Dent?, revision: Int) { lock.withLock { (shownDent, dentRevision) } }
+
+    var shownDentKey: [Double]? { lock.withLock { shownKey } }
+
+    /// Object space (Y up, origin at the MAX box's centre) to the membrane's frame (handoff axes, mouth at the origin).
+    func membranePoint(_ p: SIMD3<Double>) -> SIMD3<Double> {
+        let q = p - SIMD3<Double>(mouth)
+        return [q.x, -q.z, q.y]
+    }
+
+    static func membraneDirection(_ v: SIMD3<Double>) -> SIMD3<Double> { [v.x, -v.z, v.y] }
+
+    /// A prop placed at `origin` turned by `rotation` in object space, as the dent solve takes it.
+    func dentObstacle(box half: SIMD3<Double>, origin: SIMD3<Double>, rotation: simd_quatd) -> ShellDent.Obstacle {
+        let axes = simd_double3x3(columns: (Self.membraneDirection(rotation.act([1, 0, 0])), Self.membraneDirection(rotation.act([0, 1, 0])),
+                                            Self.membraneDirection(rotation.act([0, 0, 1]))))
+        return ShellDent.Obstacle(.box(centre: membranePoint(origin), axes: axes, half: half))
+    }
+
+    func dentObstacle(sphere radius: Double, origin: SIMD3<Double>) -> ShellDent.Obstacle {
+        ShellDent.Obstacle(.sphere(centre: membranePoint(origin), radius: radius))
+    }
+
+    func dentObstacle(vertices: [SIMD3<Float>], triangles: [SIMD3<Int32>], origin: SIMD3<Double>, rotation: simd_quatd) -> ShellDent.Obstacle {
+        let placed = vertices.map { membranePoint(origin + rotation.act(SIMD3<Double>($0))) }
+        return ShellDent.Obstacle(.mesh(.init(vertices: placed, triangles: triangles)))
+    }
+
+    /// Solves off the main actor the dent at `air` pressed by `obstacles` (membrane frame), starting from the newest dent
+    /// solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and only the
+    /// newest request is solved next. The outcome waits in `dentOutcome(for:)`.
+    func requestDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) {
+        let starts = lock.withLock { () -> Bool in
+            guard dentModel != nil, dentRequest?.key != key else { return false }
+            dentRequest = (key, air, obstacles, nil)
+            guard !dentSolving else { return false }
+            dentSolving = true
+            return true
+        }
+        guard starts else { return }
+        Task.detached(priority: .userInitiated) { [self] in
+            while true {
+                let next = lock.withLock { () -> (key: [Double], air: Double, obstacles: [ShellDent.Obstacle])? in
+                    if let request = dentRequest, request.outcome == nil { return (request.key, request.air, request.obstacles) }
+                    dentSolving = false
+                    return nil
+                }
+                guard let next else { return }
+                let outcome = solveDent(air: next.air, obstacles: next.obstacles, key: next.key)
+                lock.withLock { if dentRequest?.key == next.key { dentRequest?.outcome = outcome } }
+            }
+        }
+    }
+
+    /// The outcome of the request with `key`, once solved.
+    func dentOutcome(for key: [Double]) -> DentOutcome? {
+        lock.withLock { dentRequest?.key == key ? dentRequest?.outcome : nil }
+    }
+
+    /// Shows `outcome`'s dent, or the undented wall for a clear one. A failed one changes nothing.
+    func show(_ outcome: DentOutcome) {
+        lock.withLock {
+            switch outcome {
+            case .dent(let dent):
+                shownDent = dent
+                shownKey = dent.key
+                dentRevision &+= 1
+            case .clear(_, let key):
+                if shownDent != nil { dentRevision &+= 1 }
+                shownDent = nil
+                shownKey = key
+                lastDent = nil
+            case .failed:
+                break
+            }
+        }
+    }
+
+    /// Drops the shown dent: the wall is drawn undented.
+    func clearDent() {
+        lock.withLock {
+            if shownDent != nil { dentRevision &+= 1 }
+            shownDent = nil
+            shownKey = nil
+            lastDent = nil
+            dentRequest = dentSolving ? dentRequest : nil
+        }
+    }
+
+    /// The dent base at `air`, built once.
+    private func dentBase(air: Double, pose: Pose) -> ShellDent.Base? {
+        if let known = lock.withLock({ dentBases.last(where: { $0.air == air })?.base }) { return known }
+        guard let dentModel, case .shell(let shell) = model, case .shell(let p) = pose.state,
+              let physics = shell.positions(p), let drawn = shell.drawnNodes(p) else { return nil }
+        let base = dentModel.base(physics: physics, drawn: drawn, freeAir: p.freeAir)
+        lock.withLock {
+            dentBases.append((air, base))
+            if dentBases.count > 2 { dentBases.removeFirst() }
+        }
+        return base
+    }
+
+    private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
+        let began = Date()
+        guard let dentModel, case .shell(let shell) = model, let pose = pose(air: air), case .shell(let p) = pose.state,
+              let base = dentBase(air: air, pose: pose) else { return .failed(air: air, key: key) }
+        let start = lock.withLock { lastDent }
+        var obstacles = obstacles
+        let result: ShellDent.Dent?
+        do {
+            result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget)
+        } catch {
+            // A free prop the wall does not hold up is left to the rigid step; the fixed props still press.
+            let fixed = obstacles.filter { $0.load == .zero }
+            guard fixed.count < obstacles.count else { return .failed(air: air, key: key) }
+            obstacles = fixed
+            do {
+                result = fixed.isEmpty ? nil : try dentModel.solve(base: base, obstacles: fixed, start: start, budget: Self.dentBudget)
+            } catch {
+                return .failed(air: air, key: key)
+            }
+        }
+        guard let result else {
+            lock.withLock { lastDent = nil }
+            return .clear(air: air, key: key)
+        }
+        // A fixed prop the time limit left short of its place is not where the scene has it.
+        for (o, shift) in result.shifts.enumerated() where obstacles[o].load == .zero && abs(shift) > 1e-4 {
+            return .failed(air: air, key: key)
+        }
+        lock.withLock { lastDent = result }
+        guard let local = shell.mesh(p, dent: result.displacement, outside: obstacles) else { return .failed(air: air, key: key) }
+        let mouth = mouth
+        var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
+        mesh.normals = local.normals
+        // The contact surface takes the solved nodes themselves, so a prop meets exactly the wall the solve kept it off.
+        let rows = base.drawn.indices.map { i -> SIMD3<Float> in
+            let h = base.drawn[i] + result.displacement[i]
+            return SIMD3<Float>(Float(h.x), Float(h.z), Float(-h.y)) + mouth
+        }
+        var nodes = PhotoMesh(positions: rows, indices: [])
+        nodes.normals = local.normals.map { Array($0.prefix(rows.count)) }
+        let contact = contactTopology.surface(of: nodes)
+        return .dent(Dent(air: air, key: key, result: result, mesh: mesh, contact: contact, seconds: Date().timeIntervalSince(began)))
+    }
+
+    /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas waits on it
+    /// (lockstep), so this bounds how long a running inflation can stall.
+    static let dentBudget = 1.0
 
     /// Which drawn vertices the contact surface keeps, and how they join. The drawn mesh starts with the outer wall.
     /// A Donut or Treble keeps the membrane's own nodes: the drawn wall subdivides the membrane twice, and each
