@@ -419,7 +419,9 @@ enum PhotoGPUCheck {
         report.append(try await measure("export", nil, .standard))
         if gpuOnly { return report }
         if let edge = scenario.edge {
-            let suffix = PhotoOcclusionRefinement.diagnosticEdgeRefinement ? "" : "-before"
+            // BBOX_OCCLUSION_EDGE=off and BBOX_OCCLUSION_DECONTAMINATE=off name the crops of the earlier edges.
+            let suffix = (PhotoOcclusionRefinement.diagnosticEdgeRefinement ? "" : "-before") +
+                (PhotoOcclusionRefinement.diagnosticDecontamination ? "" : "-nodecontaminate")
             for device in [PhotoRenderDevicePreference.cpu, .gpu] {
                 PhotoGPU.diagnosticPreference.withLock { $0 = device }
                 let image = try await scenario.request.exportSnapshot(captureLayers: false).image

@@ -90,6 +90,9 @@ struct PhotoLayerPixels: Sendable {
     static let weighted: Int32 = -2
     var owners: [Int32]
     var mixtures: [Int: [PhotoLayerContribution]] = [:]
+    /// The background layer's colour where the photo's decontaminated foreground replaces part of the plate behind
+    /// the layers (BB-D30, `PhotoOcclusionMatte.apply`). Elsewhere the background layer is the plate itself.
+    var plates: [Int: SIMD4<Float>] = [:]
 
     init(count: Int) { owners = .init(repeating: Self.plate, count: count) }
 
@@ -106,6 +109,7 @@ struct PhotoLayerPixels: Sendable {
     mutating func copy(_ rows: Self, at start: Int) {
         owners.replaceSubrange(start..<(start + rows.owners.count), with: rows.owners)
         for (index, mixture) in rows.mixtures { mixtures[start + index] = mixture }
+        for (index, plate) in rows.plates { plates[start + index] = plate }
     }
 }
 

@@ -77,6 +77,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
         "matteGuideBlocks", "matteBlockBox", "matteGuideCoefficients", "matteGuideFilter", "matteGuideSharpen",
         "matteSeedOccluder", "matteSigma", "matteTableRows", "matteTableColumns", "matteBlurBox", "matteBlurFinish",
         "matteMaskOwner", "matteMaskSpread", "matteMaskCombine", "matteApply", "previewMaskFragments",
+        "matteForegroundBlocks", "matteCoverage",
     ]
 
     private init(gpu: PhotoGPU) throws {
@@ -300,6 +301,7 @@ private struct MatteUniforms {
     var guide: SIMD4<Int32> = .zero
     var blocks: SIMD4<Int32> = .zero
     var jump: SIMD4<Int32> = .zero
+    var foreground: SIMD4<Int32> = .zero
 }
 
 private func vector4(_ value: SIMD3<Double>, _ w: Float = 0) -> SIMD4<Float> { SIMD4(SIMD3<Float>(value), w) }
@@ -757,7 +759,7 @@ extension PhotoGPUPreview {
 
         // BX-39: the occlusion matte over the virtual layer's projected region.
         var matteRegion: PhotoPixelBounds?
-        var matteCopies: (hard: MTLBuffer, soft: MTLBuffer)?
+        var matteCopies: (hard: MTLBuffer, soft: MTLBuffer, foreground: (alpha: MTLBuffer, lanes: MTLBuffer)?)?
         let occlusion = request.occlusion
         let guide = occlusion.edgeGuide(photo: request.photo, depthScale: request.depthScale, width: width, height: height)
         let projected = Self.projectedBounds(draws, frame: frame)
@@ -800,8 +802,17 @@ extension PhotoGPUPreview {
                 guard let blit = commands.makeBlitCommandEncoder() else { throw PhotoGPUError("无法读回遮挡蒙版") }
                 blit.copy(from: mattes.hard, sourceOffset: 0, to: hard, destinationOffset: 0, size: bytes)
                 blit.copy(from: mattes.soft, sourceOffset: 0, to: soft, destinationOffset: 0, size: bytes)
+                // BB-D30: the photo's coverage and the foreground estimate's block means, for the tracer's own apply.
+                var foreground: (alpha: MTLBuffer, lanes: MTLBuffer)?
+                if let source = mattes.foreground, let guide {
+                    let laneBytes = PhotoOcclusionForeground.laneCount * guide.blocks(region).width * guide.blocks(region).height * 4
+                    let alpha = try buffer(bytes, shared: true), lanes = try buffer(laneBytes, shared: true)
+                    blit.copy(from: source.alpha, sourceOffset: 0, to: alpha, destinationOffset: 0, size: bytes)
+                    blit.copy(from: source.lanes, sourceOffset: 0, to: lanes, destinationOffset: 0, size: laneBytes)
+                    foreground = (alpha, lanes)
+                }
                 blit.endEncoding()
-                matteCopies = (hard, soft)
+                matteCopies = (hard, soft, foreground)
             }
         }
         let encoded = ContinuousClock.now
@@ -832,11 +843,22 @@ extension PhotoGPUPreview {
             for y in 0..<region.height {
                 for x in 0..<region.width { present[y * region.width + x] = virtual[(region.top + y) * width + region.left + x].isFinite }
             }
+            var foreground: PhotoOcclusionForeground?
+            if let copies = copies.foreground, let guide {
+                let grid = guide.blocks(region)
+                let laneCount = PhotoOcclusionForeground.laneCount * grid.width * grid.height
+                let alpha = Array(UnsafeBufferPointer(start: copies.alpha.contents().bindMemory(to: Float.self, capacity: local),
+                                                      count: local))
+                let lanes = Array(UnsafeBufferPointer(start: copies.lanes.contents().bindMemory(to: Float.self, capacity: laneCount),
+                                                      count: laneCount))
+                foreground = PhotoOcclusionForeground(region: region, step: guide.step, grid: grid, alpha: alpha, lanes: lanes)
+            }
             if PhotoGPU.logsTimings {
                 PhotoGPU.log("photoreal matte \(region.width)x\(region.height) of \(width)x\(height): GPU " +
                              String(format: "%.1f ms, total %.1f ms", gpuMilliseconds, (ContinuousClock.now - started) / .milliseconds(1)))
             }
-            return Rendered(matte: PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: soft, present: present))
+            return Rendered(matte: PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: soft, present: present,
+                                                       foreground: foreground))
         }
         let pixels = output.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count)
         let image = LinearPhotoImage(width: width, height: height, copying: UnsafeBufferPointer(start: pixels, count: count))
@@ -1028,7 +1050,8 @@ extension PhotoGPUPreview {
                              width: Int, height: Int, plate: MTLBuffer, mapBuffer: MTLBuffer, composite: CompositeUniforms,
                              output: MTLBuffer, virtualDepth: MTLBuffer, color: MTLTexture, depth: MTLTexture,
                              objectDepths: [MTLTexture], lists: (heads: MTLBuffer, nodes: MTLBuffer)?, applies: Bool = true,
-                             buffer: (Int, Bool) throws -> MTLBuffer) throws -> (hard: MTLBuffer, soft: MTLBuffer) {
+                             buffer: (Int, Bool) throws -> MTLBuffer)
+        throws -> (hard: MTLBuffer, soft: MTLBuffer, foreground: (alpha: MTLBuffer, lanes: MTLBuffer)?) {
         let (rw, rh) = (region.width, region.height)
         let count = rw * rh
         func scratch(_ bytes: Int) throws -> MTLBuffer { try buffer(bytes, false) }
@@ -1113,10 +1136,24 @@ extension PhotoGPUPreview {
         }
 
         var edge = hard
-        if guide != nil, blockCount > 0 {
+        let bw = Int(uniforms.blocks.w - uniforms.blocks.y), bh = Int(uniforms.blocks.z - uniforms.blocks.x)
+        /// The clamped box mean over `radius` blocks of `lanes` channel-major lanes, in place.
+        func box(_ data: MTLBuffer, lanes: Int, radius: Int) throws {
+            let temporary = try scratch(lanes * blockCount * 4)
+            var laneCount = UInt32(lanes)
+            for pass in 0..<2 {
+                uniforms.jump = SIMD4(Int32(pass), Int32(radius), 0, 0)
+                dispatch(encoder, "matteBlockBox", width: bw, height: bh, depth: lanes) { encoder in
+                    setUniforms(encoder)
+                    encoder.setBuffer(pass == 0 ? data : temporary, offset: 0, index: 1)
+                    encoder.setBuffer(pass == 0 ? temporary : data, offset: 0, index: 2)
+                    encoder.setBytes(&laneCount, length: 4, index: 3)
+                }
+            }
+        }
+        if let guide, blockCount > 0 {
             let lanes = PhotoOcclusionEdgeGuide.channelCount
-            let bw = Int(uniforms.blocks.w - uniforms.blocks.y), bh = Int(uniforms.blocks.z - uniforms.blocks.x)
-            let channels = try scratch(lanes * blockCount * 4), temporary = try scratch(lanes * blockCount * 4)
+            let channels = try scratch(lanes * blockCount * 4)
             let coefficients = try scratch(4 * blockCount * 4)
             dispatch(encoder, "matteGuideBlocks", width: bw, height: bh) { encoder in
                 setUniforms(encoder)
@@ -1124,19 +1161,7 @@ extension PhotoGPUPreview {
                 encoder.setBuffer(hard, offset: 0, index: 2)
                 encoder.setBuffer(channels, offset: 0, index: 3)
             }
-            func box(_ data: MTLBuffer, lanes: Int) {
-                var laneCount = UInt32(lanes)
-                for pass in 0..<2 {
-                    uniforms.jump = SIMD4(Int32(pass), 0, 0, 0)
-                    dispatch(encoder, "matteBlockBox", width: bw, height: bh, depth: lanes) { encoder in
-                        setUniforms(encoder)
-                        encoder.setBuffer(pass == 0 ? data : temporary, offset: 0, index: 1)
-                        encoder.setBuffer(pass == 0 ? temporary : data, offset: 0, index: 2)
-                        encoder.setBytes(&laneCount, length: 4, index: 3)
-                    }
-                }
-            }
-            box(channels, lanes: lanes)
+            try box(channels, lanes: lanes, radius: guide.blockRadius)
             var epsilon = PhotoOcclusionEdgeGuide.epsilon
             dispatch(encoder, "matteGuideCoefficients", width: bw, height: bh) { encoder in
                 setUniforms(encoder)
@@ -1144,7 +1169,7 @@ extension PhotoGPUPreview {
                 encoder.setBuffer(coefficients, offset: 0, index: 2)
                 encoder.setBytes(&epsilon, length: 4, index: 3)
             }
-            box(coefficients, lanes: 4)
+            try box(coefficients, lanes: 4, radius: guide.blockRadius)
             let filtered = try scratch(count * 4), refined = try scratch(count * 4)
             dispatch(encoder, "matteGuideFilter", width: rw, height: rh) { encoder in
                 setUniforms(encoder)
@@ -1196,7 +1221,7 @@ extension PhotoGPUPreview {
             return result
         }
 
-        var soft = edge
+        var sigma: MTLBuffer?
         if occlusion.model != nil {
             dispatch(encoder, "matteSeedOccluder", width: rw, height: rh) { encoder in
                 setUniforms(encoder)
@@ -1204,14 +1229,66 @@ extension PhotoGPUPreview {
                 encoder.setBuffer(sites[0], offset: 0, index: 2)
             }
             flood()
-            let sigma = try scratch(count * 4)
+            let blurs = try scratch(count * 4)
             dispatch(encoder, "matteSigma", width: rw, height: rh) { encoder in
                 setUniforms(encoder)
                 encoder.setBuffer(sites[0], offset: 0, index: 1)
                 encoder.setBuffer(mapDepth, offset: 0, index: 2)
-                encoder.setBuffer(sigma, offset: 0, index: 3)
+                encoder.setBuffer(blurs, offset: 0, index: 3)
             }
-            soft = try blur(edge, sigma: sigma)
+            sigma = blurs
+        }
+        // BB-D30: near an in-focus edge the coverage follows the photo's colour (`PhotoOcclusionEdgeGuide.cover`), then
+        // the photo's foreground colour comes from the automatic matte (`PhotoOcclusionEdgeGuide.foreground`).
+        let lanes = PhotoOcclusionForeground.laneCount
+        var wide: MTLBuffer?
+        if occlusion.decontaminates, let guide, blockCount > 0 {
+            let radii = guide.foregroundRadii
+            let means = try scratch(lanes * blockCount * 4), band = try scratch(blockCount * 4), covered = try scratch(count * 4)
+            var widePass: UInt32 = 0
+            let refinedEdge = edge
+            dispatch(encoder, "matteForegroundBlocks", width: bw, height: bh) { encoder in
+                setUniforms(encoder)
+                encoder.setBuffer(plate, offset: 0, index: 1)
+                encoder.setBuffer(refinedEdge, offset: 0, index: 2)
+                encoder.setBuffer(refinedEdge, offset: 0, index: 3)
+                encoder.setBuffer(means, offset: 0, index: 4)
+                encoder.setBytes(&widePass, length: 4, index: 5)
+                encoder.setBuffer(band, offset: 0, index: 6)
+            }
+            try box(band, lanes: 1, radius: radii.band)
+            try box(means, lanes: lanes, radius: radii.wide)
+            dispatch(encoder, "matteCoverage", width: rw, height: rh) { encoder in
+                setUniforms(encoder)
+                encoder.setBuffer(plate, offset: 0, index: 1)
+                encoder.setBuffer(refinedEdge, offset: 0, index: 2)
+                encoder.setBuffer(means, offset: 0, index: 3)
+                encoder.setBuffer(band, offset: 0, index: 4)
+                encoder.setBuffer(sigma ?? refinedEdge, offset: 0, index: 5)
+                encoder.setBuffer(covered, offset: 0, index: 6)
+            }
+            edge = covered
+            wide = means
+        }
+        var soft = edge
+        if let sigma { soft = try blur(edge, sigma: sigma) }
+        let automatic = soft
+        var foregroundLanes: MTLBuffer?
+        if let wide, let guide {
+            let narrow = try scratch(lanes * blockCount * 4)
+            var narrowPass: UInt32 = 1
+            dispatch(encoder, "matteForegroundBlocks", width: bw, height: bh) { encoder in
+                setUniforms(encoder)
+                encoder.setBuffer(plate, offset: 0, index: 1)
+                encoder.setBuffer(automatic, offset: 0, index: 2)
+                encoder.setBuffer(wide, offset: 0, index: 3)
+                encoder.setBuffer(narrow, offset: 0, index: 4)
+                encoder.setBytes(&narrowPass, length: 4, index: 5)
+                encoder.setBuffer(narrow, offset: 0, index: 6)
+            }
+            try box(narrow, lanes: lanes, radius: guide.foregroundRadii.narrow)
+            foregroundLanes = narrow
+            uniforms.foreground = SIMD4(1, 0, 0, 0)
         }
         if let owner {
             // The painted override in the region, rasterized at this render's size as the CPU does.
@@ -1248,12 +1325,14 @@ extension PhotoGPUPreview {
                 encoder.setBuffer(lists?.heads ?? hard, offset: 0, index: 6)
                 encoder.setBuffer(lists?.nodes ?? hard, offset: 0, index: 7)
                 encoder.setBytes(&hasFragments, length: 4, index: 8)
+                encoder.setBuffer(automatic, offset: 0, index: 9)
+                encoder.setBuffer(foregroundLanes ?? automatic, offset: 0, index: 10)
                 encoder.setTexture(color, index: 0)
                 encoder.setTexture(depth, index: 1)
             }
         }
         encoder.endEncoding()
-        return (hard, soft)
+        return (hard, soft, foregroundLanes.map { (automatic, $0) })
     }
 }
 

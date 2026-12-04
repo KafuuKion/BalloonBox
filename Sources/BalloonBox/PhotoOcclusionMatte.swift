@@ -390,18 +390,25 @@ struct PhotoOcclusionRefinement: Sendable {
     let paintedMasks: [PhotoOcclusionMask]
     /// The aligned photo depth's edges follow the photo's colour (BB-D26) at sizes where the map is coarse.
     let refinesEdges: Bool
+    /// With the colour edge refinement, partly covering edge pixels show the photo's foreground colour (BB-D30).
+    let decontaminates: Bool
 
     #if BALLOONBOX_OFFSCREEN
     /// Diagnostic builds only: BBOX_OCCLUSION_EDGE=off keeps the earlier depth-cell edge, for before and after images.
     static let diagnosticEdgeRefinement = ProcessInfo.processInfo.environment["BBOX_OCCLUSION_EDGE"] != "off"
+    /// Diagnostic builds only: BBOX_OCCLUSION_DECONTAMINATE=off composites the edge pixels with their background
+    /// colour, as before BB-D30, for before and after images.
+    static let diagnosticDecontamination = ProcessInfo.processInfo.environment["BBOX_OCCLUSION_DECONTAMINATE"] != "off"
     #else
     static let diagnosticEdgeRefinement = true
+    static let diagnosticDecontamination = true
     #endif
 
     init(settings: PhotoOcclusionSettings, model: PhotoDefocusModel?, refinesEdges: Bool = false) {
         self.settings = settings
         self.model = settings.blurStrength > 0 ? model : nil
         self.refinesEdges = refinesEdges && Self.diagnosticEdgeRefinement
+        decontaminates = self.refinesEdges && Self.diagnosticDecontamination
         paintedMasks = settings.masks.values.filter { !$0.isEmpty }.sorted { $0.objectID.uuidString < $1.objectID.uuidString }
     }
 
@@ -493,9 +500,9 @@ struct PhotoOcclusionRefinement: Sendable {
 
         let hardDone = ContinuousClock.now
         // The hard test steps along the depth map's cells. Move it onto the photo's own edges first.
-        let edge = if let guide, let plate { guide.refine(hard: hard, plate: plate, region: region) } else { hard }
+        var edge = if let guide, let plate { guide.refine(hard: hard, plate: plate, region: region) } else { hard }
         let refined = ContinuousClock.now
-        var automatic = edge
+        var sigma: [Float]?
         if let model {
             var own = [Float](repeating: 0, count: count)
             for local in 0..<count where hard[local] == 1 {
@@ -503,17 +510,32 @@ struct PhotoOcclusionRefinement: Sendable {
             }
             // An edge carries the blur of its occluder: the nearest hidden pixel across the edge.
             let occluder = Self.nearestSites(width: rw, height: rh, limit: Float(reach)) { hard[$0] == 1 }
-            var sigma = [Float](repeating: 0, count: count)
+            var blur = [Float](repeating: 0, count: count)
             for local in 0..<count {
                 let site = occluder[local]
                 guard site >= 0 else { continue }
                 let s = own[Int(site)]
                 guard s >= 0.5 else { continue }
                 let dx = Float(local % rw - Int(site) % rw), dy = Float(local / rw - Int(site) / rw)
-                if (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 { sigma[local] = s }
+                if (dx * dx + dy * dy).squareRoot() <= 2.5 * s + 1 { blur[local] = s }
             }
-            automatic = Self.blur(edge, sigma: sigma, width: rw, height: rh)
+            sigma = blur
         }
+        // BB-D30: near an in-focus edge the coverage follows the photo's colour, as a matting tool's edge band does.
+        let wide = if decontaminates, let guide, let plate {
+            guide.foregroundWide(edge: edge, plate: plate, region: region)
+        } else { (lanes: [Float], band: [Float])?.none }
+        if let wide, let guide, let plate {
+            edge = guide.cover(edge: edge, wide: wide, sigma: sigma, plate: plate, region: region)
+        }
+        let colored = ContinuousClock.now
+        let automatic = if let sigma { Self.blur(edge, sigma: sigma, width: rw, height: rh) } else { edge }
+        let blurred = ContinuousClock.now
+        // The photo's foreground colour at its partly covering pixels, from the photo's own coverage (BB-D30).
+        let foreground = if let wide, let guide, let plate {
+            guide.foreground(alpha: automatic, wide: wide.lanes, plate: plate, region: region)
+        } else { PhotoOcclusionForeground?.none }
+        let estimated = ContinuousClock.now
 
         var combined = automatic
         var ownerOf = [Int16](repeating: -1, count: count)
@@ -552,9 +574,12 @@ struct PhotoOcclusionRefinement: Sendable {
             func ms(_ duration: Duration) -> String { String(format: "%.1f", duration / .milliseconds(1)) }
             PhotoGPU.log("CPU matte \(rw)x\(rh): covered \(ms(coveredDone - started)), copy \(ms(copied - coveredDone)), " +
                          "sites \(ms(sited - copied)), hard \(ms(hardDone - sited)) ms, edge \(ms(refined - hardDone)) ms, " +
-                         "rest \(ms(ContinuousClock.now - refined)) ms")
+                         "coverage \(ms(colored - refined)) ms, blur \(ms(blurred - colored)) ms, " +
+                         "foreground \(ms(estimated - blurred)) ms, " +
+                         "rest \(ms(ContinuousClock.now - estimated)) ms")
         }
-        return PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: combined, present: present)
+        return PhotoOcclusionMatte(region: region, frameWidth: width, hard: hard, soft: combined, present: present,
+                                   foreground: foreground)
     }
 
     /// The matte's margin around the virtual layer, and the widest blur, for a render of this size.
@@ -564,7 +589,8 @@ struct PhotoOcclusionRefinement: Sendable {
         let cap = 0.05 * short
         let dofBound = min(cap, settings.blurStrength * (model?.maximumSigma(renderLongEdge: long) ?? 0))
         let featherBound = paintedMasks.map { $0.featherFraction * short }.max() ?? 0
-        return (Int(ceil(2.5 * (dofBound + featherBound))) + 2 + (guide?.reach ?? 0), cap)
+        let foregroundReach = decontaminates ? guide?.foregroundReach ?? 0 : 0
+        return (Int(ceil(2.5 * (dofBound + featherBound))) + 2 + (guide?.reach ?? 0) + foregroundReach, cap)
     }
 
     /// The nearest site within `limit` pixels by jump flooding (Rong and Tan 2006): steps from the power of two
@@ -690,6 +716,8 @@ struct PhotoOcclusionMatte: Sendable {
     /// The final occlusion: softened by the photo's blur, then painted, then feathered.
     let soft: [Float]
     let present: [Bool]
+    /// The photo's foreground colour at its partly covering pixels (BB-D30), where the colour edge refinement applies.
+    var foreground: PhotoOcclusionForeground? = nil
 
     /// Frame pixels whose occlusion differs from the hard matte under virtual content.
     var changedPixels: [Int] {
@@ -716,6 +744,9 @@ struct PhotoOcclusionMatte: Sendable {
     /// blends of rendered values, so the color and the PSD layer contributions stay consistent and
     /// non-negative, and changes made by the compositor along other axes (shadows on the plate,
     /// reflections) scale with the object. Pixels outside `changedPixels` keep the compositor's result.
+    /// Where the photo partly covers the object, `foreground` then replaces a share of the plate by the photo's
+    /// foreground colour (BB-D30). The PSD's object layers and masks keep the matte; the background layer takes the
+    /// foreground colour at those pixels (`PhotoLayerPixels.plates`), so the layers still recomposite.
     func apply(to color: inout LinearPhotoImage, plate: LinearPhotoImage, layers: inout PhotoLayerPixels?,
                unoccluded: @Sendable (Int) -> Unoccluded) {
         let pixels = changedPixels
@@ -738,23 +769,35 @@ struct PhotoOcclusionMatte: Sendable {
             // The compositor's occlusion, read back along the object-versus-plate axis.
             let occlusion = min(1, max(0, simd_dot(observed - open, background - open) / length))
             let target = self.occlusion(at: pixel)
+            let keep: Float
+            var result: SIMD4<Float>
             if target >= occlusion {
                 guard occlusion < 1 else { continue }
-                let keep = (1 - target) / (1 - occlusion)
-                color[pixel] = background + keep * (observed - background)
-                layers?.blend(pixel, observed: observed, keeping: keep, toward: [])
+                keep = (1 - target) / (1 - occlusion)
+                result = background + keep * (observed - background)
             } else {
-                let keep = target / occlusion
-                color[pixel] = open + keep * (observed - open)
-                layers?.blend(pixel, observed: observed, keeping: keep, toward: sample.contributions)
+                keep = target / occlusion
+                result = open + keep * (observed - open)
             }
+            var cleaned = SIMD4<Float>.zero
+            if let decontaminated = foreground?.decontaminate(pixel: pixel, frameWidth: frameWidth, target: target,
+                                                              plate: background) {
+                result += decontaminated.weight * (decontaminated.color - background)
+                cleaned = decontaminated.weight * decontaminated.color
+            }
+            color[pixel] = result
+            layers?.blend(pixel, observed: observed, keeping: keep,
+                          toward: target >= occlusion ? [] : sample.contributions, foreground: cleaned, plate: background)
         }
     }
 }
 
 extension PhotoLayerPixels {
     /// `keeping` of the recorded contributions plus the rest of `toward`. The plate keeps the remainder.
-    mutating func blend(_ pixel: Int, observed: SIMD4<Float>, keeping keep: Float, toward target: [PhotoLayerContribution]) {
+    /// `foreground` (premultiplied c·F, BB-D30) replaces c of the plate. The layers and their masks stay as the matte
+    /// sets them, so the plate's own share behind them takes the foreground colour instead (`plates`).
+    mutating func blend(_ pixel: Int, observed: SIMD4<Float>, keeping keep: Float, toward target: [PhotoLayerContribution],
+                        foreground: SIMD4<Float> = .zero, plate: SIMD4<Float> = .zero) {
         var contributions: [PhotoLayerContribution]
         let owner = owners[pixel]
         if owner >= 0 {
@@ -776,6 +819,11 @@ extension PhotoLayerPixels {
         contributions.removeAll { $0.value.w <= 0 }
         owners[pixel] = Self.plate
         mixtures[pixel] = nil
+        plates[pixel] = nil
+        if foreground.w > 0 {
+            let open = 1 - contributions.reduce(Float(0)) { $0 + $1.value.w }
+            if open > 1e-6 { plates[pixel] = plate + (foreground - foreground.w * plate) / open }
+        }
         record(pixel, contributions: contributions)
     }
 }

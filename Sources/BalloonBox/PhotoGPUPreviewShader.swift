@@ -718,7 +718,8 @@ struct MatteFrame {
     float4 proximity;    // lower, upper, render long edge, has model
     int4 guide;          // has guide, step, block radius, unused
     int4 blocks;         // top, left, bottom, right
-    int4 jump;           // step of this jump flood pass
+    int4 jump;           // step of this jump flood pass; box pass: direction, block radius
+    int4 foreground;     // decontaminates (BB-D30), unused
 };
 
 inline int matteWidth(constant MatteFrame& m) { return m.region.w - m.region.y; }
@@ -835,7 +836,8 @@ kernel void matteGuideBlocks(constant MatteFrame& m [[buffer(0)]],
     channels[10 * count + i] = guide.x * p; channels[11 * count + i] = guide.y * p; channels[12 * count + i] = guide.z * p;
 }
 
-/// One separable pass of the clamped box mean over `lanes` channel-major lanes. jump.x: 0 rows, 1 columns.
+/// One separable pass of the clamped box mean over `lanes` channel-major lanes. jump.x: 0 rows, 1 columns;
+/// jump.y: the radius in blocks.
 kernel void matteBlockBox(constant MatteFrame& m [[buffer(0)]],
                           device const float* input [[buffer(1)]],
                           device float* output [[buffer(2)]],
@@ -844,7 +846,7 @@ kernel void matteBlockBox(constant MatteFrame& m [[buffer(0)]],
     int bw = m.blocks.w - m.blocks.y, bh = m.blocks.z - m.blocks.x;
     int x = int(gid.x), y = int(gid.y), lane = int(gid.z);
     if (x >= bw || y >= bh || lane >= int(lanes)) return;
-    int radius = m.guide.z;
+    int radius = m.jump.y;
     int base = lane * bw * bh;
     float sum = 0;
     int count;
@@ -942,6 +944,145 @@ kernel void matteGuideSharpen(constant MatteFrame& m [[buffer(0)]],
         }
     }
     edge[i] = result;
+}
+
+// MARK: Foreground colour (BB-D30)
+
+constant float FOREGROUND_MINIMUM_WEIGHT = 1e-6f;
+
+/// `PhotoOcclusionEdgeGuide.upsample8`: eight lanes bilinear between block centres.
+inline void matteUpsample8(constant MatteFrame& m, device const float* lanes, int x, int y, thread float* out) {
+    int bw = m.blocks.w - m.blocks.y, bh = m.blocks.z - m.blocks.x, count = bw * bh;
+    float step = float(m.guide.y);
+    float u = (float(x) + 0.5f) / step - 0.5f - float(m.blocks.y);
+    float v = (float(y) + 0.5f) / step - 0.5f - float(m.blocks.x);
+    float fu = floor(u), fv = floor(v);
+    int x0 = min(bw - 1, max(0, int(fu))), x1 = min(bw - 1, max(0, int(fu) + 1));
+    int y0 = min(bh - 1, max(0, int(fv))), y1 = min(bh - 1, max(0, int(fv) + 1));
+    float tx = u - fu, ty = v - fv;
+    for (int k = 0; k < 8; k++) {
+        int base = k * count;
+        float top = lanes[base + y0 * bw + x0] * (1 - tx) + lanes[base + y0 * bw + x1] * tx;
+        float bottom = lanes[base + y1 * bw + x0] * (1 - tx) + lanes[base + y1 * bw + x1] * tx;
+        out[k] = top * (1 - ty) + bottom * ty;
+    }
+}
+
+/// `PhotoOcclusionForeground.estimate`: the blur-fusion foreground (Forte and Pitié 2021), kept between the pixel and
+/// its window's foreground mean, and the window background.
+inline float3 matteForegroundEstimate(thread const float* l, float a, float3 pixel, thread float3& background) {
+    float3 mean = l[0] > FOREGROUND_MINIMUM_WEIGHT ? float3(l[1], l[2], l[3]) / l[0] : pixel;
+    background = l[4] > FOREGROUND_MINIMUM_WEIGHT ? float3(l[5], l[6], l[7]) / l[4] : pixel;
+    float3 residual = pixel - a * mean - (1 - a) * background;
+    float3 foreground = mean + a * residual;
+    return clamp(foreground, min(pixel, mean), max(pixel, mean));
+}
+
+/// `PhotoOcclusionEdgeGuide.upsample1`.
+inline float matteUpsample1(constant MatteFrame& m, device const float* lane, int x, int y) {
+    int bw = m.blocks.w - m.blocks.y, bh = m.blocks.z - m.blocks.x;
+    float step = float(m.guide.y);
+    float u = (float(x) + 0.5f) / step - 0.5f - float(m.blocks.y);
+    float v = (float(y) + 0.5f) / step - 0.5f - float(m.blocks.x);
+    float fu = floor(u), fv = floor(v);
+    int x0 = min(bw - 1, max(0, int(fu))), x1 = min(bw - 1, max(0, int(fu) + 1));
+    int y0 = min(bh - 1, max(0, int(fv))), y1 = min(bh - 1, max(0, int(fv) + 1));
+    float tx = u - fu, ty = v - fv;
+    float top = lane[y0 * bw + x0] * (1 - tx) + lane[y0 * bw + x1] * tx;
+    float bottom = lane[y1 * bw + x0] * (1 - tx) + lane[y1 * bw + x1] * tx;
+    return top * (1 - ty) + bottom * ty;
+}
+
+constant float COVERAGE_SEPARATION = 0.01f;
+
+/// `PhotoOcclusionForeground.coverage`: near the edge, the pixel's position between the window's background and
+/// foreground colours, weighted by nearness, separation, fit and range.
+inline float matteCoverageEstimate(thread const float* l, float m, float q, float3 pixel) {
+    float fa = l[0], ba = l[4];
+    if (!(fa > FOREGROUND_MINIMUM_WEIGHT && ba > FOREGROUND_MINIMUM_WEIGHT)) return q;
+    float3 foreground = float3(l[1], l[2], l[3]) / fa, background = float3(l[5], l[6], l[7]) / ba;
+    float3 axis = foreground - background;
+    float spread = dot(axis, axis);
+    if (!(spread > 0)) return q;
+    float3 offset = pixel - background;
+    float along = dot(offset, axis) / spread;
+    float3 across = offset - along * axis;
+    float distortion = dot(across, across);
+    float outside = max(0.0f, max(-along, along - 1));
+    float closeness = min(1.0f, max(0.0f, 2 - 2 * fabs(2 * m - 1)));
+    float weight = closeness * (spread / (spread + COVERAGE_SEPARATION)) * (spread / (spread + 4 * distortion)) *
+        min(1.0f, max(0.0f, 1 - 2 * outside)) * min(1.0f, max(0.0f, 20 * min(fa, ba)));
+    return q + weight * (min(1.0f, max(0.0f, along)) - q);
+}
+
+/// `PhotoOcclusionEdgeGuide.cover`: the refined edge with colour coverage in the band, where the occluder is in focus.
+kernel void matteCoverage(constant MatteFrame& m [[buffer(0)]],
+                          device const half4* plate [[buffer(1)]],
+                          device const float* edge [[buffer(2)]],
+                          device const float* wide [[buffer(3)]],
+                          device const float* band [[buffer(4)]],
+                          device const float* sigma [[buffer(5)]],
+                          device float* covered [[buffer(6)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    int rw = matteWidth(m), rh = matteHeight(m);
+    if (int(gid.x) >= rw || int(gid.y) >= rh) return;
+    int local = int(gid.y) * rw + int(gid.x);
+    int x = m.region.y + int(gid.x), y = m.region.x + int(gid.y);
+    float q = edge[local];
+    float result = q;
+    if (m.proximity.w == 0 || sigma[local] < 0.5f) {
+        float mb = matteUpsample1(m, band, x, y);
+        if (mb > 0 && mb < 1) {
+            float l[8];
+            matteUpsample8(m, wide, x, y, l);
+            result = matteCoverageEstimate(l, mb, q, float3(plate[uint(y) * m.size.x + uint(x)].xyz));
+        }
+    }
+    covered[local] = result;
+}
+
+/// Block means of α, α·F, 1 − α and (1 − α)·B (`PhotoOcclusionEdgeGuide.blockMeans`). The wide pass (narrow = 0)
+/// takes the photo itself for F and B and also keeps the block mean of α for the band; the narrow pass takes the
+/// wide pass's estimate and window background.
+kernel void matteForegroundBlocks(constant MatteFrame& m [[buffer(0)]],
+                                  device const half4* plate [[buffer(1)]],
+                                  device const float* alpha [[buffer(2)]],
+                                  device const float* wide [[buffer(3)]],
+                                  device float* lanes [[buffer(4)]],
+                                  constant uint& narrow [[buffer(5)]],
+                                  device float* band [[buffer(6)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
+    int bw = m.blocks.w - m.blocks.y, bh = m.blocks.z - m.blocks.x;
+    if (int(gid.x) >= bw || int(gid.y) >= bh) return;
+    int s = m.guide.y;
+    int rw = matteWidth(m);
+    int by = m.blocks.x + int(gid.y), bx = m.blocks.y + int(gid.x);
+    int top = max(m.region.x, by * s), bottom = min(m.region.z, by * s + s);
+    int left = max(m.region.y, bx * s), right = min(m.region.w, bx * s + s);
+    float fa = 0, ba = 0;
+    float3 f = float3(0), b = float3(0);
+    for (int y = top; y < bottom; y++) {
+        for (int x = left; x < right; x++) {
+            float a = alpha[(y - m.region.x) * rw + x - m.region.y];
+            float3 pixel = float3(plate[uint(y) * m.size.x + uint(x)].xyz);
+            float3 foreground = pixel, background = pixel;
+            if (narrow != 0) {
+                float l[8];
+                matteUpsample8(m, wide, x, y, l);
+                foreground = matteForegroundEstimate(l, a, pixel, background);
+            }
+            fa += a;
+            f += a * foreground;
+            ba += 1 - a;
+            b += (1 - a) * background;
+        }
+    }
+    float n = float((bottom - top) * (right - left));
+    int count = bw * bh, i = int(gid.y) * bw + int(gid.x);
+    lanes[i] = fa / n; lanes[count + i] = f.x / n; lanes[2 * count + i] = f.y / n; lanes[3 * count + i] = f.z / n;
+    lanes[4 * count + i] = ba / n; lanes[5 * count + i] = b.x / n; lanes[6 * count + i] = b.y / n;
+    lanes[7 * count + i] = b.z / n;
+    if (narrow == 0) band[i] = fa / n;
 }
 
 /// Seeds of the occluder flood: hidden pixels.
@@ -1127,8 +1268,24 @@ kernel void matteMaskCombine(constant MatteFrame& m [[buffer(0)]],
     sigma[local] = s;
 }
 
+/// `PhotoOcclusionForeground.decontaminate`: the foreground colour and its share c of the composite at a frame pixel
+/// with matte target t and photo coverage α, as float4(F, c); c = 0 where nothing changes. Layer capture can call
+/// this per pixel and give c·F to the object's contributions (`PhotoLayerPixels.blend(foreground:)`).
+inline float4 matteDecontaminate(constant MatteFrame& m, device const float* alpha, device const float* lanes,
+                                 int local, uint2 frame, float target, float3 pixel) {
+    if (m.foreground.x == 0) return float4(0);
+    float a = alpha[local];
+    if (!(a > 0 && a < 1)) return float4(0);
+    float c = target <= a ? target : a * (1 - target) / (1 - a);
+    if (!(c > 0)) return float4(0);
+    float l[8];
+    matteUpsample8(m, lanes, int(frame.x), int(frame.y), l);
+    float3 background;
+    return float4(matteForegroundEstimate(l, a, pixel, background), c);
+}
+
 /// `PhotoOcclusionMatte.apply`: each present pixel whose matte differs from the hard test moves along the
-/// object-versus-plate axis to the soft occlusion.
+/// object-versus-plate axis to the soft occlusion; a share of the plate then moves to its foreground colour (BB-D30).
 kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
                        device const half4* plate [[buffer(1)]],
                        device half4* output [[buffer(2)]],
@@ -1138,6 +1295,8 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
                        device const uint* heads [[buffer(6)]],
                        device const FragmentNode* nodes [[buffer(7)]],
                        constant uint& hasFragments [[buffer(8)]],
+                       device const float* alpha [[buffer(9)]],
+                       device const float* foregroundLanes [[buffer(10)]],
                        texture2d<half, access::read> color [[texture(0)]],
                        texture2d<float, access::read> depth [[texture(1)]],
                        uint2 gid [[thread_position_in_grid]]) {
@@ -1174,6 +1333,8 @@ kernel void matteApply(constant MatteFrame& m [[buffer(0)]],
         float keep = target / occlusion;
         result = open + keep * (observed - open);
     }
+    float4 cleaned = matteDecontaminate(m, alpha, foregroundLanes, local, frame, target, background.xyz);
+    if (cleaned.w > 0) result += cleaned.w * (float4(cleaned.xyz, background.w) - background);
     output[pixel] = half4(clamp(result, -65504.0f, 65504.0f));
 }
 """#
