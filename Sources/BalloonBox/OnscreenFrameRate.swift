@@ -436,18 +436,47 @@ enum OnscreenFrameRate {
             state.selection = id
             state.isPaused = false
         }
-        for (name, target, summary, setup) in [
-            ("round-open-inflate", balloon.air(at: .max), "Running: open balloon pumped from slack toward MAX at 5 L/s", nil),
-            ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open", nil),
+        // The fourth pass lets the gas out to Normal, then rests a fixed box on the top and pumps toward MAX: Donut and
+        // Treble dent under it (BB-D36), each new dent solved off the main actor; Round v11 holds the gas at the box.
+        let addFixedPropOnTop = { @MainActor () -> Void in
+            state.isPaused = true
+            state.removeObjectsFromScene(Set(state.objects.map(\.id)).subtracting([id]))
+            // Paused, the gas goes straight to the target.
+            state.setInflationTarget(balloon.air(at: .normal), for: id)
+            let box = state.add(.box)
+            if let placed = state.workspaceObject(id), let size = state.workspaceObject(box)?.size,
+               let wall = balloon.contactSurface(air: balloon.air(at: .normal)) {
+                // 2 mm above the Normal wall's highest point, which the growing wall then presses into.
+                var top = SIMD3<Double>(repeating: -.infinity)
+                for face in wall.triangles.indices {
+                    let t = wall[face]
+                    for p in [t.a, t.b, t.c] where p.y > top.y { top = p }
+                }
+                state.setPosition([placed.position.x + Float(top.x), placed.position.y + Float(top.y) + size.y / 2 + 0.002,
+                                   placed.position.z + Float(top.z)], for: box)
+            }
+            state.setFixed(true, for: box)
+            state.selection = id
+            state.isPaused = false
+        }
+        // The last column: whether the gas moves on most refreshes, so the viewport's lag behind it can be required.
+        // Under the fixed box it moves in a few steps, each published once its dent is solved.
+        for (name, target, summary, setup, movesSteadily) in [
+            ("round-open-inflate", balloon.air(at: .max), "Running: open balloon pumped from slack toward MAX at 5 L/s", nil, true),
+            ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open", nil,
+             true),
             ("round-open-inflate-free-prop", balloon.air(at: .max),
-             "Running: pumped from slack toward MAX at 5 L/s with a free box beside it (contact lockstep)", addFreeProp),
-        ] as [(String, Double, String, (@MainActor () -> Void)?)] {
+             "Running: pumped from slack toward MAX at 5 L/s with a free box beside it (contact lockstep)", addFreeProp, true),
+            ("round-open-inflate-fixed-prop-on-top", balloon.air(at: .max),
+             "Running: pumped from Normal toward MAX at 5 L/s under a fixed box resting on the top (dent or hold)",
+             addFixedPropOnTop, false),
+        ] as [(String, Double, String, (@MainActor () -> Void)?, Bool)] {
             setup?()
             state.setInflationTarget(target, for: id)
             let before = state.workspaceObject(id)?.inflation?.air ?? 0
             var changes = 0
             var last = before
-            var refreshes = 0
+            var refreshes = 0, sampledAt = 0
             var lags: [Double] = []
             try await measure(name, summary, { _ in
                 refreshes += 1
@@ -456,14 +485,18 @@ enum OnscreenFrameRate {
                 if air != last { changes += 1 }
                 last = air
                 // The mesh is built in the background, so the viewport trails the gas; measure by how many refreshes.
-                if refreshes % 30 == 0, step > 0, let shown = viewport.shownRoundOpenAir(for: id) {
+                // The first change at least 30 refreshes after the last sample: under the lockstep the gas does not
+                // change on every refresh, so a fixed stride can miss every change.
+                if refreshes - sampledAt >= 30, step > 0, let shown = viewport.shownRoundOpenAir(for: id) {
                     lags.append(abs(air - shown) / step)
+                    sampledAt = refreshes
                 }
             }, {
                 let sorted = lags.sorted()
                 return ["loadSeconds": String(format: "%.2f", loadSeconds),
                         "gasLitres": String(format: "%.3f → %.3f", before * 1000, last * 1000),
                         "displayFramesWithGasChange": "\(changes)",
+                        "gasHeldByFixedProp": "\(state.inflationStoppedIDs.contains(id))",
                         "viewportTrailsGasByRefreshes": sorted.isEmpty ? "unsampled" : String(
                             format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),
                         "paused": "\(state.isPaused)"]
@@ -483,7 +516,9 @@ enum OnscreenFrameRate {
                                            "the gas readouts and position and rotation fields show values: \(texts)")
             }
             let median = lags.sorted().dropFirst(lags.count / 2).first ?? .infinity
-            try OffscreenCheck.require(changes > 0 && median <= 3,
+            // Under the fixed box, a wall that cannot dent further (or Round v11's rigid wall) holds the gas instead.
+            let held = state.inflationStoppedIDs.contains(id)
+            try OffscreenCheck.require(movesSteadily ? changes > 0 && median <= 3 : changes > 0 || held,
                                        "\(name): the viewport follows the gas within 3 refreshes (median \(median))")
         }
         state.isPaused = true
