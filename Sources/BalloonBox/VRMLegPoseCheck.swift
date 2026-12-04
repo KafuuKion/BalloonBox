@@ -100,5 +100,251 @@ enum VRMLegPoseCheck {
     private static func snapshot(_ stage: VRMPhotoStage, _ limb: VRMLimbPose.Limb) throws -> VRMLimbPose.Snapshot {
         try OffscreenCheck.value(stage.limbPoseSnapshot(limb), "read the actual \(limb) joint chain")
     }
+
+    /// BX-40: playback is transport, not an edit. Undo, redo and history jumps keep each person's motion time
+    /// and playing state unless the crossed rows changed that person's motion: a new clip, a scrub, or the
+    /// person leaving and returning. Two people share one humanoid VRM; the clips are written here.
+    static func checkMotionHistory(model: URL) async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BalloonBox-MotionHistory-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let swing = folder.appendingPathComponent("swing.vrma"), wave = folder.appendingPathComponent("wave.vrma")
+        try writeArmMotion(to: swing, duration: 2, degrees: 50)
+        try writeArmMotion(to: wave, duration: 3, degrees: -35)
+
+        let scene = SceneState()
+        scene.isPaused = true
+        try await scene.importVRM(from: model)
+        try await scene.importVRM(from: model)
+        let stage = scene.vrm
+        let ids = stage.characterIDs
+        try OffscreenCheck.require(ids.count == 2, "place two people from the same VRM")
+        let (a, b) = (ids[0], ids[1])
+        try await stage.loadMotion(from: swing, for: a)
+        try await stage.loadMotion(from: swing, for: b)
+        let prop = scene.add(.sphere)
+        let photo = PhotoBackground()
+        photo.presentVRM(camera: scene.editorCamera)
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install history for two people with motions")
+
+        func time(_ id: UUID) -> Double { stage.motion(for: id)?.time ?? -1 }
+        func duration(_ id: UUID) -> Double { stage.motion(for: id)?.duration ?? -1 }
+        func playing(_ id: UUID) -> Bool { stage.isPlayingMotion(for: id) }
+        func run(_ seconds: Double) {
+            for _ in 0..<Int((seconds * 60).rounded()) {
+                scene.advanceMotionPlayback(by: 1.0 / 60)
+                scene.advance(by: 1.0 / 60)
+            }
+        }
+        func moveProp(_ x: Float) { scene.edit("移动球体") { scene.setPosition([x, 0.36, 0], for: prop) } }
+        func propX() -> Float? { scene.objects.first { $0.id == prop }?.position.x }
+        // The displayed body: every posed vertex the viewport and photography draw.
+        func pose(_ id: UUID) throws -> [SIMD3<Float>] {
+            let subject = try OffscreenCheck.value(stage.subject(withID: id), "read the posed person")
+            return try subject.photoObjects().flatMap { part in
+                part.mesh.positions.map { part.position + part.orientation.act($0 * part.size) }
+            }
+        }
+        func gap(_ first: [SIMD3<Float>], _ second: [SIMD3<Float>]) -> Float {
+            first.count == second.count ? zip(first, second).map { simd_distance($0, $1) }.max() ?? 0 : .infinity
+        }
+
+        // One person plays, the other pauses mid-way; undo and redo a prop material and the other person's move.
+        stage.setMotionPlaying(true, for: a)
+        stage.setMotionPlaying(true, for: b)
+        run(0.5)
+        let bStart = try OffscreenCheck.value(stage.subject(withID: b)?.position, "read the second person's place")
+        scene.edit("移动人物") { scene.setPosition(bStart + [0, 0, 0.3], for: b) }
+        run(0.25)
+        let boundaryPose = try pose(a)
+        let glass = PhotoObjectMaterial.custom(PhotoMaterialChoice.startingParameters(for: .sphere, current: nil))
+        scene.edit("选中物体的摄影材质") { photo.setPhotoMaterial(glass, for: prop) }
+        run(0.4)
+        stage.setMotionPlaying(false, for: b)
+        let bPaused = time(b)
+        run(0.1)
+        var aTime = time(a)
+        let aPose = try pose(a)
+        try history.undoNow()
+        let aGap = gap(try pose(a), aPose)
+        try OffscreenCheck.require(photo.photoMaterials[prop] == nil, "undo removes the prop material")
+        try OffscreenCheck.require(time(a) == aTime && playing(a) && aGap < 1e-4 && gap(boundaryPose, aPose) > 0.01,
+                                   "undoing a material edit keeps the playing motion's time, frame and playback")
+        try OffscreenCheck.require(time(b) == bPaused && !playing(b), "the person paused mid-way keeps that time, paused")
+        run(0.2)
+        try OffscreenCheck.require(time(a) > aTime && time(b) == bPaused, "after undo the playing motion goes on")
+        aTime = time(a)
+        try history.undoNow()
+        try OffscreenCheck.require(stage.subject(withID: b)?.position == bStart && time(b) == bPaused && !playing(b) &&
+                                   time(a) == aTime && playing(a), "undoing the other person's move keeps both motion times")
+        try history.redoNow()
+        try history.redoNow()
+        try OffscreenCheck.require(stage.subject(withID: b)?.position == bStart + [0, 0, 0.3] && photo.photoMaterials[prop] == glass &&
+                                   time(a) == aTime && playing(a) && time(b) == bPaused,
+                                   "redo reapplies both edits and keeps both motion times")
+
+        // The rate is restored; the time and playback are not.
+        scene.setVRMMotionSpeed(2, for: a)
+        run(0.3)
+        aTime = time(a)
+        try history.undoNow()
+        try OffscreenCheck.require(stage.motionIgnoringTime(for: a)?.speed == 1 && time(a) == aTime && playing(a),
+                                   "undoing the rate restores 1x and keeps the time and playback")
+
+        // Running physics is a recorded edit. Undo under it returns the springs to the boundary; the motion plays on.
+        scene.togglePhysicsPaused()
+        try OffscreenCheck.require(!scene.isPaused, "continue physics as one action")
+        run(0.3)
+        let steps = stage.springStepCounts[a]
+        moveProp(-1.2)
+        run(0.3)
+        aTime = time(a)
+        try history.undoNow()
+        try OffscreenCheck.require(!scene.isPaused && propX() == -0.82 && time(a) == aTime && playing(a),
+                                   "undo while physics runs keeps the motion time and playback")
+        if let steps {
+            try OffscreenCheck.require(stage.springStepCounts[a] == steps, "the springs return to the restored physics")
+        }
+        run(0.2)
+        aTime = time(a)
+        try history.undoNow()
+        try OffscreenCheck.require(scene.isPaused && time(a) == aTime && playing(a),
+                                   "undoing continue physics pauses physics, not the motion")
+        run(0.2)
+        try OffscreenCheck.require(time(a) > aTime, "the motion plays under the global pause")
+
+        // A save while playing holds that frame. Undoing the only edit since returns to it, so nothing is unsaved.
+        let saved = try scene.makeProjectDocument(photography: photo)
+        scene.rememberSavedPlayback(of: saved)
+        run(0.3)
+        let playedOn = try scene.makeProjectDocument(photography: photo, holdingPlayback: true)
+        moveProp(-1.6)
+        let edited = try scene.makeProjectDocument(photography: photo, holdingPlayback: true)
+        run(0.2)
+        try history.undoNow()
+        let undone = try scene.makeProjectDocument(photography: photo, holdingPlayback: true)
+        try OffscreenCheck.require(playedOn == saved && edited != saved && undone == saved && playing(a),
+                                   "a playing motion is not a change, and undoing the only edit since the save is unchanged")
+
+        // A scrub sets the time. A jump across unrelated rows keeps playback. A jump across the scrub lands on the
+        // chosen row's recorded time, paused; undoing the scrub itself restores the time it started from, paused.
+        moveProp(-1.1)
+        let rowEnd = time(a)
+        let beforeScrubRow = history.cursor
+        run(0.1)
+        let beforeScrub = time(a)
+        stage.holdMotionPlayback(true, for: a)
+        scene.edit("调整动作时点") { stage.setMotionTime(1.5, for: a) }
+        stage.holdMotionPlayback(false, for: a)
+        run(0.2)
+        moveProp(-1.3)
+        run(0.1)
+        moveProp(-1.4)
+        let afterMovesTime = time(a)
+        run(0.2)
+        aTime = time(a)
+        try await history.jump(to: beforeScrubRow + 1)
+        try OffscreenCheck.require(propX() == -1.1 && time(a) == aTime && playing(a),
+                                   "a jump back across two prop moves keeps the playing motion")
+        try await history.jump(to: beforeScrubRow + 3)
+        try OffscreenCheck.require(propX() == -1.4 && time(a) == aTime && playing(a),
+                                   "a jump forward across the same moves keeps it too")
+        try await history.jump(to: beforeScrubRow)
+        try OffscreenCheck.require(time(a) == rowEnd && !playing(a), "a jump back across the scrub restores the row's recorded time, paused")
+        try await history.jump(to: beforeScrubRow + 3)
+        try OffscreenCheck.require(time(a) == afterMovesTime && !playing(a),
+                                   "a jump forward across the scrub restores the recorded time, paused")
+        stage.setMotionPlaying(true, for: a)
+        run(0.2)
+        try history.undoNow()
+        try history.undoNow()
+        try OffscreenCheck.require(propX() == -1.1 && playing(a), "undoing both moves keeps the motion playing")
+        try history.undoNow()
+        try OffscreenCheck.require(time(a) == beforeScrub && !playing(a), "undoing the scrub restores the time it started from, paused")
+
+        // A person who leaves and returns comes back at the recorded time, paused; the other person is untouched.
+        stage.setMotionPlaying(true, for: a)
+        stage.setMotionPlaying(true, for: b)
+        run(0.3)
+        let atRemoval = time(a)
+        try OffscreenCheck.require(history.removeSceneObjects([a]) && !stage.contains(a), "remove the playing person")
+        run(0.2)
+        var bTime = time(b)
+        try history.undoNow()
+        try OffscreenCheck.require(stage.contains(a) && time(a) == atRemoval && !playing(a) && time(b) == bTime && playing(b),
+                                   "undoing the removal restores the person at the recorded time, paused")
+        try history.redoNow()
+        try OffscreenCheck.require(!stage.contains(a) && playing(b), "redo removes the person again")
+        try history.undoNow()
+        try OffscreenCheck.require(time(a) == atRemoval && !playing(a), "the second undo restores the same recorded time")
+        stage.setMotionPlaying(false, for: b)
+
+        // A new clip replaces the motion; undo brings back the old clip at the time it was replaced, paused.
+        stage.setMotionPlaying(true, for: a)
+        run(0.3)
+        let atImport = time(a)
+        try await scene.asyncEdit("导入人物动作") { try await stage.loadMotion(from: wave, for: a) }
+        try OffscreenCheck.require(duration(a) == 3 && time(a) == 0 && !playing(a), "a new clip opens paused at its start")
+        stage.setMotionPlaying(true, for: a)
+        run(0.4)
+        bTime = time(b)
+        try history.undoNow()
+        try OffscreenCheck.require(duration(a) == 2 && time(a) == atImport && !playing(a) && time(b) == bTime,
+                                   "undoing the clip import restores the old clip at its recorded time, paused")
+        try history.redoNow()
+        try OffscreenCheck.require(duration(a) == 3 && time(a) == 0 && !playing(a), "redo restores the new clip at its recorded start")
+        let springs = steps.map { "springs returned to step \($0)" } ?? "this model has no springs"
+        print("Motion history kept playback across undo, redo and jumps over unrelated edits for one of two people, under running (\(springs)) and paused physics, and restored it across a scrub, a new clip and a removal.")
+    }
+
+    /// A small VRMC_vrm_animation 1.0 clip: both upper arms raise steadily and the spine leans, so any two
+    /// times show different poses.
+    private static func writeArmMotion(to url: URL, duration: Float, degrees: Float) throws {
+        func turn(_ angle: Float) -> [Float] {
+            let half = angle * .pi / 360
+            return [0, 0, sin(half), cos(half)]
+        }
+        let times: [Float] = [0, duration / 2, duration]
+        func ramp(_ angle: Float) -> [Float] { turn(0) + turn(angle / 2) + turn(angle) }
+        let tracks: [(node: Int, keys: [Float])] = [(1, ramp(degrees / 6)), (2, ramp(degrees)), (3, ramp(-degrees))]
+        var binary = Data()
+        for values in [times] + tracks.map(\.keys) {
+            values.withUnsafeBufferPointer { binary.append(Data(buffer: $0)) }
+        }
+        let keyBytes = 16 * times.count
+        let description: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "scene": 0, "scenes": [["nodes": [0]]],
+            "nodes": [["name": "hips", "children": [1]], ["name": "spine", "children": [2, 3]],
+                      ["name": "leftUpperArm"], ["name": "rightUpperArm"]],
+            "extensionsUsed": ["VRMC_vrm_animation"],
+            "extensions": ["VRMC_vrm_animation": ["specVersion": "1.0", "humanoid": ["humanBones": [
+                "hips": ["node": 0], "spine": ["node": 1], "leftUpperArm": ["node": 2], "rightUpperArm": ["node": 3],
+            ]]]],
+            "buffers": [["byteLength": binary.count]],
+            "bufferViews": [["buffer": 0, "byteOffset": 0, "byteLength": 4 * times.count]] + tracks.indices.map {
+                ["buffer": 0, "byteOffset": 4 * times.count + keyBytes * $0, "byteLength": keyBytes]
+            },
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": times.count, "type": "SCALAR",
+                           "min": [0], "max": [Double(duration)]]] + tracks.indices.map {
+                ["bufferView": 1 + $0, "componentType": 5126, "count": times.count, "type": "VEC4"]
+            },
+            "animations": [[
+                "channels": tracks.indices.map { ["sampler": $0, "target": ["node": tracks[$0].node, "path": "rotation"]] },
+                "samplers": tracks.indices.map { ["input": 0, "output": 1 + $0, "interpolation": "LINEAR"] },
+            ]],
+        ]
+        var json = try JSONSerialization.data(withJSONObject: description, options: [.sortedKeys])
+        while !json.count.isMultiple(of: 4) { json.append(0x20) }
+        while !binary.count.isMultiple(of: 4) { binary.append(0) }
+        var glb = Data()
+        func word(_ value: Int) { withUnsafeBytes(of: UInt32(value).littleEndian) { glb.append(contentsOf: $0) } }
+        word(0x46546c67); word(2); word(28 + json.count + binary.count)
+        word(json.count); word(0x4e4f534a); glb.append(json)
+        word(binary.count); word(0x004e4942); glb.append(binary)
+        try glb.write(to: url)
+    }
 }
 #endif

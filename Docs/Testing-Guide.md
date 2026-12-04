@@ -69,7 +69,7 @@ out="$(mktemp -d)"
 | 估光、阴影、接收面、材质 | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check`（`$out [depth.heic]`），`--offscreen-photo-material-light-check $out [气球.usdz]` | |
 | 遮挡蒙版 | `--offscreen-photo-occlusion-mask-check <深度照片> $out` | iPhone 人像 |
 | 面板呈现（HDR／SDR） | `--offscreen-photo-present-check <深度照片> $out` | |
-| VRM | `--offscreen-vrm-photo-check`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check`、`--offscreen-vrm-spring-photo`、`--offscreen-vrm-spring-collider-check` | 合成 VRM 或 Alicia |
+| VRM | `--offscreen-vrm-photo-check`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check`、`--offscreen-vrm-spring-photo`、`--offscreen-vrm-spring-collider-check` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成 |
 
 完整列表和参数见 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift)。最近一次全量回归是 43 条全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
 
