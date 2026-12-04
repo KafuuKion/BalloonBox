@@ -202,6 +202,7 @@ struct ShellOpenInflation: Sendable {
                                          lowerVolumes: (restVolume, lower.volume),
                                          upper: (.init(volume: upper.volume, positions: upper.positions),
                                                  .init(volume: table.last!.volume, positions: table.last!.positions)),
+                                         between: table[firstAbove..<Swift.max(firstAbove, table.count - 1)].map { .init(volume: $0.volume, positions: $0.positions) },
                                          starts: [.puffed: [shell.rest], .normal: normalStarts, .max: [table.last!.positions]],
                                          levels: Self.subdivisionLevels)
         display = drawn

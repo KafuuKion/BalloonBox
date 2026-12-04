@@ -31,6 +31,9 @@ struct ShellOpenDisplay: Sendable {
     private let normalDrawn: [SIMD3<Double>]
     /// From Normal to MAX: the moves from the physics' pose to the approved surface at Normal and at MAX.
     private let corrections: [(logVolume: Double, offsets: [SIMD3<Double>])]
+    /// Where the blended corrections would fold or sharply bend the surface between Normal and MAX (Treble's eye): the
+    /// vertices, how strongly each is smoothed (fading over a few rings), and their neighbours.
+    private let smoothing: (vertices: [Int32], weights: [Double], neighbours: [[Int32]])
     /// P as drawn, the start of both the straight segment and the slack one.
     private let slackPuffed: [SIMD3<Double>]
     private let slackDeflated: [SIMD3<Double>]
@@ -47,12 +50,12 @@ struct ShellOpenDisplay: Sendable {
         var positions: [SIMD3<Double>]
     }
 
-    /// `lowerVolumes` are the volumes at P and at Normal from below; `upper` the poses at Normal from above and at MAX.
-    /// `starts` gives, per approved endpoint, the poses its registration may start from (scaled to its size); the one
+    /// `lowerVolumes` are the volumes at P and at Normal from below; `upper` the poses at Normal from above and at MAX;
+    /// `between` physics poses between those two, where the drawn surface is checked for folds. `starts` gives, per approved endpoint, the poses its registration may start from (scaled to its size); the one
     /// that lands closest is kept.
     init(shell: InflationShell, source: ShellOpenSource, cut: Double, outer: [RoundOpenSource.Endpoint: ShellWalls.Wall],
          surfaces: [RoundOpenSource.Endpoint: TriangleTree], innerPuffed: ShellWalls.Wall,
-         lowerVolumes: (puffed: Double, normal: Double), upper: (normal: Key, max: Key),
+         lowerVolumes: (puffed: Double, normal: Double), upper: (normal: Key, max: Key), between: [Key],
          starts: [RoundOpenSource.Endpoint: [[SIMD3<Double>]]], levels: Int) throws {
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: levels)
         self.stencil = stencil
@@ -80,6 +83,28 @@ struct ShellOpenDisplay: Sendable {
             let drawn = stencil.apply(key.positions), target = targets[endpoint]!
             return (Foundation.log(key.volume), drawn.indices.map { stencil.boundary[$0] ? .zero : target[$0] - drawn[$0] })
         }
+
+        // Between Normal and MAX the two corrections, blended over the physics, can fold the surface where they are
+        // large and the physics turns (Treble's eye, which the physics squeezes and the approved shapes keep open).
+        // Mark the corners of every pair bent past 60° on the way, and the rings around them.
+        let pleats = Pleats(stencil.triangles)
+        let (o0, o1) = (corrections[0].offsets, corrections[1].offsets)
+        let (low, high) = (Foundation.cbrt(upper.normal.volume), Foundation.cbrt(upper.max.volume))
+        var level = [Int](repeating: Int.max, count: stencil.vertexCount)
+        var front: [Int32] = []
+        for key in between {
+            let w = Swift.min(Swift.max((Foundation.cbrt(key.volume) - low) / Swift.max(high - low, 1e-12), 0), 1)
+            let surface = zip(stencil.apply(key.positions), zip(o0, o1)).map { $0 + $1.0 + w * ($1.1 - $1.0) }
+            for v in pleats.sharpCorners(surface) where level[Int(v)] != 0 { level[Int(v)] = 0; front.append(v) }
+        }
+        for ring in 1...Self.smoothingRings {
+            var next: [Int32] = []
+            for v in front { for j in fineNeighbours[Int(v)] where level[Int(j)] == Int.max { level[Int(j)] = ring; next.append(j) } }
+            front = next
+        }
+        let region = level.indices.filter { level[$0] != Int.max && !stencil.boundary[$0] }
+        smoothing = (region.map(Int32.init), region.map { 1 - Double(level[$0]) / Double(Self.smoothingRings + 1) },
+                     region.map { fineNeighbours[$0] })
 
         // Slack: P as drawn, and each of its points carried to D: scaled by the walls' extents above the cut, then
         // onto D's outer wall. The cut loop stays on the bead.
@@ -165,6 +190,8 @@ struct ShellOpenDisplay: Sendable {
         /// Normal from above and MAX.
         var correctionLogVolumes: [Double]
         var correctionOffsets: [[SIMD3<Double>]]
+        var smoothVertices: [Int32]
+        var smoothWeights: [Double]
         var slackPuffed: [SIMD3<Double>]
         var slackDeflated: [SIMD3<Double>]
         var loopCentre: SIMD3<Double>
@@ -177,6 +204,7 @@ struct ShellOpenDisplay: Sendable {
     var snapshot: Snapshot {
         Snapshot(levels: levels, restThickness: restThickness, mouthRadius: mouthRadius,
                  lowerLogVolumes: lowerLogVolumes, normalDrawn: normalDrawn, correctionLogVolumes: corrections.map(\.logVolume), correctionOffsets: corrections.map(\.offsets),
+                 smoothVertices: smoothing.vertices, smoothWeights: smoothing.weights,
                  slackPuffed: slackPuffed, slackDeflated: slackDeflated, loopCentre: loopCentre,
                  beadPositions: bead.positions, beadNormals: bead.normals, beadIndices: bead.indices, joins: joins)
     }
@@ -189,7 +217,9 @@ struct ShellOpenDisplay: Sendable {
         guard s.lowerLogVolumes.count == 2, s.normalDrawn.count == count, s.correctionLogVolumes.count == 2, s.correctionOffsets.count == 2,
               s.correctionOffsets.allSatisfy({ $0.count == count }), s.slackPuffed.count == count, s.slackDeflated.count == count,
               s.beadNormals.count == s.beadPositions.count, s.beadIndices.count % 3 == 0, s.joins.count % 3 == 0,
-              (s.beadIndices + s.joins).allSatisfy({ $0 < vertexLimit }) else { return nil }
+              (s.beadIndices + s.joins).allSatisfy({ $0 < vertexLimit }), s.smoothWeights.count == s.smoothVertices.count,
+              s.smoothVertices.allSatisfy({ $0 >= 0 && Int($0) < count && !stencil.boundary[Int($0)] }),
+              s.smoothWeights.allSatisfy({ $0 >= 0 && $0 <= 1 }) else { return nil }
         self.stencil = stencil
         levels = s.levels
         restThickness = s.restThickness
@@ -197,6 +227,8 @@ struct ShellOpenDisplay: Sendable {
         lowerLogVolumes = s.lowerLogVolumes
         normalDrawn = s.normalDrawn
         corrections = zip(s.correctionLogVolumes, s.correctionOffsets).map { ($0, $1) }
+        let neighbours = s.smoothVertices.isEmpty ? [] : Self.neighbours(stencil.triangles, count: count)
+        smoothing = (s.smoothVertices, s.smoothWeights, s.smoothVertices.map { neighbours[Int($0)] })
         slackPuffed = s.slackPuffed
         restArea = Self.vertexAreas(s.slackPuffed, stencil)
         slackDeflated = s.slackDeflated
@@ -230,7 +262,29 @@ struct ShellOpenDisplay: Sendable {
         }
         let (a, b) = (corrections[0], corrections[1])
         let w = share(a.logVolume, b.logVolume)
-        return zip(stencil.apply(nodes), zip(a.offsets, b.offsets)).map { $0 + $1.0 + w * ($1.1 - $1.0) }
+        var offsets = zip(a.offsets, b.offsets).map { $0 + w * ($1 - $0) }
+        smooth(&offsets, strength: Swift.min(1, 8 * w * (1 - w)))
+        return zip(stencil.apply(nodes), offsets).map { $0 + $1 }
+    }
+
+    static let smoothingRings = 6
+    static let smoothingSteps = 40
+
+    /// Smooths the blended correction among neighbours where it would fold the surface: Jacobi steps halfway to the
+    /// neighbours' mean, scaled by each vertex's weight and by `strength`, which is 0 at Normal and at MAX so both
+    /// stay on their approved surfaces.
+    private func smooth(_ offsets: inout [SIMD3<Double>], strength: Double) {
+        guard strength > 0, !smoothing.vertices.isEmpty else { return }
+        var next = [SIMD3<Double>](repeating: .zero, count: smoothing.vertices.count)
+        for _ in 0..<Self.smoothingSteps {
+            for (i, v) in smoothing.vertices.enumerated() {
+                let ring = smoothing.neighbours[i]
+                var sum = SIMD3<Double>.zero
+                for j in ring { sum += offsets[Int(j)] }
+                next[i] = offsets[Int(v)] + 0.5 * strength * smoothing.weights[i] * (sum / Double(Swift.max(ring.count, 1)) - offsets[Int(v)])
+            }
+            for (i, v) in smoothing.vertices.enumerated() { offsets[Int(v)] = next[i] }
+        }
     }
 
     func slackSurface(collapse: Double) -> [SIMD3<Double>] {
@@ -431,6 +485,16 @@ struct ShellOpenDisplay: Sendable {
 
         private func normals(_ x: [SIMD3<Double>]) -> [SIMD3<Double>] {
             triangles.map { t in simd_cross(x[Int(t.y)] - x[Int(t.x)], x[Int(t.z)] - x[Int(t.x)]) }
+        }
+
+        /// Corners of the neighbouring triangles bent past 60° in `x` (or degenerate).
+        func sharpCorners(_ x: [SIMD3<Double>]) -> [Int32] {
+            let n = normals(x).map { simd_length_squared($0) > 0 ? simd_normalize($0) : $0 }
+            var corners: [Int32] = []
+            for (f, g) in pairs where simd_dot(n[f], n[g]) < 0.5 {
+                for t in [triangles[f], triangles[g]] { corners += [t.x, t.y, t.z] }
+            }
+            return corners
         }
 
         /// Neighbouring triangles facing apart in `x`.
