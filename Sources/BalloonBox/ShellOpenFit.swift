@@ -199,6 +199,9 @@ enum ShellOpenFit {
         log?(String(format: "start: cost %.4e", cost))
         var damping = 1e-2
         var done = 0
+        // Iterations in a row that each gained under 0.1%. Near the optimum LM steps keep failing and fall back to
+        // pumping from rest (Treble: 0.03% for ten minutes), so two such iterations end the fit.
+        var slow = 0
         for iteration in 0..<iterations {
             try Task.checkCancellation()
             let s = shell(q)
@@ -239,7 +242,9 @@ enum ShellOpenFit {
             log?(String(format: "iteration %d: cost %.4e, limit %.0f, pressures %@ kPa, %d trials, %d pumps, %.1f s", iteration, cost,
                         Foundation.exp(q.logLimit), solved.map { String(format: "%.2f", $0.pressure / 1000) }.joined(separator: "/"),
                         tries, pumps, Date().timeIntervalSince(started)))
-            if !improved || before - cost < 1e-4 * before { break }
+            guard improved else { break }
+            slow = before - cost < 1e-3 * before ? slow + 1 : 0
+            if slow == 2 { break }
         }
         let s = shell(q)
         return Result(stiffness: s.stiffness, limit: s.limit, equilibria: solved, distances: ev.distances, iterations: done)

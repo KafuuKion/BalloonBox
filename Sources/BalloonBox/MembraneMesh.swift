@@ -283,12 +283,21 @@ enum SurfaceCoarsener {
     /// without folding either triangle.
     static func flipTowardEvenValence(_ mesh: inout Result) {
         var faceOfEdge: [SIMD2<Int32>: [Int]] = [:]
+        // Edges in the order the triangles first name them: each flip changes the valences later flips weigh, so the
+        // visiting order must not depend on the dictionary's per-process hashing.
+        var edges: [SIMD2<Int32>] = []
         func key(_ a: Int32, _ b: Int32) -> SIMD2<Int32> { a < b ? [a, b] : [b, a] }
-        for (index, f) in mesh.triangles.enumerated() { for k in 0..<3 { faceOfEdge[key(f[k], f[(k + 1) % 3]), default: []].append(index) } }
+        for (index, f) in mesh.triangles.enumerated() {
+            for k in 0..<3 {
+                let edge = key(f[k], f[(k + 1) % 3])
+                if faceOfEdge[edge] == nil { edges.append(edge) }
+                faceOfEdge[edge, default: []].append(index)
+            }
+        }
         var valence = [Int](repeating: 0, count: mesh.vertices.count)
-        for edge in faceOfEdge.keys { valence[Int(edge.x)] += 1; valence[Int(edge.y)] += 1 }
+        for edge in edges { valence[Int(edge.x)] += 1; valence[Int(edge.y)] += 1 }
         func ideal(_ v: Int32) -> Int { mesh.boundary[Int(v)] ? 4 : 6 }
-        for edge in Array(faceOfEdge.keys) {
+        for edge in edges {
             guard let owners = faceOfEdge[edge], owners.count == 2 else { continue }
             let f0 = mesh.triangles[owners[0]], f1 = mesh.triangles[owners[1]]
             func opposite(_ f: SIMD3<Int32>) -> Int32? { [f.x, f.y, f.z].first { $0 != edge.x && $0 != edge.y } }

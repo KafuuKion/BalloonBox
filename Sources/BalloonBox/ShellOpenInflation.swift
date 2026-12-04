@@ -449,7 +449,7 @@ enum ShellWalls {
         }
         var groups: [Int32: [SIMD3<Int32>]] = [:]
         for t in triangles { groups[find(t.x), default: []].append(t) }
-        return Array(groups.values)
+        return groups.keys.sorted().map { groups[$0]! }
     }
 
     static func compact(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> (vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) {
@@ -474,7 +474,11 @@ enum ShellWalls {
         var directed = Set<SIMD2<Int32>>()
         for t in f { directed.insert([t.x, t.y]); directed.insert([t.y, t.z]); directed.insert([t.z, t.x]) }
         var centre = SIMD3<Double>.zero, count = 0.0
-        for e in directed where !directed.contains([e.y, e.x]) { centre += v[Int(e.x)]; count += 1 }
+        for t in f {
+            for e in [SIMD2(t.x, t.y), SIMD2(t.y, t.z), SIMD2(t.z, t.x)] where !directed.contains([e.y, e.x]) {
+                centre += v[Int(e.x)]; count += 1
+            }
+        }
         if count > 0 { centre /= count }
         var volume = 0.0, area = 0.0
         for t in f {

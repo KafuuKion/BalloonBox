@@ -59,14 +59,20 @@ struct ShellOpenDisplay: Sendable {
         self.levels = levels
 
         // Where each node lies on each approved outer wall: the membrane registered as a whole from the best of its
-        // starts, then each drawn vertex by the little that is left.
+        // starts, then each drawn vertex by the little that is left, then slid along the wall so its move from the
+        // physics' pose there varies smoothly.
         var targets: [RoundOpenSource.Endpoint: [SIMD3<Double>]] = [:]
+        let physics: [RoundOpenSource.Endpoint: [SIMD3<Double>]] = [.puffed: shell.rest, .normal: upper.normal.positions,
+                                                                     .max: upper.max.positions]
+        let fineNeighbours = Self.neighbours(stencil.triangles, count: stencil.vertexCount)
         for endpoint in [RoundOpenSource.Endpoint.puffed, .normal, .max] {
             let surface = surfaces[endpoint]!
             let coarse = Self.registered(onto: surface, rest: shell.rest, starts: starts[endpoint]!, triangles: shell.triangles,
                                          fixed: shell.fixed)
-            targets[endpoint] = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
-                                              onto: surface, rounds: [1, 0.3, 0.1])
+            let fine = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
+                                     onto: surface, rounds: [1, 0.3, 0.1])
+            targets[endpoint] = Self.relaxed(fine, reference: stencil.apply(physics[endpoint]!), neighbours: fineNeighbours,
+                                             triangles: stencil.triangles, fixed: stencil.boundary, onto: surface)
         }
         lowerLogVolumes = [Foundation.log(lowerVolumes.puffed), Foundation.log(lowerVolumes.normal)]
         normalDrawn = targets[.normal]!
@@ -300,14 +306,7 @@ struct ShellOpenDisplay: Sendable {
     static func register(_ x: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool], onto surface: TriangleTree,
                          rounds: [Double]) -> [SIMD3<Double>] {
         let n = x.count
-        var neighbours = [[Int32]](repeating: [], count: n)
-        for t in triangles {
-            for k in 0..<3 {
-                neighbours[Int(t[k])].append(t[(k + 1) % 3])
-                neighbours[Int(t[(k + 1) % 3])].append(t[k])
-            }
-        }
-        neighbours = neighbours.map { Array(Set($0)) }
+        let neighbours = Self.neighbours(triangles, count: n)
         let free = (0..<n).filter { !fixed[$0] }
         var d = [SIMD3<Double>](repeating: .zero, count: n)
         var weight = [Double](repeating: 0, count: n)
@@ -315,6 +314,7 @@ struct ShellOpenDisplay: Sendable {
         let sampleStride = Swift.max(1, surface.vertices.count / Swift.max(2 * free.count, 1))
         let samples = Array(stride(from: 0, to: surface.vertices.count, by: sampleStride))
         let surfaceNormals = ShellOpenFit.vertexNormals(surface.vertices, surface.triangles)
+        let pleats = Pleats(triangles)
         for stiffness in rounds {
             let current = zip(x, d).map { $0 + $1 }
             let normals = ShellOpenFit.vertexNormals(current, triangles)
@@ -400,8 +400,132 @@ struct ShellOpenDisplay: Sendable {
                 for v in free { p[v] = r[v] + beta * p[v] }
                 rr = next
             }
+            // Where the round folded two neighbouring triangles against each other (pulled across Treble's inner
+            // fold or eye rim), their corners keep the last round's place.
+            var moved = zip(x, d).map { $0 + $1 }
+            pleats.undo(&moved, to: current)
+            d = zip(moved, x).map { $0 - $1 }
         }
         return zip(x, d).map { $0 + $1 }
+    }
+
+    /// Triangles that share an edge, to keep registration from pleating the surface: two neighbours facing apart
+    /// lie folded onto each other, which shows as a crease at the endpoint and as a fin once the correction is
+    /// carried to another pose.
+    struct Pleats {
+        let triangles: [SIMD3<Int32>]
+        let pairs: [(Int, Int)]
+
+        init(_ triangles: [SIMD3<Int32>]) {
+            self.triangles = triangles
+            var pairs: [(Int, Int)] = []
+            var firstFace: [UInt64: Int] = [:]
+            for (f, t) in triangles.enumerated() {
+                for k in 0..<3 {
+                    let (a, b) = (UInt64(Swift.min(t[k], t[(k + 1) % 3])), UInt64(Swift.max(t[k], t[(k + 1) % 3])))
+                    if let other = firstFace.removeValue(forKey: a << 32 | b) { pairs.append((other, f)) } else { firstFace[a << 32 | b] = f }
+                }
+            }
+            self.pairs = pairs
+        }
+
+        private func normals(_ x: [SIMD3<Double>]) -> [SIMD3<Double>] {
+            triangles.map { t in simd_cross(x[Int(t.y)] - x[Int(t.x)], x[Int(t.z)] - x[Int(t.x)]) }
+        }
+
+        /// Neighbouring triangles facing apart in `x`.
+        func count(_ x: [SIMD3<Double>]) -> Int {
+            let n = normals(x)
+            return pairs.reduce(0) { $0 + (simd_dot(n[$1.0], n[$1.1]) < 0 ? 1 : 0) }
+        }
+
+        /// Puts back the corners, from `before`, of every pair that faced alike there and faces apart in `x`, until
+        /// none does. Each pass only puts corners back, and a pair with all corners back faces as before, so this ends.
+        func undo(_ x: inout [SIMD3<Double>], to before: [SIMD3<Double>]) {
+            let was = normals(before)
+            let watched = pairs.filter { simd_dot(was[$0.0], was[$0.1]) >= 0 }
+            var folded = true
+            while folded {
+                folded = false
+                let n = normals(x)
+                for (f, g) in watched where simd_dot(n[f], n[g]) < 0 {
+                    for v in [triangles[f].x, triangles[f].y, triangles[f].z, triangles[g].x, triangles[g].y, triangles[g].z]
+                    where x[Int(v)] != before[Int(v)] {
+                        x[Int(v)] = before[Int(v)]
+                        folded = true
+                    }
+                }
+            }
+        }
+    }
+
+    /// Per vertex, the vertices it shares an edge with.
+    static func neighbours(_ triangles: [SIMD3<Int32>], count: Int) -> [[Int32]] {
+        var neighbours = [[Int32]](repeating: [], count: count)
+        for t in triangles {
+            for k in 0..<3 {
+                neighbours[Int(t[k])].append(t[(k + 1) % 3])
+                neighbours[Int(t[(k + 1) % 3])].append(t[k])
+            }
+        }
+        return neighbours.map { Array(Set($0)).sorted() }
+    }
+
+    /// Registered vertices slid along the approved `surface` so that their moves from `reference`, the physics' pose
+    /// there, vary smoothly from vertex to vertex. Registration leaves each vertex where its nearest points drew it,
+    /// which scatters neighbours a little along the surface; that does not show at the endpoint, but a correction
+    /// carried to another pose (Normal's onto the wider neck past it) turns the scatter into crumples. Each step moves
+    /// every free vertex's offset toward its neighbours' mean within the tangent plane; after every `steps` steps
+    /// each vertex goes back onto the surface, or where it was if the nearest point there faces away. No two
+    /// neighbouring triangles that registration left facing alike end up facing apart.
+    static func relaxed(_ target: [SIMD3<Double>], reference: [SIMD3<Double>], neighbours: [[Int32]],
+                        triangles: [SIMD3<Int32>], fixed: [Bool], onto surface: TriangleTree,
+                        rounds: Int = 6, steps: Int = 20, reach: Double = 1.5e-3) -> [SIMD3<Double>] {
+        // No vertex slides further than `reach` from where registration left it: the scatter is a fraction of a
+        // millimetre, while where the physics differs most from the approved shape (Treble's eye, squeezed to a slit
+        // in the physics) evening out the moves would drag vertices across the feature and fold it.
+        let initial = zip(target, reference).map { $0 - $1 }
+        var offset = initial
+        let free = offset.indices.filter { !fixed[$0] }
+        let pleats = Pleats(triangles)
+        for _ in 0..<rounds {
+            let before = offset
+            let normals = ShellOpenFit.vertexNormals(zip(reference, offset).map { $0 + $1 }, triangles)
+            for _ in 0..<steps {
+                let current = offset
+                for v in free {
+                    let ring = neighbours[v]
+                    let mean = ring.reduce(SIMD3<Double>.zero) { $0 + current[Int($1)] } / Double(ring.count)
+                    let step = mean - current[v]
+                    offset[v] = current[v] + 0.5 * (step - simd_dot(step, normals[v]) * normals[v])
+                }
+            }
+            offset.withUnsafeMutableBufferPointer { buffer in
+                let out = Rows(base: buffer.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                    for i in stride(from: chunk, to: free.count, by: 16) {
+                        let v = free[i]
+                        var travel = out.base[v] - initial[v]
+                        let length = simd_length(travel)
+                        if length > reach { travel *= reach / length }
+                        let hit = surface.closest(to: reference[v] + initial[v] + travel)
+                        var agree = 0.0
+                        if hit.triangle >= 0 {
+                            let t = surface.triangles[hit.triangle], s = surface.vertices
+                            let face = simd_cross(s[Int(t.y)] - s[Int(t.x)], s[Int(t.z)] - s[Int(t.x)])
+                            if simd_length_squared(face) > 0 { agree = simd_dot(normals[v], simd_normalize(face)) }
+                        }
+                        out.base[v] = agree > 0 ? hit.point - reference[v] : before[v]
+                    }
+                }
+            }
+            // Near a sharp crease (Treble's inner fold) a short slide and the projection can carry a vertex over to
+            // the crease's other side.
+            var x = zip(reference, offset).map { $0 + $1 }
+            pleats.undo(&x, to: zip(reference, before).map { $0 + $1 })
+            offset = zip(x, reference).map { $0 - $1 }
+        }
+        return zip(reference, offset).map { $0 + $1 }
     }
 
     /// The membrane registered onto `surface` from each of `starts`, keeping the result that lies closest both ways:
@@ -411,6 +535,7 @@ struct ShellOpenDisplay: Sendable {
     static func registered(onto surface: TriangleTree, rest: [SIMD3<Double>], starts: [[SIMD3<Double>]],
                            triangles: [SIMD3<Int32>], fixed: [Bool]) -> [SIMD3<Double>] {
         let probes = Array(stride(from: 0, to: surface.vertices.count, by: Swift.max(1, surface.vertices.count / 20000)))
+        let pleats = Pleats(triangles)
         var results = [(score: Double, positions: [SIMD3<Double>])](repeating: (.infinity, []), count: starts.count)
         results.withUnsafeMutableBufferPointer { buffer in
             let out = Rows(base: buffer.baseAddress!)
@@ -422,7 +547,9 @@ struct ShellOpenDisplay: Sendable {
                 var cover = probes.map { tree.closest(to: surface.vertices[$0]).distanceSquared.squareRoot() }
                 near.sort()
                 cover.sort()
+                // Each folded pair costs 0.05 mm, so a clean result wins over a slightly closer pleated one.
                 let score = near[near.count * 99 / 100] + cover[cover.count * 99 / 100] + 0.1 * (near.last! + cover.last!)
+                    + 0.05e-3 * Double(pleats.count(x))
                 out.base[k] = (score.isFinite ? score : .infinity, x)
             }
         }
@@ -588,11 +715,17 @@ struct ShellOpenDisplay: Sendable {
     static func loops(_ vertices: [SIMD3<Double>], _ triangles: [SIMD3<Int32>]) -> [[Int32]] {
         var directed = Set<SIMD2<Int32>>()
         for t in triangles { directed.insert([t.x, t.y]); directed.insert([t.y, t.z]); directed.insert([t.z, t.x]) }
-        var next: [Int32: Int32] = [:]
-        for e in directed where !directed.contains([e.y, e.x]) { next[e.x] = e.y }
+        // Boundary edges in triangle order, so the loops and where each starts do not follow the set's hashing.
+        var next: [Int32: Int32] = [:], starts: [Int32] = []
+        for t in triangles {
+            for e in [SIMD2(t.x, t.y), SIMD2(t.y, t.z), SIMD2(t.z, t.x)] where !directed.contains([e.y, e.x]) {
+                next[e.x] = e.y
+                starts.append(e.x)
+            }
+        }
         var result: [[Int32]] = []
         var visited = Set<Int32>()
-        for start in next.keys where !visited.contains(start) {
+        for start in starts where !visited.contains(start) {
             var loop: [Int32] = []
             var v = start
             while !visited.contains(v), let following = next[v] {

@@ -78,8 +78,10 @@ struct InflationShell: Sendable {
         var directed = Set<SIMD2<Int32>>()
         for t in triangles { for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert([a, b]) } }
         var cap = 0.0
-        for edge in directed where !directed.contains([edge.y, edge.x]) {
-            cap += simd_dot(rest[Int(edge.y)], simd_cross(rest[Int(edge.x)], capCentre)) / 6
+        for t in triangles {
+            for edge in [SIMD2(t.x, t.y), SIMD2(t.y, t.z), SIMD2(t.z, t.x)] where !directed.contains([edge.y, edge.x]) {
+                cap += simd_dot(rest[Int(edge.y)], simd_cross(rest[Int(edge.x)], capCentre)) / 6
+            }
         }
         capVolume = cap
 
