@@ -26,6 +26,8 @@ struct InflationShell: Sendable {
     /// Gent's limiting value of I1 − 3.
     var limit: Double
 
+    /// Where the fan that closes the mouth meets: the volume counts the gas up to it.
+    let capCentre: SIMD3<Double>
     /// The volume the fixed nodes close off at the mouth: the fan from their boundary to `capCentre`.
     private let capVolume: Double
     private let weights: [Weights]
@@ -52,6 +54,7 @@ struct InflationShell: Sendable {
         self.fixed = fixed
         self.stiffness = stiffness
         self.limit = limit
+        self.capCentre = capCentre
 
         var weights: [Weights] = []
         var areas: [Double] = []
@@ -247,6 +250,89 @@ struct InflationShell: Sendable {
         return Equilibrium(positions: x, pressure: gauge(system.volume), volume: system.volume)
     }
 
+    /// The stable equilibrium enclosing `volume`, continued from `start`, which may be an equilibrium of other
+    /// stiffnesses: it is first re-solved here at its own free air, then Newton steps on the free air, with
+    /// dV/dF from the branch's tangent, each at most doubling or halving it. Nil when no stable equilibrium
+    /// holds that volume on the branch (it lies past a fold) or a step finds none.
+    func equilibrium(volume target: Double, from start: Equilibrium, iterations: Int = 400) -> Equilibrium? {
+        let startAir = start.volume * (1 + start.pressure / Self.atmosphere)
+        guard var current = equilibrium(freeAir: startAir, from: start.positions, iterations: iterations) else { return nil }
+        for _ in 0..<40 {
+            if abs(current.volume - target) <= 1e-7 * target { return current }
+            // A gauge pressure of an atmosphere is far past any latex: the membrane locks short of this volume.
+            guard current.pressure < Self.atmosphere else { return nil }
+            let air = current.volume * (1 + current.pressure / Self.atmosphere)
+            guard let slope = volumeSlope(at: current), slope > 0 else { return nil }
+            let next = Swift.min(Swift.max(air + (target - current.volume) / slope, air / 2), air * 2)
+            var change = next - air
+            var found: Equilibrium?
+            while found == nil && abs(change) > 1e-9 * air {
+                found = equilibrium(freeAir: air + change, from: current, iterations: iterations)
+                if found == nil { change /= 2 }
+            }
+            guard let found else { return nil }
+            current = found
+        }
+        return abs(current.volume - target) <= 1e-6 * target ? current : nil
+    }
+
+    /// dV/dF along the stable branch through `equilibrium`: atm/V · ∂Vᵀ H⁻¹ ∂V.
+    func volumeSlope(at equilibrium: Equilibrium) -> Double? {
+        let air = equilibrium.volume * (1 + equilibrium.pressure / Self.atmosphere)
+        guard let gradient = gradients(equilibrium.positions)?.volume,
+              let tangent = response(at: equilibrium, freeAir: air,
+                                     to: [gradient.map { -Self.atmosphere / equilibrium.volume * $0 }])?.first else { return nil }
+        return dot(gradient, tangent)
+    }
+
+    // MARK: Sensitivities
+
+    /// How a stable equilibrium moves when the residual's explicit dependence on some input changes: for
+    /// each column b = ∂(residual)/∂(input), the move over the unknowns is −H⁻¹ b, with H the full Hessian
+    /// including the gas term. Nil unless H is positive definite.
+    func response(at equilibrium: Equilibrium, freeAir: Double, to changes: [[Double]]) -> [[Double]]? {
+        guard let system = assemble(equilibrium.positions) else { return nil }
+        let p = Self.atmosphere * (freeAir / system.volume - 1)
+        var matrix = system.hessian
+        for i in matrix.indices { matrix[i] -= p * system.volumeHessian[i] }
+        let alpha = Self.atmosphere * freeAir / (system.volume * system.volume)
+        return solveRankOne(matrix, rhs: changes.map { $0.map { -$0 } }, u: system.volumeGradient, alpha: alpha)
+    }
+
+    /// As `response(at:freeAir:to:)` with the volume held instead of the free air: each move gets the multiple
+    /// of the branch's tangent that cancels its change of volume. Also each input's change of the gauge pressure:
+    /// with dV the move's change of volume at fixed air and a = dV/dF along the branch, dp = −atm · dV / (a · V).
+    func responseHoldingVolume(at equilibrium: Equilibrium, to changes: [[Double]]) -> (moves: [[Double]], pressures: [Double])? {
+        let air = equilibrium.volume * (1 + equilibrium.pressure / Self.atmosphere)
+        guard let gradient = gradients(equilibrium.positions)?.volume,
+              var moves = response(at: equilibrium, freeAir: air,
+                                   to: changes + [gradient.map { -Self.atmosphere / equilibrium.volume * $0 }]) else { return nil }
+        let tangent = moves.removeLast()
+        let along = dot(gradient, tangent)
+        guard along > 0 else { return nil }
+        var pressures: [Double] = []
+        let held = moves.map { move in
+            let grown = dot(gradient, move)
+            pressures.append(-Self.atmosphere * grown / (along * equilibrium.volume))
+            let share = grown / along
+            return zip(move, tangent).map { $0 - share * $1 }
+        }
+        return (held, pressures)
+    }
+
+    /// The elastic energy's gradient and the volume's gradient over the unknowns at `x`.
+    func gradients(_ x: [SIMD3<Double>]) -> (elastic: [Double], volume: [Double])? {
+        assemble(x).map { ($0.gradient, $0.volumeGradient) }
+    }
+
+    /// A vector over the unknowns as a move of every node (fixed nodes stay).
+    func displacements(_ unknowns: [Double]) -> [SIMD3<Double>] {
+        rest.indices.map { node in
+            let base = Int(unknown[node])
+            return base < 0 ? .zero : SIMD3(unknowns[base], unknowns[base + 1], unknowns[base + 2])
+        }
+    }
+
     // MARK: Energy and derivatives
 
     private struct System {
@@ -357,13 +443,18 @@ struct InflationShell: Sendable {
     /// pivots of its unpivoted LDLᵀ (Sylvester's law of inertia). The gas term can lift at most one: past
     /// the pressure peak K has one, the volume mode, and the sum is definite when 1 + alpha · uᵀK⁻¹u < 0.
     private func solveRankOne(_ values: [Double], rhs: [Double], u: [Double], alpha: Double) -> [Double]? {
+        solveRankOne(values, rhs: [rhs], u: u, alpha: alpha)?.first
+    }
+
+    /// The same for several right-hand sides with one factorization.
+    private func solveRankOne(_ values: [Double], rhs: [[Double]], u: [Double], alpha: Double) -> [[Double]]? {
         var values = values
         var starts = columnStarts
         var rows = rowIndices
         let n = unknownCount
         return starts.withUnsafeMutableBufferPointer { starts in
             rows.withUnsafeMutableBufferPointer { rows in
-                values.withUnsafeMutableBufferPointer { values -> [Double]? in
+                values.withUnsafeMutableBufferPointer { values -> [[Double]]? in
                     var attributes = SparseAttributes_t()
                     attributes.triangle = SparseLowerTriangle
                     attributes.kind = SparseSymmetric
@@ -393,12 +484,18 @@ struct InflationShell: Sendable {
                         }
                         return x
                     }
-                    let y = solve(rhs), w = solve(u)
+                    let w = solve(u)
                     let denominator = 1 + alpha * dot(u, w)
                     guard negative == 0 ? denominator > 0 : denominator < 0 else { return nil }
-                    let scale = alpha * dot(u, y) / denominator
-                    let result = zip(y, w).map { $0 - scale * $1 }
-                    return result.allSatisfy(\.isFinite) ? result : nil
+                    var results: [[Double]] = []
+                    for b in rhs {
+                        let y = solve(b)
+                        let scale = alpha * dot(u, y) / denominator
+                        let result = zip(y, w).map { $0 - scale * $1 }
+                        guard result.allSatisfy(\.isFinite) else { return nil }
+                        results.append(result)
+                    }
+                    return results
                 }
             }
         }

@@ -105,10 +105,10 @@ enum RoundOpenInflationCheck {
 
     /// The object as the app uses it: placed at Normal, pumped while physics runs, saved and reopened,
     /// then emptied while paused. The mouth must stay put and the gas must survive the file.
-    private static func checkScene(source url: URL, output: URL, failures: inout [String]) async throws -> [String] {
-        let balloon = try await RoundOpenBalloon.load(from: url)
+    static func checkScene(source url: URL, output: URL, failures: inout [String]) async throws -> [String] {
+        let balloon = try await OpenBalloon.load(from: url)
         let scene = SceneState()
-        let id = scene.placeRoundOpenBalloon(balloon)
+        let id = scene.placeOpenBalloon(balloon)
         let normal = balloon.air(at: .normal)
         scene.isPaused = false
         scene.setInflationTarget(balloon.air(at: .max), for: id)

@@ -61,6 +61,7 @@ out="$(mktemp -d)"
 | 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz round_normal_open.usdz Docs/WidePad_r866.usdz` | 过渡包、WidePad |
 | 充放气气球（BX-42） | `--offscreen-round-open-check <交接包.zip> $out` | 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；写出报告和侧视图 |
 | 三维膜（BX-43） | `--offscreen-shell-check <Round交接包.zip> $out` | 三维膜求解器对照 Round 轴对称模型：导数、同气量同起始形的平衡、各自从 P 充过 MAX 的颈部伸长；约 30 s，写出 `shell-check.md` |
+| Donut 充放气（BX-43） | `--offscreen-shell-open-check <Donut交接包.zip> $out` | 四个端点的气量、体积、表压与批准外壁范围对照；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图。缓存为空时首次拟合约 3–4 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
 | 项目存档与重开 | `--offscreen-project-checkpoint-save …`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录>` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md) |
 | 照片合成与导出 | `--offscreen-photo-check`、`--offscreen-photo-export-check depth.heic $out`、`--offscreen-object-png-check $out` | |
 | EXIF 与 HDR | `--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，然后 `--offscreen-photo-hdr-read $out/first.heic` | HDR 回读要求画面有高光；没有高光的人像照片会不通过，属正常 |

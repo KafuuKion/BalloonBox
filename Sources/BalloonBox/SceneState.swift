@@ -8,7 +8,7 @@ struct SceneObject: Identifiable, Equatable {
         case sphere
         case box
         case imported(ImportedModel)
-        case roundOpen(RoundOpenBalloon)
+        case roundOpen(OpenBalloon)
         case vrm
 
         var displayName: String {
@@ -17,12 +17,12 @@ struct SceneObject: Identifiable, Equatable {
             case .sphere: "球体"
             case .box: "方块"
             case .imported: "3D物体"
-            case .roundOpen: RoundOpenBalloon.displayName
+            case .roundOpen(let balloon): balloon.displayName
             case .vrm: "VRM人物"
             }
         }
 
-        var roundOpenBalloon: RoundOpenBalloon? {
+        var roundOpenBalloon: OpenBalloon? {
             if case .roundOpen(let balloon) = self { balloon } else { nil }
         }
     }
@@ -720,14 +720,14 @@ final class SceneState {
         return id
     }
 
-    /// BX-42: places a Round v11 OPEN balloon held at its mouth, at the Normal endpoint.
+    /// BX-42, BX-43: places an inflatable OPEN balloon held at its mouth, at the Normal endpoint.
     @discardableResult
-    func placeRoundOpenBalloon(_ balloon: RoundOpenBalloon) -> UUID {
+    func placeOpenBalloon(_ balloon: OpenBalloon) -> UUID {
         let rightEdge = max(propRightEdge, vrm.rightEdge)
         let air = balloon.air(at: .normal)
         let size = balloon.envelope
-        let count = objects.count(where: { $0.kind.roundOpenBalloon != nil })
-        let name = count == 0 ? RoundOpenBalloon.displayName : "\(RoundOpenBalloon.displayName) \(count + 1)"
+        let count = objects.count(where: { $0.kind.roundOpenBalloon?.displayName == balloon.displayName })
+        let name = count == 0 ? balloon.displayName : "\(balloon.displayName) \(count + 1)"
         // The mouth 10 cm above the floor, the MAX balloon's box centred on the object's origin.
         var object = SceneObject(kind: .roundOpen(balloon), name: name,
                                  position: SIMD3(rightEdge + 0.2 + size.x / 2, 0.1 + size.y / 2, 0), size: size)
@@ -3586,7 +3586,7 @@ extension SceneState {
             case .roundOpenBalloon:
                 guard let reference = record.resource else { throw SceneDocument.DocumentError.invalidContents }
                 do {
-                    let balloon = try await RoundOpenBalloon.restore(reference)
+                    let balloon = try await OpenBalloon.restore(reference)
                     kind = .roundOpen(balloon)
                     size = balloon.envelope
                 } catch is CancellationError {
@@ -3934,7 +3934,7 @@ extension SceneState {
         }
         let revision = openedDocumentRevision
         if record.kind == .roundOpenBalloon {
-            try await relinkRoundOpenBalloon(record, to: url, expectedSHA256: allowUnverified ? nil : original.sha256,
+            try await relinkOpenBalloon(record, to: url, expectedSHA256: allowUnverified ? nil : original.sha256,
                                              revision: revision)
             return
         }
@@ -4088,10 +4088,10 @@ extension SceneState {
         }
     }
 
-    /// A Round v11 OPEN handoff at a new place. It carries no surface state; its gas comes from the record.
-    private func relinkRoundOpenBalloon(_ record: SceneDocument.Object, to url: URL, expectedSHA256: String?,
+    /// An OPEN handoff at a new place. It carries no surface state; its gas comes from the record.
+    private func relinkOpenBalloon(_ record: SceneDocument.Object, to url: URL, expectedSHA256: String?,
                                         revision: UUID) async throws {
-        let balloon = try await RoundOpenBalloon.load(from: url)
+        let balloon = try await OpenBalloon.load(from: url)
         if let expectedSHA256, balloon.resource.sha256 != expectedSHA256.lowercased() {
             throw SceneDocument.DocumentError.identityMismatch
         }

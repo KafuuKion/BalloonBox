@@ -263,10 +263,10 @@ enum SceneDocumentPanels {
         let panel = openPanel(title: "重新关联「\(location?.displayFilename ?? record.name)」",
                               types: roundOpen ? [.zip, .folder] : [type])
         if roundOpen {
-            // The Round v11 handoff is a zip or its unpacked folder (BX-42).
+            // An OPEN handoff is a zip or its unpacked folder (BX-42, BX-43).
             panel.canChooseDirectories = true
             panel.prompt = "重新关联"
-            panel.message = "请选择与原件内容相同的 Round v11 OPEN 交接包（zip 或解压后的文件夹）。气量和速率保持不变。"
+            panel.message = "请选择与原件内容相同的充放气交接包（zip 或解压后的文件夹）。气量和速率保持不变。"
         } else if record.resource?.sha256 == nil {
             panel.prompt = "确认关联"
             panel.message = "此场景没有原资源的内容校验值，无法核对所选文件。确认关联会把所选文件用于原对象。"

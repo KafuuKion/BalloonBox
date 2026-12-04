@@ -405,9 +405,9 @@ enum OnscreenFrameRate {
         state.isPaused = true
         state.removeObjectsFromScene(Set(state.objects.map(\.id)))
         let started = CACurrentMediaTime()
-        let balloon = try await RoundOpenBalloon.load(from: url)
+        let balloon = try await OpenBalloon.load(from: url)
         let loadSeconds = CACurrentMediaTime() - started
-        let id = state.placeRoundOpenBalloon(balloon)
+        let id = state.placeOpenBalloon(balloon)
         state.selection = id
         state.setInflationTarget(balloon.air(at: .puffed), for: id)
         state.setInflationRate(5e-3, for: id)

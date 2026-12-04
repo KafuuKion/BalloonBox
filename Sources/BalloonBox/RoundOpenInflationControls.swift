@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// Inspector rows for a Round v11 OPEN balloon (BX-42): where its gas heads, how fast, and what it holds now.
+/// Inspector rows for an inflatable OPEN balloon (BX-42, BX-43): where its gas heads, how fast, and what it holds now.
 /// The target slider runs evenly in log gas between the approved endpoints D, P, Normal and MAX.
 struct RoundOpenInflationControls: View {
     let state: SceneState
     let objectID: UUID
-    let balloon: RoundOpenBalloon
+    let balloon: OpenBalloon
 
     private static let endpoints: [(RoundOpenSource.Endpoint, String)] = [
         (.deflated, "排空"), (.puffed, "松弛"), (.normal, "正常"), (.max, "最大"),
@@ -32,7 +32,7 @@ struct RoundOpenInflationControls: View {
 
     var body: some View {
         let inflation = state.workspaceObjectIgnoringPose(objectID)?.inflation
-        LabeledContent("几何", value: "Round v11 OPEN 中面＋壁厚")
+        LabeledContent("几何", value: balloon.geometryDescription)
         LabeledContent("动力学", value: "Gent膜＋等温气体（准静态）")
         if let inflation {
             let target = Binding(get: { position(of: inflation.target) }, set: { value in
@@ -76,7 +76,7 @@ struct RoundOpenInflationControls: View {
 private struct RoundOpenInflationReadout: View {
     let state: SceneState
     let objectID: UUID
-    let balloon: RoundOpenBalloon
+    let balloon: OpenBalloon
 
     var body: some View {
         if let inflation = state.workspaceObject(objectID)?.inflation {
@@ -90,7 +90,7 @@ private struct RoundOpenInflationReadout: View {
         }
     }
 
-    private func status(_ inflation: SceneObject.Inflation, pose: RoundOpenInflation.Pose?) -> String {
+    private func status(_ inflation: SceneObject.Inflation, pose: OpenBalloon.Pose?) -> String {
         guard pose != nil else { return "无法求解此气量" }
         if inflation.air == inflation.target { return pose?.pressure == 0 ? "松弛静止" : "稳定" }
         let live = !state.isPaused && (state.workspaceObjectIgnoringPose(objectID)?.participatesInPhysics ?? false)

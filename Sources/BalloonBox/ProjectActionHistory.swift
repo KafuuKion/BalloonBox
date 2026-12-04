@@ -137,6 +137,9 @@ final class ProjectActionHistory {
     private var extendsNavigation = false
     private var pendingImport: PendingImport?
     var isLoadingImport: Bool { pendingImport != nil }
+    /// What a long import is doing, for the toolbar; nil when it has nothing to say.
+    private(set) var importProgress: String?
+    @ObservationIgnored private var importProgressKey: UUID?
     var isHistoryNavigationBlocked: Bool { isRestoring || isAwaitingAction || inSynchronousAction }
     var isBusy: Bool { isHistoryNavigationBlocked || isLoadingImport }
     var holdsPhotographyPreview: Bool { editing && edit?.holdsPhotographyPreview == true }
@@ -493,10 +496,17 @@ final class ProjectActionHistory {
         }
     }
 
-    /// Derives the Round v11 OPEN inflation from its handoff (a zip or folder) off the main thread (BX-42).
+    /// Derives an OPEN inflation (Round v11, Donut) from its handoff, a zip or folder, off the main thread (BX-42, BX-43).
     func startRoundOpenImport(from url: URL, onError: @escaping (Error) -> Void) {
-        startImport(load: { try await RoundOpenBalloon.load(from: url) }, commit: { history, balloon in
-            history.perform("导入充放气气球") { history.scene.placeRoundOpenBalloon(balloon) }
+        guard !isBusy else { return }
+        let key = UUID()
+        importProgressKey = key
+        startImport(load: { [weak self] in
+            try await OpenBalloon.load(from: url) { [weak self] text in
+                Task { @MainActor in self?.showImportProgress(text, key: key) }
+            }
+        }, commit: { history, balloon in
+            history.perform("导入充放气气球") { history.scene.placeOpenBalloon(balloon) }
         }, onError: onError)
     }
 
@@ -555,6 +565,11 @@ final class ProjectActionHistory {
         return task
     }
 
+    private func showImportProgress(_ text: String, key: UUID) {
+        guard importProgressKey == key, isLoadingImport else { return }
+        importProgress = text
+    }
+
     func cancelPendingImport() {
         guard let pendingImport, finishImport(pendingImport.id) else { return }
         pendingImport.task.cancel()
@@ -563,6 +578,8 @@ final class ProjectActionHistory {
     private func finishImport(_ id: UUID) -> Bool {
         guard pendingImport?.id == id else { return false }
         pendingImport = nil
+        importProgress = nil
+        importProgressKey = nil
         scene.endDocumentOperation()
         return true
     }

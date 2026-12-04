@@ -16,11 +16,11 @@ final class RoundOpenViewportMesh {
     /// The gas the shown vertices were built for.
     private(set) var air: Double
     private var building = false
-    private var wanted: (air: Double, balloon: RoundOpenBalloon)?
+    private var wanted: (air: Double, balloon: OpenBalloon)?
 
     /// Builds the mesh for `air` away from the main actor and shows it when done. While a build runs,
     /// only the newest request waits; older ones are dropped, so the display trails the gas by one build.
-    func request(air: Double, from balloon: RoundOpenBalloon) {
+    func request(air: Double, from balloon: OpenBalloon) {
         wanted = air == self.air && !building ? nil : (air, balloon)
         guard !building, let next = wanted else { return }
         wanted = nil

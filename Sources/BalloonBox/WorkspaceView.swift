@@ -128,8 +128,15 @@ struct BalloonWorkspaceView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             if let history = state.sceneHistory, history.isLoadingImport {
-                Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
-                    .help("正在载入文件。点按或使用⌘Z取消。")
+                HStack(spacing: 6) {
+                    if let progress = history.importProgress {
+                        ProgressView().controlSize(.small)
+                        Text(progress).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                            .help("首次导入要按批准形拟合材料；拟合结果按交接包内容缓存，再次导入或重开项目只需几秒。")
+                    }
+                    Button("取消导入", systemImage: "xmark.circle") { history.cancelPendingImport() }
+                        .help("正在载入文件。点按或使用⌘Z取消。")
+                }
             }
         }
         ToolbarItem(placement: .navigation) {
@@ -160,7 +167,7 @@ struct BalloonWorkspaceView: View {
                     BalloonIcon.label("导入USDZ气球…")
                 }
                 Button { chooseFile(.roundOpen) } label: {
-                    BalloonIcon.label("导入充放气气球（Round v11）…")
+                    BalloonIcon.label("导入充放气气球（Round v11、Donut）…")
                 }
                 Button("本机静态资产…", systemImage: "square.grid.2x2") { staticAssetCatalogVisible = true }
                 Button("导入VRM人物…", systemImage: "person.crop.square") { chooseFile(.vrm) }
