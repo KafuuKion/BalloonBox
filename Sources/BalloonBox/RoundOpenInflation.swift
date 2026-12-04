@@ -37,9 +37,9 @@ struct RoundOpenInflation: Sendable {
     private let corrections: [(volume: Double, tangential: [Double], normal: [Double])]
     /// Volume of the slack shape at evenly spaced collapse fractions, P (0) to D (1).
     private var collapseVolumes: [Double]
-    /// The rolled lip, rings 0..<attachmentRing, and the column angles of the attachment ring.
+    /// The rolled lip, rings 0..<attachmentRing, and the column angles of the attachment ring (every drawn ring's).
     private let lip: [[SIMD3<Double>]]
-    private let columns: [Double]
+    let columns: [Double]
     /// D sampled on the membrane display rings by normalized meridian length and perimeter fraction.
     private let deflatedRings: [[SIMD3<Double>]]
     private let deflatedPole: SIMD3<Double>
@@ -128,7 +128,8 @@ struct RoundOpenInflation: Sendable {
         var pressure: Double
         /// 0 at P to 1 at D while slack.
         var collapse: Double
-        fileprivate var equilibrium: InflationMembrane.Equilibrium?
+        /// The membrane's state while taut; nil while slack.
+        fileprivate(set) var equilibrium: InflationMembrane.Equilibrium?
     }
 
     /// The equilibrium holding `freeAir`, continued from `previous` when given.

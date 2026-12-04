@@ -187,6 +187,13 @@ struct ShellDent: Sendable {
             }
         }
 
+        /// Whether `p` lies inside this prop.
+        func contains(_ p: SIMD3<Double>) -> Bool {
+            let b = bounds
+            guard simd_reduce_max(b.lower - p) <= 0, simd_reduce_max(p - b.upper) <= 0 else { return false }
+            return nearest(to: p, offset: .zero, limit: 0)?.inside == true
+        }
+
         /// `p`, or for a point inside a box or sphere the nearest point a hundredth of a millimetre outside it: for the
         /// drawn wall only. A mesh prop leaves it as it is.
         func keepingOutside(_ p: SIMD3<Double>) -> SIMD3<Double> {

@@ -4,16 +4,17 @@ import simd
 
 /// `--offscreen-shell-check`: the 3D membrane (BX-43) against the axisymmetric Round v11 model it must
 /// reproduce. The fitted Round meridian is revolved into rings of triangles with the same stiffness
-/// along it. First both models solve the same gas from the same shape, which must give the same
-/// equilibrium; then each follows the gas on its own from P to MAX, as a balloon being pumped would.
+/// along it: the membrane Round's dents are solved on (`dentShell`, BB-D38). First both models solve the
+/// same gas from the same shape, which must give the same equilibrium; then each follows the gas on its
+/// own from P to MAX, as a balloon being pumped would.
 enum InflationShellCheck {
     static func run(round url: URL, output: URL) throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let source = try RoundOpenSource.load(from: url)
         let model = try RoundOpenInflation(source: source)
         let membrane = model.membrane
-        let segments = 48
-        let shell = revolved(membrane, segments: segments)
+        let segments = model.dentSegments
+        let shell = model.dentShell()
         var lines = ["# 3D membrane check against the axisymmetric Round v11", "",
                      "- \(shell.rest.count) nodes, \(shell.triangles.count) triangles, \(shell.unknownCount) unknowns; " +
                      "\(segments) segments around, \(membrane.elementCount) along the meridian"]
@@ -81,7 +82,7 @@ enum InflationShellCheck {
             }
             axisymmetric = reached
             let started = Date()
-            guard let spatial = shell.equilibrium(freeAir: air, from: revolvedPositions(reached.state, segments: segments)) else {
+            guard let spatial = shell.equilibrium(freeAir: air, from: model.dentPositions(reached.state)) else {
                 failures.append(String(format: "no 3D equilibrium at %.3f L", air * 1000))
                 continue
             }
@@ -194,43 +195,6 @@ enum InflationShellCheck {
             stride = min(step, stride * 2)
         }
         return state
-    }
-
-    /// The meridian turned about Z: ring j takes nodes j·segments ..< (j + 1)·segments; ring 0 is the
-    /// fixed attachment, the last node the pole.
-    static func revolved(_ membrane: InflationMembrane, segments: Int) -> InflationShell {
-        let rings = membrane.nodeCount - 1
-        let rest = revolvedPositions(membrane.rest, segments: segments)
-        let fixed = rest.indices.map { $0 < segments }
-        let pole = Int32(rest.count - 1)
-        var triangles: [SIMD3<Int32>] = []
-        var stiffness: [Double] = []
-        func node(_ j: Int, _ k: Int) -> Int32 { Int32(j * segments + (k % segments)) }
-        for j in 0..<rings {
-            for k in 0..<segments {
-                if j < rings - 1 {
-                    triangles += [[node(j, k), node(j, k + 1), node(j + 1, k)], [node(j, k + 1), node(j + 1, k + 1), node(j + 1, k)]]
-                    stiffness += [membrane.stiffness[j], membrane.stiffness[j]]
-                } else {
-                    triangles.append([node(j, k), node(j, k + 1), pole])
-                    stiffness.append(membrane.stiffness[j])
-                }
-            }
-        }
-        return InflationShell(rest: rest, triangles: triangles, fixed: fixed, capCentre: [0, 0, membrane.restZ[0]],
-                              stiffness: stiffness, limit: membrane.material.limit)
-    }
-
-    static func revolvedPositions(_ state: InflationMembrane.State, segments: Int) -> [SIMD3<Double>] {
-        var positions: [SIMD3<Double>] = []
-        for j in 0..<(state.r.count - 1) {
-            for k in 0..<segments {
-                let angle = 2 * Double.pi * Double(k) / Double(segments)
-                positions.append([state.r[j] * cos(angle), state.r[j] * sin(angle), state.z[j]])
-            }
-        }
-        positions.append([0, 0, state.z.last!])
-        return positions
     }
 }
 #endif

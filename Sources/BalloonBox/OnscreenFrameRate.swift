@@ -525,7 +525,7 @@ enum OnscreenFrameRate {
                                            "the gas readouts and position and rotation fields show values: \(texts)")
             }
             let median = lags.sorted().dropFirst(lags.count / 2).first ?? .infinity
-            // Under the fixed box, a wall that cannot dent further (or Round v11's rigid wall) holds the gas instead.
+            // Under the fixed box, a wall that cannot dent further holds the gas instead.
             let held = state.inflationStoppedIDs.contains(id)
             try OffscreenCheck.require(movesSteadily ? changes > 0 && median <= 3 : changes > 0 || held,
                                        "\(name): the viewport follows the gas within 3 refreshes (median \(median))")

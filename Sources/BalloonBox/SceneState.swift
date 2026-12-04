@@ -793,7 +793,7 @@ final class SceneState {
             guard let inflation = updated[index].inflation, updated[index].participatesInPhysics,
                   let balloon = updated[index].kind.roundOpenBalloon else { continue }
             let id = updated[index].id
-            // Donut and Treble dent where props press (BB-D36). With none left, a shown dent is let go at once, without
+            // Walls dent where props press (BB-D36; Round BB-D38). With none left, a shown dent is let go at once, without
             // waiting on a solve still running, and the gas moves as with no dent.
             if balloon.dents {
                 let pressing = propsPressing(updated[index], among: updated)

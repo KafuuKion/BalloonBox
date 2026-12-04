@@ -51,10 +51,17 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private var contactWanted = false
     /// Which drawn vertices the contact surface keeps, and its triangles; fixed by the model's drawn topology.
     private let contactTopology: ContactTopology
-    /// Donut and Treble dent where fixed props press (BB-D36); Round's wall stays rigid.
+    /// The wall dents where props press (BB-D36): Donut and Treble with their fitted membrane, Round with its
+    /// axisymmetric one turned about its axis (BB-D38).
     private let dentModel: ShellDent?
+    /// What a dented mesh at a gas is drawn from: a Donut's or Treble's undented surface, or a Round's undented mesh
+    /// (object space).
+    private enum DentDrawing {
+        case shell(ShellOpenDisplay.Taut)
+        case round(PhotoMesh)
+    }
     /// Dent bases at the gases solved for, newest last.
-    private var dentBases: [(air: Double, base: ShellDent.Base, taut: ShellOpenDisplay.Taut)] = []
+    private var dentBases: [(air: Double, base: ShellDent.Base, drawing: DentDrawing)] = []
     /// The dent the scene shows, the newest dent solved (the next solve starts from it), and the newest request with
     /// its outcome once solved.
     private var shownDent: Dent?
@@ -69,8 +76,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private init(resource: SceneDocument.Resource, model: Model) throws {
         self.resource = resource
         self.model = model
-        contactTopology = ContactTopology(model)
-        if case .shell(let shell) = model { dentModel = ShellDent(shell: shell.shell) } else { dentModel = nil }
+        let dentModel: ShellDent
+        switch model {
+        case .shell(let shell): dentModel = ShellDent(shell: shell.shell)
+        case .round(let round): dentModel = ShellDent(shell: round.dentShell())
+        }
+        self.dentModel = dentModel
+        contactTopology = ContactTopology(model, dent: dentModel.shell)
         switch model {
         case .round(let round):
             guard let max = round.pose(freeAir: round.endpointAir[.max]!) else {
@@ -264,7 +276,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
     }
 
-    /// Whether props dent this balloon's wall: Donut and Treble do, Round stays rigid.
+    /// Whether props dent this balloon's wall: all three families do.
     var dents: Bool { dentModel != nil }
 
     /// The shown dent and a count that changes with it.
@@ -358,24 +370,41 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     /// The dent base at `air`, built once, with the undented drawn surface every dented mesh at that gas starts from.
-    private func dentBase(air: Double, pose: Pose) -> (base: ShellDent.Base, taut: ShellOpenDisplay.Taut)? {
-        if let known = lock.withLock({ dentBases.last(where: { $0.air == air }) }) { return (known.base, known.taut) }
-        guard let dentModel, case .shell(let shell) = model, case .shell(let p) = pose.state,
-              let physics = shell.positions(p), let taut = profiled("taut", { shell.taut(p) }) else { return nil }
-        let base = profiled("frames") { dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir) }
+    /// Nil while slack.
+    private func dentBase(air: Double, pose: Pose) -> (base: ShellDent.Base, drawing: DentDrawing)? {
+        if let known = lock.withLock({ dentBases.last(where: { $0.air == air }) }) { return (known.base, known.drawing) }
+        guard let dentModel else { return nil }
+        let base: ShellDent.Base, drawing: DentDrawing
+        switch (model, pose.state) {
+        case (.shell(let shell), .shell(let p)):
+            guard let physics = shell.positions(p), let taut = profiled("taut", { shell.taut(p) }) else { return nil }
+            base = profiled("frames") { dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir) }
+            drawing = .shell(taut)
+        case (.round(let round), .round(let p)):
+            guard let physics = round.dentPhysics(p), let mesh = undentedMesh(air: air) else { return nil }
+            let drawn = contactTopology.vertices.map { membranePoint(SIMD3<Double>(mesh.positions[$0])) }
+            // The turned membrane's polygon rings hold a little less than the axisymmetric surface; its gas is the
+            // amount that gives the same pressure in it, so the dented pressure continues the one shown undented.
+            let gas = dentModel.shell.volume(physics) * (1 + p.pressure / InflationShell.atmosphere)
+            base = profiled("frames") { dentModel.base(physics: physics, drawn: drawn, freeAir: gas) }
+            drawing = .round(mesh)
+        default:
+            return nil
+        }
         lock.withLock {
-            dentBases.append((air, base, taut))
+            dentBases.append((air, base, drawing))
             if dentBases.count > 2 { dentBases.removeFirst() }
         }
-        return (base, taut)
+        return (base, drawing)
     }
 
     private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
         let began = Date()
-        guard let dentModel, case .shell(let shell) = model, let pose = profiled("pose", { self.pose(air: air) }),
-              case .shell = pose.state, let based = profiled("base", { self.dentBase(air: air, pose: pose) })
-        else { return .failed(air: air, key: key) }
-        let (base, taut) = based
+        guard let dentModel, let pose = profiled("pose", { self.pose(air: air) }) else { return .failed(air: air, key: key) }
+        guard let based = profiled("base", { self.dentBase(air: air, pose: pose) }) else {
+            return slackOutcome(air: air, obstacles: obstacles, key: key)
+        }
+        let (base, drawing) = based
         let start = lock.withLock { lastDent }
         var obstacles = obstacles
         let result: ShellDent.Dent?
@@ -402,20 +431,42 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         lock.withLock { lastDent = result }
         let solveSeconds = Date().timeIntervalSince(began)
-        let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: obstacles) }
         let mouth = mouth
-        var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
-        mesh.normals = local.normals
+        let mesh: PhotoMesh
+        switch (model, drawing) {
+        case (.shell(let shell), .shell(let taut)):
+            let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: obstacles) }
+            var moved = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
+            moved.normals = local.normals
+            mesh = moved
+        case (.round(let round), .round(let undented)):
+            mesh = profiled("mesh") { round.dentedMesh(undented, mouth: mouth, dent: result.displacement, outside: obstacles) }
+        default:
+            return .failed(air: air, key: key)
+        }
         // The contact surface takes the solved nodes themselves, so a prop meets exactly the wall the solve kept it off.
         let rows = base.drawn.indices.map { i -> SIMD3<Float> in
             let h = base.drawn[i] + result.displacement[i]
             return SIMD3<Float>(Float(h.x), Float(h.z), Float(-h.y)) + mouth
         }
-        var nodes = PhotoMesh(positions: rows, indices: [])
-        nodes.normals = local.normals.map { Array($0.prefix(rows.count)) }
-        let contact = profiled("contact") { contactTopology.surface(of: nodes) }
+        let contact = profiled("contact") {
+            contactTopology.surface(nodes: rows, normals: mesh.normals.map { normals in contactTopology.vertices.map { normals[$0] } })
+        }
         return .dent(Dent(air: air, key: key, result: result, mesh: mesh, contact: contact, seconds: Date().timeIntervalSince(began),
                           solveSeconds: solveSeconds))
+    }
+
+    /// Slack (below P) the membrane has no equilibrium to dent, and the wall is the rigid one of BB-D33: the gas moves on
+    /// unless the wall there reaches into a fixed prop, which then holds it. Without this a balloon emptied with a fixed
+    /// prop over its top (inside the MAX box) stopped at P, though the wall only shrank away from the prop.
+    private func slackOutcome(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
+        guard let mesh = undentedMesh(air: air) else { return .failed(air: air, key: key) }
+        let nodes = contactTopology.vertices.map { membranePoint(SIMD3<Double>(mesh.positions[$0])) }
+        for obstacle in obstacles where obstacle.load == .zero && nodes.contains(where: obstacle.contains) {
+            return .failed(air: air, key: key)
+        }
+        lock.withLock { lastDent = nil }
+        return .clear(air: air, key: key)
     }
 
     /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas waits on it
@@ -431,55 +482,38 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
     #endif
 
-    /// Which drawn vertices the contact surface keeps, and how they join. The drawn mesh starts with the outer wall.
+    /// Which drawn vertices the contact surface keeps, and how they join: the dent membrane's nodes as drawn, so the
+    /// rigid wall, the dent solve and a dented wall share one surface. The drawn mesh starts with the outer wall.
     /// A Donut or Treble keeps the membrane's own nodes: the drawn wall subdivides the membrane twice, and each
-    /// subdivision keeps the nodes it starts from as its first vertices, now on the drawn surface. A Round keeps every
-    /// fourth point around and along its meridian above the rolled lip, and the pole. The rolled lip and the inner
-    /// wall are left out: the lip is a few millimetres round the fixed mouth, and the inner wall lies within 0.3 mm.
+    /// subdivision keeps the nodes it starts from as its first vertices, now on the drawn surface. A Round keeps the
+    /// turned membrane's (BB-D38): every meridian node's ring (every second drawn ring) above the rolled lip at every
+    /// fourth column, and the pole. The rolled lip and the inner wall are left out: the lip is a few millimetres round
+    /// the fixed mouth, and the inner wall lies within 0.3 mm.
     struct ContactTopology: Sendable {
         let vertices: [Int]
         let triangles: [UInt32]
 
-        init(_ model: Model) {
+        init(_ model: Model, dent: InflationShell) {
             switch model {
-            case .shell(let shell):
-                vertices = Array(0..<shell.shell.rest.count)
-                triangles = shell.shell.triangles.flatMap { [UInt32($0.x), UInt32($0.y), UInt32($0.z)] }
-            case .round(let round):
-                let n = round.columnCount, stride = Self.roundStride
-                let rings = Array(Swift.stride(from: round.lipRingCount, to: round.ringCount - 1, by: stride)) + [round.ringCount - 1]
-                let around = Array(Swift.stride(from: 0, to: n, by: stride))
-                var vertices = rings.flatMap { k in around.map { k * n + $0 } }
-                vertices.append(round.ringCount * n)
-                let pole = UInt32(vertices.count - 1), m = around.count
-                var triangles: [UInt32] = []
-                for r in 0..<rings.count {
-                    for j in 0..<m {
-                        let a = UInt32(r * m + j), b = UInt32(r * m + (j + 1) % m)
-                        if r + 1 < rings.count {
-                            let c = a + UInt32(m), d = b + UInt32(m)
-                            triangles += [a, b, d, a, d, c]
-                        } else {
-                            triangles += [a, b, pole]
-                        }
-                    }
-                }
-                self.vertices = vertices
-                self.triangles = triangles
+            case .shell: vertices = Array(0..<dent.rest.count)
+            case .round(let round): vertices = round.dentDrawnVertices
             }
+            triangles = dent.triangles.flatMap { [UInt32($0.x), UInt32($0.y), UInt32($0.z)] }
         }
-
-        static let roundStride = 4
 
         /// The kept vertices of `mesh`, wound so their faces point the way the drawn outer wall's normals do.
         func surface(of mesh: PhotoMesh) -> ImportedRigidContact {
             guard let last = vertices.last, last < mesh.positions.count else { return ImportedRigidContact(meshes: []) }
-            let positions = vertices.map { mesh.positions[$0] }
+            return surface(nodes: vertices.map { mesh.positions[$0] }, normals: mesh.normals.map { normals in vertices.map { normals[$0] } })
+        }
+
+        /// The surface through `positions`, one per kept vertex, with the drawn normals there.
+        func surface(nodes positions: [SIMD3<Float>], normals: [SIMD3<Float>]?) -> ImportedRigidContact {
             var agreement: Float = 0
-            if let normals = mesh.normals {
+            if let normals {
                 for t in Swift.stride(from: 0, to: triangles.count, by: 3) {
                     let a = positions[Int(triangles[t])], b = positions[Int(triangles[t + 1])], c = positions[Int(triangles[t + 2])]
-                    agreement += simd_dot(simd_cross(b - a, c - a), normals[vertices[Int(triangles[t])]])
+                    agreement += simd_dot(simd_cross(b - a, c - a), normals[Int(triangles[t])])
                 }
             }
             var contact = PhotoMesh(positions: positions, indices: triangles)

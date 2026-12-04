@@ -13,8 +13,13 @@ enum RoundOpenInflationCheck {
         let source = try RoundOpenSource.load(from: url)
         let model = try RoundOpenInflation(source: source)
         let derive = Date().timeIntervalSince(started)
+        started = Date()
+        let dentShell = ShellDent(shell: model.dentShell()).shell
+        let dentTime = Date().timeIntervalSince(started)
         var lines = ["# Round v11 OPEN inflation check", "",
                      "- source fingerprint \(source.fingerprint.prefix(16)); derived in \(String(format: "%.2f", derive)) s",
+                     String(format: "- dent membrane (BB-D38, the meridian turned at every %dth column): %d nodes, %d triangles, built in %.0f ms",
+                            RoundOpenInflation.dentColumnStride, dentShell.rest.count, dentShell.triangles.count, dentTime * 1000),
                      String(format: "- fitted Gent limit %.1f; stiffness along the meridian ×%@ of %.1f N/m",
                             model.fit.limit, model.fit.controls.map { String(format: "%.2f", exp($0)) }.joined(separator: " "),
                             RoundOpenInflation.referenceStiffness),
@@ -106,7 +111,9 @@ enum RoundOpenInflationCheck {
     /// The object as the app uses it: placed at Normal, pumped while physics runs, saved and reopened,
     /// then emptied while paused. The mouth must stay put and the gas must survive the file.
     static func checkScene(source url: URL, output: URL, failures: inout [String]) async throws -> [String] {
+        let loading = Date()
         let balloon = try await OpenBalloon.load(from: url)
+        let loadTime = Date().timeIntervalSince(loading)
         let scene = SceneState()
         let id = scene.placeOpenBalloon(balloon)
         let normal = balloon.air(at: .normal)
@@ -159,7 +166,8 @@ enum RoundOpenInflationCheck {
             failures.append("the viewport balloon does not grow with its gas")
         }
         let contact = try await checkContact(balloon: balloon, output: output, failures: &failures)
-        return ["", String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
+        return ["", String(format: "- loaded as the app loads it (model, contact and dent membranes) in %.2f s", loadTime),
+                String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
                            gas.rate * 1000, normal * 1000, gas.air * 1000, data.count),
                 String(format: "- object box %.1f × %.1f mm; mesh height over every endpoint %.1f to %.1f mm about the centre",
                        balloon.envelope.x * 1000, balloon.envelope.y * 1000, low * 1000, high * 1000),
@@ -722,11 +730,38 @@ enum RoundOpenInflationCheck {
                             dent?.result.pressure ?? 0, (dent?.result.pressure ?? 0) - (dent?.result.basePressure ?? 0), crossed,
                             risingClear ? "yes" : "NO", resumed ? "yes" : "NO", solves.count,
                             (solves.isEmpty ? 0 : solves[solves.count / 2]) * 1000, (solves.last ?? 0) * 1000, costSummary(risingCosts)))
+        // Held next to where the balloon gives way, a fresh solve from the undented wall, which drives the box in all at
+        // once, may find the buckled state the pumped wall never reached; a dent from mid-way is then compared instead.
+        var risingReference = reference(dent)
+        if risingReference.hasSuffix("found no dent"), risingDents.count > 2 {
+            let midway = risingDents[risingDents.count / 2]
+            risingReference = String(format: "; the held dent's fresh solve gives way, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
+        }
         lines.append(String(format: "- pumping into the fixed box (BX-34): %d dents shown, %.1f per second from the first to the last; each %@",
-                            risingDents.count, rate(risingTimes), solveSummary(risingDents)) + reference(dent) + risingProfile)
+                            risingDents.count, rate(risingTimes), solveSummary(risingDents)) + risingReference + risingProfile)
         if reached <= normal || crossed > 0 || !risingClear || (dent?.result.depth ?? 0) < 0.01 || (held && !resumed) {
             failures.append("a fixed prop over the rising wall does not dent it cleanly")
         }
+
+        // Emptied past P with the fixed box still over the Normal top, inside the MAX box: below P the membrane has no
+        // equilibrium to dent, and the slack wall, far below the box, goes on to D as the rigid wall does (BB-D33).
+        scene.isPaused = true
+        let puffed = balloon.air(at: .puffed), deflated = balloon.air(at: .deflated)
+        scene.setInflationTarget(1.05 * puffed, for: id)
+        scene.setPosition(boxAt(wallTop + clearance), for: box)
+        scene.isPaused = false
+        scene.setInflationTarget(deflated, for: id)
+        var emptyFrames = 0
+        while emptyFrames < 600, scene.workspaceObject(id)?.inflation?.air != deflated {
+            scene.advance(by: 1.0 / 120)
+            emptyFrames += 1
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let emptied = scene.workspaceObject(id)?.inflation?.air ?? 0
+        let emptyHeld = scene.inflationStoppedIDs.contains(id)
+        lines.append(String(format: "- emptied from just above P (%.3f L) toward D (%.3f L) with the fixed box still over the Normal top: after %d frames the gas is at %.3f L, held %@",
+                            1.05 * puffed * 1000, deflated * 1000, emptyFrames, emptied * 1000, emptyHeld ? "YES" : "no"))
+        if emptied != deflated || emptyHeld { failures.append("a fixed prop clear of the slack wall holds the emptying gas") }
         scene.setPosition(boxAt(wallTop + 0.5), for: box)
         return lines
     }
