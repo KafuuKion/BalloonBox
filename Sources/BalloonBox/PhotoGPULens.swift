@@ -16,7 +16,12 @@ final class CameraLensGPU: @unchecked Sendable {
 
     private init(gpu: PhotoGPU) throws {
         device = gpu.device
-        queue = gpu.queue
+        // A queue of its own: a lens frame's command buffer cannot be stopped once committed (about a second at full
+        // size), and on the tracer's queue a cancelled one held back the next drag frame's raster until it ended.
+        // The lens shares no resources with the raster or the tracer.
+        guard let queue = device.makeCommandQueue() else { throw PhotoGPUError("无法创建镜头命令队列") }
+        queue.label = "BalloonBox lens"
+        self.queue = queue
         let options = MTLCompileOptions()
         options.languageVersion = .version3_1
         options.mathMode = .safe
