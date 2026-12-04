@@ -13,23 +13,26 @@ struct CameraBokehPupil {
 
     /// Field is sensor displacement divided by half its diagonal (corner length 1).
     /// Positive defocus denotes a foreground emitter. Zero blades selects a circle.
+    /// The blade angle turns the polygon alike across the frame; the swirl acts off axis on every shape.
+    /// Behind the focus both turn the opposite way.
     init(bladeCount: Int, softness: Float, rim: Float, catsEye: Float,
-         rotationRadians: Float, field: SIMD2<Float>, defocusSign: Float) {
+         bladeRadians: Float, swirlRadians: Float, field: SIMD2<Float>, defocusSign: Float) {
         self.softness = min(1, max(0, softness))
         self.rim = min(1, max(0, rim))
         let fieldLength = hypot(field.x, field.y)
         let fieldStrength = min(1, fieldLength)
         let radial = fieldLength > 0 ? field / fieldLength : SIMD2<Float>(1, 0)
         let sign: Float = defocusSign < 0 ? -1 : 1
-        let angle = rotationRadians * sign
-        let cs = cos(angle), sn = sin(angle)
+        let swirl = swirlRadians * sign
+        let cs = cos(swirl), sn = sin(swirl)
         axis = SIMD2(radial.x * cs - radial.y * sn, radial.x * sn + radial.y * cs)
-        // A mild off-axis astigmatic stretch gives round pupils a rotating
-        // defocus footprint as well. Centre-field circular pupils stay symmetric.
-        squeeze = bladeCount < 3 ? 1 + 0.55 * fieldStrength * abs(sin(angle)) : 1
+        // A mild off-axis astigmatic stretch along the radial direction turned by the swirl
+        // gives a rotating defocus footprint. Pupils at the centre of the field stay unstretched.
+        squeeze = 1 + 0.55 * fieldStrength * abs(sin(swirl))
         clipOffset = radial * Self.catEyeOffset(amount: catsEye, fieldStrength: fieldStrength)
         if bladeCount >= 3 {
             let count = min(32, bladeCount)
+            let angle = bladeRadians * sign
             inverseApothem = 1 / cos(.pi / Float(count))
             normals = (0..<count).map { index in
                 let theta = angle + Float(index) * 2 * .pi / Float(count)

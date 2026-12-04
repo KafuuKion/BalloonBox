@@ -22,7 +22,7 @@ enum CameraLensRender {
         let radius = abs(key.radius)
         let pupil = CameraBokehPupil(bladeCount: lens.bladeCount, softness: Float(lens.softness),
                                      rim: Float(lens.rim), catsEye: Float(lens.catsEye),
-                                     rotationRadians: Float(lens.rotationRadians),
+                                     bladeRadians: Float(lens.rotationRadians), swirlRadians: Float(lens.swirlRadians),
                                      field: SIMD2(Float(key.fieldX), Float(key.fieldY)) / 4,
                                      defocusSign: key.radius > 0 ? 1 : -1)
         var result: [Span] = []
@@ -139,7 +139,8 @@ enum CameraLensRender {
         guard halo > 0 else { return source }
         let invalid = Int8.min
         let diagonal = hypot(Double(width), Double(height))
-        let useField = lens.catsEye != 0 || lens.rotationRadians != 0
+        // Cat's eye and swirl vary across the frame; the blade angle turns every pupil alike.
+        let useField = lens.catsEye != 0 || lens.swirlRadians != 0
         func field(_ coordinate: Int, dimension: Int) -> Int {
             useField ? Int(((Double(2 * coordinate + 1 - dimension) / diagonal) * 4).rounded()) : 0
         }
@@ -276,7 +277,7 @@ enum CameraLensRender {
     static func gatherKernels(radii: [Int8], width: Int, height: Int, lens: CameraLensSettings,
                               preview: Bool) -> GatherKernels {
         let diagonal = hypot(Double(width), Double(height))
-        let useField = lens.catsEye != 0 || lens.rotationRadians != 0
+        let useField = lens.catsEye != 0 || lens.swirlRadians != 0
         func field(_ coordinate: Int, dimension: Int) -> Int {
             useField ? Int(((Double(2 * coordinate + 1 - dimension) / diagonal) * 4).rounded()) : 0
         }

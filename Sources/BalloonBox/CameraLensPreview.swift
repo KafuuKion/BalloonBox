@@ -75,9 +75,9 @@ extension CameraLensRender {
         guard !cancelled() else { return nil }
         guard halo > 0 else { return source }
 
-        // Blade orientation and the off-axis tilt both need the two-dimensional
-        // pupil; independent horizontal and vertical spreads lose their direction.
-        if lens.bladeCount >= 3 || lens.rotationRadians != 0 {
+        // Blades and the off-axis swirl both need the two-dimensional pupil;
+        // independent horizontal and vertical spreads lose their direction.
+        if lens.bladeCount >= 3 || lens.swirlRadians != 0 {
             return scatterPreviewPupil(source, radii: radii, halo: halo, width: width, height: height,
                                        lens: lens, cancelled: cancelled)
         }

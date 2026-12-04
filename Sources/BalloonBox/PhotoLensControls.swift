@@ -225,6 +225,11 @@ struct PhotoLensControls: View {
                 }
             }
             .pickerStyle(.menu)
+            if draft.bladeCount >= 3 {
+                // Kept while a round shape is chosen, so switching back restores it.
+                slider("叶片角度", value: degrees(\.rotationRadians), range: -180...180, step: 1, degrees: true)
+                    .help("转动叶片形成的多边形光斑，全画面一致。")
+            }
             slider("焦外高光增益", value: $draft.highlightBoost, range: CameraLensSettings.highlightBoostRange)
             slider("柔边", value: $draft.softness)
                 .help("柔化焦外光斑的边缘。")
@@ -232,8 +237,8 @@ struct PhotoLensControls: View {
                 .help("增强焦外光斑的边缘，使虚化线条形成双边。")
             slider("口径蚀", value: $draft.catsEye)
                 .help("让画面边缘的焦外光斑呈猫眼形。")
-            slider("焦外旋转", value: rotationDegrees, range: -180...180, step: 1, degrees: true)
-                .help("转动叶片形成的多边形光斑，也会改变画面边缘焦外光斑的倾斜方向。圆形光斑在画面中央保持对称。")
+            slider("焦外旋转", value: degrees(\.swirlRadians), range: -180...180, step: 1, degrees: true)
+                .help("压扁画面边缘的焦外光斑，压扁方向从径向转过此角度，形成绕画面中心的旋转感；越靠边越明显，前景与背景方向相反。圆形和多边形光斑都适用，中央光斑不变形。")
             slider("像场弯曲", value: $draft.fieldCurvature, range: -1...1)
                 .help("正值使画面边缘的焦点靠近相机，负值使其远离。")
         }
@@ -269,9 +274,9 @@ struct PhotoLensControls: View {
         }
     }
 
-    private var rotationDegrees: Binding<Double> {
-        Binding(get: { draft.rotationRadians * 180 / .pi },
-                set: { draft.rotationRadians = $0 * .pi / 180 })
+    private func degrees(_ key: WritableKeyPath<CameraLensSettings, Double>) -> Binding<Double> {
+        Binding(get: { draft[keyPath: key] * 180 / .pi },
+                set: { draft[keyPath: key] = $0 * .pi / 180 })
     }
 
     private var validatedSettings: CameraLensSettings? {

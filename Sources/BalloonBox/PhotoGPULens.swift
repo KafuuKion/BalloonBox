@@ -100,7 +100,8 @@ final class CameraLensGPU: @unchecked Sendable {
         let count = width * height
         guard halo > 0, count > 0, source.count == count, radii.count == count else { return source }
         let started = ContinuousClock.now
-        let separable = simplified && lens.bladeCount < 3 && lens.rotationRadians == 0
+        // A round pupil without swirl; the blade angle does not turn a circle.
+        let separable = simplified && lens.bladeCount < 3 && lens.swirlRadians == 0
         var frame = Frame()
         frame.params = SIMD4(Float(lens.highlightBoost), 1e-5, 0, 0)
         let sourceBuffer = try buffer(source)
@@ -164,7 +165,7 @@ final class CameraLensGPU: @unchecked Sendable {
                 encoder.setBuffer(output, offset: 0, index: 6)
             }
         } else {
-            // The balanced tier scatters bladed or rotated pupils with banded rows once they are wide.
+            // The balanced tier scatters bladed or swirled pupils with banded rows once they are wide.
             let preview = simplified && halo * 2 + 1 > CameraLensRender.previewBandLimit
             let building = ContinuousClock.now
             let pupilKernels = CameraLensRender.gatherKernels(radii: radii, width: width, height: height, lens: lens,

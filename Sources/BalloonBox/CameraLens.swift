@@ -23,11 +23,22 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
     var fieldCurvature = 0.0
 
     var bladeCount = 0
+    /// The blade polygon's angle, the same across the frame. A round pupil keeps it unused.
     var rotationRadians = 0.0
+    /// Off-axis swirl for every pupil shape: turns the field stretch away from the radial direction.
+    var swirlRadians = 0.0
     var softness = 0.0
     var rim = 0.0
     var catsEye = 0.0
     var highlightBoost = 0.0
+
+    // Encoding is synthesized from these keys; decoding (below) also reads files from before `swirlRadians`.
+    enum CodingKeys: String, CodingKey {
+        case isEnabled, alignedFocusUsesSceneDistance, fNumber, focalLengthMM, sensorWidthMM, sensorHeightMM
+        case usesLensDimensionsForBlur, focusDistanceMeters, nearClearMeters, farClearMeters
+        case relativeFocus, relativeNearClear, relativeFarClear, fieldCurvature
+        case bladeCount, rotationRadians, swirlRadians, softness, rim, catsEye, highlightBoost
+    }
 
     func usesRelativePhotoFocus(hasAlignment: Bool) -> Bool {
         !hasAlignment || alignedFocusUsesSceneDistance != true
@@ -40,7 +51,7 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         [nearClearMeters, farClearMeters].allSatisfy { (0...100_000).contains($0) } &&
         [relativeFocus, relativeNearClear, relativeFarClear, softness, rim, catsEye].allSatisfy { (0...1).contains($0) } &&
         (-1...1).contains(fieldCurvature) && Self.highlightBoostRange.contains(highlightBoost) && rotationRadians.isFinite &&
-        (bladeCount == 0 || (3...32).contains(bladeCount))
+        swirlRadians.isFinite && (bladeCount == 0 || (3...32).contains(bladeCount))
     }
 
     // Rotate the sensor with the frame. Crop the sensor to fill the raster.
@@ -110,6 +121,41 @@ struct CameraLensSettings: Codable, Equatable, Sendable {
         // No conversion of relative photograph depths into scene meters.
         let fx = focalPixels(width: width, height: height, resolvedFocalPixels: resolvedFocalPixels)
         return error * 0.04 * fx / max(0.1, fNumber)
+    }
+}
+
+extension CameraLensSettings {
+    /// Projects, checkpoints and lens files written before the swirl had its own key used
+    /// `rotationRadians` for both: the blade angle of a bladed pupil, the swirl of a round one.
+    /// Such a round pupil's angle moves to the swirl, so changing the shape later keeps each meaning.
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try values.decode(Bool.self, forKey: .isEnabled)
+        alignedFocusUsesSceneDistance = try values.decodeIfPresent(Bool.self, forKey: .alignedFocusUsesSceneDistance)
+        fNumber = try values.decode(Double.self, forKey: .fNumber)
+        focalLengthMM = try values.decode(Double.self, forKey: .focalLengthMM)
+        sensorWidthMM = try values.decode(Double.self, forKey: .sensorWidthMM)
+        sensorHeightMM = try values.decode(Double.self, forKey: .sensorHeightMM)
+        usesLensDimensionsForBlur = try values.decodeIfPresent(Bool.self, forKey: .usesLensDimensionsForBlur)
+        focusDistanceMeters = try values.decode(Double.self, forKey: .focusDistanceMeters)
+        nearClearMeters = try values.decode(Double.self, forKey: .nearClearMeters)
+        farClearMeters = try values.decode(Double.self, forKey: .farClearMeters)
+        relativeFocus = try values.decode(Double.self, forKey: .relativeFocus)
+        relativeNearClear = try values.decode(Double.self, forKey: .relativeNearClear)
+        relativeFarClear = try values.decode(Double.self, forKey: .relativeFarClear)
+        fieldCurvature = try values.decode(Double.self, forKey: .fieldCurvature)
+        bladeCount = try values.decode(Int.self, forKey: .bladeCount)
+        rotationRadians = try values.decode(Double.self, forKey: .rotationRadians)
+        softness = try values.decode(Double.self, forKey: .softness)
+        rim = try values.decode(Double.self, forKey: .rim)
+        catsEye = try values.decode(Double.self, forKey: .catsEye)
+        highlightBoost = try values.decode(Double.self, forKey: .highlightBoost)
+        if let swirl = try values.decodeIfPresent(Double.self, forKey: .swirlRadians) {
+            swirlRadians = swirl
+        } else if bladeCount < 3 {
+            swirlRadians = rotationRadians
+            rotationRadians = 0
+        }
     }
 }
 

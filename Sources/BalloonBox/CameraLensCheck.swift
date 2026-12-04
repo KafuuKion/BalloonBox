@@ -76,8 +76,20 @@ enum CameraLensCheck {
         let reopenedStillMatches: Bool
     }
 
+    private struct FootprintReceipt: Encodable {
+        /// Six-fold orientation of the centre hexagon after a 0.4 rad blade angle, in radians.
+        let bladeAngleCentreTurn: Double
+        let bladeAngleLargestEdgeDifference: Float
+        let swirlLargestCentreDifference: Float
+        let swirlCentreOffsetPixels: [Double]
+        /// The edge footprint's normalized cross moment: plain hexagon, swirled in front of and behind the focus.
+        let edgeCross: [Double]
+        let legacyRoundSwirlRadians: Double
+    }
+
     private struct Receipt: Encodable {
         let scene: SceneReceipt
+        let footprints: FootprintReceipt
         let studioComposition: StudioReceipt
         let relativeHEIF: PhotoReceipt
     }
@@ -85,14 +97,26 @@ enum CameraLensCheck {
     static func run(depthURL: URL, outputDirectory: URL) async throws {
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         let scene = try checkScene(outputDirectory)
+        let footprints = try checkFootprints(outputDirectory)
+        if !gpuMismatch.isEmpty {
+            let worst = gpuMismatch.map(\.maximum).max() ?? 0, over2 = gpuMismatch.map(\.over2).max() ?? 0
+            print("GPU lens: \(gpuMismatch.count) defocus passes against the CPU, at most \(over2) of \(width * height) " +
+                  "pixels over 2/255, largest difference \(worst)/255")
+        }
         let studio = try await checkStudioComposition(outputDirectory)
         let photo = try await checkPhoto(depthURL, outputDirectory)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let receipt = try encoder.encode(Receipt(scene: scene, studioComposition: studio, relativeHEIF: photo))
+        let receipt = try encoder.encode(Receipt(scene: scene, footprints: footprints, studioComposition: studio, relativeHEIF: photo))
         try receipt.write(to: outputDirectory.appendingPathComponent("camera-lens.json"), options: .atomic)
         print("Camera lens: same f/\(scene.fNumber), expanded near \(scene.narrowNearChangedPixels)→\(scene.expandedNearChangedPixels), far \(scene.narrowFarChangedPixels)→\(scene.expandedFarChangedPixels) changed pixels")
         print("Camera lens: \(scene.farLightVisiblePixels) visible far-light pixels, \(scene.farLightPixelsOnSharpForeground) on the sharp foreground, \(scene.controls.count) individually tested controls, frozen export and exact reopened HEIF frames")
+        print(String(format: "Camera lens: blade angle turns the centre hexagon %.3f rad, edges differ by at most %g; swirl leaves the centre " +
+                     "(%g, offset %.3f, %.3f px) and turns the edge cross moment %.3f → %.3f in front, %.3f behind; " +
+                     "a legacy round rotation decodes as swirl %.4f",
+                     footprints.bladeAngleCentreTurn, footprints.bladeAngleLargestEdgeDifference,
+                     footprints.swirlLargestCentreDifference, footprints.swirlCentreOffsetPixels[0], footprints.swirlCentreOffsetPixels[1],
+                     footprints.edgeCross[0], footprints.edgeCross[1], footprints.edgeCross[2], footprints.legacyRoundSwirlRadians))
     }
 
     private static func optics() -> CameraLensSettings {
@@ -156,7 +180,7 @@ enum CameraLensCheck {
         let baseEdge = point(in: controlBasis, at: edgePoint, matte: matte)
         let variants: [(String, WritableKeyPath<CameraLensSettings, Double>, Double)] = [
             ("highlight-boost", \.highlightBoost, 1), ("softness", \.softness, 0.9), ("double-line-rim", \.rim, 1),
-            ("cat-eye", \.catsEye, 1), ("rotation", \.rotationRadians, .pi / 3), ("field-curvature", \.fieldCurvature, 1),
+            ("cat-eye", \.catsEye, 1), ("swirl", \.swirlRadians, .pi / 3), ("field-curvature", \.fieldCurvature, 1),
         ]
         var lineCenterIntensity = 0.0
         var lineRidgeIntensity = 0.0
@@ -196,8 +220,12 @@ enum CameraLensCheck {
                 let centerSqueeze = abs(central.horizontal - baseCentral.horizontal)
                 let edgeSqueeze = abs(edge.horizontal - baseEdge.horizontal)
                 try OffscreenCheck.require(edgeSqueeze > centerSqueeze + 0.03, "off-axis cat-eye compression is stronger than at center")
-            case "rotation":
-                try OffscreenCheck.require(abs(edge.cross - baseEdge.cross) > 0.01, "rotation changes the off-axis point footprint orientation")
+            case "swirl":
+                try OffscreenCheck.require(abs(edge.cross - baseEdge.cross) > 0.01, "swirl changes the off-axis point footprint orientation")
+            case "pentagonal-swirl":
+                let plain = try OffscreenCheck.value(effects.first { $0.name == "pentagonal-pupil" }, "the plain pentagon's result")
+                try OffscreenCheck.require(abs(edge.cross - plain.edgePoint.cross) > 0.01,
+                                           "swirl also turns a bladed pupil's off-axis footprint")
             case "field-curvature":
                 let centerDifference = abs(central.spread - baseCentral.spread)
                 let edgeDifference = abs(edge.spread - baseEdge.spread)
@@ -219,11 +247,8 @@ enum CameraLensCheck {
         var polygon = narrowLens
         polygon.bladeCount = 5
         try record("pentagonal-pupil", lens: polygon)
-        if !gpuMismatch.isEmpty {
-            let worst = gpuMismatch.map(\.maximum).max() ?? 0, over2 = gpuMismatch.map(\.over2).max() ?? 0
-            print("GPU lens: \(gpuMismatch.count) defocus passes against the CPU, at most \(over2) of \(width * height) " +
-                  "pixels over 2/255, largest difference \(worst)/255")
-        }
+        polygon.swirlRadians = .pi / 3
+        try record("pentagonal-swirl", lens: polygon)
 
         let finalColor = try RGBAImage(PhotoOutput.sdrPNGImage(projected.color.cgImage()))
         try OffscreenCheck.require(fingerprint(projected.cameraDepth) == originalDepth && linearPixels(finalColor) == source,
@@ -236,6 +261,131 @@ enum CameraLensCheck {
                             farLightVisiblePixels: farLightVisible, farLightPixelsOnSharpForeground: onSharpEdge,
                             rawDepthSHA256: originalDepth, baselineCentralPoint: baseCentral, baselineEdgePoint: baseEdge, controls: effects,
                             lineCenterIntensity: lineCenterIntensity, lineRidgeIntensity: lineRidgeIntensity)
+    }
+
+    private struct Footprint {
+        var intensity = 0.0
+        var offset = SIMD2<Double>.zero
+        var cross = 0.0
+        var sixFold = 0.0
+    }
+
+    /// One emitter's footprint in a linear frame: centroid offset, normalized cross moment and six-fold orientation.
+    private static func footprint(_ pixels: [SIMD4<Float>], at location: SIMD2<Int>) -> Footprint {
+        var result = Footprint()
+        var spread = 0.0, cosine = 0.0, sine = 0.0
+        for y in -16...16 {
+            for x in -16...16 {
+                let strength = Double(pixels[(location.y + y) * width + location.x + x].x)
+                guard strength > 0 else { continue }
+                result.intensity += strength
+                result.offset += SIMD2(Double(x), Double(y)) * strength
+                spread += Double(x * x + y * y) * strength
+                result.cross += Double(x * y) * strength
+                guard x != 0 || y != 0 else { continue }
+                let angle = 6 * atan2(Double(y), Double(x))
+                cosine += strength * cos(angle)
+                sine += strength * sin(angle)
+            }
+        }
+        result.offset /= max(result.intensity, 1e-9)
+        // As `point`: the cross moment over intensity times the mean squared radius.
+        result.cross /= max(spread, 1e-9)
+        result.sixFold = atan2(sine, cosine) / 6
+        return result
+    }
+
+    /// The largest difference between two emitters' 33×33 footprints.
+    private static func largestDifference(_ first: [SIMD4<Float>], at a: SIMD2<Int>, _ second: [SIMD4<Float>],
+                                          at b: SIMD2<Int>) -> Float {
+        var largest: Float = 0
+        for y in -16...16 {
+            for x in -16...16 {
+                let p = first[(a.y + y) * width + a.x + x], q = second[(b.y + y) * width + b.x + x]
+                largest = max(largest, abs(p - q).max())
+            }
+        }
+        return largest
+    }
+
+    /// BX-20: the blade angle and the swirl are separate controls. Nine bright emitters in front of the focus, on a
+    /// sharp black ground, each leave exactly their pupil's kernel; a second pass puts every pixel behind the focus.
+    private static func checkFootprints(_ output: URL) throws -> FootprintReceipt {
+        let centre = SIMD2(128, 84), edge = SIMD2(232, 84), corner = SIMD2(232, 146)
+        let emitters = [22, 84, 146].flatMap { y in [24, 128, 232].map { SIMD2($0, y) } }
+        func probe(_ name: String, lens: CameraLensSettings, behindFocus: Bool = false) throws -> [SIMD4<Float>] {
+            var source = [SIMD4<Float>](repeating: [0, 0, 0, 1], count: width * height)
+            // The ground at the focus distance, or everything at the emitters' depth behind it.
+            var depth = [Float](repeating: behindFocus ? 3.5 : Float(optics().focusDistanceMeters), count: width * height)
+            for point in emitters {
+                source[point.y * width + point.x] = [300, 300, 300, 1]
+                if !behindFocus { depth[point.y * width + point.x] = 0.68 }
+            }
+            let result = try defocusPair(source, depth: depth, lens: lens)
+            try save(result.image, name: "footprint-\(name)", to: output)
+            if let gpu = gpuDefocus {
+                print("lens footprint \(name): GPU against CPU, \(gpu.over2) pixels over 2/255, largest \(gpu.maximum)/255")
+            }
+            return result.linear
+        }
+        var hexagon = optics()
+        hexagon.bladeCount = 6
+        let plain = try probe("hexagon", lens: hexagon)
+
+        // The blade angle turns every polygon alike: the centre turns, the edge and corner stay copies of it.
+        var turned = hexagon
+        turned.rotationRadians = 0.4
+        let bladeAngle = try probe("hexagon-blade-angle", lens: turned)
+        var turn = footprint(bladeAngle, at: centre).sixFold - footprint(plain, at: centre).sixFold
+        turn -= (turn / (.pi / 3)).rounded() * .pi / 3
+        let edgeDifference = max(largestDifference(bladeAngle, at: edge, bladeAngle, at: centre),
+                                 largestDifference(bladeAngle, at: corner, bladeAngle, at: centre))
+        try OffscreenCheck.require(abs(turn - 0.4) < 0.1 && edgeDifference < 1e-4 && footprint(plain, at: edge).cross.magnitude < 0.01,
+                                   "blade angle turns the centre polygon (\(turn) rad) and leaves off-axis footprints unstretched (\(edgeDifference))")
+
+        // The swirl stretches off-axis footprints of a bladed pupil too; the centre polygon stays as it was.
+        var swirled = hexagon
+        swirled.swirlRadians = .pi / 3
+        let swirl = try probe("hexagon-swirl", lens: swirled)
+        let swirlBehind = try probe("hexagon-swirl-behind-focus", lens: swirled, behindFocus: true)
+        let centreDifference = largestDifference(swirl, at: centre, plain, at: centre)
+        let centreOffset = footprint(swirl, at: centre).offset
+        let edgeCross = [footprint(plain, at: edge).cross, footprint(swirl, at: edge).cross, footprint(swirlBehind, at: edge).cross]
+        try OffscreenCheck.require(centreDifference < 1e-4 && abs(centreOffset).max() < 0.05,
+                                   "swirl keeps the centre footprint a centred, unstretched polygon (\(centreDifference), \(centreOffset))")
+        try OffscreenCheck.require(abs(edgeCross[1]) > 0.05 && abs(edgeCross[2]) > 0.05 && edgeCross[1] * edgeCross[2] < 0,
+                                   "swirl turns the bladed edge footprint, opposite in front of and behind the focus (\(edgeCross))")
+
+        // Lens files and projects from before the split: a round pupil's rotation was its swirl.
+        func legacy(_ lens: CameraLensSettings, _ name: String) throws -> CameraLensSettings {
+            var settings = try OffscreenCheck.value(JSONSerialization.jsonObject(with: JSONEncoder().encode(lens)) as? [String: Any],
+                                                    "encode the \(name) lens as JSON")
+            try OffscreenCheck.require(settings.removeValue(forKey: "swirlRadians") != nil, "write the \(name) lens without a swirl")
+            let url = output.appendingPathComponent("legacy-\(name)-lens.json")
+            try JSONSerialization.data(withJSONObject: ["version": 1, "settings": settings], options: [.prettyPrinted, .sortedKeys])
+                .write(to: url, options: .atomic)
+            return try PhotoLensPreset.read(from: url).settings
+        }
+        var oldRound = optics()
+        oldRound.rotationRadians = .pi / 3
+        var round = optics()
+        round.swirlRadians = .pi / 3
+        let readRound = try legacy(oldRound, "round"), readHexagon = try legacy(turned, "hexagon")
+        var reshaped = readRound
+        reshaped.bladeCount = 6
+        try OffscreenCheck.require(readRound == round && reshaped == swirled && readHexagon == turned,
+                                   "a legacy round rotation becomes the swirl and stays one on a bladed pupil; a bladed rotation stays the blade angle")
+        let roundSwirl = try probe("round-swirl", lens: round)
+        try OffscreenCheck.require(abs(footprint(roundSwirl, at: edge).cross) > 0.05, "the round pupil keeps its off-axis swirl")
+        var both = turned
+        both.swirlRadians = -0.7
+        let presetURL = output.appendingPathComponent("blade-angle-and-swirl-lens.json")
+        try PhotoLensPreset(settings: both).write(to: presetURL)
+        let reread = try PhotoLensPreset.read(from: presetURL).settings
+        try OffscreenCheck.require(reread == both, "a lens file keeps both angles")
+        return FootprintReceipt(bladeAngleCentreTurn: turn, bladeAngleLargestEdgeDifference: edgeDifference,
+                                swirlLargestCentreDifference: centreDifference, swirlCentreOffsetPixels: [centreOffset.x, centreOffset.y],
+                                edgeCross: edgeCross, legacyRoundSwirlRadians: readRound.swirlRadians)
     }
 
     private static func checkStudioComposition(_ output: URL) async throws -> StudioReceipt {
@@ -311,6 +461,7 @@ enum CameraLensCheck {
         lens.relativeFarClear = 0.08
         lens.bladeCount = 5
         lens.rotationRadians = 0.41
+        lens.swirlRadians = -0.5
         lens.highlightBoost = 0.5
         lens.softness = 0.45
         lens.rim = 0.37
@@ -444,6 +595,12 @@ enum CameraLensCheck {
     private static var gpuMismatch: [(over2: Int, maximum: Int)] = []
 
     private static func defocus(_ source: [SIMD4<Float>], depth: [Float], lens: CameraLensSettings) throws -> RGBAImage {
+        try defocusPair(source, depth: depth, lens: lens).image
+    }
+
+    /// The CPU defocus as 8-bit evidence and in linear values.
+    private static func defocusPair(_ source: [SIMD4<Float>], depth: [Float],
+                                    lens: CameraLensSettings) throws -> (image: RGBAImage, linear: [SIMD4<Float>]) {
         let linear = try OffscreenCheck.value(CameraLensRender.apply(source, depth: depth, relative: false,
                                                                      width: width, height: height, lens: lens),
                                              "finish metric defocus pass")
@@ -464,7 +621,7 @@ enum CameraLensCheck {
             gpuDefocus = (image, over2, maximum)
             gpuMismatch.append((over2, maximum))
         }
-        return cpu
+        return (cpu, linear)
     }
 
     private static func encoded(_ linear: [SIMD4<Float>]) -> RGBAImage {
