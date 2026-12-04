@@ -306,14 +306,14 @@ enum OnscreenFrameRate {
         // 5. Imported balloons with the local trial membrane, fixed, a box pushed in and out while running.
         for (name, url) in [("round-p-press", round), ("heart-normal-2-press", heart)] {
             guard let url else { continue }
-            try await measurePress(name, url: url, state: state, measure: measure, warmUp: warmUp)
+            try await measurePress(name, url: url, state: state, viewport: arView, measure: measure, warmUp: warmUp)
         }
         try write(report, to: output)
         print("BalloonBox on-screen frame rate written to \(output.path)")
     }
 
     private static func measurePress(
-        _ name: String, url: URL, state: SceneState,
+        _ name: String, url: URL, state: SceneState, viewport: WorkspaceARView,
         measure: @MainActor (String, String, ((Double) -> Void)?, () -> [String: String]) async throws -> Void,
         warmUp: @MainActor () async throws -> Void
     ) async throws {
@@ -345,8 +345,20 @@ enum OnscreenFrameRate {
         // Display refreshes that found a newly published membrane shape: the press content rate.
         var membraneChanges = 0
         var membraneRevision = state.membraneGeometryRevision
+        // Every 30th refresh while pressed: does the viewport show the state's surface? Checked in a main-actor job
+        // queued after any pending membrane apply, so only an apply that never comes counts against it.
+        var refreshes = 0
+        let tally = ViewportTally()
         try await measure(name, "Running: \(url.lastPathComponent) fixed with the local trial membrane; a box lowered " +
                           "at 10 cm/s until it presses, then pushed 0-3 cm in and out every 2 s", { t in
+            refreshes += 1
+            if contact != nil, refreshes % 30 == 0 {
+                Task { @MainActor in
+                    let current = state.importedMembraneSurfacesIgnoringChanges[id]
+                    tally.sampled += 1
+                    if current != nil, viewport.shownImportedMembraneSurface(for: id) == current { tally.shown += 1 }
+                }
+            }
             if state.membraneGeometryRevision != membraneRevision {
                 membraneChanges += 1
                 membraneRevision = state.membraneGeometryRevision
@@ -366,9 +378,17 @@ enum OnscreenFrameRate {
                                               object.size.z * 1000),
                     "firstPressAtSeconds": contact.map { String(format: "%.2f", $0.time) } ?? "none",
                     "displayFramesWithMembraneChange": "\(membraneChanges)",
+                    "viewportShowsCurrentMembrane": "\(tally.shown)/\(tally.sampled) sampled refreshes",
                     "pressAtEndMillimetres": String(format: "%.1f", press * 1000), "paused": "\(state.isPaused)"]
         })
         state.isPaused = true
+        try OffscreenCheck.require(tally.sampled > 0 && tally.shown * 2 >= tally.sampled,
+                                   "\(name): the viewport follows the running press (\(tally.shown)/\(tally.sampled) sampled refreshes)")
+    }
+
+    @MainActor private final class ViewportTally {
+        var sampled = 0
+        var shown = 0
     }
 
     // MARK: Photography

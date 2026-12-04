@@ -2999,6 +2999,8 @@ extension WorkspaceARView {
 
     /// The scene this viewport shows inside the real workspace.
     var offscreenSceneState: SceneState? { state }
+    /// The deformed surface the viewport currently shows for an imported balloon.
+    func shownImportedMembraneSurface(for id: UUID) -> ImportedMembraneSurface? { importedMembraneVisuals[id]?.surface }
 
     var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
 
