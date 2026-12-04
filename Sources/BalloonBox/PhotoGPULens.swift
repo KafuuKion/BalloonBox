@@ -16,7 +16,12 @@ final class CameraLensGPU: @unchecked Sendable {
 
     private init(gpu: PhotoGPU) throws {
         device = gpu.device
-        queue = gpu.queue
+        // A queue of its own: a lens frame's command buffer cannot be stopped once committed (about a second at full
+        // size), and on the tracer's queue a cancelled one held back the next drag frame's raster until it ended.
+        // The lens shares no resources with the raster or the tracer.
+        guard let queue = device.makeCommandQueue() else { throw PhotoGPUError("无法创建镜头命令队列") }
+        queue.label = "BalloonBox lens"
+        self.queue = queue
         let options = MTLCompileOptions()
         options.languageVersion = .version3_1
         options.mathMode = .safe
@@ -101,6 +106,10 @@ final class CameraLensGPU: @unchecked Sendable {
         guard let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else {
             throw PhotoGPUError("无法编码镜头")
         }
+        // Metal aborts the process when an encoder is released without being ended: end it on every early exit,
+        // a cancellation or a failed allocation while encoding, so those still reach the caller as errors.
+        var encoding = true
+        defer { if encoding { encoder.endEncoding() } }
         commands.label = "BalloonBox lens"
         // The gather's copy of the source, highlight gain applied, in half precision.
         guard let boosted = device.makeBuffer(length: count * 8, options: .storageModePrivate) else {
@@ -182,6 +191,7 @@ final class CameraLensGPU: @unchecked Sendable {
             }
         }
         encoder.endEncoding()
+        encoding = false
         let encoded = ContinuousClock.now
         try Task.checkCancellation()
         commands.commit()
