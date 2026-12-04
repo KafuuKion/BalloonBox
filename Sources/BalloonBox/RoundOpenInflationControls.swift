@@ -72,21 +72,38 @@ struct RoundOpenInflationControls: View {
     }
 }
 
-/// The live gas and pressure; it alone observes the moving pose, so the rest of the inspector stays put.
+/// The live gas and pressure. Its numbers change on every running step, so each reads the moving pose itself
+/// (`LiveReadoutText`) and the inspector neither re-evaluates nor re-lays out its form as the gas moves.
 private struct RoundOpenInflationReadout: View {
     let state: SceneState
     let objectID: UUID
     let balloon: OpenBalloon
 
+    private struct Row: Hashable {
+        let objectID: UUID
+        let balloon: ObjectIdentifier
+        let name: String
+    }
+
     var body: some View {
-        if let inflation = state.workspaceObject(objectID)?.inflation {
-            let pose = balloon.pose(air: inflation.air)
-            LabeledContent("当前气量（1个大气压）", value: RoundOpenInflationControls.litres(inflation.air))
-            if let pose {
-                LabeledContent("内部容积", value: RoundOpenInflationControls.litres(pose.volume))
-                LabeledContent("相对气压", value: "\(RoundOpenInflationControls.number(pose.pressure / 1000, digits: 2)) kPa")
+        row("当前气量（1个大气压）", widest: "88.888 L") { inflation, _ in RoundOpenInflationControls.litres(inflation.air) }
+        row("内部容积", widest: "88.888 L") { _, pose in pose.map { RoundOpenInflationControls.litres($0.volume) } ?? "—" }
+        row("相对气压", widest: "−88.88 kPa") { _, pose in
+            pose.map { "\(RoundOpenInflationControls.number($0.pressure / 1000, digits: 2)) kPa" } ?? "—"
+        }
+        row("状态", widest: "被固定道具挡住") { [self] inflation, pose in status(inflation, pose: pose) }
+            .help("被固定道具挡住时，移开道具、解除固定或把目标气量调回去即可继续。")
+    }
+
+    private func row(_ title: String, widest: String,
+                     _ text: @escaping @MainActor (SceneObject.Inflation, OpenBalloon.Pose?) -> String) -> some View {
+        LabeledContent(title) {
+            LiveReadoutText(identity: Row(objectID: objectID, balloon: ObjectIdentifier(balloon), name: title),
+                            widest: widest) {
+                [state, objectID, balloon] in
+                guard let inflation = state.workspaceObject(objectID)?.inflation else { return "" }
+                return text(inflation, balloon.pose(air: inflation.air))
             }
-            LabeledContent("状态", value: status(inflation, pose: pose))
         }
     }
 
@@ -95,7 +112,7 @@ private struct RoundOpenInflationReadout: View {
         if inflation.air == inflation.target { return pose?.pressure == 0 ? "松弛静止" : "稳定" }
         let live = !state.isPaused && (state.workspaceObjectIgnoringPose(objectID)?.participatesInPhysics ?? false)
         guard live else { return "等待物理运行" }
-        if state.inflationStoppedIDs.contains(objectID) { return "被固定道具挡住（移开或解除固定后继续）" }
+        if state.inflationStoppedIDs.contains(objectID) { return "被固定道具挡住" }
         return inflation.target > inflation.air ? "充气中" : "放气中"
     }
 }

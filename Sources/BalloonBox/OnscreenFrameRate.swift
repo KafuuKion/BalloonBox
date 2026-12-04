@@ -174,7 +174,7 @@ enum OnscreenFrameRate {
             let start = CACurrentMediaTime()
             let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let process = processCPUSeconds()
-            let fieldTexts = LiveCoordinateTextField.shownTextChanges
+            let fieldTexts = LiveCoordinateTextField.shownTextChanges, readoutTexts = LiveReadoutLabel.shownTextChanges
             frames.begin()
             busy.begin(at: start)
             driver.begin(at: start, step: step)
@@ -189,6 +189,9 @@ enum OnscreenFrameRate {
             // How often the inspector's live position and rotation fields showed a new rounded value.
             notes["inspectorFieldTextChangesPerSecond"] =
                 String(format: "%.1f", Double(LiveCoordinateTextField.shownTextChanges - fieldTexts) / seconds)
+            // How often the inspector's live readouts, such as an inflating balloon's gas, showed new text.
+            notes["inspectorReadoutTextChangesPerSecond"] =
+                String(format: "%.1f", Double(LiveReadoutLabel.shownTextChanges - readoutTexts) / seconds)
             notes["windowVisible"] = "\(window.occlusionState.contains(.visible))"
             notes["windowKey"] = "\(window.isKeyWindow)"
             notes["appActive"] = "\(app.isActive)"
@@ -236,7 +239,8 @@ enum OnscreenFrameRate {
         }
 
         if let roundOpen {
-            try await measureInflation(roundOpen, state: state, viewport: arView, measure: measure, warmUp: warmUp)
+            try await measureInflation(roundOpen, state: state, viewport: arView, output: output, measure: measure,
+                                       warmUp: warmUp)
             try write(report, to: output)
             print("BalloonBox on-screen inflation frame rate written to \(output.path)")
             return
@@ -398,7 +402,7 @@ enum OnscreenFrameRate {
     /// BX-42: the Round v11 OPEN balloon, selected so the inspector's live readout runs too, pumped
     /// from its slack state at 5 L/s while physics runs, then let go toward empty.
     private static func measureInflation(
-        _ url: URL, state: SceneState, viewport: WorkspaceARView,
+        _ url: URL, state: SceneState, viewport: WorkspaceARView, output: URL,
         measure: @MainActor (String, String, ((Double) -> Void)?, () -> [String: String]) async throws -> Void,
         warmUp: @MainActor () async throws -> Void
     ) async throws {
@@ -418,10 +422,27 @@ enum OnscreenFrameRate {
         state.isPaused = false
         try OffscreenCheck.require(!state.isPaused, "Round v11 physics resumes")
 
-        for (name, target, summary) in [
-            ("round-open-inflate", balloon.air(at: .max), "Running: Round v11 OPEN pumped from slack toward MAX at 5 L/s"),
-            ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open"),
-        ] {
+        // The third pass pumps again with a free box on the floor just beside the balloon, which it meets as it grows:
+        // any free prop puts the gas on the contact lockstep (BB-D33), where each step waits for its contact wall to be
+        // built off the main actor.
+        let addFreeProp = { @MainActor () -> Void in
+            state.isPaused = true
+            let box = state.add(.box)
+            if let placed = state.workspaceObject(id), let size = state.workspaceObject(box)?.size {
+                state.setPosition([placed.position.x + placed.size.x / 2 + size.x / 2 + 0.01, size.y / 2, placed.position.z], for: box)
+            }
+            state.setFixed(false, for: box)
+            // Adding a prop selects it; keep the balloon selected so its inspector readout runs as in the first passes.
+            state.selection = id
+            state.isPaused = false
+        }
+        for (name, target, summary, setup) in [
+            ("round-open-inflate", balloon.air(at: .max), "Running: open balloon pumped from slack toward MAX at 5 L/s", nil),
+            ("round-open-release", balloon.air(at: .deflated), "Running: the pumped balloon let go toward empty, mouth open", nil),
+            ("round-open-inflate-free-prop", balloon.air(at: .max),
+             "Running: pumped from slack toward MAX at 5 L/s with a free box beside it (contact lockstep)", addFreeProp),
+        ] as [(String, Double, String, (@MainActor () -> Void)?)] {
+            setup?()
             state.setInflationTarget(target, for: id)
             let before = state.workspaceObject(id)?.inflation?.air ?? 0
             var changes = 0
@@ -447,6 +468,20 @@ enum OnscreenFrameRate {
                             format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),
                         "paused": "\(state.isPaused)"]
             })
+            if name == "round-open-inflate", let content = viewport.window?.contentView,
+               let image = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                // The inspector's live readout as it stood at the end of the pass (the 3D view draws blank here).
+                content.cacheDisplay(in: content.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?
+                    .write(to: output.appending(path: "round-open-inflate-inspector.png"))
+                var texts: [String] = [], stack = [content]
+                while let view = stack.popLast() {
+                    if view is LiveReadoutLabel || view is LiveCoordinateTextField { texts.append((view as! NSTextField).stringValue) }
+                    stack.append(contentsOf: view.subviews)
+                }
+                try OffscreenCheck.require(texts.count >= 10 && !texts.contains(""),
+                                           "the gas readouts and position and rotation fields show values: \(texts)")
+            }
             let median = lags.sorted().dropFirst(lags.count / 2).first ?? .infinity
             try OffscreenCheck.require(changes > 0 && median <= 3,
                                        "\(name): the viewport follows the gas within 3 refreshes (median \(median))")

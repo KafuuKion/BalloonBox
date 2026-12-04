@@ -125,12 +125,7 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
     private var onCommit: (@MainActor (Float) -> Void)?
     private var shown: Float?
     private var draft = ObjectCoordinateDraft<Float>()
-    private var observation = 0
-    /// A visible field follows a moving value once per display refresh, at most 60 times a second as
-    /// physics publishes, however often poses change: a pointer drag publishes at the pointer's rate,
-    /// and every new text costs a layout and redraw in the window's commit.
-    private var refreshLink: CADisplayLink?
-    private var refreshPending = false
+    private lazy var refresh = LiveDisplayRefresh(view: self)
     #if BALLOONBOX_OFFSCREEN
     /// Rounded values the fields have shown, for the on-screen frame-rate diagnostic.
     static var shownTextChanges = 0
@@ -170,83 +165,23 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         if self.identity != identity {
             self.identity = identity
             draft = ObjectCoordinateDraft()
-            observe()
+            refresh.start { [weak self] in
+                guard let self, let value = self.value else { return }
+                self.show(value())
+            }
         } else if localeChanged {
             show(shown)
         }
     }
 
     func stopObserving() {
-        observation &+= 1
         value = nil
-        stopRefreshLink()
+        refresh.stop()
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        // A display link belongs to one window's display; the next change makes a new one.
-        stopRefreshLink()
-    }
-
-    private func observe() {
-        observation &+= 1
-        let current = observation
-        guard let value else { return }
-        let reading = withObservationTracking { value() } onChange: { [weak self] in
-            // The observed models are main-actor isolated, so this runs on the main thread while
-            // the change is being made; the field reads the new value later.
-            guard Thread.isMainThread else {
-                Task { @MainActor [weak self] in self?.valueWillChange(observation: current) }
-                return
-            }
-            MainActor.assumeIsolated { self?.valueWillChange(observation: current) }
-        }
-        show(reading)
-    }
-
-    /// One refresh per display frame however many poses were published in it. Without a visible
-    /// window (no refreshes arrive) the field refreshes in the next main-actor turn instead.
-    private func valueWillChange(observation current: Int) {
-        guard observation == current else { return }
-        guard let window, window.occlusionState.contains(.visible) else {
-            Task { @MainActor [weak self] in
-                guard let self, self.observation == current else { return }
-                self.observe()
-            }
-            return
-        }
-        if refreshLink == nil {
-            let link = displayLink(target: LiveCoordinateRefreshTarget(self),
-                                   selector: #selector(LiveCoordinateRefreshTarget.refresh(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-            link.add(to: .main, forMode: .common)
-            refreshLink = link
-        }
-        refreshPending = true
-        refreshLink?.isPaused = false
-    }
-
-    /// The link keeps running while the value changes every frame and pauses after a frame without one.
-    fileprivate func refreshFromDisplay() {
-        guard refreshPending else {
-            refreshLink?.isPaused = true
-            return
-        }
-        refreshPending = false
-        observe()
-    }
-
-    private func stopRefreshLink() {
-        refreshLink?.invalidate()
-        refreshLink = nil
-        guard refreshPending else { return }
-        refreshPending = false
-        // The change already arrived; show it now rather than wait for one that may not come.
-        let current = observation
-        Task { @MainActor [weak self] in
-            guard let self, self.observation == current else { return }
-            self.observe()
-        }
+        refresh.windowWillChange()
     }
 
     private func show(_ reading: Float?) {
@@ -312,18 +247,202 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
     }
 }
 
-/// The display link retains its target; this one does not keep the field alive.
+/// Shows a value a running step or drag changes on every frame in an AppKit view inside a SwiftUI form. The view
+/// reads the live value itself, so a change redraws that view only and re-evaluates no SwiftUI view or form layout.
+/// A visible view follows the value once per display refresh, at most 60 times a second, however often it changes:
+/// a pointer drag publishes at the pointer's rate, and every new text costs a redraw in the window's commit.
 @MainActor
-private final class LiveCoordinateRefreshTarget: NSObject {
-    private weak var field: LiveCoordinateTextField?
+final class LiveDisplayRefresh {
+    private weak var view: NSView?
+    private var show: (@MainActor () -> Void)?
+    private var observation = 0
+    private var link: CADisplayLink?
+    private var pending = false
 
-    init(_ field: LiveCoordinateTextField) { self.field = field }
+    init(view: NSView) { self.view = view }
+
+    /// Calls `show` now and again after anything it read through observation tracking changes.
+    func start(_ show: @escaping @MainActor () -> Void) {
+        self.show = show
+        observe()
+    }
+
+    func stop() {
+        observation &+= 1
+        show = nil
+        stopLink()
+    }
+
+    /// Call as the view moves to another window: a display link belongs to one window's display, and the next
+    /// change makes a new one.
+    func windowWillChange() { stopLink() }
+
+    private func observe() {
+        observation &+= 1
+        let current = observation
+        guard let show else { return }
+        withObservationTracking { show() } onChange: { [weak self] in
+            // The observed models are main-actor isolated, so this runs on the main thread while
+            // the change is being made; the view reads the new value later.
+            guard Thread.isMainThread else {
+                Task { @MainActor [weak self] in self?.valueWillChange(observation: current) }
+                return
+            }
+            MainActor.assumeIsolated { self?.valueWillChange(observation: current) }
+        }
+    }
+
+    /// One refresh per display frame however many changes were published in it. Without a visible
+    /// window (no refreshes arrive) the view refreshes in the next main-actor turn instead.
+    private func valueWillChange(observation current: Int) {
+        guard observation == current else { return }
+        guard let window = view?.window, window.occlusionState.contains(.visible), let view else {
+            Task { @MainActor [weak self] in
+                guard let self, self.observation == current else { return }
+                self.observe()
+            }
+            return
+        }
+        if link == nil {
+            let link = view.displayLink(target: LiveDisplayRefreshTarget(self),
+                                        selector: #selector(LiveDisplayRefreshTarget.refresh(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+        pending = true
+        link?.isPaused = false
+    }
+
+    /// The link keeps running while the value changes every frame and pauses after a frame without one.
+    fileprivate func refreshFromDisplay() {
+        guard pending else {
+            link?.isPaused = true
+            return
+        }
+        pending = false
+        observe()
+    }
+
+    private func stopLink() {
+        link?.invalidate()
+        link = nil
+        guard pending else { return }
+        pending = false
+        // The change already arrived; show it now rather than wait for one that may not come.
+        let current = observation
+        Task { @MainActor [weak self] in
+            guard let self, self.observation == current else { return }
+            self.observe()
+        }
+    }
+}
+
+/// The display link retains its target; this one does not keep the refresh alive.
+@MainActor
+private final class LiveDisplayRefreshTarget: NSObject {
+    private weak var refresh: LiveDisplayRefresh?
+
+    init(_ refresh: LiveDisplayRefresh) { self.refresh = refresh }
 
     @objc func refresh(_ link: CADisplayLink) {
-        guard let field else {
+        guard let refresh else {
             link.invalidate()
             return
         }
-        field.refreshFromDisplay()
+        refresh.refreshFromDisplay()
+    }
+}
+
+/// A read-only value a running step changes on every frame, such as an inflating balloon's gas. Like
+/// `LiveCoordinateField`, it reads the value itself, so the change redraws this text only.
+struct LiveReadoutText: NSViewRepresentable {
+    /// What the text shows. A new identity observes the new value.
+    let identity: AnyHashable
+    /// The widest text expected, which sets the ideal width, so a long row label keeps the value on its line.
+    let widest: String
+    /// Called with observation tracking: a change to anything it reads refreshes the text.
+    let text: @MainActor () -> String
+
+    func makeNSView(context: Context) -> LiveReadoutLabel { LiveReadoutLabel() }
+
+    func updateNSView(_ view: LiveReadoutLabel, context: Context) {
+        view.configure(identity: identity, text: text)
+    }
+
+    static func dismantleNSView(_ view: LiveReadoutLabel, coordinator: ()) {
+        view.stopObserving()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: LiveReadoutLabel, context: Context) -> CGSize? {
+        // Fills the row's value column. Neither size depends on the text shown.
+        guard let width = proposal.width, width.isFinite else {
+            return CGSize(width: view.width(of: widest), height: view.lineHeight)
+        }
+        return CGSize(width: width, height: view.lineHeight)
+    }
+}
+
+final class LiveReadoutLabel: NSTextField {
+    private(set) var lineHeight: CGFloat = 16
+    private var identity: AnyHashable?
+    private var text: (@MainActor () -> String)?
+    private lazy var refresh = LiveDisplayRefresh(view: self)
+    #if BALLOONBOX_OFFSCREEN
+    /// Texts the readouts have shown, for the on-screen frame-rate diagnostic.
+    static var shownTextChanges = 0
+    #endif
+
+    init() {
+        super.init(frame: .zero)
+        // A grouped form's value: right-aligned secondary text, digits of one width so a moving number stays put.
+        isEditable = false
+        isSelectable = true
+        isBordered = false
+        isBezeled = false
+        drawsBackground = false
+        alignment = .right
+        lineBreakMode = .byTruncatingTail
+        textColor = .secondaryLabelColor
+        font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        cell?.wraps = false
+        stringValue = "0"
+        lineHeight = ceil(cell?.cellSize.height ?? 16)
+        stringValue = ""
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("created in code") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: lineHeight) }
+    override func invalidateIntrinsicContentSize() {}
+
+    func width(of text: String) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font as Any]).width) + 4
+    }
+
+    func configure(identity: AnyHashable, text: @escaping @MainActor () -> String) {
+        self.text = text
+        guard self.identity != identity else { return }
+        self.identity = identity
+        refresh.start { [weak self] in
+            guard let self, let text = self.text?() else { return }
+            if self.stringValue != text {
+                self.stringValue = text
+                #if BALLOONBOX_OFFSCREEN
+                Self.shownTextChanges += 1
+                #endif
+            }
+        }
+    }
+
+    func stopObserving() {
+        text = nil
+        refresh.stop()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        refresh.windowWillChange()
     }
 }
