@@ -97,6 +97,9 @@ enum PropRigidDynamics {
         let isCompliant: Bool
         let radius: Double
         let contactTolerance: Double
+        /// An inflatable balloon's mouth, in its own frame: its wall is a sheet open there (BB-D33), met from either side
+        /// (BB-D48).
+        let sheetMouth: Point?
         var position: Point
         var rotation: simd_quatd {
             didSet { orientedBounds = Self.orientedBounds(of: shape, bounds, rotation) }
@@ -129,6 +132,7 @@ enum PropRigidDynamics {
             // (BX-23) is the strict crossing test of imported shells (BB-D33).
             contactTolerance = object.kind.roundOpenBalloon != nil ? 1e-7 :
                 max(1e-7, min(0.00002, simd_reduce_min(dimensions) * 0.0001))
+            sheetMouth = object.kind.roundOpenBalloon.map { Point($0.mouth) }
             isBalloon = object.isBalloon
             self.isCompliant = isCompliant
             inverseMass = canMove ? 1 / (mass * (isBalloon ? 0.025 : 1)) : 0
@@ -289,6 +293,17 @@ enum PropRigidDynamics {
         // Each body's current scene bounds, kept with the body. `contact(_:_:)` begins with the same
         // overlap test, so testing it here first skips copying the bodies of pairs that cannot touch.
         var sceneBounds = bodies.map { $0?.boundsInScene() }
+        // A free prop keeps to the side of an inflatable's open wall its centre starts the step on (BB-D48): from inside,
+        // it meets the wall's inner side. Pairs of (prop, wall).
+        var inside: Set<SIMD2<Int>> = []
+        for wall in bodies.indices {
+            guard let sheet = bodies[wall], sheet.sheetMouth != nil, let wallBounds = sceneBounds[wall] else { continue }
+            for index in movable {
+                guard let body = bodies[index], let bounds = sceneBounds[index], overlaps(bounds, wallBounds),
+                      isInside(body, sheet) else { continue }
+                inside.insert([index, wall])
+            }
+        }
         for _ in 0..<subdivisions {
             for index in movable {
                 bodies[index]?.integrate(dt)
@@ -308,8 +323,15 @@ enum PropRigidDynamics {
                     var bodyBounds = body.boundsInScene()
                     for other in bodies.indices where other != index {
                         guard !movableProp[other] || other > index, let otherBounds = sceneBounds[other],
-                              overlaps(bodyBounds, otherBounds), var obstacle = bodies[other],
-                              let contact = contact(body, obstacle) else { continue }
+                              overlaps(bodyBounds, otherBounds), var obstacle = bodies[other] else { continue }
+                        if inside.contains([index, other]), case .mesh(let sheet) = obstacle.shape {
+                            guard resolveInside(insideContacts(body, sheet, on: obstacle), on: &body, step: dt) else { continue }
+                            bodyBounds = body.boundsInScene()
+                            foundContact = true
+                            metWalls.insert(objects[index].id)
+                            continue
+                        }
+                        guard let contact = contact(body, obstacle) else { continue }
                         resolve(contact, between: &body, and: &obstacle)
                         bodyBounds = body.boundsInScene()
                         foundContact = true
@@ -466,6 +488,200 @@ enum PropRigidDynamics {
         }
     }
 
+    /// Whether a prop's centre lies inside an inflatable's wall (BB-D48): the ray from it straight away from the mouth
+    /// crosses the wall an odd number of times. Heading away from the mouth, the ray never passes through the opening
+    /// there, so a centre below the mouth, or in the hole of a Donut, reads as outside.
+    private static func isInside(_ prop: Body, _ wall: Body) -> Bool {
+        guard let mouth = wall.sheetMouth, case .mesh(let sheet) = wall.shape else { return false }
+        let centre = wall.rotation.inverse.act(prop.boundsInScene().center - wall.position)
+        let away = centre - mouth
+        let length = simd_length(away)
+        guard length > 0 else { return false }
+        // A slight fixed tilt leaves no component of the ray zero, so it never runs along a node's face.
+        let tilt = 1e-6 * Point(1, 0.3713906763541037, 0.6180339887498949)
+        return sheet.crossesOddly(from: centre, along: away / length + tilt)
+    }
+
+    /// Where a prop inside an inflatable's open wall meets the wall from that side (BB-D48): whatever of it has passed
+    /// the wall goes back in, to a skin a micrometre in front of it, so the pose stored in single precision never
+    /// crosses the wall by the strict test a pause applies (BX-23). A point within two skins of it is a contact too, so
+    /// a prop resting there keeps its contacts through the step's passes. A sphere by each face it reaches: in front of
+    /// the wall as for any sheet, and if its centre itself has passed, back across. A box by its corners, the stretches
+    /// of its edges past the wall, and the wall's vertices within it, which covers every way a box can cross a sheet of
+    /// triangles; the last two on the box grown by the skin, as rounding a pose to single precision moves its corners
+    /// by some 0.2 µm. A mesh by its support points in 26 directions.
+    private static func insideContacts(_ prop: Body, _ sheet: ImportedRigidContact, on wall: Body) -> [Contact] {
+        func local(_ point: Point) -> Point { wall.rotation.inverse.act(point - wall.position) }
+        func scene(_ normal: Point, _ depth: Double, _ point: Point) -> Contact {
+            Contact(normal: wall.rotation.act(normal), depth: depth, point: wall.position + wall.rotation.act(point))
+        }
+        let skin = max(1e-6, 8 * Double(Float(simd_reduce_max(simd_abs(prop.position))).ulp))
+        let reach = simd_length(prop.bounds.half)
+        var contacts: [Contact] = []
+        // A point of the prop within two skins in front of the wall, or past it, is a contact. Returns whether it has
+        // passed the wall: it is on the outer side of the face it is nearest, unless `known`.
+        @discardableResult
+        func meet(_ point: Point, known: Bool? = nil) -> Bool {
+            guard let hit = sheet.nearestFace(to: point, limit: reach * reach) else { return false }
+            let distance = sqrt(hit.squared)
+            let offset = point - hit.point
+            let past = known ?? (simd_dot(offset, hit.normal) > 0)
+            let gap = past ? -distance : distance
+            guard gap < 2 * skin else { return past }
+            let normal = distance > 0 ? (past ? -offset : offset) / distance : -hit.normal
+            contacts.append(scene(normal, skin - gap, point))
+            return past
+        }
+        let corners: [Point]
+        switch prop.shape {
+        case .sphere(let radius):
+            // The faces it reaches, so a sphere on a ring (the rim of a neck) rests on all of it, not on one point that
+            // flips from side to side: deepest first, each pushing at least 10° apart from the others (every push goes
+            // through the centre, so only its direction counts). The side is the nearest face's.
+            let centre = local(prop.position), around = radius + 2 * skin
+            guard let nearest = sheet.nearestFace(to: centre, limit: around * around) else { return [] }
+            let past = simd_dot(centre - nearest.point, nearest.normal) > 0
+            let reached = sheet.faces(near: centre, radius: around).compactMap { hit -> (normal: Point, depth: Double, point: Point)? in
+                let offset = centre - hit.point, distance = simd_length(offset)
+                let gap = (past ? -distance : distance) - radius
+                guard gap < 2 * skin else { return nil }
+                return (distance > 0 ? (past ? -offset : offset) / distance : -hit.normal, skin - gap, hit.point)
+            }.sorted { $0.depth > $1.depth }
+            var kept: [Point] = []
+            for push in reached where !kept.contains(where: { simd_dot($0, push.normal) > cos(10 * Double.pi / 180) }) {
+                kept.append(push.normal)
+                contacts.append(scene(push.normal, push.depth, push.point))
+            }
+            return contacts
+        case .box(let box):
+            corners = OrientedBox(box, on: prop).corners.map(local)
+        case .mesh(let mesh):
+            var directions: [Point] = []
+            for x in -1...1 { for y in -1...1 { for z in -1...1 where x != 0 || y != 0 || z != 0 {
+                directions.append(simd_normalize(Point(Double(x), Double(y), Double(z))))
+            } } }
+            corners = directions.compactMap { direction in
+                mesh.propSupport(along: -direction, maximum: .infinity, tolerance: prop.contactTolerance)
+                    .map { local(prop.position + prop.rotation.act($0)) }
+            }
+        }
+        corners.forEach { meet($0) }
+        guard case .box(let box) = prop.shape else { return contacts }
+        // Edges and faces keep the skin too: they are taken on the box grown by it.
+        let frame = OrientedBox(Box(center: box.center, half: box.half + skin), on: prop)
+        let grown = frame.corners.map(local)
+        // An edge between corners in front of the wall that passes it on the way, where the wall bulges toward the cavity
+        // (a neck, a Donut's inner ring): from the middle of each stretch past it. Such a middle lies just past a ridge,
+        // where the face nearest it may be the one it is still in front of, so it is taken as past.
+        let passed = grown.map { corner in
+            sheet.nearestFace(to: corner, limit: reach * reach).map { simd_dot(corner - $0.point, $0.normal) > 0 } ?? false
+        }
+        for first in 0..<8 {
+            for bit in [1, 2, 4] where first & bit == 0 {
+                let second = first | bit
+                var beyond = passed[first], from = 0.0
+                for cut in sheet.crossings(from: grown[first], to: grown[second]) {
+                    if beyond && from > 0 { meet(grown[first] + (from + cut) / 2 * (grown[second] - grown[first]), known: true) }
+                    beyond.toggle()
+                    from = cut
+                }
+            }
+        }
+        // The wall's vertices within the box: the box leaves each by moving against the outward normal there.
+        let centre = local(frame.center)
+        let turn = wall.rotation.inverse * frame.rotation
+        let vertices = sheet.surfaceVertices
+        for index in sheet.vertexIndices(near: centre, radius: simd_length(frame.half)) {
+            let vertex = Point(vertices[index])
+            let inBox = turn.inverse.act(vertex - centre)
+            guard simd_reduce_max(simd_abs(inBox) - frame.half) < 0,
+                  let face = sheet.nearestFace(to: vertex, limit: 1e-12) else { continue }
+            let along = turn.inverse.act(face.normal)
+            var exit = Double.infinity
+            for axis in 0..<3 where along[axis] != 0 {
+                exit = min(exit, ((along[axis] > 0 ? frame.half[axis] : -frame.half[axis]) - inBox[axis]) / along[axis])
+            }
+            guard exit.isFinite, exit > 0 else { continue }
+            contacts.append(scene(-face.normal, exit, vertex))
+        }
+        return contacts
+    }
+
+    /// Resolves a prop's contacts with the inner side of a wall (BB-D48), deepest first, over a substep of `step`
+    /// seconds. First the velocities by sequential impulses: each point's normal impulse and friction, summed over the
+    /// rounds and clamped (pushing only, friction within its cone), so a prop on several points of a curved wall comes to
+    /// rest on all of them. The substep then moves the prop by its velocity as changed here, as if the impulses had come
+    /// before its move: a prop at rest is not first dropped and then pushed out along the slanted wall, which would
+    /// creep it down. Last, what still lies past the wall goes back to it, each point to its own wall plane in turn until
+    /// all hold, over at most 32 rounds (Gauss-Seidel projection; for a prop squeezed from both sides it stays bounded).
+    /// Returns whether there was any contact.
+    private static func resolveInside(_ contacts: [Contact], on body: inout Body, step: Double) -> Bool {
+        guard !contacts.isEmpty else { return false }
+        let ordered = contacts.sorted { $0.depth > $1.depth }
+        let offsets = ordered.map { $0.point - body.position }
+        let (startVelocity, startSpin) = (body.velocity, body.angularVelocity)
+
+        func velocity(at offset: Point) -> Point { body.velocity + simd_cross(body.angularVelocity, offset) }
+        func inverseMass(along direction: Point, at offset: Point) -> Double {
+            body.inverseMass + simd_dot(direction, simd_cross(body.angularResponse(to: simd_cross(offset, direction)), offset))
+        }
+        func apply(_ impulse: Point, at offset: Point) {
+            body.velocity += body.inverseMass * impulse
+            body.angularVelocity += body.angularResponse(to: simd_cross(offset, impulse))
+        }
+        // A fast approach bounces as the other contacts do. A slower one may go on closing the gap the point had before
+        // this substep's move, so it ends on the skin rather than stopped short of it.
+        let targets = zip(ordered, offsets).map { contact, offset -> Double in
+            let approach = simd_dot(velocity(at: offset), contact.normal)
+            return approach < -0.45 ? -0.22 * approach : min(0, contact.depth / step + approach)
+        }
+        var pushed = [Double](repeating: 0, count: ordered.count)
+        var held = [Point](repeating: .zero, count: ordered.count)
+        // The first round pushes alone, stopping the substep's fall before friction meets the slip that is left. A prop on
+        // a ring of nearly parallel contacts (in a neck) takes many rounds to settle: with 8, a sphere there kept rocking.
+        for round in 0...32 {
+            for index in ordered.indices {
+                let normal = ordered[index].normal, offset = offsets[index]
+                let speed = simd_dot(velocity(at: offset), normal)
+                let push = max(0, pushed[index] - (speed - targets[index]) / inverseMass(along: normal, at: offset))
+                apply((push - pushed[index]) * normal, at: offset)
+                pushed[index] = push
+                guard round > 0 else { continue }
+                let slip = velocity(at: offset)
+                let tangent = slip - simd_dot(slip, normal) * normal
+                let sliding = simd_length(tangent)
+                guard sliding > 1e-12 else { continue }
+                let direction = tangent / sliding
+                var friction = held[index] - sliding / inverseMass(along: direction, at: offset) * direction
+                let limit = 0.55 * push, size = simd_length(friction)
+                if size > limit { friction *= limit / size }
+                apply(friction - held[index], at: offset)
+                held[index] = friction
+            }
+        }
+
+        let shift = (body.velocity - startVelocity) * step, turn = (body.angularVelocity - startSpin) * step
+        body.position += shift
+        let angle = simd_length(turn)
+        if angle > 1e-12 {
+            body.rotation = simd_normalize(simd_quatd(angle: angle, axis: turn / angle) * body.rotation)
+            body.rotated = true
+        }
+        var moved = Point.zero
+        for _ in 0..<32 {
+            var settled = true
+            for (contact, offset) in zip(ordered, offsets) {
+                let remaining = contact.depth - simd_dot(shift + simd_cross(turn, offset) + moved, contact.normal)
+                guard remaining > 1e-9 else { continue }
+                moved += remaining * contact.normal
+                settled = false
+            }
+            if settled { break }
+        }
+        body.position += moved
+        return true
+    }
+
     private static func sphereMesh(_ center: Point, radius: Double, mesh: ImportedRigidContact, on body: Body) -> Contact? {
         let local = body.rotation.inverse.act(center - body.position)
         guard let hit = mesh.sphereContact(at: local, radius: radius), hit.depth > 0 else { return nil }
@@ -525,6 +741,13 @@ enum PropRigidDynamics {
 
         func nearest(to point: Point) -> Point {
             center + rotation.act(simd_clamp(rotation.inverse.act(point - center), -half, half))
+        }
+
+        var corners: [Point] {
+            (0..<8).map { corner in
+                center + rotation.act(Point(corner & 1 == 0 ? -half.x : half.x, corner & 2 == 0 ? -half.y : half.y,
+                                            corner & 4 == 0 ? -half.z : half.z))
+            }
         }
 
         func projectionRadius(along axis: Point) -> Double {
