@@ -2012,6 +2012,7 @@ private struct ObjectInspector: View {
                 Section("旋转（度）") {
                     ObjectPoseFields(state: state, objectID: object.id, rotation: true)
                 }
+                ObjectSizeSection(state: state, object: object)
                 // The controls read live values from the stage; this snapshot gives them identity and avatar.
                 if object.kind == .vrm, let subject = state.vrm.subjectIgnoringPose(withID: object.id) {
                     Section {
@@ -2098,6 +2099,65 @@ private struct ObjectPoseFields: View {
             }
         }
         .id(owner)
+    }
+}
+
+/// BX-46: the selected object's size, as Blender's Dimensions and Unity's Inspector Scale (BB-D41). A box edits each
+/// axis and a sphere its diameter, in millimetres; an imported prop one uniform scale, with the resulting extents shown.
+/// Each committed field is one history row.
+private struct ObjectSizeSection: View {
+    let state: SceneState
+    let object: SceneObject
+
+    var body: some View {
+        let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
+        let canResize = state.canResize(object.id)
+        Section("尺寸") {
+            switch object.resizing {
+            case .box:
+                ForEach(Array(["宽（X，毫米）", "高（Y，毫米）", "深（Z，毫米）"].enumerated()), id: \.offset) { axis, name in
+                    ObjectCoordinateField(name: name, value: object.size[axis] * 1000) { millimetres in
+                        var size = object.size
+                        size[axis] = millimetres / 1000
+                        commit(owner) { state.editSize(size, for: owner.objectID) }
+                    }
+                }
+            case .sphere:
+                ObjectCoordinateField(name: "直径（毫米）", value: object.size.x * 1000) { millimetres in
+                    commit(owner) { state.editSize(SIMD3(repeating: millimetres / 1000), for: owner.objectID) }
+                }
+            case .uniform(let scale):
+                ObjectCoordinateField(name: "缩放（%）", value: scale * 100) { percent in
+                    commit(owner) { state.editScale(percent / 100, for: owner.objectID) }
+                }
+                LabeledContent("外形尺寸（毫米）", value: Self.dimensions(object.size))
+            case .fixed(let reason):
+                LabeledContent("外形尺寸（毫米）", value: Self.dimensions(object.size))
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !canResize && !isFixed {
+                Text("此物体属于双压具试验，先移除试验再调整尺寸。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .disabled(!canResize && !isFixed)
+        .id(owner)
+    }
+
+    private var isFixed: Bool {
+        if case .fixed = object.resizing { true } else { false }
+    }
+
+    private func commit(_ owner: ObjectEditorOwner, _ apply: () -> Void) {
+        guard state.openedDocumentRevision == owner.documentRevision, state.selection == owner.objectID else { return }
+        apply()
+    }
+
+    private static func dimensions(_ size: SIMD3<Float>) -> String {
+        (0..<3).map { (size[$0] * 1000).formatted(.number.precision(.fractionLength(0...1))) }.joined(separator: " × ")
     }
 }
 

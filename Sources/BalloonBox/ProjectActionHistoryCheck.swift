@@ -1,5 +1,6 @@
 #if BALLOONBOX_OFFSCREEN
 import Foundation
+import simd
 
 @MainActor
 enum ProjectActionHistoryCheck {
@@ -195,6 +196,91 @@ enum ProjectActionHistoryCheck {
             print("Project action history passed photographic depth stroke and interleaved local and global undo/redo: \(photoURL.lastPathComponent)")
         }
         print("Project action history passed: drag, selection, camera-only undo and redo while running, multi-step jumps, branch, cancellation and limit reduction")
+        try await checkObjectResize(modelURL: modelURL)
+    }
+
+    /// BX-46 (BB-D41): a resized box is one history row, undoes and redoes, reopens at its size, is judged by the paused
+    /// crossing check at its new extents and rests on the floor at its new half height. An imported prop's scale, when given.
+    private static func checkObjectResize(modelURL: URL?) async throws {
+        let scene = SceneState()
+        let photography = PhotoBackground()
+        scene.isPaused = true
+        let box = scene.add(.box)
+        let other = scene.add(.box)
+        scene.setPosition([3, 0.35, 0], for: box)
+        scene.setPosition([4, 0.35, 0], for: other)
+        // Two fixed props never meet, so a crossing is judged against a free neighbour, as for a move.
+        scene.setFixed(false, for: other)
+        scene.selection = box
+        scene.installActionHistory(photography: photography, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install history for resizing")
+        func size(_ id: UUID) -> SIMD3<Float>? { scene.workspaceObject(id)?.size }
+        let name = try OffscreenCheck.value(scene.workspaceObject(box)?.name, "name the resized box")
+        let rows = history.rows.count
+        let flat: SIMD3<Float> = [0.7, 0.3, 0.5]
+        scene.editSize(flat, for: box)
+        try OffscreenCheck.require(size(box) == flat && history.rows.count == rows + 1 &&
+                                   history.rows[history.cursor - 1].title == "调整\(name)尺寸",
+                                   "one committed size edit is one history row named for the object")
+        scene.editSize([0.0001, 20, 0.5], for: box)
+        try OffscreenCheck.require(size(box) == [0.001, 10, 0.5], "each axis is clamped to 1 mm–10 m")
+        try await history.undo()
+        try await history.undo()
+        try OffscreenCheck.require(size(box) == SIMD3(repeating: 0.7), "undo returns the box to its added size")
+        try await history.redo()
+        try OffscreenCheck.require(size(box) == flat, "redo restores the resized box")
+
+        let encoded = try JSONEncoder().encode(scene.makeProjectDocument(photography: photography))
+        let reopened = SceneState()
+        try await reopened.open(JSONDecoder().decode(SceneDocument.self, from: encoded))
+        try OffscreenCheck.require(reopened.workspaceObject(box)?.size == flat, "save and reopen keep the resized box")
+
+        // Paused, widening the box into its free neighbour flags both and holds physics, as a move does (BX-23).
+        scene.editSize([1.8, 0.3, 0.5], for: box)
+        scene.isPaused = false
+        try OffscreenCheck.require(scene.isPaused && scene.penetrationHighlightIDs == [box, other] &&
+                                   scene.physicsHold?.blocksResume == true,
+                                   "a paused resize into another object highlights both and blocks resume")
+        try await history.undo()
+        scene.isPaused = false
+        try OffscreenCheck.require(!scene.isPaused && scene.placementPenetrationIDs.isEmpty, "undoing the resize clears the hold")
+
+        // Free, the flattened box settles on the floor at its new half height: the collider follows the size.
+        scene.setFixed(false, for: box)
+        for _ in 0..<480 { scene.advance(by: 1 / 120) }
+        let rest = try OffscreenCheck.value(scene.workspaceObject(box)?.position.y, "read the settled box")
+        try OffscreenCheck.require(abs(rest - flat.y / 2) < 0.001, "the resized box rests at \(rest) m, not \(flat.y / 2) m")
+
+        if let modelURL {
+            let imported = try await history.performAsync("导入USDZ道具") { try await scene.importModel(from: modelURL) }
+            let id = try OffscreenCheck.value(imported, "import the USDZ prop to resize")
+            guard case .imported(let source)? = scene.workspaceObject(id)?.kind,
+                  let sourceBounds = source.rigidContact?.nodes.first?.bounds else {
+                throw OffscreenCheck(step: "the imported prop has a rigid contact index")
+            }
+            scene.isPaused = true
+            scene.editScale(2, for: id)
+            guard case .imported(let doubled)? = scene.workspaceObject(id)?.kind, doubled.scale == 2,
+                  let bounds = doubled.rigidContact?.nodes.first?.bounds else {
+                throw OffscreenCheck(step: "a 200% scale makes a scaled model")
+            }
+            let parts = doubled.photoParts().parts.flatMap(\.mesh.positions)
+            let extent = parts.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) } -
+                parts.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
+            try OffscreenCheck.require(size(id) == source.size * 2 && bounds.upper == sourceBounds.upper * 2 &&
+                                       bounds.lower == sourceBounds.lower * 2 &&
+                                       simd_length(extent - source.size * 2) < 1e-4,
+                                       "size, contact index and photography parts all double")
+            let saved = try scene.makeProjectDocument(photography: photography)
+            try OffscreenCheck.require(saved.objects.first { $0.id == id }?.scale == 2, "the document records the scale")
+            let again = SceneState()
+            try await again.open(JSONDecoder().decode(SceneDocument.self, from: JSONEncoder().encode(saved)))
+            try OffscreenCheck.require(again.workspaceObject(id)?.size == source.size * 2, "reopen restores the scaled prop")
+            try await history.undo()
+            try OffscreenCheck.require(size(id) == source.size, "undo returns the prop to its imported size")
+        }
+        print("Object resize passed: box size row, clamp, undo and redo, reopen, paused crossing, rest height" +
+              (modelURL == nil ? "" : ", imported prop scale with contact, photography and reopen"))
     }
 
     static func checkNamedCameraViewSelection() async throws {

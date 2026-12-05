@@ -52,9 +52,9 @@ out="$(mktemp -d)"
 | 范围 | 命令 | 输入 |
 | --- | --- | --- |
 | 基础与打包 | `--self-check`、`--check-packaged-resources` | 无 |
-| 视口点选、拖动、旋转、操控轴悬停高亮 | `--offscreen-check $out/shot.png` | 无 |
+| 视口点选、拖动、旋转、操控轴悬停高亮、调整尺寸后重建方块 | `--offscreen-check $out/shot.png` | 无 |
 | 布局、键盘与鼠标导航（含 Shift／Option+左键拖动） | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图）；深度照片可选 |
-| 撤回与历史 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | |
+| 撤回与历史、单个物体调整尺寸 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | 尺寸段（BB-D41）：方块一行历史与夹限、撤回重做、保存重开、暂停改大穿入高亮并拦继续、解除固定后按新半高落地；给出 USDZ 时另验 200% 缩放的碰撞索引、摄影网格与重开 |
 | USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check` | |
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |
 | 气球膜、施力、锚点 | `--offscreen-balloon-surface-check $out <压具.usdz> <气球.usdz>…`、`--offscreen-free-balloon-check $out <气球.usdz>…` | torus 夹具、Round P、Heart Normal #2 |

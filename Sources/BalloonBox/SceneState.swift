@@ -43,7 +43,7 @@ struct SceneObject: Identifiable, Equatable {
     var position: SIMD3<Float>
     var rotationDegrees: SIMD3<Float> = .zero
     // Full extents, in scene units. The world Y axis points up.
-    let size: SIMD3<Float>
+    fileprivate(set) var size: SIMD3<Float>
     var fixed = true
     var velocity: SIMD3<Float> = .zero
     /// World-space angular velocity in radians per second.
@@ -86,6 +86,35 @@ struct SceneObject: Identifiable, Equatable {
 
     var orientation: simd_quatf { workspaceOrientation(rotationDegrees) }
     var collisionRadius: Float { max(size.x, size.y, size.z) / 2 }
+
+    /// BX-46: how the inspector's 「尺寸」 section resizes this object (BB-D41).
+    enum Resizing: Equatable {
+        /// A preset box: width, height and depth each.
+        case box
+        /// A preset sphere: one diameter.
+        case sphere
+        /// An imported prop: one uniform scale of its source size.
+        case uniform(scale: Float)
+        /// Keeps its size; the reason is shown instead of fields.
+        case fixed(reason: String)
+    }
+
+    /// Each preset axis and a sphere's diameter, in metres.
+    static let sizeRange: ClosedRange<Float> = 0.001...10
+    /// An imported prop's uniform scale relative to its source.
+    static let scaleRange: ClosedRange<Float> = 0.01...100
+
+    var resizing: Resizing {
+        switch kind {
+        case .box: return .box
+        case .sphere: return .sphere
+        case .imported(let model) where !importedAsBalloon: return .uniform(scale: model.scale)
+        case .imported, .balloon, .roundOpen:
+            return .fixed(reason: "气球保持认可的尺寸：形状和气量来自认可的资产，缩放会让它们与原件不符。")
+        case .vrm:
+            return .fixed(reason: "人物保持VRM原件的尺寸：发束物理、视线和锚点都按原件的骨骼长度计算。")
+        }
+    }
 
     // Together these two compare every stored field; a new field belongs to exactly one of them.
     /// Pose and motion: what a drag or a running step changes.
@@ -2116,6 +2145,77 @@ final class SceneState {
         if !paused && !physicsResumeBlockers.isEmpty { isPaused = true }
     }
 
+    /// BX-46. A tool bound into the Donut two-pad trial keeps its size, as it keeps physics: the trial's solver holds
+    /// its mesh.
+    func canResize(_ id: UUID) -> Bool {
+        guard let object = objects.first(where: { $0.id == id }) else { return false }
+        if case .fixed = object.resizing { return false }
+        return !isBoundToDoublePressTrial(id)
+    }
+
+    /// One history row per committed field.
+    func editSize(_ size: SIMD3<Float>, for id: UUID) {
+        guard let object = workspaceObject(id), canResize(id) else { return }
+        edit("调整\(object.name)尺寸") { setSize(size, for: id) }
+    }
+
+    func editScale(_ scale: Float, for id: UUID) {
+        guard let object = workspaceObject(id), canResize(id) else { return }
+        edit("调整\(object.name)尺寸") { setScale(scale, for: id) }
+    }
+
+    /// Full extents in metres, each clamped to `SceneObject.sizeRange`. A sphere takes the largest as its diameter.
+    func setSize(_ requested: SIMD3<Float>, for id: UUID) {
+        guard (0..<3).allSatisfy({ requested[$0].isFinite }), let index = objects.firstIndex(where: { $0.id == id }),
+              canResize(id) else { return }
+        let range = SceneObject.sizeRange
+        var size = simd_clamp(requested, SIMD3(repeating: range.lowerBound), SIMD3(repeating: range.upperBound))
+        switch objects[index].resizing {
+        case .box: break
+        case .sphere: size = SIMD3(repeating: simd_reduce_max(size))
+        default: return
+        }
+        applyResize(at: index) { $0.size = size }
+    }
+
+    /// An imported prop's uniform scale of its source size, clamped to `SceneObject.scaleRange`.
+    func setScale(_ requested: Float, for id: UUID) {
+        guard requested.isFinite, let index = objects.firstIndex(where: { $0.id == id }), canResize(id),
+              case .uniform(let current) = objects[index].resizing,
+              case .imported(let model) = objects[index].kind else { return }
+        let scale = min(max(requested, SceneObject.scaleRange.lowerBound), SceneObject.scaleRange.upperBound)
+        guard scale != current else { return }
+        let scaled = model.scaled(to: scale)
+        applyResize(at: index) {
+            $0.kind = .imported(scaled)
+            $0.size = scaled.size
+        }
+    }
+
+    /// A resize is placement, like a coordinate edit: the object stops, the paused crossing check judges the new
+    /// geometry (BX-23), and while running the rigid step meets it on the next step. Mass follows the volume at the
+    /// same density, as `PropRigidDynamics` derives it from the size (BB-D41).
+    private func applyResize(at index: Int, _ change: (inout SceneObject) -> Void) {
+        var resized = objects[index]
+        change(&resized)
+        guard resized.size != objects[index].size || resized.kind != objects[index].kind else { return }
+        resized.velocity = .zero
+        resized.angularVelocity = .zero
+        let id = resized.id
+        objects[index] = resized
+        if case .imported(let model) = resized.kind, membraneSolids[id] != nil { prepareMembranePlatform(resized, model: model) }
+        // A cached static bearing is keyed by the tool's identity and pose; a preset keeps its identity when resized.
+        for balloonID in importedMembranes.keys { importedMembranes[balloonID]?.staticBearing = nil }
+        // A held press was made by the old geometry; let it go, as removing the tool does.
+        discardRoundPadPreparations(involving: id)
+        for balloonID in roundPadSupports.filter({ $0.value.toolID == id }).map(\.key) {
+            roundPadSupports.removeValue(forKey: balloonID)
+            refreshSurfaceAnchorAfterPoseEdit(on: balloonID)
+        }
+        rememberEditedPlatform(resized)
+        membraneGeometryRevision = UUID()
+    }
+
     func setPhotographySet(_ enabled: Bool, for id: UUID) {
         guard let index = objects.firstIndex(where: { $0.id == id }),
               case .imported = objects[index].kind, !objects[index].isBalloon,
@@ -3684,12 +3784,14 @@ extension SceneState {
         let placed: [SceneDocument.Object] = try objects.map { object in
             let kind: SceneDocument.Object.Kind
             var resource: SceneDocument.Resource?
+            var scale: Float?
             switch object.kind {
             case .balloon: kind = .balloon
             case .sphere: kind = .sphere
             case .box: kind = .box
             case .imported(let model):
                 kind = object.importedAsBalloon ? .usdBalloon : .usdProp
+                if model.scale != 1 { scale = model.scale }
                 guard let reference = model.sceneResource else {
                     throw PhotoCheckError("无法保存「\(object.name)」的原文件引用，请重新导入该模型。")
                 }
@@ -3704,7 +3806,8 @@ extension SceneState {
                                         position: object.position, rotationDegrees: object.rotationDegrees,
                                         size: object.size, fixed: object.fixed,
                                         isPhotographySet: object.isPhotographySet, resource: resource,
-                                        physicsOff: object.physicsEnabled ? nil : true, inflation: object.inflation)
+                                        physicsOff: object.physicsEnabled ? nil : true, inflation: object.inflation,
+                                        scale: scale)
         }
         let records = inDocumentOrder(placed + unavailableResources, id: \.id)
         let avatars = try vrm.makeDocumentAvatars(includingCheckpoint: includingCheckpoint, holdingPlayback: holdingPlayback)
@@ -3872,8 +3975,9 @@ extension SceneState {
                         missing.append(record)
                         continue
                     }
-                    kind = .imported(model)
-                    size = model.size
+                    let resized = record.kind == .usdProp ? model.scaled(to: record.scale ?? 1) : model
+                    kind = .imported(resized)
+                    size = resized.size
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -4250,7 +4354,8 @@ extension SceneState {
         // Validate complete paired relinks before mutating either object or
         // state. An incomplete set stays frozen and may be saved again.
         let body = unavailableBodies[id]
-        let object = restoredObject(record, kind: .imported(model), size: model.size, body: body)
+        let resized = record.kind == .usdProp ? model.scaled(to: record.scale ?? 1) : model
+        let object = restoredObject(record, kind: .imported(resized), size: resized.size, body: body)
         let available = objects + [object]
         var relinkedPaired: [UUID: (ImportedLocalMembrane, ImportedDoublePressMembrane)] = [:]
         for (balloonID, saved) in unavailableImportedDoublePresses where saved.requiresAllSourceMeshes &&
@@ -4365,7 +4470,7 @@ extension SceneState {
             unavailableSelection = nil
         }
         if !membranes.isEmpty {
-            prepareMembranePlatform(object, model: model)
+            prepareMembranePlatform(object, model: resized)
             if preservesRestoredStep, let previousPlatformPose { membranePlatformPoses[id] = previousPlatformPose }
         }
         for (balloonID, support) in reboundPads {
