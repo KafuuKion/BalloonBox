@@ -703,6 +703,25 @@ struct ShellDent: Sendable {
         }
     }
 
+    /// How far along its load a free prop the drawn wall crosses may be lifted clear of it for `keepsSides`, metres.
+    static let settleReach = 0.03
+
+    /// Whether the wall drawn at `drawn` keeps each prop on the side `wall` has it and crosses none (BB-D52): a wall
+    /// around props inside it then need not hold them, as the gas comes back. A free prop it crosses that is clear of it
+    /// lifted against its load by at most `settleReach` (one sunk in its weight's dent) counts as kept: a solve from the
+    /// drawn wall backs it out that way and lets it settle, on the same side.
+    func keepsSides(_ obstacles: [Obstacle], of wall: [SIMD3<Double>], drawn: [SIMD3<Double>]) -> Bool {
+        guard enclosed(obstacles, by: drawn) == enclosed(obstacles, by: wall) else { return false }
+        return obstacles.allSatisfy { obstacle in
+            guard !crossingNodes(drawn, obstacles: [obstacle]).isEmpty else { return true }
+            guard obstacle.load != .zero, obstacle.body == nil else { return false }
+            let up = -simd_normalize(obstacle.load)
+            return [0.002, 0.005, 0.01, 0.02, Self.settleReach].contains { lift in
+                crossingNodes(drawn, obstacles: [obstacle.placed(Placement(shift: up * lift))]).isEmpty
+            }
+        }
+    }
+
     /// A wall clear of `obstacles` as a dent to start a later solve from (BX-50), its nodes moved by `displacement` from
     /// where the wall draws them undented (none for the undented wall): a wall that then closes on a prop (one inside
     /// it, as the gas goes out) starts from where it stood, as from a dent.
@@ -954,10 +973,12 @@ struct ShellDent: Sendable {
         }
         guard !plain.clearWithoutDent() || !keepsSides(plain.zero, in: plain) else { return nil }
         // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
-        // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once.
+        // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once. One
+        // inside the wall (BB-D52) is met from every side as the wall closes on it, and stays in.
+        let inside = sides.isEmpty ? enclosed(obstacles, by: base.drawn) : sides
         if let near = plain.pairs(base.drawn, at: [Placement](repeating: Placement(), count: obstacles.count),
                                   limit: ShellDent.reach + 0.002) {
-            for (o, obstacle) in obstacles.enumerated() where obstacle.load != .zero {
+            for (o, obstacle) in obstacles.enumerated() where obstacle.load != .zero && !inside[o] {
                 let support = near.filter { $0.obstacle == o }.reduce(SIMD3<Double>.zero) { $0 - simd_normalize($1.g0 + $1.g1 + $1.g2) }
                 if simd_length(support) > 0, simd_dot(simd_normalize(support), -simd_normalize(obstacle.load)) < 0.5 {
                     throw Failure.slides

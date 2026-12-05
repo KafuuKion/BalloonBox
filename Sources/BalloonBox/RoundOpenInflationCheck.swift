@@ -668,14 +668,16 @@ enum RoundOpenInflationCheck {
         scene.setSize(SIMD3(repeating: edge), for: inner)
         scene.setFixed(true, for: inner)
         scene.setPosition(SIMD3<Float>(frame.world(best.point)), for: inner)
-        func crossesShown() -> Bool {
-            guard let open = scene.workspaceObject(id), let air = open.inflation?.air, let prop = scene.workspaceObject(inner),
-                  let shown = balloon.contactSurface(air: air), let shape = PropRigidDynamics.finitePlacementMesh(for: prop)
-            else { return true }
+        /// Whether the wall `scene` shows crosses the prop `propID`, by the strict test a pause applies (BX-23).
+        func crosses(_ propID: UUID, in scene: SceneState) -> Bool {
+            guard let open = scene.workspaceObject(id), let air = open.inflation?.air, let prop = scene.workspaceObject(propID),
+                  let shown = open.kind.roundOpenBalloon?.contactSurface(air: air),
+                  let shape = PropRigidDynamics.finitePlacementMesh(for: prop) else { return true }
             let pose = MembranePose(prop), frame = MembranePose(open)
             return shown.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(pose.origin),
                                                  obstacleRotation: frame.rotation.inverse * pose.rotation)
         }
+        func crossesShown() -> Bool { crosses(inner, in: scene) }
         func flagged() -> Bool {
             let wasPaused = scene.isPaused
             scene.isPaused = true
@@ -683,6 +685,15 @@ enum RoundOpenInflationCheck {
             let crossing = !scene.placementPenetrationIDs.isEmpty
             scene.isPaused = wasPaused
             return crossing
+        }
+        /// The box against the wall `scene` shows: inside it by the rigid step's test (BB-D48), whether the shown wall
+        /// wraps it, whether that wall is a drape (BB-D47), and the farthest it stands from where the gas alone draws it,
+        /// metres.
+        func held(in scene: SceneState) -> (inside: Bool, wraps: Bool, draped: Bool, depth: Double) {
+            guard let open = scene.workspaceObject(id), let balloon = open.kind.roundOpenBalloon, let air = open.inflation?.air,
+                  let prop = scene.workspaceObject(inner) else { return (false, false, false, 0) }
+            return (PropRigidDynamics.isInside(prop, inflatable: open), balloon.shownDentWraps(), balloon.drapes(at: air),
+                    balloon.shown.dent.map { $0.result.depth } ?? 0)
         }
         let startFlagged = flagged(), startCrosses = crossesShown()
         lines.append(String(format: "- inside (BX-50): a %.0f mm box fixed in the Normal cavity, %.0f mm clear of the wall; paused, the shown wall crosses it %@, a pause flags it %@",
@@ -694,23 +705,45 @@ enum RoundOpenInflationCheck {
         scene.setInflationRate(2e-3, for: id)
         scene.isPaused = false
         // Runs the gas to `target`, then 60 frames more so the last solve lands. False once a pause finds a crossing,
-        // which holds physics (BX-23), so the rest cannot run.
-        func run(to target: Double, _ label: String, wraps: Bool? = nil) async throws -> Bool {
-            scene.setInflationTarget(target, for: id)
+        // which holds physics (BX-23), so the rest cannot run. `pauseAt`: paused at that frame for half a second, as a
+        // person stops to look, and resumed. `recorded`: the target is set as an undoable action. `letsGo`: the wall must
+        // have let go of a free box (no drape holds it), which then rests inside it, on the wall or in its weight's dent.
+        func run(to target: Double, _ label: String, wraps: Bool? = nil, pauseAt: Int? = nil, recorded: Bool = false,
+                 letsGo: Bool = false) async throws -> Bool {
+            if recorded { scene.edit("调整充气量") { scene.setInflationTarget(target, for: id) } } else { scene.setInflationTarget(target, for: id) }
             var frames = 0, crossed = 0, settle = 0
+            var pause = ""
             while frames < 2400, settle < 60 {
+                if frames == pauseAt {
+                    let air = scene.workspaceObject(id)?.inflation?.air ?? 0
+                    scene.isPaused = true
+                    scene.recheckPlacementWithoutReuse()
+                    let crossing = !scene.placementPenetrationIDs.isEmpty
+                    for _ in 0..<60 {
+                        scene.advance(by: 1.0 / 120)
+                        if crossesShown() { crossed += 1 }
+                        try await Task.sleep(for: .milliseconds(8))
+                    }
+                    scene.isPaused = false
+                    pause = String(format: "; paused at frame %d (%.3f L) for 60 frames: flags a crossing %@, resumes %@", frames, air * 1000,
+                                   crossing ? "YES" : "no", scene.isPaused ? "NO" : "yes")
+                    if crossing || scene.isPaused { failures.append("BX-50: \(label): the pause on the way finds a crossing") }
+                }
                 scene.advance(by: 1.0 / 120)
                 frames += 1
                 if scene.workspaceObject(id)?.inflation?.air == target { settle += 1 }
                 if crossesShown() { crossed += 1 }
                 try await Task.sleep(for: .milliseconds(8))
             }
+            if let pauseAt, pause.isEmpty { failures.append("BX-50: \(label): done before frame \(pauseAt), the pause was not tried") }
             let reached = scene.workspaceObject(id)?.inflation?.air ?? 0
             let moved = scene.workspaceObject(inner).map { simd_length($0.position - SIMD3<Float>(frame.world(best.point))) } ?? 0
-            let paused = flagged(), wrapped = balloon.shownDentWraps()
-            lines.append(String(format: "- inside, %@: after %d frames the gas is at %.3f L of %.3f L; the box is %.1f mm from where it was placed; frames whose shown wall crosses it %d; a pause flags a crossing %@; the shown wall wraps it %@",
-                                label, frames, reached * 1000, target * 1000, moved * 1000, crossed, paused ? "YES" : "no", wrapped ? "yes" : "no"))
-            if reached != target || crossed > 0 || paused || wraps.map({ $0 != wrapped }) == true {
+            let paused = flagged(), state = held(in: scene)
+            lines.append(String(format: "- inside, %@: after %d frames the gas is at %.3f L of %.3f L; the box is %.1f mm from where it was placed, inside %@; frames whose shown wall crosses it %d; a pause flags a crossing %@; the shown wall wraps it %@ (draped %@), standing at most %.1f mm off its undented place%@",
+                                label, frames, reached * 1000, target * 1000, moved * 1000, state.inside ? "yes" : "NO", crossed, paused ? "YES" : "no",
+                                state.wraps ? "yes" : "no", state.draped ? "yes" : "no", state.depth * 1000, pause))
+            if reached != target || crossed > 0 || paused || !state.inside || wraps.map({ $0 != state.wraps }) == true
+                || letsGo && state.draped {
                 failures.append("BX-50: \(label) does not keep the wall around the box")
             }
             return !paused
@@ -720,9 +753,137 @@ enum RoundOpenInflationCheck {
               try await run(to: normal, "fixed, pumped back to Normal", wraps: false),
               try await run(to: puffed, "fixed, let out to P", wraps: true),
               try await run(to: (puffed + normal) / 2, "fixed, pumped half-way to Normal") else { return lines }
+
+        // Free (BB-D52): the box falls onto the wall's inner side, the wall wraps it where it lies as the gas goes, and lets
+        // go of it as the gas comes back. On the way the cross operations a person does with a box in a balloon: a pause,
+        // a drag inside the wrapped wall, save and reopen, undo and redo, and a second box pressing from outside.
         scene.setFixed(false, for: inner)
-        guard try await run(to: deflated, "free, let out to D", wraps: true),
-              try await run(to: normal, "free, pumped back to Normal") else { return lines }
+        scene.installActionHistory(photography: PhotoBackground(), panels: WorkspacePanelActions())
+        guard try await run(to: deflated, "free, let out to D", wraps: true, pauseAt: 100) else { return lines }
+
+        // Dragged 20 mm sideways inside the wrapped wall, a step each frame as a pointer drag sets it, held there, and let
+        // go. A dragged prop may run ahead of the wall (BX-49); let go, the wall catches up with it, and from then on must
+        // not cross it, and it ends inside the wall, wrapped.
+        if let start = scene.workspaceObject(inner)?.position {
+            let side = SIMD3<Float>(frame.rotation.act(SIMD3<Double>(1, 0, 0)))
+            var ahead = 0, crossed = 0, caughtUp: Int?
+            scene.beginManipulation(for: inner)
+            for k in 1...140 {
+                scene.setPosition(start + side * (0.02 * Float(Swift.min(k, 80)) / 80), for: inner)
+                scene.advance(by: 1.0 / 120)
+                if crossesShown() { ahead += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            scene.endManipulation(for: inner)
+            for k in 1...120 {
+                scene.advance(by: 1.0 / 120)
+                if crossesShown() {
+                    if caughtUp != nil { crossed += 1 }
+                } else if caughtUp == nil {
+                    caughtUp = k
+                }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            let paused = flagged(), state = held(in: scene)
+            let moved = scene.workspaceObject(inner).map { simd_length($0.position - start) } ?? 0
+            lines.append(String(format: "- inside, free, at D dragged 20 mm sideways over 80 frames, held 60 frames and let go: the box ran ahead of the shown wall on %d of 140 dragged frames, the wall caught up %@ after letting go; after 120 frames it is %.1f mm from where the drag began, inside %@; frames crossing it since %d; a pause flags a crossing %@; the shown wall wraps it %@",
+                                ahead, caughtUp.map { "\($0) frames" } ?? "NOT", moved * 1000, state.inside ? "yes" : "NO", crossed,
+                                paused ? "YES" : "no", state.wraps ? "yes" : "no"))
+            if caughtUp == nil || crossed > 0 || paused || !state.inside || !state.wraps {
+                failures.append("BX-50: a box dragged inside the wrapped wall crosses it or leaves it")
+            }
+            if paused { return lines }
+        }
+
+        // Saved and reopened while the wall wraps the box: the reopened scene shows the saved wall, not the undented one
+        // through the box, so nothing is flagged and it runs on from it.
+        do {
+            let data = try scene.makeDocument(includingCheckpoint: true).encodedJSON()
+            let saved = try JSONDecoder().decode(SceneDocument.self, from: data)
+            let reopened = SceneState()
+            try await reopened.open(saved)
+            let wallBytes = saved.checkpoint?.openWalls?.first?.nodes.count ?? 0
+            let crossing = crosses(inner, in: reopened), flagged = !reopened.placementPenetrationIDs.isEmpty
+            let state = held(in: reopened)
+            reopened.isPaused = false
+            reopened.setInflationTarget(puffed, for: id)
+            var crossed = 0
+            for _ in 0..<240 {
+                reopened.advance(by: 1.0 / 120)
+                if crosses(inner, in: reopened) { crossed += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            let air = reopened.workspaceObject(id)?.inflation?.air ?? 0
+            let after = held(in: reopened)
+            lines.append(String(format: "- inside, free, saved at D (%d bytes, %d of them the wall) and reopened: the shown wall crosses the box %@, a pause flags it %@, the wall wraps it %@, the box inside %@; run on toward P for 240 frames, to %.3f L: frames crossing %d, still inside %@",
+                                data.count, wallBytes, crossing ? "YES" : "no", flagged ? "YES" : "no", state.wraps ? "yes" : "no",
+                                state.inside ? "yes" : "NO", air * 1000, crossed, after.inside ? "yes" : "NO"))
+            if crossing || flagged || !state.wraps || !state.inside || crossed > 0 || !after.inside || reopened.isPaused {
+                failures.append("BX-50: a project saved with the wall around the box does not reopen and run as saved")
+            }
+        }
+
+        // Pumped back to Normal as an undoable action, then undone to the wrapped wall and redone: each restored state
+        // shows the wall it had, around the box, and is not flagged.
+        guard try await run(to: normal, "free, pumped back to Normal", recorded: true, letsGo: true),
+              let history = scene.sceneHistory else { return lines }
+        var restored: [String] = []
+        for (step, label) in [(false, "undone"), (true, "redone")] {
+            if step { try await history.redo() } else { try await history.undo() }
+            let air = scene.workspaceObject(id)?.inflation?.air ?? 0
+            let crossing = crossesShown(), flagged = !scene.placementPenetrationIDs.isEmpty, state = held(in: scene)
+            restored.append(String(format: "%@ to %.3f L: crosses %@, flagged %@, wraps %@, inside %@", label, air * 1000,
+                                   crossing ? "YES" : "no", flagged ? "YES" : "no", state.wraps ? "yes" : "NO", state.inside ? "yes" : "NO"))
+            if air != deflated || crossing || flagged || !state.wraps || !state.inside || scene.isPaused {
+                failures.append("BX-50: undo or redo across the wrap does not show the wall around the box")
+            }
+        }
+        lines.append("- inside, free, the pump to Normal " + restored.joined(separator: "; "))
+        guard try await run(to: normal, "free, pumped back to Normal after the redo", letsGo: true),
+              try await run(to: puffed, "free, let out to P", wraps: true),
+              try await run(to: (puffed + normal) / 2, "free, pumped half-way to Normal") else { return lines }
+
+        // A second box, fixed, lowered from 2 mm above the wall's top to 10 mm into it, a step each frame, held, and lifted
+        // off, with the free box inside: the wall dents under it and still holds the inside box, neither crossing it.
+        if let open = scene.workspaceObject(id), let air = open.inflation?.air, let shown = balloon.contactSurface(air: air) {
+            var top = SIMD3<Double>(repeating: -.infinity)
+            for face in shown.triangles.indices {
+                let t = shown[face]
+                for p in [t.a, t.b, t.c] where p.y > top.y { top = p }
+            }
+            let topWorld = SIMD3<Float>(frame.world(top))
+            let presser = scene.add(.box)
+            scene.setSize(SIMD3(repeating: 0.1), for: presser)
+            scene.setFixed(true, for: presser)
+            // Then held until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
+            var ahead = 0, crossedInside = 0, frames = 0
+            for k in 0..<720 {
+                let depth = Float(Swift.min(k, 120)) / 120 * 0.012 - 0.002
+                scene.setPosition(topWorld + SIMD3(0, 0.05 - depth, 0), for: presser)
+                scene.advance(by: 1.0 / 120)
+                frames += 1
+                let pressing = crosses(presser, in: scene)
+                if pressing { ahead += 1 }
+                if crossesShown() { crossedInside += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+                if k >= 120, !pressing { break }
+            }
+            let pressedClear = !crosses(presser, in: scene) && !crossesShown(), paused = flagged(), state = held(in: scene)
+            let dented = balloon.shown.dent?.result.obstacles.count ?? 0
+            scene.removeObjectsFromScene([presser])
+            for _ in 0..<60 {
+                scene.advance(by: 1.0 / 120)
+                if crossesShown() { crossedInside += 1 }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            let after = held(in: scene)
+            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered from 2 mm above the top to 10 mm into it over 120 frames and held: it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
+                                air * 1000, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
+                                crossedInside, after.inside ? "yes" : "NO"))
+            if !pressedClear || paused || !state.inside || crossedInside > 0 || !after.inside || dented < 2 {
+                failures.append("BX-50: a box pressed on the wall from outside upsets the box inside")
+            }
+        }
         return lines
     }
 
