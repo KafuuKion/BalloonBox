@@ -160,9 +160,12 @@ enum RoundOpenInflationCheck {
         }
 
         // The workspace viewport, framed on the balloon's box: its painted area must grow with the gas.
-        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) }
+        // Then a third and two thirds of the way from Normal to MAX by size, where the neck moves (BX-44).
+        let (normalSize, maxSize) = (cbrt(balloon.air(at: .normal)), cbrt(balloon.air(at: .max)))
+        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) } +
+            [1.0 / 3, 2.0 / 3].map { pow(normalSize + (maxSize - normalSize) * $0, 3) }
         let shots = try await SceneViewport.captureRoundOpenOffscreen(state: reopened, id: id, airs: airs, output: output)
-        let areas = try shots.map(balloonPixels)
+        let areas = try shots.prefix(4).map(balloonPixels)
         // D is pressed flat, so only P → Normal → MAX must grow on screen.
         if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
             failures.append("the viewport balloon does not grow with its gas")
@@ -174,7 +177,7 @@ enum RoundOpenInflationCheck {
                 String(format: "- object box %.1f × %.1f mm; mesh height over every endpoint %.1f to %.1f mm about the centre",
                        balloon.envelope.x * 1000, balloon.envelope.y * 1000, low * 1000, high * 1000),
                 "- viewport (hidden window, framed on the box): balloon-coloured pixels at D, P, Normal, MAX = " +
-                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png"] + contact
+                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png, and 4, 5 a third and two thirds from Normal to MAX"] + contact
     }
 
     /// Props meet the drawn wall (BB-D33), with the 0.7 m preset box: how closely the contact wall follows the drawn one;
