@@ -162,6 +162,7 @@ enum ShellOpenInflationCheck {
         try drawNeckView(model: model, source: source, poses: neckPoses, to: output.appending(path: "shell-open-neck.png"))
         lines.append("- the lowest 160 mm as a slice through the mouth's axis, 17 gases from P to MAX: shell-open-neck.png")
         lines += try drawCloseUps(model: model, source: source, output: output)
+        lines += try drawDeflated(model: model, source: source, output: output)
         lines += try await RoundOpenInflationCheck.checkScene(source: url, output: output, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "shell-open-check.md"), atomically: true, encoding: .utf8)
@@ -231,6 +232,49 @@ enum ShellOpenInflationCheck {
             + notes
         return [notes[0], "- close-ups of the top third along the handoff's Y, drawn over approved (" + notes.dropFirst().joined(separator: ", ") +
                 "): shell-open-curl.png"]
+    }
+
+    /// D as drawn against the approved D (BB-D44): vertices and triangle middles more than 0.4 mm off its outer wall,
+    /// neighbouring triangles facing apart, and the whole D and its lower-left waist (Treble's slot under the middle
+    /// lobe) seen along the handoff's Y, drawn (top) over approved (bottom).
+    private static func drawDeflated(model: ShellOpenInflation, source: ShellOpenSource, output: URL) throws -> [String] {
+        guard let pose = model.pose(freeAir: model.endpointAir[.deflated]!) else { return [] }
+        let wall = ShellWalls.walls(of: source.shapes[.deflated]!, above: ShellOpenInflation.cut)[0]
+        let surface = TriangleTree(vertices: wall.vertices, triangles: wall.triangles)
+        let stencil = SubdivisionStencil(nodeCount: model.shell.rest.count, triangles: model.shell.triangles, boundary: model.shell.fixed,
+                                         levels: ShellOpenInflation.subdivisionLevels)
+        // The mesh's outer wall comes first, in app axes; back to the handoff's.
+        let x = model.mesh(pose).positions.prefix(stencil.vertexCount).map { SIMD3<Double>(Double($0.x), -Double($0.z), Double($0.y)) }
+        let limit = 0.4e-3 * 0.4e-3
+        let off = x.indices.filter { !stencil.boundary[$0] && surface.closest(to: x[$0]).distanceSquared > limit }
+        let middles = stencil.triangles.filter { surface.closest(to: (x[Int($0.x)] + x[Int($0.y)] + x[Int($0.z)]) / 3).distanceSquared > limit }
+        let worst = x.indices.filter { !stencil.boundary[$0] }.map { surface.closest(to: x[$0]).distanceSquared }.max() ?? 0
+        let apart = ShellOpenDisplay.Pleats(stencil.triangles).count(x), approvedApart = ShellOpenDisplay.Pleats(wall.triangles).count(wall.vertices)
+        let tile = 500
+        guard let context = CGContext(data: nil, width: 2 * tile, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 2 * tile, height: 2 * tile))
+        let app = { (p: [SIMD3<Double>]) in p.map { SIMD3($0.x, $0.z, -$0.y) } }
+        let approved = app(wall.vertices)
+        let low = approved.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
+        let high = approved.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
+        let size = high - low
+        let whole = (centre: SIMD2((low.x + high.x) / 2, (low.y + high.y) / 2), half: 0.55 * Swift.max(size.x, size.y))
+        let waist = (centre: SIMD2(low.x + 0.39 * size.x, low.y + 0.51 * size.y), half: 0.15 * size.y)
+        for (row, (points, faces)) in [(app(x), stencil.triangles), (approved, wall.triangles)].enumerated() {
+            let normals = ShellOpenFit.vertexNormals(points, faces)
+            for (column, frame) in [whole, waist].enumerated() {
+                context.draw(rasterise(points, faces, normals: normals, frame: frame, size: tile),
+                             in: CGRect(x: column * tile, y: (1 - row) * tile, width: tile, height: tile))
+            }
+        }
+        guard let image = context.makeImage(),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return [] }
+        try data.write(to: output.appending(path: "shell-open-deflated.png"))
+        return [String(format: "- D drawn on the approved outer wall: %d vertices and %d triangle middles more than 0.4 mm off (worst vertex %.2f mm); %d neighbouring triangle pairs facing apart (the approved wall %d on its own mesh); whole and lower-left waist over approved: shell-open-deflated.png",
+                       off.count, middles.count, worst.squareRoot() * 1000, apart, approvedApart)]
     }
 
     /// The square framing the top third of a mesh in app axes, seen along −Z: centre and half-width.

@@ -83,6 +83,16 @@ struct TriangleTree: Sendable {
     /// The closest point of the surface to `p`. A known point of the surface near `p`, when given,
     /// bounds the search from the start; it comes back (with triangle −1) if nothing is closer.
     func closest(to p: SIMD3<Double>, near known: SIMD3<Double>? = nil) -> Hit {
+        search(p, near: known) { _ in true }
+    }
+
+    /// The closest point to `p` of the triangles `accept` keeps (by index); triangle −1 when it keeps none.
+    func closest(to p: SIMD3<Double>, where accept: (Int) -> Bool) -> Hit {
+        search(p, near: nil, accept)
+    }
+
+    @inline(__always)
+    private func search(_ p: SIMD3<Double>, near known: SIMD3<Double>?, _ accept: (Int) -> Bool) -> Hit {
         var best = Hit(point: known ?? p, triangle: -1, distanceSquared: known.map { simd_distance_squared(p, $0) } ?? .infinity)
         guard !nodes.isEmpty else { return best }
         func boxDistance(_ index: Int) -> Double {
@@ -100,6 +110,7 @@ struct TriangleTree: Sendable {
                 if node.count > 0 {
                     for slot in Int(node.first)..<Int(node.first + node.count) {
                         let triangle = Int(order[slot])
+                        guard accept(triangle) else { continue }
                         let t = triangles[triangle]
                         let q = Self.closestPoint(p, vertices[Int(t.x)], vertices[Int(t.y)], vertices[Int(t.z)])
                         let d = simd_distance_squared(p, q)
