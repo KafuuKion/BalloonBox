@@ -447,10 +447,10 @@ enum VRMLegPoseCheck {
     }
 
     /// BX-30: what one viewport drag event costs the main thread in the real workspace (hidden window, physics paused):
-    /// a box against this person, each by its move arrow and its rotation ring, 240 events about 60 Hz apart. Prints the
-    /// per-event medians, which depend on load. Asserts only what load cannot change: each drag moves what it grabs and
-    /// is one history row that undo and redo restore, the inspector's fields follow the drag, and SwiftUI updates the
-    /// viewport at most once per drag (the press, not each event).
+    /// a box against this person, each by its move arrow and its rotation ring, then a hair anchor by its marker; 240
+    /// events about 60 Hz apart. Prints the per-event medians, which depend on load. Asserts only what load cannot
+    /// change: each drag moves what it grabs and is one history row that undo and redo restore, the inspector's fields
+    /// follow a move or turn, and SwiftUI updates the viewport at most once per drag (the press, not each event).
     static func checkWorkspaceDrag(model: URL) async throws {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let host = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
@@ -604,9 +604,11 @@ enum VRMLegPoseCheck {
         if let grab {
             let before = scene.vrm.anchors(for: person)
             let rows = history.rows.count
-            _ = try await run("person hair anchor marker", from: grab.point, amplitude: 20)
+            let outcome = try await run("person hair anchor marker", from: grab.point, amplitude: 20)
             let after = scene.vrm.anchors(for: person)
             try OffscreenCheck.require(after != before && history.rows.count == rows + 1, "the anchor drag moves it in one history row")
+            try OffscreenCheck.require(outcome.updates <= 1,
+                                       "SwiftUI leaves the viewport alone while the anchor moves (\(outcome.updates) updates)")
             try history.undoNow()
             try OffscreenCheck.require(scene.vrm.anchors(for: person) == before, "undo restores the anchor before the drag")
             try history.redoNow()

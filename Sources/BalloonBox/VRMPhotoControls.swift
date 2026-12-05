@@ -138,7 +138,7 @@ struct VRMPhotoControls: View {
                 if stage.isSpringPaused(for: subject.id) { springPoseControls.disabled(scene.selection != subject.id) }
                 localForceControls.disabled(scene.selection != subject.id)
             }
-            if !stage.anchors(for: subject.id).isEmpty {
+            if !stage.anchorsIgnoringTargets(for: subject.id).isEmpty {
                 surfaceAnchorControls
             }
             if subject.avatar.supportsLookAt {
@@ -295,32 +295,18 @@ struct VRMPhotoControls: View {
     }
 
     private var surfaceAnchorControls: some View {
-        let anchors = stage.anchors(for: subject.id)
+        // Which anchors there are. Their targets, which a marker drag in the viewport moves on every event, are
+        // shown by `VRMAnchorTargetControls`, so the drag re-evaluates those rows and not this form.
+        let anchors = stage.anchorsIgnoringTargets(for: subject.id)
         return Section("人物锚点") {
             ForEach(anchors, id: \.id) { anchor in
                 let number = (anchors.firstIndex { $0.id == anchor.id } ?? 0) + 1
                 DisclosureGroup {
-                    ForEach(0..<3) { axis in
-                        let name = ["X", "Y", "Z"][axis]
-                        let extent = max(1, ceil(Double(abs(anchor.targetInModel[axis]))))
-                        WorkspaceHistorySlider(scene: scene, value: Binding(
-                            get: { Double(currentAnchor(anchor.id)?.targetInModel[axis] ?? anchor.targetInModel[axis]) },
-                            set: { value in
-                                guard let current = currentAnchor(anchor.id) else { return }
-                                var target = current.targetInModel
-                                target[axis] = Float(value)
-                                setAnchor(current, target: target, recording: false)
-                            }
-                        ), range: -extent...extent, title: LocalizedStringKey(name), action: "移动人物锚点",
-                           holdsPhotographyPreview: true)
-                        .accessibilityLabel("锚点\(number)目标 \(name)")
-                    }
-                    axisFields("锚点\(number)目标", value: { currentAnchor(anchor.id)?.targetInModel[$0] ?? anchor.targetInModel[$0] },
-                               set: { axis, value in
+                    VRMAnchorTargetControls(scene: scene, number: number, fallback: anchor.targetInModel,
+                                            target: { currentAnchor(anchor.id)?.targetInModel },
+                                            set: { target, recording in
                         guard let current = currentAnchor(anchor.id) else { return }
-                        var target = current.targetInModel
-                        target[axis] = value
-                        setAnchor(current, target: target)
+                        setAnchor(current, target: target, recording: recording)
                     })
                     Button("移除锚点", role: .destructive) {
                         changeAnchors(stage.anchors(for: subject.id).filter { $0.id != anchor.id }, action: "移除人物锚点")
@@ -641,6 +627,49 @@ private struct VRMMotionTimeline: View {
             Text("\(motion.time, format: .number.precision(.fractionLength(3))) / \(motion.duration, format: .number.precision(.fractionLength(0...3)))秒")
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+        }
+    }
+}
+
+/// One anchor's target as sliders and fields that read the live target themselves, as `VRMPlacementFields` reads the
+/// position: a marker drag in the viewport re-evaluates these rows, not the person's whole form.
+private struct VRMAnchorTargetControls: View {
+    let scene: SceneState
+    let number: Int
+    /// Shown when the anchor is no longer current (another project opened).
+    let fallback: SIMD3<Float>
+    let target: @MainActor () -> SIMD3<Float>?
+    let set: @MainActor (_ target: SIMD3<Float>, _ recording: Bool) -> Void
+
+    var body: some View {
+        let shown = target() ?? fallback
+        ForEach(0..<3) { axis in
+            let name = ["X", "Y", "Z"][axis]
+            let extent = max(1, ceil(Double(abs(shown[axis]))))
+            WorkspaceHistorySlider(scene: scene, value: Binding(
+                get: { Double((target() ?? fallback)[axis]) },
+                set: { value in
+                    guard var edited = target() else { return }
+                    edited[axis] = Float(value)
+                    set(edited, false)
+                }
+            ), range: -extent...extent, title: LocalizedStringKey(name), action: "移动人物锚点",
+               holdsPhotographyPreview: true)
+            .accessibilityLabel("锚点\(number)目标 \(name)")
+        }
+        HStack {
+            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                Text(name).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField(name, value: Binding(get: { (target() ?? fallback)[axis] }, set: { value in
+                    guard var edited = target() else { return }
+                    edited[axis] = value
+                    set(edited, true)
+                }), format: .number.precision(.fractionLength(0...2)))
+                    .labelsHidden()
+                    .accessibilityLabel("锚点\(number)目标 \(name)")
+                    .monospacedDigit()
+            }
         }
     }
 }

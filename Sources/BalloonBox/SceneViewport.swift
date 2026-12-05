@@ -164,7 +164,6 @@ struct SceneViewport: View {
             placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
-            vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
             localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
@@ -304,7 +303,6 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
-    let vrmAnchors: [VRMPhotoStage.SurfaceAnchor]
     let localSpringForce: VRMLocalSpringForce?
     let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
@@ -328,7 +326,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
         // so a copy taken by the body could be older than the entities already are.
         view.update(state: state, objects: state.workspaceObjectsIgnoringPose, avatars: state.vrm.subjectsIgnoringPose,
                     selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, showsOverlays: showsOverlays, framingRequest: framingRequest,
                     preparedRoundPads: preparedRoundPads,
@@ -390,7 +388,6 @@ final class WorkspaceARView: ARView {
     private var enabledImportedMembranes: Set<UUID> = []
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
-    private var vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = []
     private var vrmAnchorMarkers: [UUID: ModelEntity] = [:]
     private var localSpringForce: VRMLocalSpringForce?
     private var springPosePick: SceneState.VRMSpringPosePick?
@@ -483,7 +480,6 @@ final class WorkspaceARView: ARView {
         avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
-        vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = [],
         localSpringForce: VRMLocalSpringForce? = nil,
         springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
@@ -582,15 +578,14 @@ final class WorkspaceARView: ARView {
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
-        self.vrmAnchors = vrmAnchors
         self.localSpringForce = localSpringForce
         self.springPosePick = springPosePick
         if case .springTail(let spring) = pointerAction,
            springPosePick?.actor != spring.edit.actor || springPosePick?.node != spring.edit.node {
             finishDrag()
         }
-        if case .vrmAnchor(let drag) = pointerAction,
-           selection != drag.actor || !vrmAnchors.contains(where: { $0.id == drag.anchor.id }) {
+        if case .vrmAnchor(let drag) = pointerAction, selection != drag.actor ||
+            !state.vrm.anchorsIgnoringChanges(for: drag.actor).contains(where: { $0.id == drag.anchor.id }) {
             finishDrag()
         }
         updateGizmo()
@@ -609,14 +604,17 @@ final class WorkspaceARView: ARView {
         }
     }
 
-    /// Placed objects' and avatars' poses change on every drag event and running step. Apply them here,
-    /// coalesced to one pass per main-actor turn, instead of through SwiftUI and `update`.
+    /// Placed objects' and avatars' poses change on every drag event and running step, a person's anchors on every
+    /// marker drag event. Apply them here, coalesced to one pass per main-actor turn, instead of through SwiftUI and
+    /// `update`. (Observable reads in `updateNSView` count as the representable's dependencies, so `update` reads
+    /// these only through the untracked accessors.)
     private func observeObjectPoses(of state: SceneState) {
         guard poseObservedState !== state else { return }
         poseObservedState = state
         withObservationTracking {
             _ = state.objectPoseRevision
             _ = state.vrm.subjects
+            for id in state.vrm.characterIDs { _ = state.vrm.anchors(for: id) }
         } onChange: { [weak self, weak state] in
             // Called before the change is stored; apply it once the mutation has finished.
             Task { @MainActor [weak self, weak state] in
@@ -1260,12 +1258,12 @@ final class WorkspaceARView: ARView {
     }
 
     private func updateVRMAnchorMarkers() {
-        // Current placement, untracked, as in `updateSurfaceMarkers`.
+        // Current placement and anchors, untracked, as in `updateSurfaceMarkers`: `observeObjectPoses` follows both.
         let actor = selectedObject.flatMap { state?.vrm.subjectIgnoringPose(withID: $0.id) }
         let visible = navigationEnabled && bounds.height > 0 && actor.map {
             entities[$0.id]?.isEnabledInHierarchy == true
         } == true
-        let anchors = visible ? vrmAnchors : []
+        let anchors = visible ? actor.flatMap { state?.vrm.anchorsIgnoringChanges(for: $0.id) } ?? [] : []
         let ids = Set(anchors.map(\.id))
         for id in vrmAnchorMarkers.keys.filter({ !ids.contains($0) }) {
             vrmAnchorMarkers.removeValue(forKey: id)?.removeFromParent()
@@ -3198,7 +3196,6 @@ extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
                selection: state.selection, surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
-               vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
                localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
                springPosePick: state.selectedVRMSpringPosePick, tool: .move,
                showsOverlays: !viewPreferences.bool(forKey: SceneViewport.drawingReferencePreference),
