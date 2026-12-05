@@ -362,6 +362,8 @@ final class WorkspaceARView: ARView {
     var viewPreferences = UserDefaults.standard
     private let gizmo = Entity()
     private var entities: [UUID: Entity] = [:]
+    /// The size each prop's entity and placement outline were built at; a resize (BX-46) builds them again.
+    private var builtSizes: [UUID: SIMD3<Float>] = [:]
     private var placementOutlines: [UUID: Entity] = [:]
     private var membraneVisuals: [UUID: (surface: ModelEntity, mesh: PhotoMesh)] = [:]
     private var roundOpenVisuals: [UUID: RoundOpenViewportMesh] = [:]
@@ -528,6 +530,7 @@ final class WorkspaceARView: ARView {
         self.enabledImportedMembranes = enabledImportedMembranes
 
         let identifiers = Set(objects.map(\.id))
+        builtSizes = builtSizes.filter { identifiers.contains($0.key) }
         for id in entities.keys.filter({ !identifiers.contains($0) }) {
             entities.removeValue(forKey: id)?.removeFromParent()
             membraneVisuals.removeValue(forKey: id)
@@ -554,6 +557,11 @@ final class WorkspaceARView: ARView {
         let membranes = state.membraneDisplaySurfacesIgnoringChanges
         let importedMembranes = state.importedMembraneSurfacesIgnoringChanges
         for object in objects where object.kind != .vrm {
+            if !object.isBalloon, let built = builtSizes[object.id], built != object.size {
+                entities.removeValue(forKey: object.id)?.removeFromParent()
+                placementOutlines.removeValue(forKey: object.id)?.removeFromParent()
+            }
+            builtSizes[object.id] = object.size
             let entity = entities[object.id] ?? addEntity(for: object)
             updatePlacement(of: object, on: entity)
             updateInflation(of: object)
@@ -3470,6 +3478,15 @@ extension WorkspaceARView {
         state.selection = balloon.id
         updateViewport()
         print("Occluded handle yields to foreground object: passed")
+        // BX-46: a resize builds the box's entity and picking shape again at the new size.
+        let shrunk: SIMD3<Float> = [0.4, 0.2, 0.3]
+        state.setSize(shrunk, for: occluder)
+        updateViewport()
+        let resizedBox = try OffscreenCheck.value(entities[occluder], "resized box entity")
+        try OffscreenCheck.require(simd_distance(resizedBox.visualBounds(relativeTo: nil).extents, shrunk) < 0.001,
+                                   "the viewport draws the resized box at its new size")
+        state.setSize(SIMD3(repeating: 0.7), for: occluder)
+        updateViewport()
 
         state.setFixed(false, for: balloon.id)
         state.isPaused = false

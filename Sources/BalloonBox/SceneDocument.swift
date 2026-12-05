@@ -79,11 +79,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
         var physicsOff: Bool? = nil
         /// The gas of an inflatable balloon (BX-42); absent for every other kind.
         var inflation: SceneObject.Inflation? = nil
+        /// BX-46: an imported prop's uniform scale of its source, written only when it is not 1. Older files have no key
+        /// and open at the imported size; older apps ignore the key. Preset boxes and spheres keep their size in `size`.
+        var scale: Float? = nil
 
         fileprivate var isValid: Bool {
             guard position.allFinite && rotationDegrees.allFinite && size.allFinite &&
                 size.x >= 0 && size.y >= 0 && size.z >= 0 && (size.x > 0 || size.y > 0 || size.z > 0) &&
-                (!isPhotographySet || kind == .usdProp) else { return false }
+                (!isPhotographySet || kind == .usdProp) &&
+                scale.map({ kind == .usdProp && SceneObject.scaleRange.contains($0) }) != false else { return false }
             if kind == .roundOpenBalloon { return resource?.isValid == true && inflation?.isValid == true }
             return inflation == nil &&
                 (kind.isImported ? resource?.isStaticModelReference == true : resource == nil && size.x > 0 && size.y > 0 && size.z > 0)
