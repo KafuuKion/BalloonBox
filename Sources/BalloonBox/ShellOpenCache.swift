@@ -19,10 +19,10 @@ import simd
 enum ShellOpenCache {
     /// Bump when the derivation changes what it produces (fit, table, display); old files are then ignored, except
     /// those of `redrawable` derivations.
-    static let derivation = 10
+    static let derivation = 11
     /// Earlier derivations whose fit and table this one still produces, only the drawn form differing: their files
     /// are redrawn (seconds) rather than refitted (minutes).
-    static let redrawable: [Int] = [9]
+    static let redrawable: [Int] = [9, 10]
     static let formatVersion: UInt32 = 1
     static let magic: [UInt8] = Array("BBSHELL\0".utf8)
 

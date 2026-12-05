@@ -192,15 +192,15 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         guard let pose = pose(air: air) else { return nil }
         let local: PhotoMesh
         switch (model, pose.state) {
-        case (.round(let round), .round(let p)): local = round.mesh(p)
-        case (.shell(let shell), .shell(let p)): local = shell.mesh(p)
+        case (.round(let round), .round(let p)): local = profiled("undented mesh") { round.mesh(p) }
+        case (.shell(let shell), .shell(let p)): local = profiled("undented mesh") { shell.mesh(p) }
         default: return nil
         }
         let mouth = mouth
         var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
         mesh.normals = local.normals
         // Once contact is in use, a mesh built for a new gas brings that gas's contact surface with it.
-        let contact = lock.withLock({ contactWanted }) ? contactTopology.surface(of: mesh) : nil
+        let contact = lock.withLock({ contactWanted }) ? profiled("undented contact") { contactTopology.surface(of: mesh) } : nil
         lock.withLock {
             recentMeshes.append((air, mesh))
             if recentMeshes.count > 2 { recentMeshes.removeFirst() }
