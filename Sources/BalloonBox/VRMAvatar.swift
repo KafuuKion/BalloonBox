@@ -1276,9 +1276,10 @@ final class VRMPhotoStage {
 
     func springTailChanged(_ edit: SpringTailEdit) -> Bool { characters[edit.actor]?.subject?.poseID != edit.subject.poseID }
 
-    /// In scene coordinates, at the person's scale.
+    /// In scene coordinates, at the person's scale. Observes the person's structure only: the workspace viewport reads
+    /// this while SwiftUI updates it and follows the presented pose itself.
     func displayedSpringSegment(for node: Int, actor id: UUID) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
-        guard let character = characters[id], let subject = character.subject, let playback = character.spring,
+        guard let character = characters[id], let subject = character.subjectIgnoringPose, let playback = character.spring,
               let segment = try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices) else { return nil }
         return (subject.scenePoint(fromPerson: segment.head), subject.scenePoint(fromPerson: segment.tail))
     }

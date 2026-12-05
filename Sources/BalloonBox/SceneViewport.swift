@@ -459,6 +459,10 @@ final class WorkspaceARView: ARView {
     private var scrollEndTask: Task<Void, Never>?
     private static let scrollTail = Duration.milliseconds(200)
     private var surfaceMenuTask: Task<Void, Never>?
+    #if BALLOONBOX_OFFSCREEN
+    /// How often SwiftUI has updated this view (`updateNSView`), for the drag-cost diagnostic.
+    private(set) var offscreenUpdateCount = 0
+    #endif
     private static let pointerDragThreshold: Float = 3
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
@@ -493,6 +497,9 @@ final class WorkspaceARView: ARView {
         placementPenetrationIDs: Set<UUID> = [],
         onObjectTransformEnded: ((UUID?) -> Void)? = nil
     ) {
+        #if BALLOONBOX_OFFSCREEN
+        offscreenUpdateCount += 1
+        #endif
         if let drag = boxSelectionDrag,
            !navigationEnabled || drag.documentRevision != state.openedDocumentRevision || drag.tool != state.transformTool {
             clearBoxSelection()
@@ -1199,7 +1206,9 @@ final class WorkspaceARView: ARView {
         }
         if object.kind == .vrm {
             hideFixedPointMarkers()
-            let actor = state?.vrm.subject(withID: object.id)
+            // `update` runs inside SwiftUI's observation of `updateNSView`: reading the person's pose here would
+            // make every drag event update the representable. The pose reaches here through `applyObjectPoses`.
+            let actor = state?.vrm.subjectIgnoringPose(withID: object.id)
             if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
                let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
                 let normal = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
@@ -1251,7 +1260,8 @@ final class WorkspaceARView: ARView {
     }
 
     private func updateVRMAnchorMarkers() {
-        let actor = selectedObject.flatMap { state?.vrm.subject(withID: $0.id) }
+        // Current placement, untracked, as in `updateSurfaceMarkers`.
+        let actor = selectedObject.flatMap { state?.vrm.subjectIgnoringPose(withID: $0.id) }
         let visible = navigationEnabled && bounds.height > 0 && actor.map {
             entities[$0.id]?.isEnabledInHierarchy == true
         } == true
@@ -3237,6 +3247,20 @@ extension WorkspaceARView {
     func shownRoundOpenAir(for id: UUID) -> Double? { roundOpenVisuals[id]?.air }
 
     var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
+
+    /// A point on the selected object's X move arrow or Y rotation ring, in view points.
+    func offscreenHandlePoint(rotation: Bool) -> CGPoint? {
+        guard let object = selectedObject else { return nil }
+        return project(rotation ? object.position + Axis.y.circlePoint(angle: 0.5) * handleRadius * rotationHandleScale
+                                : object.position + Axis.x.direction * handleRadius * 0.7)
+    }
+
+    /// Where a press grabs the selected person's anchor marker, if it is shown and not hidden behind a surface.
+    func offscreenVRMAnchorGrabPoint(_ id: UUID) -> CGPoint? {
+        guard let state, let marker = vrmAnchorMarkers[id], let point = project(marker.position(relativeTo: nil)),
+              vrmAnchorGrab(at: point, in: state)?.anchor.id == id else { return nil }
+        return point
+    }
 
     /// The object whose body a left press at this view point would drag, not one of its handles.
     func offscreenBodyGrab(at point: CGPoint) -> UUID? {
