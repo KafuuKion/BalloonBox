@@ -1222,6 +1222,59 @@ struct ShellDent: Sendable {
         return t >= 0 && t <= 1
     }
 
+    /// The first time in `from…to` at which four points moving as `x + t·v` lie in one plane with `apart(t)` (their
+    /// primitives' distance) under a nanometre, nil if none: a point can pass through a triangle, or an edge through an
+    /// edge, only where the four are coplanar, a root of a cubic in t (Provot 1997). The cubic is cut where it turns
+    /// (its derivative's roots) and each piece that changes sign bisected; a touch without a change of sign passes no
+    /// sheet through the other. A prop pair needs no such check: a prop is solid, and a node a step takes into it fails
+    /// the step's energy.
+    static func firstCoplanar(_ x0: SIMD3<Double>, _ x1: SIMD3<Double>, _ x2: SIMD3<Double>, _ x3: SIMD3<Double>,
+                              _ v0: SIMD3<Double>, _ v1: SIMD3<Double>, _ v2: SIMD3<Double>, _ v3: SIMD3<Double>,
+                              from: Double, to: Double, apart: (Double) -> Double) -> Double? {
+        guard to > from else { return nil }
+        let u1 = x1 - x0, u2 = x2 - x0, u3 = x3 - x0, w1 = v1 - v0, w2 = v2 - v0, w3 = v3 - v0
+        func det(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>) -> Double { simd_dot(a, simd_cross(b, c)) }
+        let c0 = det(u1, u2, u3)
+        let c1 = det(w1, u2, u3) + det(u1, w2, u3) + det(u1, u2, w3)
+        let c2 = det(w1, w2, u3) + det(w1, u2, w3) + det(u1, w2, w3)
+        let c3 = det(w1, w2, w3)
+        func f(_ t: Double) -> Double { ((c3 * t + c2) * t + c1) * t + c0 }
+        func touches(_ t: Double) -> Bool { apart(t) < 1e-9 }
+        // The turning points 3·c3·t² + 2·c2·t + c1 = 0 (the stable quadratic formula).
+        var cuts = [from]
+        let a = 3 * c3, b = 2 * c2
+        if a != 0 {
+            let discriminant = b * b - 4 * a * c1
+            if discriminant >= 0 {
+                let q = -0.5 * (b + (b >= 0 ? 1 : -1) * discriminant.squareRoot())
+                for t in [q / a, q != 0 ? c1 / q : from].sorted() where t > from && t < to { cuts.append(t) }
+            }
+        } else if b != 0, -c1 / b > from, -c1 / b < to {
+            cuts.append(-c1 / b)
+        }
+        cuts.append(to)
+        for k in 0..<(cuts.count - 1) {
+            var low = cuts[k], high = cuts[k + 1]
+            let fl = f(low), fh = f(high)
+            if fl == 0 {
+                if touches(low) { return low }
+                continue
+            }
+            if fh == 0 {
+                if touches(high) { return high }
+                continue
+            }
+            guard (fl < 0) != (fh < 0) else { continue }
+            for _ in 0..<100 {
+                let middle = 0.5 * (low + high)
+                guard middle > low, middle < high else { break }
+                if (f(middle) < 0) == (fl < 0) { low = middle } else { high = middle }
+            }
+            if touches(low) || touches(high) { return low }
+        }
+        return nil
+    }
+
     /// The clamped log barrier and its first two derivatives, zero from `reach` on.
     @inline(__always)
     static func barrier(_ d: Double) -> (value: Double, first: Double, second: Double) {
@@ -2143,8 +2196,14 @@ private struct DentContext {
         // The most a gap between points of two primitives can close over the whole step is the largest move of a node of
         // one against a node of the other (each point moves by a weighted mean of its nodes').
         @Sendable func closing(_ i: Int32, _ j: Int32) -> Double { simd_distance(moved[Int(i)], moved[Int(j)]) }
-        // Advances one pair from its gap `d`, closing at most `most` over the whole step.
-        @Sendable func advance(_ d: Double, _ most: Double, _ limit: Double, _ distance: (Double) -> Double) -> Double {
+        // Advances one pair from its gap `d`, closing at most `most` over the whole step. Each sub-step is safe only as far
+        // as it goes. A pair pressed close that slides along itself (a fold of a balloon bending over, squeezed to well
+        // under a micrometre) closes little but would need thousands; out of sub-steps, the rest of the step is checked
+        // exactly instead (`meets`, the first time in it the pair touches): the pair goes on to the limit if it does not
+        // touch, else halfway to the touch. Passing the rest unchecked let the wall go through itself; stopping where the
+        // sub-steps ended held such a fold, and the solve, still.
+        @Sendable func advance(_ d: Double, _ most: Double, _ limit: Double, _ distance: (Double) -> Double,
+                               meets: (Double, Double) -> Double?) -> Double {
             let target = 0.2 * d
             var t = 0.0, step = 0.8 * d / most
             for _ in 0..<60 {
@@ -2154,7 +2213,8 @@ private struct DentContext {
                 guard gap > target else { return t }
                 step = 0.9 * gap / most
             }
-            return limit
+            guard let touch = meets(t, limit) else { return limit }
+            return t + 0.5 * (touch - t)
         }
         @Sendable func gap(_ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ q0: SIMD3<Double>, _ q1: SIMD3<Double>) -> Double {
             let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
@@ -2189,10 +2249,15 @@ private struct DentContext {
                         let d = simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point)
                         guard 0.8 * d < most * limit else { return }
                         let mp = moved[i], ma = moved[Int(tri.x)], mb = moved[Int(tri.y)], mc = moved[Int(tri.z)]
-                        limit = advance(d, most, limit) { s in
+                        limit = advance(d, most, limit, { s in
                             let q = p + s * mp
                             return simd_distance(q, ShellDent.closestOnTriangle(q, a + s * ma, b + s * mb, c + s * mc).point)
-                        }
+                        }, meets: { from, to in
+                            ShellDent.firstCoplanar(p, a, b, c, mp, ma, mb, mc, from: from, to: to) { s in
+                                let q = p + s * mp
+                                return simd_distance(q, ShellDent.closestOnTriangle(q, a + s * ma, b + s * mb, c + s * mc).point)
+                            }
+                        })
                     }
                 }
             } else {
@@ -2213,7 +2278,12 @@ private struct DentContext {
                         let d = gap(p0, p1, q0, q1)
                         guard 0.8 * d < most * limit else { return }
                         let m0 = moved[Int(me.x)], m1 = moved[Int(me.y)], n0 = moved[Int(other.x)], n1 = moved[Int(other.y)]
-                        limit = advance(d, most, limit) { s in gap(p0 + s * m0, p1 + s * m1, q0 + s * n0, q1 + s * n1) }
+                        limit = advance(d, most, limit, { s in gap(p0 + s * m0, p1 + s * m1, q0 + s * n0, q1 + s * n1) },
+                                        meets: { from, to in
+                            ShellDent.firstCoplanar(p0, p1, q0, q1, m0, m1, n0, n1, from: from, to: to) { s in
+                                gap(p0 + s * m0, p1 + s * m1, q0 + s * n0, q1 + s * n1)
+                            }
+                        })
                     }
                 }
             }
