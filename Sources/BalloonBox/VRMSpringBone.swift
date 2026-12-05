@@ -597,6 +597,14 @@ enum VRMSpringBone {
             fileprivate let right: SIMD3<Float>
             fileprivate let up: SIMD3<Float>
 
+            /// The same frame with its head and tail scaled about `center`. `angles(toward:)` reads only the direction
+            /// from the head, so a point scaled the same way gives the same angles (BX-46).
+            func scaled(about center: SIMD3<Float>, by factor: Float) -> Self {
+                guard factor != 1 else { return self }
+                return Self(head: center + factor * (head - center), tail: center + factor * (tail - center),
+                            worldToJoint: worldToJoint, forward: forward, right: right, up: up)
+            }
+
             func angles(toward point: SIMD3<Float>) -> SIMD2<Float>? {
                 let world = point - head
                 let local = worldToJoint * SIMD4(world, 0)

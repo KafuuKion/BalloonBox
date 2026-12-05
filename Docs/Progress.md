@@ -1034,7 +1034,10 @@
   - 检查器「旋转（度）」下新增「尺寸」：方块填宽、高、深，球体填直径（毫米）；导入的 USDZ 道具填统一缩放（%），并只读显示缩放后的外形尺寸。每提交一个数值记一行「调整〈名称〉尺寸」。每轴 1 毫米–10 米、缩放 1%–10000%，越界夹到边界。气球（内置、静态、充放气）和 VRM 人物保持原尺寸，「尺寸」里显示外形尺寸和原因；双压具试验里的压具先移除试验才能改。
   - 实现：方块、球体改 `SceneObject.size`；导入道具用 `ImportedModel.scaled(to:)` 从原件生成新模型（尺寸、盒代理、刚性接触索引、视口实体、摄影网格一起缩放，`ImportedRigidContact.scaled(by:)` 只乘坐标）。质量随体积。视口在尺寸变化时重建实体、点选形状和穿入轮廓。项目文件为导入道具加可选键 `scale`，旧文件照原尺寸打开。未改 `ShellDent`、`RoundOpenDent` 等凹陷与接触文件，它们读到的道具尺寸和接触索引已是缩放后的。
   - 验证：`--offscreen-action-history-check ContactPads.usdz` 的新尺寸段（一行历史、夹限、撤回重做、保存重开、暂停改宽穿入自由方块两者高亮并拦继续、解除固定后按新半高落地、USDZ 200% 的接触索引与摄影网格加倍及重开）、`--offscreen-check`（新增方块改尺寸后视口实体重建）、`--offscreen-workspace-navigation-check` 均通过；发行版编译通过。
-  - 未验：未上屏，检查器数值框排版只经编译；缩放道具压 Round、Donut、Treble 或试验膜只经代码路径核对；VRM 人物缩放未做（BB-D41 ②）。
+  - 未验：未上屏，检查器数值框排版只经编译；缩放道具压 Round、Donut、Treble 或试验膜只经代码路径核对。
+- BX-46 补做 VRM 人物缩放（2026-12-05，取舍见 BB-D41 ⑥）：人物在「尺寸」里填统一缩放（%），夹限、历史行、撤回重做和存档同导入道具（`SceneDocument.Avatar.scale`）。姿势、发束、视线、锚点和四肢链留在原件尺寸的人物空间，只在场景边界绕人物中心乘缩放（`VRMPhotoSubject.scenePoint(fromPerson:)` 等），摄影与视口网格去中心后乘比例；发束检查点与姿势库不受缩放影响。
+  - 验证：`--offscreen-vrm-limb-history-check`（Alicia 0.51、VRM 1.0 Twist）新增缩放段通过，200% 人物的视线、四肢关节、发束尾端、锚点、运行后的发束和摄影网格等于 100% 人物放大一倍（≤ 0.2 mm）；`--offscreen-vrm-spring-check`、`--offscreen-action-history-check ContactPads.usdz`、`--offscreen-workspace-navigation-check` 通过；发行版编译通过。
+  - 未验：未上屏；缩放人物的视口点选、锚点与发束手柄的屏幕拖动只经代码路径核对；运行中移动缩放人物时发束惯性按原尺寸计（BB-D41 ⑥）。
 
 ### 窗口拖放导入
 

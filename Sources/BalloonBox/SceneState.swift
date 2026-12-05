@@ -93,7 +93,7 @@ struct SceneObject: Identifiable, Equatable {
         case box
         /// A preset sphere: one diameter.
         case sphere
-        /// An imported prop: one uniform scale of its source size.
+        /// An imported prop or a VRM person: one uniform scale of its source size.
         case uniform(scale: Float)
         /// Keeps its size; the reason is shown instead of fields.
         case fixed(reason: String)
@@ -101,10 +101,11 @@ struct SceneObject: Identifiable, Equatable {
 
     /// Each preset axis and a sphere's diameter, in metres.
     static let sizeRange: ClosedRange<Float> = 0.001...10
-    /// An imported prop's uniform scale relative to its source.
+    /// An imported prop's or a person's uniform scale relative to its source.
     static let scaleRange: ClosedRange<Float> = 0.01...100
 
-    var resizing: Resizing {
+    /// A person's scale lives on the stage; `SceneState.resizing(of:)` answers for every object.
+    fileprivate var ownResizing: Resizing? {
         switch kind {
         case .box: return .box
         case .sphere: return .sphere
@@ -112,7 +113,7 @@ struct SceneObject: Identifiable, Equatable {
         case .imported, .balloon, .roundOpen:
             return .fixed(reason: "气球保持认可的尺寸：形状和气量来自认可的资产，缩放会让它们与原件不符。")
         case .vrm:
-            return .fixed(reason: "人物保持VRM原件的尺寸：发束物理、视线和锚点都按原件的骨骼长度计算。")
+            return nil
         }
     }
 
@@ -665,7 +666,7 @@ final class SceneState {
 
     private func avatarObject(_ subject: VRMPhotoSubject) -> SceneObject {
         SceneObject(id: subject.id, kind: .vrm, name: subject.name, position: subject.position,
-                    rotationDegrees: subject.rotationDegrees, size: subject.avatar.size)
+                    rotationDegrees: subject.rotationDegrees, size: subject.size)
     }
 
     var workspaceObjects: [SceneObject] { objects + vrm.subjects.map(avatarObject) }
@@ -2148,9 +2149,16 @@ final class SceneState {
     /// BX-46. A tool bound into the Donut two-pad trial keeps its size, as it keeps physics: the trial's solver holds
     /// its mesh.
     func canResize(_ id: UUID) -> Bool {
+        if vrm.subjectIgnoringPose(withID: id) != nil { return true }
         guard let object = objects.first(where: { $0.id == id }) else { return false }
-        if case .fixed = object.resizing { return false }
+        if case .fixed = resizing(of: object) { return false }
         return !isBoundToDoublePressTrial(id)
+    }
+
+    /// How the inspector's 「尺寸」 section resizes this object or person (BB-D41).
+    func resizing(of object: SceneObject) -> SceneObject.Resizing {
+        if let resizing = object.ownResizing { return resizing }
+        return .uniform(scale: vrm.subjectIgnoringPose(withID: object.id)?.scale ?? 1)
     }
 
     /// One history row per committed field.
@@ -2170,7 +2178,7 @@ final class SceneState {
               canResize(id) else { return }
         let range = SceneObject.sizeRange
         var size = simd_clamp(requested, SIMD3(repeating: range.lowerBound), SIMD3(repeating: range.upperBound))
-        switch objects[index].resizing {
+        switch resizing(of: objects[index]) {
         case .box: break
         case .sphere: size = SIMD3(repeating: simd_reduce_max(size))
         default: return
@@ -2180,8 +2188,15 @@ final class SceneState {
 
     /// An imported prop's uniform scale of its source size, clamped to `SceneObject.scaleRange`.
     func setScale(_ requested: Float, for id: UUID) {
-        guard requested.isFinite, let index = objects.firstIndex(where: { $0.id == id }), canResize(id),
-              case .uniform(let current) = objects[index].resizing,
+        guard requested.isFinite, canResize(id) else { return }
+        if vrm.contains(id) {
+            // A person has no velocity or rigid contact; its springs, look-at, anchors and limbs keep working in its
+            // own original size and only the scene boundary scales (BB-D41).
+            vrm.setScale(min(max(requested, SceneObject.scaleRange.lowerBound), SceneObject.scaleRange.upperBound), for: id)
+            return
+        }
+        guard let index = objects.firstIndex(where: { $0.id == id }),
+              case .uniform(let current) = resizing(of: objects[index]),
               case .imported(let model) = objects[index].kind else { return }
         let scale = min(max(requested, SceneObject.scaleRange.lowerBound), SceneObject.scaleRange.upperBound)
         guard scale != current else { return }
