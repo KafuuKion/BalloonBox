@@ -148,7 +148,7 @@ struct SceneViewport: View {
         .menuStyle(.button)
         .buttonStyle(.glass)
         .disabled(!navigationEnabled)
-        .help(WorkspaceNavigationSettings.viewportHelp(for: WorkspaceMouseNavigation.shared.active))
+        .help(WorkspaceNavigationSettings.viewportHelp(for: WorkspaceMouseNavigation.shared))
     }
 
     private var viewport: some View {
@@ -369,6 +369,15 @@ final class WorkspaceARView: ARView {
     private var avatarFrames: [UUID: WorkspaceAvatarFrames] = [:]
     private var moveHandles = Entity()
     private var rotationHandles = Entity()
+    private struct HandleKey: Hashable {
+        let tool: TransformTool
+        let axis: Axis
+    }
+    /// The drawn parts of each arrow and ring, recoloured when the pointer is over them (BX-47).
+    private var handleParts: [HandleKey: [ModelEntity]] = [:]
+    private var hoveredHandle: (objectID: UUID, key: HandleKey)?
+    private var highlightedHandle: HandleKey?
+    private var hoverTrackingArea: NSTrackingArea?
     private weak var state: SceneState?
     private weak var poseObservedState: SceneState?
     private weak var membraneObservedState: SceneState?
@@ -403,6 +412,8 @@ final class WorkspaceARView: ARView {
     }
     private var navigationStart: (source: NavigationSource, token: UUID?, camera: WorkspaceCamera)?
     private var navigationDrag: (point: CGPoint, hasMoved: Bool)?
+    /// A Blender Shift/Option-left press waiting for the drag threshold before it navigates.
+    private var pendingLeftNavigation: (point: CGPoint, action: WorkspaceMouseNavigation.Action, flags: NSEvent.ModifierFlags)?
     // A release or drag can arrive after Undo, focus loss, or another physical button's down.
     private var capturedNavigationButtons = Set<Int>()
     private var mouseStart: CGPoint?
@@ -707,7 +718,7 @@ final class WorkspaceARView: ARView {
     override func accessibilityLabel() -> String? { "场景视口" }
     override func accessibilityValue() -> Any? { accessibilitySummary }
     override func accessibilityHelp() -> String? {
-        WorkspaceNavigationSettings.viewportHelp(for: mouseNavigation.active) +
+        WorkspaceNavigationSettings.viewportHelp(for: mouseNavigation) +
             "视口获得键盘焦点后可用键盘导航，快捷键可在「工作区设置」中查看和更改。"
     }
 
@@ -1153,6 +1164,8 @@ final class WorkspaceARView: ARView {
         camera.look(at: pose.focus, from: pose.eye, relativeTo: nil)
         state?.editorCamera = pose
         updateSurfaceMarkers()
+        // The handles moved on screen; the next pointer movement picks the hover again.
+        if hoveredHandle != nil { clearHover() }
     }
 
     /// Workspace-only, depth-tested glyphs without collision shapes or photo geometry.
@@ -1460,6 +1473,7 @@ final class WorkspaceARView: ARView {
         // Leave space between the arrow tips and rings when both are visible.
         let ringScale = SIMD3<Float>(repeating: rotationHandleScale)
         if rotationHandles.scale != ringScale { rotationHandles.scale = ringScale }
+        refreshHandleHighlight()
     }
 
     private func makeMoveHandles() -> Entity {
@@ -1476,6 +1490,7 @@ final class WorkspaceARView: ARView {
             tip.orientation = line.orientation
             group.addChild(line)
             group.addChild(tip)
+            handleParts[HandleKey(tool: .move, axis: axis)] = [line, tip]
         }
         return group
     }
@@ -1486,7 +1501,9 @@ final class WorkspaceARView: ARView {
         let group = Entity()
         for axis in Axis.allCases {
             guard let mesh = Self.ringMesh(axis) else { continue }
-            group.addChild(ModelEntity(mesh: mesh, materials: [axis.material]))
+            let ring = ModelEntity(mesh: mesh, materials: [axis.material])
+            group.addChild(ring)
+            handleParts[HandleKey(tool: .rotate, axis: axis)] = [ring]
         }
         return group
     }
@@ -1757,13 +1774,56 @@ final class WorkspaceARView: ARView {
 
     override func mouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if beginLeftNavigationPress(at: point, flags: event.modifierFlags) { return }
+        beginPointer(at: point, flags: event.modifierFlags)
+    }
+
+    /// Blender preset's Shift- and Option-left drags (BX-45). Overlay controls under the pointer keep the
+    /// press; otherwise navigation waits for the drag threshold so a Shift-click still selects.
+    private func beginLeftNavigationPress(at point: CGPoint, flags: NSEvent.ModifierFlags) -> Bool {
+        guard navigationEnabled, let action = mouseNavigation.leftDragAction(modifiers: flags),
+              // Box selection keeps Shift for adding to the box.
+              !(action == .pan && boxSelectionEnabled), let state else { return false }
+        if state.sceneHistory?.isBusy != true {
+            let hit = objectHit(at: point)
+            if touchesMarker(at: point, hit: hit, in: state) || handle(at: point, objectHit: hit) != nil {
+                // Option has no meaning on a handle; Shift keeps its rotate-and-move meaning.
+                beginPointer(at: point, flags: flags.subtracting(.option))
+                return true
+            }
+        }
+        finishInteractions()
+        focusForMouseNavigation()
+        pendingLeftNavigation = (point, action, flags)
+        return true
+    }
+
+    /// Starts navigation once a pending Shift/Option press passes the drag threshold.
+    private func updatePendingLeftNavigation(_ event: NSEvent) -> Bool {
+        guard let press = pendingLeftNavigation else { return false }
+        let point = convert(event.locationInWindow, from: nil)
+        let offset = SIMD2<Float>(Float(point.x - press.point.x), Float(point.y - press.point.y))
+        guard simd_length(offset) >= Self.pointerDragThreshold else { return true }
+        pendingLeftNavigation = nil
+        let button = WorkspaceMouseNavigation.Button.left.rawValue
+        capturedNavigationButtons.insert(button)
+        // The action stays the one chosen at mouse-down whatever modifiers change later.
+        if beginNavigation(.mouse(button: button, action: press.action), title: press.action.cameraAction.rawValue) {
+            // Measure from the press so the camera follows the whole movement.
+            navigationDrag = (press.point, false)
+            _ = updateMappedMouseDrag(event)
+        }
+        return true
+    }
+
+    private func beginPointer(at point: CGPoint, flags: NSEvent.ModifierFlags) {
         finishInteractions()
         // An unbound navigation chord must not start a model or camera edit.
-        guard navigationEnabled, !event.modifierFlags.contains(.option) else { return }
+        guard navigationEnabled, !flags.contains(.option) else { return }
         window?.makeFirstResponder(self)
         guard let state, state.sceneHistory?.isBusy != true else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .control])
+        let modifiers = flags.intersection([.command, .shift, .control])
         if boxSelectionEnabled || modifiers == .command {
             let operation: BoxSelectionOperation = if !boxSelectionEnabled { .toggle }
                 else if modifiers.contains(.command) { .subtract }
@@ -1785,8 +1845,7 @@ final class WorkspaceARView: ARView {
         } else if let fixedPoint = fixedPointDrag(at: point, hit: hit) {
             pointerAction = .fixedPoint(fixedPoint)
         } else if var handle = handle(at: point, objectHit: hit) {
-            handle.combinesTranslation = !combinesMoveAndRotate && handle.tool == .rotate &&
-                event.modifierFlags.contains(.shift)
+            handle.combinesTranslation = !combinesMoveAndRotate && handle.tool == .rotate && flags.contains(.shift)
             pointerAction = .handle(handle)
         } else if hit?.object.isPhotographySet == true {
             pointerAction = .orbit(clearSelectionOnClick: false)
@@ -1824,10 +1883,11 @@ final class WorkspaceARView: ARView {
         default: break
         }
         if let id = pointerAction.objectID { state.beginManipulation(for: id) }
+        refreshHandleHighlight()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if updateMappedMouseDrag(event) { return }
+        if updateMappedMouseDrag(event) || updatePendingLeftNavigation(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         if boxSelectionDrag != nil {
             updateBoxSelection(at: point)
@@ -1879,15 +1939,28 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        defer { updateHover(at: point, flags: event.modifierFlags) }
         if endMappedMouseDrag(event) { return }
-        if boxSelectionDrag != nil {
-            finishBoxSelection(at: convert(event.locationInWindow, from: nil))
+        if let press = pendingLeftNavigation {
+            pendingLeftNavigation = nil
+            // A Shift-click that never reached the drag threshold is still an ordinary click.
+            guard press.action == .pan else { return }
+            beginPointer(at: press.point, flags: press.flags)
+            endPointer(at: press.point)
             return
         }
+        if boxSelectionDrag != nil {
+            finishBoxSelection(at: point)
+            return
+        }
+        endPointer(at: point)
+    }
+
+    private func endPointer(at point: CGPoint) {
         defer { finishDrag() }
         if case .handle = pointerAction {
             // Mouse-up may be the first point beyond the handle's drag threshold.
-            let point = convert(event.locationInWindow, from: nil)
             if point != lastPoint { updatePointerDrag(at: point) }
         }
         if !didDrag, let pointerStart, canEdit(with: pointerStart.token), case .orbit(clearSelectionOnClick: true) = pointerAction {
@@ -1965,6 +2038,107 @@ final class WorkspaceARView: ARView {
         finishInteractions()
     }
 
+    // MARK: Handle hover (BX-47)
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverTrackingArea == nil else { return }
+        // `inVisibleRect` follows resizing, so the one area never needs replacing.
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateHover(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        clearHover()
+    }
+
+    private func updateHover(at point: CGPoint, flags: NSEvent.ModifierFlags) {
+        let next = hoverTarget(at: point, flags: flags)
+        if next?.objectID != hoveredHandle?.objectID || next?.key != hoveredHandle?.key { hoveredHandle = next }
+        refreshHandleHighlight()
+    }
+
+    private func clearHover() {
+        guard hoveredHandle != nil else { return }
+        hoveredHandle = nil
+        refreshHandleHighlight()
+    }
+
+    /// The arrow or ring a left press here would grab, using `mouseDown`'s precedence and occlusion.
+    /// Mouse-moved can arrive at display rate, so the scene ray cast runs only near a handle.
+    private func hoverTarget(at point: CGPoint, flags: NSEvent.ModifierFlags) -> (objectID: UUID, key: HandleKey)? {
+        let modifiers = flags.intersection([.shift, .control, .option, .command])
+        guard navigationEnabled, showsOverlays, gizmo.isEnabled, !boxSelectionEnabled, boxSelectionDrag == nil,
+              pointerAction == nil, pendingLeftNavigation == nil, navigationStart == nil, rightOrbitStart == nil,
+              bounds.contains(point), let state, let object = selectedObject,
+              // Only chords whose press reaches the handles: none, Shift, or the Blender preset's Option.
+              modifiers.isEmpty || modifiers == .shift ||
+                (modifiers == .option && mouseNavigation.leftDragAction(modifiers: flags) != nil),
+              let candidate = handle(at: point, objectHit: nil) else { return nil }
+        let hit = objectHit(at: point)
+        guard !touchesMarker(at: point, hit: hit, in: state),
+              let picked = hit == nil ? candidate : handle(at: point, objectHit: hit) else { return nil }
+        return (object.id, HandleKey(tool: picked.tool, axis: picked.axis))
+    }
+
+    /// Whether a press here lands on a shown marker that `mouseDown` grabs before the transform handles,
+    /// without starting its edit (grabbing a spring tail pauses the avatar's motion).
+    private func touchesMarker(at point: CGPoint, hit: (object: SceneObject, position: SIMD3<Float>)?,
+                               in state: SceneState) -> Bool {
+        if let marker = springTailHandle, let pick = state.selectedVRMSpringPosePick, pick == springPosePick,
+           entities[pick.actor]?.isEnabledInHierarchy == true, visibleHandleDepth(marker, at: point, in: state) != nil {
+            return true
+        }
+        if let actor = state.selection, entities[actor]?.isEnabledInHierarchy == true {
+            if selectedObject?.id == actor, state.shownVRMSpringForce(for: actor) != nil, vrmForceArrow != nil,
+               let handle = vrmForceDirectionHandle, visibleHandleDepth(handle, at: point, in: state) != nil {
+                return true
+            }
+            if state.vrm.anchors(for: actor).contains(where: { anchor in
+                vrmAnchorMarkers[anchor.id].map { visibleHandleDepth($0, at: point, in: state) != nil } ?? false
+            }) {
+                return true
+            }
+        }
+        return fixedPointDrag(at: point, hit: hit) != nil
+    }
+
+    /// The dragged handle stays lit for the whole drag; otherwise the hovered one, while it is shown.
+    private func refreshHandleHighlight() {
+        var key: HandleKey?
+        if case .handle(let drag) = pointerAction {
+            key = HandleKey(tool: drag.tool, axis: drag.axis)
+        } else if let hover = hoveredHandle {
+            if pointerAction == nil, showsOverlays, gizmo.isEnabled, hover.objectID == selectedObject?.id,
+               showsHandles(for: hover.key.tool) {
+                key = hover.key
+            } else {
+                hoveredHandle = nil
+            }
+        }
+        guard key != highlightedHandle else { return }
+        if let previous = highlightedHandle {
+            let material = previous.axis.material
+            for part in handleParts[previous] ?? [] { part.model?.materials = [material] }
+        }
+        if let key {
+            let material = UnlitMaterial(color: Self.handleHighlightColor)
+            for part in handleParts[key] ?? [] { part.model?.materials = [material] }
+        }
+        highlightedHandle = key
+    }
+
+    /// Unity and Maya show the active manipulator axis in yellow; it stands apart from all three axis tints.
+    private static let handleHighlightColor = color(1.0, 0.86, 0.26)
+
     override func cancelOperation(_ sender: Any?) {
         if boxSelectionEnabled {
             boxSelectionEnabled = false
@@ -1996,6 +2170,8 @@ final class WorkspaceARView: ARView {
     }
 
     private func finishInteractions() {
+        pendingLeftNavigation = nil
+        clearHover()
         clearBoxSelection()
         finishNavigation()
         finishDrag()
@@ -2011,6 +2187,7 @@ final class WorkspaceARView: ARView {
         lastPoint = nil
         didDrag = false
         pointerAction = nil
+        refreshHandleHighlight()
     }
 
     private func finishDrag() {
@@ -2507,6 +2684,10 @@ final class WorkspaceARView: ARView {
 
     override func flagsChanged(with event: NSEvent) {
         if event.modifierFlags.contains(.command) { finishNavigation() }
+        // Holding Command or Control changes what a press would grab.
+        if pointerAction == nil, let window {
+            updateHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
+        }
         super.flagsChanged(with: event)
     }
 
@@ -3110,6 +3291,7 @@ extension WorkspaceARView {
         case .leftMouseDown: mouseDown(with: event)
         case .leftMouseDragged: mouseDragged(with: event)
         case .leftMouseUp: mouseUp(with: event)
+        case .mouseMoved: mouseMoved(with: event)
         default: throw OffscreenCheck(step: "unexpected mouse event")
         }
     }
@@ -3352,9 +3534,36 @@ extension WorkspaceARView {
                                              "project the combined Y arrow")
         let move = try OffscreenCheck.value(handle(at: arrow, objectHit: objectHit(at: arrow)), "pick the combined Y arrow")
         try OffscreenCheck.require(move.tool == .move && move.axis == .y, "arrow picks only the move action")
+        let yArrow = HandleKey(tool: .move, axis: .y)
+        func lit(_ key: HandleKey?) -> Bool {
+            highlightedHandle == key && handleParts.allSatisfy { entry in
+                let tint = (entry.key == key ? UnlitMaterial(color: Self.handleHighlightColor) : entry.key.axis.material).color.tint
+                return entry.value.allSatisfy { ($0.model?.materials.first as? UnlitMaterial)?.color.tint == tint }
+            }
+        }
+        // BX-47: hover lights exactly the arrow a press would grab, and only while it can be grabbed.
+        let historyBeforeHover = history.rows.count
+        try sendOffscreenMouse(.mouseMoved, at: CGPoint(x: 4, y: 4), in: window)
+        try OffscreenCheck.require(lit(nil), "no handle is lit away from the gizmo")
+        try sendOffscreenMouse(.mouseMoved, at: arrow, in: window)
+        try OffscreenCheck.require(lit(yArrow), "hovering the Y arrow lights only its line and tip")
+        try sendOffscreenMouse(.mouseMoved, at: arrow, in: window, modifiers: .command)
+        try OffscreenCheck.require(lit(nil), "Command, which box-selects on press, leaves the arrow unlit")
+        try sendOffscreenMouse(.mouseMoved, at: arrow, in: window)
+        update(state: state, objects: state.objects, selection: state.selection, tool: .rotate, framingRequest: 0)
+        try OffscreenCheck.require(lit(nil), "switching to the rotate tool drops the hidden arrow's highlight")
+        update(state: state, objects: state.objects, selection: state.selection, tool: .move,
+               combinesMoveAndRotate: true, framingRequest: 0)
+        try sendOffscreenMouse(.mouseMoved, at: arrow, in: window)
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        try OffscreenCheck.require(lit(nil) && state.selectedObject == original && history.rows.count == historyBeforeHover,
+                                   "deactivating the window drops the highlight; hovering edits nothing")
         let destination = CGPoint(x: arrow.x + CGFloat(move.direction.x * 40), y: arrow.y + CGFloat(move.direction.y * 40))
+        try sendOffscreenMouse(.mouseMoved, at: arrow, in: window)
         try sendOffscreenMouse(.leftMouseDown, at: arrow, in: window)
+        try OffscreenCheck.require(lit(yArrow), "the pressed arrow stays lit")
         try sendOffscreenMouse(.leftMouseDragged, at: destination, in: window)
+        try OffscreenCheck.require(lit(yArrow), "the dragged arrow stays lit")
         try sendOffscreenMouse(.leftMouseUp, at: destination, in: window)
         let moved = try OffscreenCheck.value(state.selectedObject, "pose after the combined Y arrow drag")
         try OffscreenCheck.require(moved.position.y > original.position.y && moved.rotationDegrees == original.rotationDegrees &&
@@ -3373,9 +3582,15 @@ extension WorkspaceARView {
         }, "pick an exposed part of the combined Y ring")
         let start = try OffscreenCheck.value(ringPoint(angle), "project the combined Y ring")
         let end = try OffscreenCheck.value(ringPoint(angle + .pi / 6), "project the next position on the Y ring")
+        let yRing = HandleKey(tool: .rotate, axis: .y)
+        try sendOffscreenMouse(.mouseMoved, at: start, in: window)
+        try OffscreenCheck.require(lit(yRing), "hovering the Y ring lights the whole ring")
         try sendOffscreenMouse(.leftMouseDown, at: start, in: window)
         try sendOffscreenMouse(.leftMouseDragged, at: end, in: window)
+        try OffscreenCheck.require(lit(yRing), "the dragged ring stays lit")
         try sendOffscreenMouse(.leftMouseUp, at: end, in: window)
+        try sendOffscreenMouse(.mouseMoved, at: CGPoint(x: 4, y: 4), in: window)
+        try OffscreenCheck.require(lit(nil), "leaving the ring restores every axis colour")
         let rotated = try OffscreenCheck.value(state.selectedObject, "pose after the combined Y ring drag")
         try OffscreenCheck.require(rotated.position == moved.position && rotated.rotationDegrees != moved.rotationDegrees &&
                                    state.editorCamera == cameraBefore && history.rows.last?.title == "旋转物体",
@@ -3389,7 +3604,7 @@ extension WorkspaceARView {
         try OffscreenCheck.require(state.selectedObject == rotated, "redo both combined-control drags in order")
         try await history.undo()
         try await history.undo()
-        print("Combined arrows and rings: separate drags and undo/redo passed")
+        print("Combined arrows and rings: separate drags and undo/redo passed; hover lights the arrow or ring a press grabs")
     }
 
     fileprivate func checkImportedModelOffscreen(

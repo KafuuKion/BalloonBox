@@ -24,8 +24,11 @@ struct WorkspaceNavigationSettings: View {
         [.control, .option], [.control, .option, .shift],
     ]
 
-    static func viewportHelp(for mapping: WorkspaceMouseNavigation.Mapping) -> String {
-        "\(mapping[.orbit].displayName)拖动环绕，\(mapping[.pan].displayName)拖动平移。触控板双指滑动环绕，Shift+双指滑动平移，滚轮或捏合缩放。"
+    static func viewportHelp(for navigation: WorkspaceMouseNavigation) -> String {
+        let mapping = navigation.active
+        let leftDrags = navigation.preset == .blender ? "Shift+左键拖动平移，Option+左键拖动缩放。" : ""
+        return "\(mapping[.orbit].displayName)拖动环绕，\(mapping[.pan].displayName)拖动平移。\(leftDrags)" +
+            "触控板双指滑动环绕，Shift+双指滑动平移，滚轮或捏合缩放。"
     }
 
     private var draftError: String? {
@@ -84,7 +87,7 @@ struct WorkspaceNavigationSettings: View {
                     .disabled(draftError != nil || draft == navigation.custom)
                 }
                 Text(navigation.preset == .blender
-                     ? "第四鼠标键（Mouse4）与中键使用相同绑定。也可用Option+左键拖动环绕。"
+                     ? "第四鼠标键（Mouse4）与中键使用相同绑定。也可用Shift+左键拖动平移、Option+左键拖动缩放（触控板按下拖动同样有效）；在物体上按下后拖动同样移动镜头，在变换轴上按下仍拖动轴。"
                      : "第四鼠标键（Mouse4）与中键使用相同绑定。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
