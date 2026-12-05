@@ -169,15 +169,13 @@ struct VRMPhotoControls: View {
                     }
                     if stage.subjectIgnoringPose?.lookTarget != nil {
                         LabeledContent("目标位置（米）") {
-                            axisFields(
-                                "目标位置（米）",
-                                value: { stage.subjectIgnoringPose?.lookTarget?[$0] ?? 0 },
-                                set: { axis, coordinate in
-                                    guard var point = stage.subject?.lookTarget else { return }
-                                    point[axis] = coordinate
-                                    scene.edit("移动视线目标") { stage.setLookTarget(point) }
+                            HStack {
+                                ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                                    Text(name).foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                    lookTargetField(axis: axis, label: "目标位置（米） \(name)")
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -320,6 +318,30 @@ struct VRMPhotoControls: View {
         }
     }
 
+    private struct LookTargetFieldID: Hashable {
+        let documentRevision: UUID
+        let id: UUID
+        let axis: Int
+    }
+
+    /// One axis of this person's look target. As the placement fields, the AppKit field commits as editing ends, while
+    /// this person is still the active one, so a value typed before a viewport click on another person reaches this
+    /// person's gaze; a late SwiftUI commit wrote to whichever person the click had made active (BX-21).
+    private func lookTargetField(axis: Int, label: String) -> some View {
+        let id = subject.id
+        return LiveCoordinateField(
+            identity: LookTargetFieldID(documentRevision: documentRevision, id: id, axis: axis),
+            accessibilityLabel: label,
+            value: { [stage] in stage.subjectIgnoringPose(withID: id)?.lookTarget?[axis] }
+        ) { [scene, stage, documentRevision] value in
+            // `setLookTarget` writes to the active person, so the commit goes only to the person it was typed for.
+            guard scene.openedDocumentRevision == documentRevision, stage.subjectIgnoringPose?.id == id,
+                  value.isFinite, var point = stage.subject(withID: id)?.lookTarget, point[axis] != value else { return }
+            point[axis] = value
+            scene.edit("移动视线目标") { stage.setLookTarget(point) }
+        }
+    }
+
     /// Ends the key window's text editing, so a field commits what was typed before a button acts on its result.
     static func endTyping() {
         guard let window = NSApp.keyWindow, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else {
@@ -346,7 +368,8 @@ struct VRMPhotoControls: View {
             ForEach(anchors, id: \.id) { anchor in
                 let number = (anchors.firstIndex { $0.id == anchor.id } ?? 0) + 1
                 DisclosureGroup {
-                    VRMAnchorTargetControls(scene: scene, number: number, fallback: anchor.targetInModel,
+                    VRMAnchorTargetControls(scene: scene, identity: [documentRevision, subject.id, anchor.id],
+                                            number: number, fallback: anchor.targetInModel,
                                             target: { currentAnchor(anchor.id)?.targetInModel },
                                             set: { target, recording in
                         guard let current = currentAnchor(anchor.id) else { return }
@@ -679,6 +702,8 @@ private struct VRMMotionTimeline: View {
 /// position: a marker drag in the viewport re-evaluates these rows, not the person's whole form.
 private struct VRMAnchorTargetControls: View {
     let scene: SceneState
+    /// The project, person and anchor the fields edit. A new identity discards a typed value.
+    let identity: AnyHashable
     let number: Int
     /// Shown when the anchor is no longer current (another project opened).
     let fallback: SIMD3<Float>
@@ -705,16 +730,23 @@ private struct VRMAnchorTargetControls: View {
             ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
                 Text(name).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField(name, value: Binding(get: { (target() ?? fallback)[axis] }, set: { value in
-                    guard var edited = target() else { return }
+                // As the placement fields: the AppKit field commits as editing ends, so a value typed before a
+                // viewport click selects someone else still moves this person's anchor (BX-21). `set` names the person
+                // and anchor, so the commit does not depend on the selection.
+                LiveCoordinateField(identity: FieldID(owner: identity, axis: axis),
+                                    accessibilityLabel: "锚点\(number)目标 \(name)",
+                                    value: { [target, fallback] in (target() ?? fallback)[axis] }) { [target, set] value in
+                    guard value.isFinite, var edited = target(), edited[axis] != value else { return }
                     edited[axis] = value
                     set(edited, true)
-                }), format: .number.precision(.fractionLength(0...2)))
-                    .labelsHidden()
-                    .accessibilityLabel("锚点\(number)目标 \(name)")
-                    .monospacedDigit()
+                }
             }
         }
+    }
+
+    private struct FieldID: Hashable {
+        let owner: AnyHashable
+        let axis: Int
     }
 }
 
