@@ -164,7 +164,8 @@ struct SceneViewport: View {
             placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
-            localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
+            // Its direction, which dragging the arrow's end changes, reaches the viewport as poses do.
+            localSpringForce: state.selection.flatMap { state.shownVRMSpringForceIgnoringDirection(for: $0) },
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
             combinesMoveAndRotate: combinesMoveAndRotate,
@@ -605,8 +606,8 @@ final class WorkspaceARView: ARView {
     }
 
     /// Placed objects' and avatars' poses change on every drag event and running step, a person's anchors on every
-    /// marker drag event. Apply them here, coalesced to one pass per main-actor turn, instead of through SwiftUI and
-    /// `update`. (Observable reads in `updateNSView` count as the representable's dependencies, so `update` reads
+    /// marker drag event, a force draft's direction on every arrow drag event. Apply them here, coalesced to one pass per
+    /// main-actor turn, instead of through SwiftUI and `update`. (Observable reads in `updateNSView` count as the representable's dependencies, so `update` reads
     /// these only through the untracked accessors.)
     private func observeObjectPoses(of state: SceneState) {
         guard poseObservedState !== state else { return }
@@ -615,6 +616,7 @@ final class WorkspaceARView: ARView {
             _ = state.objectPoseRevision
             _ = state.vrm.subjects
             for id in state.vrm.characterIDs { _ = state.vrm.anchors(for: id) }
+            _ = state.vrmForceDraft
         } onChange: { [weak self, weak state] in
             // Called before the change is stored; apply it once the mutation has finished.
             Task { @MainActor [weak self, weak state] in
@@ -1214,15 +1216,16 @@ final class WorkspaceARView: ARView {
             } else {
                 surfaceMarkers[.sculpt]?.isEnabled = false
             }
-            if let localSpringForce, let actor,
-               let part = actor.avatar.sourcePart(for: localSpringForce.attachment),
+            // The draft's current direction, untracked; `observeObjectPoses` follows it.
+            if localSpringForce != nil, let localSpringForce = state?.shownVRMSpringForceIgnoringDirection(for: object.id),
+               let actor, let part = actor.avatar.sourcePart(for: localSpringForce.attachment),
                let point = avatarFrames[object.id]?.markerPoint(at: localSpringForce.attachment, part: part) {
                 // Hair can be double-sided. Keep the small depth offset on the viewed side.
                 let facing = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
                 updateSurfaceMarker(.force, point: (point.position, facing), object: object)
                 if let direction = localSpringForce.unitDirection, let marker = surfaceMarkers[.force], marker.isEnabled {
                     updateVRMForceArrow(at: marker, direction: object.orientation.act(direction),
-                                        active: state?.vrmForceDraft?.actor != object.id && localSpringForce.isEnabled && localSpringForce.magnitude > 0)
+                                        active: state?.vrmForceDraftIgnoringChanges?.actor != object.id && localSpringForce.isEnabled && localSpringForce.magnitude > 0)
                     showsForceArrow = true
                 }
             } else {
@@ -3257,6 +3260,33 @@ extension WorkspaceARView {
         guard let state, let marker = vrmAnchorMarkers[id], let point = project(marker.position(relativeTo: nil)),
               vrmAnchorGrab(at: point, in: state)?.anchor.id == id else { return nil }
         return point
+    }
+
+    /// Where a press grabs the picked hair tail's handle, if it is shown and not hidden behind a surface.
+    func offscreenSpringTailGrabPoint() -> CGPoint? {
+        guard let state, let marker = springTailHandle, let pick = state.selectedVRMSpringPosePick, pick == springPosePick,
+              let point = project(marker.position(relativeTo: nil)),
+              visibleHandleDepth(marker, at: point, in: state) != nil else { return nil }
+        return point
+    }
+
+    /// Where a press grabs the selected person's force arrow by its end, if it is shown and not hidden behind a surface.
+    func offscreenForceDirectionGrabPoint() -> CGPoint? {
+        guard let state, vrmForceArrow?.isEnabled == true, let handle = vrmForceDirectionHandle,
+              let point = project(handle.position(relativeTo: nil)),
+              vrmForceDirectionGrab(at: point, in: state) != nil else { return nil }
+        return point
+    }
+
+    /// The shown force arrow's direction in the scene, in which the viewport draws it.
+    var offscreenForceArrowDirection: SIMD3<Float>? {
+        guard let arrow = vrmForceArrow, arrow.isEnabled else { return nil }
+        return arrow.orientation(relativeTo: nil).act([0, 1, 0])
+    }
+
+    /// The shown hair tail handle's position, where the viewport draws it.
+    var offscreenSpringTailPosition: SIMD3<Float>? {
+        springTailHandle?.isEnabled == true ? springTailHandle?.position(relativeTo: nil) : nil
     }
 
     /// The object whose body a left press at this view point would drag, not one of its handles.
