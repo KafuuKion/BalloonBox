@@ -74,13 +74,28 @@ struct ShellOpenDisplay: Sendable {
         let physics: [RoundOpenSource.Endpoint: [SIMD3<Double>]] = [.puffed: shell.rest, .normal: upper.normal.positions,
                                                                      .max: upper.max.positions]
         let fineNeighbours = Self.neighbours(stencil.triangles, count: stencil.vertexCount)
-        for endpoint in [RoundOpenSource.Endpoint.puffed, .normal, .max] {
+        // MAX before Normal: where Normal's registration leaves the eye shut, it is registered again there from MAX as drawn.
+        for endpoint in [RoundOpenSource.Endpoint.puffed, .max, .normal] {
             let surface = surfaces[endpoint]!
-            let coarse = Self.registered(onto: surface, rest: shell.rest, starts: starts[endpoint]!, triangles: shell.triangles,
+            var coarse = Self.registered(onto: surface, rest: shell.rest, starts: starts[endpoint]!, triangles: shell.triangles,
                                          fixed: shell.fixed)
-            let fine = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
+            var fine = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
                                      onto: surface, rounds: [1, 0.3, 0.1])
-            targets[endpoint] = Self.relaxed(fine, reference: stencil.apply(physics[endpoint]!), neighbours: fineNeighbours,
+            if endpoint == .normal, let maxDrawn = targets[.max] {
+                func reach(_ wall: ShellWalls.Wall) -> SIMD3<Double> {
+                    wall.vertices.reduce(SIMD3<Double>(0, 0, cut)) { SIMD3(Swift.max($0.x, abs($1.x)), Swift.max($0.y, abs($1.y)), Swift.max($0.z, $1.z)) }
+                }
+                let (from, to) = (reach(outer[.max]!), reach(outer[.normal]!))
+                if let hybrid = Self.eyeStart(coarse: coarse, fine: fine, maxDrawn: maxDrawn, scale: SIMD3(to.x / from.x, to.y / from.y, (to.z - cut) / (from.z - cut)),
+                                              cut: cut, shell: shell, stencil: stencil, neighbours: fineNeighbours, onto: surface) {
+                    coarse = Self.registerFromRest(rest: shell.rest, start: hybrid, triangles: shell.triangles, fixed: shell.fixed,
+                                                   onto: surface, stiffnesses: [1, 0.5, 0.25])
+                    fine = Self.register(stencil.apply(coarse), triangles: stencil.triangles, fixed: stencil.boundary,
+                                         onto: surface, rounds: [1, 0.3, 0.1])
+                }
+            }
+            let open = Self.opened(fine, triangles: stencil.triangles, fixed: stencil.boundary, neighbours: fineNeighbours, onto: surface)
+            targets[endpoint] = Self.relaxed(open, reference: stencil.apply(physics[endpoint]!), neighbours: fineNeighbours,
                                              triangles: stencil.triangles, fixed: stencil.boundary, onto: surface)
         }
         lowerLogVolumes = [Foundation.log(lowerVolumes.puffed), Foundation.log(lowerVolumes.normal)]
@@ -113,7 +128,8 @@ struct ShellOpenDisplay: Sendable {
         smoothingPlan = SmoothingPlan(vertices: smoothing.vertices, neighbours: fineNeighbours)
 
         // Slack: P as drawn, and each of its points carried to D: scaled by the walls' extents above the cut, then
-        // onto D's outer wall. The cut loop stays on the bead.
+        // onto D's outer wall, then settled where that bridged a notch of D's outline (`bridgesSettled`). The cut
+        // loop stays on the bead.
         let puffedDrawn = targets[.puffed]!
         corners = Corners(stencil.triangles, count: stencil.vertexCount)
         restArea = Self.vertexAreas(puffedDrawn, stencil, corners)
@@ -123,18 +139,21 @@ struct ShellOpenDisplay: Sendable {
         let from = extent(outer[.puffed]!), to = extent(outer[.deflated]!)
         let scale = SIMD3(to.x / from.x, to.y / from.y, (to.z - cut) / (from.z - cut))
         let deflatedSurface = surfaces[.deflated]!
-        var deflated = puffedDrawn
+        let scaled = puffedDrawn.indices.map { v in
+            stencil.boundary[v] ? puffedDrawn[v] : SIMD3(puffedDrawn[v].x * scale.x, puffedDrawn[v].y * scale.y, cut + (puffedDrawn[v].z - cut) * scale.z)
+        }
+        var deflated = scaled
         deflated.withUnsafeMutableBufferPointer { buffer in
             let out = Rows(base: buffer.baseAddress!)
             DispatchQueue.concurrentPerform(iterations: 16) { chunk in
-                for v in stride(from: chunk, to: puffedDrawn.count, by: 16) where !stencil.boundary[v] {
-                    let p = puffedDrawn[v]
-                    out.base[v] = deflatedSurface.closest(to: SIMD3(p.x * scale.x, p.y * scale.y, cut + (p.z - cut) * scale.z)).point
+                for v in stride(from: chunk, to: scaled.count, by: 16) where !stencil.boundary[v] {
+                    out.base[v] = deflatedSurface.closest(to: scaled[v]).point
                 }
             }
         }
         slackPuffed = puffedDrawn
-        slackDeflated = deflated
+        slackDeflated = Self.bridgesSettled(deflated, from: scaled, triangles: stencil.triangles, fixed: stencil.boundary,
+                                            neighbours: fineNeighbours, onto: deflatedSurface)
         let loop = stencil.boundary.indices.filter { stencil.boundary[$0] }
         let loopCentre = loop.reduce(SIMD3<Double>.zero) { $0 + puffedDrawn[$1] } / Double(Swift.max(loop.count, 1))
         self.loopCentre = loopCentre
@@ -776,6 +795,137 @@ struct ShellOpenDisplay: Sendable {
             offset = zip(x, reference).map { $0 - $1 }
         }
         return zip(reference, offset).map { $0 + $1 }
+    }
+
+    /// Off-surface tolerance for `opened`: above the registration's own error (about 0.14–0.26 mm at the endpoints).
+    static let openingTolerance = 0.4e-3
+    /// Rings around a defect that settle with it.
+    static let settlingRings = 4
+    /// Settling: rounds of `settlingSteps` smoothing steps, each followed by putting the vertices back on the surface.
+    static let settlingRounds = 30
+    static let settlingSteps = 5
+
+    /// Rings of the drawn mesh around Normal's shut eye whose nodes start from MAX, and coarse rings over which that fades.
+    static let eyeRings = 8
+    static let eyeFade = 3
+
+    /// A start for registering Normal again where its registration left vertices off the surface (Treble's eye, which
+    /// the physics squeezes shut at Normal): there the nodes start from MAX as drawn, its eye open, scaled to Normal's
+    /// extents about the mouth, fading over `eyeFade` coarse rings to Normal's own registration, which elsewhere stays
+    /// the start. Nil when nothing is off the surface (Donut).
+    static func eyeStart(coarse: [SIMD3<Double>], fine: [SIMD3<Double>], maxDrawn: [SIMD3<Double>], scale: SIMD3<Double>, cut: Double,
+                         shell: InflationShell, stencil: SubdivisionStencil, neighbours: [[Int32]], onto surface: TriangleTree) -> [SIMD3<Double>]? {
+        let off = rows(fine.count) { v in
+            !stencil.boundary[v] && surface.closest(to: fine[v]).distanceSquared > openingTolerance * openingTolerance
+        }
+        let near = region(around: off, fixed: stencil.boundary, neighbours: neighbours, rings: eyeRings)
+        let n = coarse.count
+        var level = [Int](repeating: Int.max, count: n)
+        var front: [Int] = []
+        for v in near where v < n && !shell.fixed[v] { level[v] = 0; front.append(v) }
+        guard !front.isEmpty else { return nil }
+        let coarseNeighbours = Self.neighbours(shell.triangles, count: n)
+        for ring in 1...eyeFade {
+            var next: [Int] = []
+            for v in front { for j in coarseNeighbours[v].map(Int.init) where level[j] == Int.max && !shell.fixed[j] { level[j] = ring; next.append(j) } }
+            front = next
+        }
+        return (0..<n).map { v in
+            guard level[v] != Int.max else { return coarse[v] }
+            let w = 1 - Double(level[v]) / Double(eyeFade + 1)
+            let m = maxDrawn[v]
+            return coarse[v] + w * (SIMD3(m.x * scale.x, m.y * scale.y, cut + (m.z - cut) * scale.z) - coarse[v])
+        }
+    }
+
+    /// Settles what registration left off the approved surface. Treble's eye is a tunnel through the curl; where the
+    /// start squeezed it, registration leaves the tunnel's wall near its back mouth folded in across it: the vertices
+    /// there find their nearest approved points on the tunnel's far side or on the ring's faces, which face away and
+    /// pull nothing. Drawn, the fold is a skin across the eye with a seam where it meets the wall (at Normal it covered
+    /// the whole eye, 9–14 mm inside the approved wall); `eyeStart` removes most of it at Normal, and what remains (a
+    /// few vertices more than `openingTolerance` off `surface`, and a few rings around them) is `settled`. Nothing else
+    /// moves; with no such vertices (Donut, P) the surface comes back unchanged.
+    static func opened(_ x: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool], neighbours: [[Int32]],
+                       onto surface: TriangleTree) -> [SIMD3<Double>] {
+        let off = rows(x.count) { v in !fixed[v] && surface.closest(to: x[v]).distanceSquared > openingTolerance * openingTolerance }
+        let patch = region(around: off, fixed: fixed, neighbours: neighbours, rings: settlingRings)
+        return settled(x, patch: patch, triangles: triangles, neighbours: neighbours, onto: surface)
+    }
+
+    /// Settles the slack D where taking each scaled P point's nearest point on D bridged a notch of D's outline: beside
+    /// a waist of the flat D the scaled P lies outside it, and neighbouring points snap to the notch's two sides, so
+    /// their triangles span the notch as a fan of slivers with a sharp corner (Treble's waists under the curl and
+    /// above the lower lobe). Seeds are the corners of triangles with an edge over three times as long as on the scaled
+    /// P (`from`), and of neighbouring triangles facing apart.
+    static func bridgesSettled(_ x: [SIMD3<Double>], from start: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool],
+                               neighbours: [[Int32]], onto surface: TriangleTree) -> [SIMD3<Double>] {
+        func longest(_ p: [SIMD3<Double>], _ t: SIMD3<Int32>) -> Double {
+            Swift.max(simd_distance(p[Int(t.x)], p[Int(t.y)]), simd_distance(p[Int(t.y)], p[Int(t.z)]), simd_distance(p[Int(t.z)], p[Int(t.x)]))
+        }
+        let pleats = Pleats(triangles)
+        var y = x
+        var seeds = [Bool](repeating: false, count: y.count)
+        for t in triangles where longest(y, t) > bridgeStretch * longest(start, t) { for k in 0..<3 { seeds[Int(t[k])] = true } }
+        for (f, g) in pleats.pairs {
+            let (a, b) = (triangles[f], triangles[g])
+            let na = simd_cross(y[Int(a.y)] - y[Int(a.x)], y[Int(a.z)] - y[Int(a.x)])
+            let nb = simd_cross(y[Int(b.y)] - y[Int(b.x)], y[Int(b.z)] - y[Int(b.x)])
+            if simd_dot(na, nb) < 0 { for k in 0..<3 { seeds[Int(a[k])] = true; seeds[Int(b[k])] = true } }
+        }
+        return settled(y, patch: region(around: seeds, fixed: fixed, neighbours: neighbours, rings: settlingRings),
+                       triangles: triangles, neighbours: neighbours, onto: surface)
+    }
+
+    static let bridgeStretch = 2.0
+
+    /// The free `seeds` and the free vertices up to `rings` rings around them, in order.
+    static func region(around seeds: [Bool], fixed: [Bool], neighbours: [[Int32]], rings: Int) -> [Int] {
+        var level = [Int](repeating: Int.max, count: seeds.count)
+        var front: [Int32] = []
+        for v in seeds.indices where seeds[v] && !fixed[v] { level[v] = 0; front.append(Int32(v)) }
+        guard !front.isEmpty else { return [] }
+        for ring in 1...Swift.max(rings, 1) {
+            var next: [Int32] = []
+            for v in front { for j in neighbours[Int(v)] where level[Int(j)] == Int.max && !fixed[Int(j)] { level[Int(j)] = ring; next.append(j) } }
+            front = next
+        }
+        return seeds.indices.filter { level[$0] != Int.max }
+    }
+
+    /// `patch` smoothed over the surface: rounds of Jacobi steps halfway to the neighbours' mean, each round ending
+    /// with every vertex of the patch put on its nearest point of `surface` where that faces as the vertex does
+    /// (elsewhere it keeps the smoothed place). The smoothing shortens what spans or folds off the surface and the
+    /// projection keeps the rest on it. Vertices outside the patch stay put.
+    static func settled(_ x: [SIMD3<Double>], patch: [Int], triangles: [SIMD3<Int32>], neighbours: [[Int32]],
+                        onto surface: TriangleTree) -> [SIMD3<Double>] {
+        guard !patch.isEmpty else { return x }
+        var y = x
+        for _ in 0..<settlingRounds {
+            for _ in 0..<settlingSteps {
+                let current = y
+                for v in patch {
+                    let ring = neighbours[v]
+                    let mean = ring.reduce(SIMD3<Double>.zero) { $0 + current[Int($1)] } / Double(Swift.max(ring.count, 1))
+                    y[v] = current[v] + 0.5 * (mean - current[v])
+                }
+            }
+            let normals = ShellOpenFit.vertexNormals(y, triangles)
+            let smoothed = y
+            y.withUnsafeMutableBufferPointer { buffer in
+                let out = Rows(base: buffer.baseAddress!)
+                DispatchQueue.concurrentPerform(iterations: 16) { chunk in
+                    for i in stride(from: chunk, to: patch.count, by: 16) {
+                        let v = patch[i]
+                        let hit = surface.closest(to: smoothed[v])
+                        guard hit.triangle >= 0 else { continue }
+                        let t = surface.triangles[hit.triangle], s = surface.vertices
+                        let face = simd_cross(s[Int(t.y)] - s[Int(t.x)], s[Int(t.z)] - s[Int(t.x)])
+                        if simd_length_squared(face) > 0, simd_dot(normals[v], simd_normalize(face)) > 0 { out.base[v] = hit.point }
+                    }
+                }
+            }
+        }
+        return y
     }
 
     /// The membrane registered onto `surface` from each of `starts`, keeping the result that lies closest both ways:

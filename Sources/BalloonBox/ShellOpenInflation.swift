@@ -187,6 +187,51 @@ struct ShellOpenInflation: Sendable {
 
         endpointAir = [.puffed: restVolume, .normal: stops[0], .max: stops[1]]
         progress?("生成显示网格")
+        let drawn = try Self.drawnForm(shell: shell, samples: table, normalIndex: normalIndex, source: source, outer: outer,
+                                       surfaces: surfaces, innerPuffed: puffedWalls[1])
+        display = drawn.display
+        note("display: \(drawn.display.vertexCount) vertices")
+        mouthArea = drawn.mouthArea
+        collapseVolumes = drawn.collapseVolumes
+        endpointAir[.deflated] = collapseVolumes.last!
+        note("slack: D holds \(String(format: "%.4f", collapseVolumes.last! * 1000)) L")
+    }
+
+    /// A stored model with its drawn form derived again from the handoff over the stored fit and table: the last,
+    /// short stage of the derivation (seconds), for a display derivation that changed while the fit did not.
+    init(redrawing s: Snapshot, source: ShellOpenSource) throws {
+        guard let stored = ShellOpenInflation(snapshot: s), stored.family == source.family else {
+            throw BuildError.unsupported("缓存的拟合与交接包不符")
+        }
+        family = stored.family
+        shell = stored.shell
+        fit = stored.fit
+        samples = stored.samples
+        normalIndex = stored.normalIndex
+        var outer: [Endpoint: ShellWalls.Wall] = [:]
+        var innerPuffed: ShellWalls.Wall?
+        for endpoint in Endpoint.allCases {
+            let walls = ShellWalls.walls(of: source.shapes[endpoint]!, above: Self.cut)
+            guard walls.count >= 2 else { throw BuildError.walls("\(ShellOpenSource.stateName(endpoint)) 在气嘴以上只有 \(walls.count) 层壁") }
+            outer[endpoint] = walls[0]
+            if endpoint == .puffed { innerPuffed = walls[1] }
+        }
+        let drawn = try Self.drawnForm(shell: shell, samples: samples, normalIndex: normalIndex, source: source, outer: outer,
+                                       surfaces: outer.mapValues { TriangleTree(vertices: $0.vertices, triangles: $0.triangles) },
+                                       innerPuffed: innerPuffed!)
+        display = drawn.display
+        mouthArea = drawn.mouthArea
+        collapseVolumes = drawn.collapseVolumes
+        endpointAir = stored.endpointAir
+        endpointAir[.deflated] = collapseVolumes.last!
+    }
+
+    /// The drawn form over the fitted membrane and its table, the slack table and the mouth.
+    private static func drawnForm(shell: InflationShell, samples table: [Sample], normalIndex: Int, source: ShellOpenSource,
+                                  outer: [Endpoint: ShellWalls.Wall], surfaces: [Endpoint: TriangleTree],
+                                  innerPuffed: ShellWalls.Wall) throws
+        -> (display: ShellOpenDisplay, collapseVolumes: [Double], mouthArea: Double) {
+        let restVolume = table[0].volume
         let lower = table[normalIndex], upper = table[normalIndex + 1 < table.count && table[normalIndex + 1].air == lower.air ? normalIndex + 1 : normalIndex]
         // Normal's registration may start from its own poses or from larger ones on the way to MAX, scaled about the mouth
         // to Normal's size: the physics can squeeze a feature at Normal that the approved shape keeps open.
@@ -198,22 +243,16 @@ struct ShellOpenInflation: Sendable {
             normalStarts.append(table[k].positions.enumerated().map { shell.fixed[$0.offset] ? $0.element : $0.element * factor })
         }
         let drawn = try ShellOpenDisplay(shell: shell, source: source, cut: Self.cut, outer: outer, surfaces: surfaces,
-                                         innerPuffed: puffedWalls[1],
+                                         innerPuffed: innerPuffed,
                                          lowerVolumes: (restVolume, lower.volume),
                                          upper: (.init(volume: upper.volume, positions: upper.positions),
                                                  .init(volume: table.last!.volume, positions: table.last!.positions)),
                                          between: table[firstAbove..<Swift.max(firstAbove, table.count - 1)].map { .init(volume: $0.volume, positions: $0.positions) },
                                          starts: [.puffed: [shell.rest], .normal: normalStarts, .max: [table.last!.positions]],
                                          levels: Self.subdivisionLevels)
-        display = drawn
-        note("display: \(drawn.vertexCount) vertices")
-        mouthArea = Double.pi * drawn.mouthRadius * drawn.mouthRadius
-
         // The slack table, scaled so P holds the proxy's rest volume.
         let volumes = (0...32).map { drawn.slackVolume(collapse: Double($0) / 32) }
-        collapseVolumes = volumes.map { $0 * restVolume / volumes[0] }
-        endpointAir[.deflated] = collapseVolumes.last!
-        note("slack: D holds \(String(format: "%.4f", collapseVolumes.last! * 1000)) L")
+        return (drawn, volumes.map { $0 * restVolume / volumes[0] }, Double.pi * drawn.mouthRadius * drawn.mouthRadius)
     }
 
     /// Reference stiffness per triangle in proportion to the radius of the largest ball inside P that touches it,

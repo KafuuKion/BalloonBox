@@ -335,6 +335,12 @@ struct ShellDent: Sendable {
         let cache = DentCache()
     }
 
+    static let frameBreak = Double.pi / 4
+    static let frameSpread = Double.pi / 12
+    static let frameReach = 6
+    static let frameRings = 3
+    static let framePasses = 3
+
     /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth.
     func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double) -> Base {
         let n = physics.count, chunk = 256
@@ -346,6 +352,36 @@ struct ShellDent: Sendable {
                     out.buffer[i] = DentContext.frame(i, model: self, physics: physics, drawn: drawn)
                 }
             }
+        }
+        // Where the drawn wall is not the physics' turned but reshaped (Treble's eye, a slit in the physics and open
+        // as drawn), neighbouring one-ring frames turn apart, and a move the physics makes as one (the curl swaying under
+        // a prop) would fold the drawn wall. Around every node whose frame is more than `frameBreak` from a neighbour's,
+        // `frameReach` rings, the frames are refitted over wider neighbourhoods (`frameRings` more rings each pass) until
+        // no two neighbours there are more than `frameSpread` apart. Where no frames break (Donut, Round) nothing changes.
+        func apart(_ i: Int, _ limit: Double) -> Bool {
+            neighbours[i].contains { j in
+                let t = frames[i].transpose * frames[Int(j)]
+                return t[0][0] + t[1][1] + t[2][2] < 1 + 2 * Foundation.cos(limit)
+            }
+        }
+        var near = [Bool](repeating: false, count: n)
+        var front = (0..<n).filter { apart($0, Self.frameBreak) }
+        for i in front { near[i] = true }
+        for _ in 0..<Self.frameReach {
+            front = front.flatMap { neighbours[$0].map(Int.init) }.filter { !near[$0] }
+            for i in front { near[i] = true }
+        }
+        for pass in 1...Self.framePasses {
+            let turned = (0..<n).filter { near[$0] && apart($0, Self.frameSpread) }
+            guard !turned.isEmpty else { break }
+            let wider = turned.map { i -> simd_double3x3 in
+                var seen: Set<Int32> = [Int32(i)], ring: [Int32] = [Int32(i)]
+                for _ in 0..<(Self.frameRings * pass) {
+                    ring = ring.flatMap { neighbours[Int($0)] }.filter { seen.insert($0).inserted }
+                }
+                return DentContext.frame(i, model: self, physics: physics, drawn: drawn, ring: seen.filter { $0 != Int32(i) }.sorted())
+            }
+            for (k, i) in turned.enumerated() { frames[i] = wider[k] }
         }
         let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
         let fromMouth = drawn.map { p in mouth.reduce(Double.infinity) { Swift.min($0, simd_distance($1, p)) } }
@@ -1164,8 +1200,10 @@ private struct DentContext {
 
     /// The rotation taking node `i`'s one-ring on the physics into its one-ring as drawn: the rotation nearest the
     /// cross-covariance (Higham's polar iteration), the normals counted too so a flat ring still has one.
-    static func frame(_ i: Int, model: ShellDent, physics x: [SIMD3<Double>], drawn c: [SIMD3<Double>]) -> simd_double3x3 {
+    static func frame(_ i: Int, model: ShellDent, physics x: [SIMD3<Double>], drawn c: [SIMD3<Double>],
+                      ring: [Int32]? = nil) -> simd_double3x3 {
         let triangles = model.shell.triangles
+        let ring = ring ?? model.neighbours[i]
         var nx = SIMD3<Double>.zero, nc = SIMD3<Double>.zero
         for t in model.nodeTriangles[i] {
             let tri = triangles[Int(t)]
@@ -1175,13 +1213,13 @@ private struct DentContext {
         guard simd_length(nx) > 0, simd_length(nc) > 0 else { return matrix_identity_double3x3 }
         var a = simd_double3x3()
         var spread = 0.0
-        for j in model.neighbours[i] {
+        for j in ring {
             let e = x[Int(j)] - x[i], f = c[Int(j)] - c[i]
             a += simd_double3x3(columns: (f * e.x, f * e.y, f * e.z))
             spread += simd_length_squared(e)
         }
         let ux = simd_normalize(nx), uc = simd_normalize(nc)
-        let w = spread / Double(Swift.max(model.neighbours[i].count, 1))
+        let w = spread / Double(Swift.max(ring.count, 1))
         a += simd_double3x3(columns: (uc * (ux.x * w), uc * (ux.y * w), uc * (ux.z * w)))
         guard a.determinant > 0 else { return matrix_identity_double3x3 }
         let size = (simd_length_squared(a[0]) + simd_length_squared(a[1]) + simd_length_squared(a[2])).squareRoot()

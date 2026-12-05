@@ -161,11 +161,127 @@ enum ShellOpenInflationCheck {
         let neckPoses = (0...16).compactMap { k in model.pose(freeAir: pow(lowest + (highest - lowest) * Double(k) / 16, 3)) }
         try drawNeckView(model: model, source: source, poses: neckPoses, to: output.appending(path: "shell-open-neck.png"))
         lines.append("- the lowest 160 mm as a slice through the mouth's axis, 17 gases from P to MAX: shell-open-neck.png")
+        lines += try drawCloseUps(model: model, source: source, output: output)
         lines += try await RoundOpenInflationCheck.checkScene(source: url, output: output, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "shell-open-check.md"), atomically: true, encoding: .utf8)
         print(lines.joined(separator: "\n"))
         guard failures.isEmpty else { throw PhotoCheckError("\(family) OPEN inflation check failed") }
+    }
+
+    /// Close-ups of the top third (Treble's curl and eye) seen along the handoff's Y, at D, P, between P and Normal,
+    /// Normal, between Normal and MAX and MAX: the drawn mesh (top row) over the approved outer wall at the endpoints
+    /// (bottom row), both shaded by their smooth vertex normals, red where the surface faces the camera and blue where
+    /// it faces away, so a covered hole, a crease or a seam in the normals shows.
+    private static func drawCloseUps(model: ShellOpenInflation, source: ShellOpenSource, output: URL) throws -> [String] {
+        let air = model.endpointAir
+        let shots: [(String, Double, RoundOpenSource.Endpoint?)] = [
+            ("D", air[.deflated]!, .deflated), ("P", air[.puffed]!, .puffed),
+            ("P–N", 0.5 * (air[.puffed]! + air[.normal]!), nil), ("Normal", air[.normal]!, .normal)]
+            + [0.25, 0.5, 0.75].map { ("N–MAX", air[.normal]! + $0 * (air[.max]! - air[.normal]!), nil) } + [("MAX", air[.max]!, .max)]
+        let tile = 400
+        guard let context = CGContext(data: nil, width: tile * shots.count, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: tile * shots.count, height: 2 * tile))
+        var notes: [String] = []
+        for (column, shot) in shots.enumerated() {
+            guard let pose = model.pose(freeAir: shot.1) else { continue }
+            let mesh = model.mesh(pose)
+            // App axes (Y up); the handoff's Y is the app's −Z, so the camera sits on the app's +Z looking down −Z.
+            let points = mesh.positions.map { SIMD3<Double>($0) }
+            let frame = closeUpFrame(points)
+            let triangles = stride(from: 0, to: mesh.indices.count, by: 3).map {
+                SIMD3(Int32(mesh.indices[$0]), Int32(mesh.indices[$0 + 1]), Int32(mesh.indices[$0 + 2]))
+            }
+            let drawn = rasterise(points, triangles, normals: (mesh.normals ?? []).map { SIMD3<Double>($0) }, frame: frame, size: tile)
+            context.draw(drawn, in: CGRect(x: column * tile, y: tile, width: tile, height: tile))
+            if let endpoint = shot.2 {
+                let wall = ShellWalls.walls(of: source.shapes[endpoint]!, above: ShellOpenInflation.cut)[0]
+                let app = wall.vertices.map { SIMD3($0.x, $0.z, -$0.y) }
+                var faces = wall.triangles
+                if wall.flipped { faces = faces.map { SIMD3($0.x, $0.z, $0.y) } }
+                let normals = ShellOpenFit.vertexNormals(app, faces)
+                let approved = rasterise(app, faces, normals: normals, frame: closeUpFrame(app), size: tile)
+                context.draw(approved, in: CGRect(x: column * tile, y: 0, width: tile, height: tile))
+            }
+            notes.append(String(format: "%@ %.2f L", shot.0, shot.1 * 1000))
+        }
+        guard let image = context.makeImage(),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return [] }
+        try data.write(to: output.appending(path: "shell-open-curl.png"))
+        // Holes through the membrane and through P's approved outer wall, both open at the cut: (2 − χ − loops) / 2.
+        func genus(_ triangles: [SIMD3<Int32>]) -> Int {
+            var edges = Set<UInt64>(), vertices = Set<Int32>()
+            for t in triangles {
+                for k in 0..<3 {
+                    let (a, b) = (UInt64(UInt32(Swift.min(t[k], t[(k + 1) % 3]))), UInt64(UInt32(Swift.max(t[k], t[(k + 1) % 3]))))
+                    edges.insert(a << 32 | b)
+                    vertices.insert(t[k])
+                }
+            }
+            let loops = ShellOpenDisplay.loops(Array(repeating: .zero, count: Int(vertices.max() ?? 0) + 1), triangles).count
+            return (2 - (vertices.count - edges.count + triangles.count) - loops) / 2
+        }
+        let puffedWall = ShellWalls.walls(of: source.shapes[.puffed]!, above: ShellOpenInflation.cut)[0]
+        // The drawn membrane is the proxy subdivided, which keeps its holes.
+        notes = [String(format: "- holes through the surface (genus): membrane %d, P's approved outer wall %d",
+                        genus(model.shell.triangles), genus(puffedWall.triangles))]
+            + notes
+        return [notes[0], "- close-ups of the top third along the handoff's Y, drawn over approved (" + notes.dropFirst().joined(separator: ", ") +
+                "): shell-open-curl.png"]
+    }
+
+    /// The square framing the top third of a mesh in app axes, seen along −Z: centre and half-width.
+    private static func closeUpFrame(_ points: [SIMD3<Double>]) -> (centre: SIMD2<Double>, half: Double) {
+        let low = points.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
+        let high = points.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
+        let top = high.y - 0.36 * (high.y - low.y)
+        let upper = points.filter { $0.y >= top }
+        let ux = upper.reduce((Double.infinity, -Double.infinity)) { (Swift.min($0.0, $1.x), Swift.max($0.1, $1.x)) }
+        let half = 0.55 * Swift.max(ux.1 - ux.0, high.y - top)
+        return (SIMD2((ux.0 + ux.1) / 2, (top + high.y) / 2), half)
+    }
+
+    /// A z-buffered view along −Z with the vertex normals interpolated: red facing the camera, blue facing away.
+    private static func rasterise(_ x: [SIMD3<Double>], _ triangles: [SIMD3<Int32>], normals: [SIMD3<Double>],
+                                  frame: (centre: SIMD2<Double>, half: Double), size: Int) -> CGImage {
+        var depth = [Double](repeating: -.infinity, count: size * size)
+        var pixels = [UInt8](repeating: 255, count: size * size * 4)
+        let s = Double(size) / (2 * frame.half)
+        func screen(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3((p.x - frame.centre.x) * s + Double(size) / 2, (frame.centre.y - p.y) * s + Double(size) / 2, p.z)
+        }
+        for t in triangles {
+            let (a, b, c) = (screen(x[Int(t.x)]), screen(x[Int(t.y)]), screen(x[Int(t.z)]))
+            let x0 = Swift.max(0, Int(Swift.min(a.x, b.x, c.x).rounded(.down))), x1 = Swift.min(size - 1, Int(Swift.max(a.x, b.x, c.x).rounded(.up)))
+            let y0 = Swift.max(0, Int(Swift.min(a.y, b.y, c.y).rounded(.down))), y1 = Swift.min(size - 1, Int(Swift.max(a.y, b.y, c.y).rounded(.up)))
+            guard x0 <= x1, y0 <= y1 else { continue }
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+            guard abs(area) > 1e-12 else { continue }
+            for py in y0...y1 {
+                for px in x0...x1 {
+                    let (qx, qy) = (Double(px) + 0.5, Double(py) + 0.5)
+                    let wa = ((b.x - qx) * (c.y - qy) - (b.y - qy) * (c.x - qx)) / area
+                    let wb = ((c.x - qx) * (a.y - qy) - (c.y - qy) * (a.x - qx)) / area
+                    let wc = 1 - wa - wb
+                    guard wa >= 0, wb >= 0, wc >= 0 else { continue }
+                    let z = wa * a.z + wb * b.z + wc * c.z
+                    let k = py * size + px
+                    guard z > depth[k] else { continue }
+                    depth[k] = z
+                    let n = simd_normalize(wa * normals[Int(t.x)] + wb * normals[Int(t.y)] + wc * normals[Int(t.z)])
+                    let light = 0.25 + 0.75 * abs(n.z)
+                    let colour: SIMD3<Double> = n.z >= 0 ? SIMD3(0.9, 0.35, 0.35) : SIMD3(0.2, 0.5, 0.9)
+                    for channel in 0..<3 { pixels[4 * k + channel] = UInt8(Swift.min(255, colour[channel] * light * 255)) }
+                }
+            }
+        }
+        let provider = CGDataProvider(data: Data(pixels) as CFData)!
+        return CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * size,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
     }
 
     /// Front view (X right, height up) of the approved outer walls in grey and the cycle's poses in colour:

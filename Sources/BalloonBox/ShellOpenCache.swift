@@ -17,8 +17,12 @@ import simd
 ///
 /// The decoder treats files as untrusted: every count is checked against the bytes left, and trailing bytes fail.
 enum ShellOpenCache {
-    /// Bump when the derivation changes what it produces (fit, table, display); old files are then ignored.
-    static let derivation = 9
+    /// Bump when the derivation changes what it produces (fit, table, display); old files are then ignored, except
+    /// those of `redrawable` derivations.
+    static let derivation = 10
+    /// Earlier derivations whose fit and table this one still produces, only the drawn form differing: their files
+    /// are redrawn (seconds) rather than refitted (minutes).
+    static let redrawable: [Int] = [9]
     static let formatVersion: UInt32 = 1
     static let magic: [UInt8] = Array("BBSHELL\0".utf8)
 
@@ -42,6 +46,18 @@ enum ShellOpenCache {
             }
             try? FileManager.default.removeItem(at: file)
         }
+        for earlier in redrawable.reversed() {
+            let older = fileURL(for: source.fingerprint, derivation: earlier)!
+            guard let data = try? Data(contentsOf: older, options: .mappedIfSafe),
+                  let snapshot = try? decode(data, fingerprint: source.fingerprint, derivation: earlier),
+                  snapshot.family == source.family, safeToRebuild(snapshot) else { continue }
+            progress?("生成显示网格")
+            guard let model = try? ShellOpenInflation(redrawing: snapshot, source: source) else { continue }
+            if store(encode(model.snapshot, fingerprint: source.fingerprint), at: file) {
+                removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
+            }
+            return model
+        }
         let model = try ShellOpenInflation(source: source, progress: progress)
         if store(encode(model.snapshot, fingerprint: source.fingerprint), at: file) {
             removeEarlierDerivations(beside: file, fingerprint: source.fingerprint)
@@ -60,12 +76,18 @@ enum ShellOpenCache {
             }
     }
 
-    private static func fileURL(for fingerprint: String) -> URL? {
-        guard !fingerprint.isEmpty, fingerprint.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
-              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+    /// The file in the app's caches, or, when `BBOX_SHELL_CACHE` names an absolute folder, in that folder (so a
+    /// diagnostic run of another derivation leaves the shared files alone).
+    private static func fileURL(for fingerprint: String, derivation: Int = derivation) -> URL? {
+        guard !fingerprint.isEmpty, fingerprint.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        let name = "\(fingerprint)-d\(derivation).bbshell"
+        if let folder = ProcessInfo.processInfo.environment["BBOX_SHELL_CACHE"], folder.hasPrefix("/") {
+            return URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(name)
+        }
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         return caches.appendingPathComponent(Bundle.main.bundleIdentifier ?? "BalloonBox", isDirectory: true)
             .appendingPathComponent("ShellOpen", isDirectory: true)
-            .appendingPathComponent("\(fingerprint)-d\(derivation).bbshell")
+            .appendingPathComponent(name)
     }
 
     /// Writes beside the target, then renames over it, so readers never see a partial file. Returns whether it was
@@ -208,7 +230,7 @@ enum ShellOpenCache {
 
     // MARK: Decoding
 
-    static func decode(_ data: Data, fingerprint: String) throws -> ShellOpenInflation.Snapshot {
+    static func decode(_ data: Data, fingerprint: String, derivation: Int = derivation) throws -> ShellOpenInflation.Snapshot {
         try data.withUnsafeBytes { buffer in
             var r = Reader(buffer: buffer)
             guard try r.bytes(magic.count).elementsEqual(magic) else { throw DecodeError.badMagic }
