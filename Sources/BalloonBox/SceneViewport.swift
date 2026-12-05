@@ -26,6 +26,7 @@ struct SceneViewport: View {
     @State private var editsVerticalAngle = false
     @State private var viewportSize = CGSize.zero
     @State private var boxSelectionEnabled = false
+    @Environment(\.workspaceViewportLeadingInset) private var floatingPanelInset
 
     static var balloonGeometryName: String {
         guard Self.hasMetalDevice else { return "3D 几何预览" }
@@ -264,6 +265,8 @@ struct SceneViewport: View {
                 }
             }
             .padding(16)
+            // Clear of a floating scene panel that reaches down here (BX-48).
+            .padding(.leading, floatingPanelInset)
         }
     }
 }
@@ -2553,6 +2556,8 @@ final class WorkspaceARView: ARView {
     }
 
     override var acceptsFirstResponder: Bool { navigationEnabled }
+    /// The viewport runs under the hidden title bar (BX-48); a press there navigates rather than moving the window.
+    override var mouseDownCanMoveWindow: Bool { false }
 
     private func syncNavigationCamera() {
         guard let state else { return }
@@ -3940,11 +3945,10 @@ extension WorkspaceARView {
             controller.view = NSView()
             return controller
         }
-        let split = WorkspacePanelController(scene: pane(), viewport: pane(), inspector: pane(), autosaveName: nil)
+        let split = WorkspacePanelController(scene: pane(), viewport: pane(), inspector: pane(), legacyAutosaveName: nil)
         panels.controller = split
         panels.sceneHistory = history
         split.view.frame = CGRect(x: 0, y: 0, width: 1200, height: 780)
-        split.splitView.adjustSubviews()
         split.view.layoutSubtreeIfNeeded()
         let standard = WorkspacePanelController.standardLayout
         panels.restoreLayout(standard)

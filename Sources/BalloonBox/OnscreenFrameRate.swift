@@ -83,7 +83,7 @@ enum OnscreenFrameRate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "BalloonBox"
-        window.toolbarStyle = .unified
+        WorkspaceWindowDragArea.configure(window)
         window.contentViewController = controller
         let visible = screen.visibleFrame
         let size = CGSize(width: min(1600, visible.width), height: min(1000, visible.height))

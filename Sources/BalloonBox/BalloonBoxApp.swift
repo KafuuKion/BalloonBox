@@ -20,7 +20,8 @@ struct BalloonBoxApp: App {
                 .frame(minWidth: 850, minHeight: 560)
         }
         .defaultSize(width: 1200, height: 780)
-        .windowToolbarStyle(.unified)
+        // The viewport takes the whole window; the traffic lights stay over it and the controls float (BX-48).
+        .windowStyle(.hiddenTitleBar)
         .commands {
             WorkspaceUndoCommands()
             WorkspaceFocusCommands()

@@ -15,6 +15,7 @@ struct WorkspaceViewport: View {
     @State private var exportError: String?
     @State private var cancellableExportTask: Task<Void, Never>?
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.workspaceChrome) private var chrome
 
     var body: some View {
         let showsPhoto = photography.showsPreview
@@ -22,6 +23,11 @@ struct WorkspaceViewport: View {
         let selectingOnPhoto = photoSelectionSource == photography.photoSourceRevision
         let showsBoth = showsPhoto && photography.photo != nil && photography.showsObjectEditor &&
             !editingDepth && !selectingOnPhoto
+        // The 3D viewport runs under the floating panels and button bar. The photography pane is a framed photo with
+        // its own controls, so it keeps to the area the panels leave free (BX-48).
+        let photoInsets = EdgeInsets(top: showsBoth ? 0 : WorkspacePanelController.topInset, leading: chrome?.leading ?? 0,
+                                     bottom: 0, trailing: chrome?.trailing ?? 0)
+        let viewportLeading = showsBoth ? chrome?.leading ?? 0 : chrome?.bottomLeading ?? 0
         VStack(spacing: 0) {
             if showsBoth {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled,
@@ -35,8 +41,10 @@ struct WorkspaceViewport: View {
                                                          previous: previous, next: next)
                     }
                 }, projectPreview: projectPreview)
+                .environment(\.workspaceViewportLeadingInset, viewportLeading)
             } else if !showsPhoto {
                 SceneViewport(state: scene, navigationEnabled: navigationEnabled, projectPreview: projectPreview)
+                    .environment(\.workspaceViewportLeadingInset, viewportLeading)
             }
             if showsBoth { Divider() }
             if showsPhoto {
@@ -45,6 +53,7 @@ struct WorkspaceViewport: View {
                                  showsObjectEditor: $photography.showsObjectEditor,
                                  photoSelectionSource: $photoSelectionSource, exportError: $exportError,
                                  exporting: $exporting, cancellableExportTask: $cancellableExportTask)
+                    .padding(photoInsets)
             }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { area in

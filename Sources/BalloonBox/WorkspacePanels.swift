@@ -1,8 +1,49 @@
 import AppKit
+import Observation
 import SwiftUI
 
 enum WorkspacePanel {
     case scene, inspector
+}
+
+/// Where the floating chrome sits over the full-window viewport, for content laid out around it.
+@MainActor
+@Observable
+final class WorkspaceChrome {
+    /// The scene panel's width plus its window inset while it is shown, else 0.
+    var leading: CGFloat = 0
+    /// The inspector's width plus its window inset while it is shown, else 0.
+    var trailing: CGFloat = 0
+    /// The same leading inset, but only while the scene panel reaches down to the viewport's bottom controls.
+    var bottomLeading: CGFloat = 0
+    /// The same trailing inset, but only while the inspector reaches down to the bottom status messages.
+    var bottomTrailing: CGFloat = 0
+    /// The first point right of the window's traffic-light buttons (or the edge inset in full screen).
+    var titlebarLeading: CGFloat = WorkspacePanelController.edgeInset
+    /// The vertical centre of the traffic-light buttons, where the floating button bar centres itself.
+    var titlebarCentre: CGFloat = 26
+}
+
+private struct WorkspaceViewportLeadingInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+private struct WorkspacePanelFittingHeightKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable (CGFloat) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// How far the viewport's bottom-left controls move right to stay clear of the floating scene panel.
+    var workspaceViewportLeadingInset: CGFloat {
+        get { self[WorkspaceViewportLeadingInsetKey.self] }
+        set { self[WorkspaceViewportLeadingInsetKey.self] = newValue }
+    }
+
+    /// Reports the height a floating panel's content needs; the panel grows to it until the window runs out.
+    var workspacePanelFittingHeight: (@MainActor @Sendable (CGFloat) -> Void)? {
+        get { self[WorkspacePanelFittingHeightKey.self] }
+        set { self[WorkspacePanelFittingHeightKey.self] = newValue }
+    }
 }
 
 @MainActor
@@ -19,6 +60,7 @@ final class WorkspacePanelActions {
     }
 
     private let presets: WorkspaceLayoutPresets?
+    let chrome = WorkspaceChrome()
 
     init(presets: WorkspaceLayoutPresets? = nil) {
         self.presets = presets
@@ -29,7 +71,6 @@ final class WorkspacePanelActions {
         didSet {
             controller?.userActions = self
             guard let controller, controller !== oldValue else { return }
-            if presets != nil { controller.preservePreferredWidths() }
             if let initial = pendingLayout ?? presets?.startupLayout {
                 pendingLayout = nil
                 restoreLayout(initial)
@@ -56,7 +97,7 @@ final class WorkspacePanelActions {
     }
 
     func restoreProjectLayout(_ savedLayout: Layout?) {
-        // A legacy project has no split layout. Use the workspace default it would get on a cold open.
+        // A legacy project has no panel layout. Use the workspace default it would get on a cold open.
         let initial = layoutBeforeFirstProject ?? layout ?? WorkspacePanelController.standardLayout
         layoutBeforeFirstProject = initial
         let restored = savedLayout ?? startupLayout ?? initial
@@ -64,7 +105,6 @@ final class WorkspacePanelActions {
     }
 
     func restoreLayout(_ layout: Layout) {
-        stopLegacyAutosave()
         if let controller {
             controller.restoreLayout(layout)
         } else {
@@ -97,12 +137,6 @@ final class WorkspacePanelActions {
         presets?.remember(layout)
     }
 
-    private func stopLegacyAutosave() {
-        // AppKit still supplies the initial layout for older preferences.
-        // A project restore in this window must not write back to that slot.
-        if presets != nil { controller?.splitView.autosaveName = nil }
-    }
-
     private func rememberCurrentLayout() {
         guard let presets, let layout else { return }
         presets.remember(layout)
@@ -113,14 +147,11 @@ final class WorkspacePanelActions {
         trackDivider { controller.adjustWidth(of: panel, by: delta) }
     }
 
+    /// Records one panel-width change, such as a whole edge drag, as a single history row.
     func trackDivider(_ track: () -> Void) {
         func resize() {
             let before = layout
-            let measured = controller?.measuredLayout
-            stopLegacyAutosave()
             track()
-            controller?.view.layoutSubtreeIfNeeded()
-            if let measured { controller?.finishDividerDrag(from: measured) }
             if layout != before { rememberCurrentLayout() }
         }
         if let sceneHistory { sceneHistory.performLayout("调整面板宽度", resize) }
@@ -129,7 +160,6 @@ final class WorkspacePanelActions {
 
     func toggle(_ panel: WorkspacePanel) {
         guard let controller, sceneHistory?.isBusy != true else { return }
-        stopLegacyAutosave()
         guard let sceneHistory else {
             controller.toggle(panel)
             rememberCurrentLayout()
@@ -137,12 +167,13 @@ final class WorkspacePanelActions {
         }
         sceneHistory.performLayout(panel == .scene ? "切换场景层级" : "切换检查器") {
             controller.toggle(panel)
-            controller.view.layoutSubtreeIfNeeded()
             rememberCurrentLayout()
         }
     }
 }
 
+/// The viewport fills the whole window; the scene list and the inspector float over it as glass panels whose height
+/// follows their content (BX-48). Each part is its own hosting view so a change in one does not lay out the others.
 struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSViewControllerRepresentable {
     let actions: WorkspacePanelActions
     let sceneList: SceneList
@@ -150,15 +181,24 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
     let inspector: Inspector
 
     func makeNSViewController(context: Context) -> WorkspacePanelController {
-        // The split view sizes the panes and holds their minimum widths. A pane that published its SwiftUI size
-        // would make every content change (each new photo frame while dragging) re-lay out the whole window
+        // Every pane is laid out by the controller and holds its own minimum width. A pane that published its SwiftUI
+        // size would make every content change (each new photo frame while dragging) re-lay out the whole window
         // through Auto Layout, which cost the main thread most of a 120 Hz refresh.
-        let scene = NSHostingController(rootView: sceneList)
-        let viewport = NSHostingController(rootView: viewport)
-        let inspector = NSHostingController(rootView: inspector)
-        scene.sizingOptions = []
-        viewport.sizingOptions = []
-        inspector.sizingOptions = []
+        let actions = actions
+        func host<Content: View>(_ content: Content) -> NSHostingController<Content> {
+            let host = NSHostingController(rootView: content)
+            host.sizingOptions = []
+            // The controller places every pane itself, under the hidden title bar too.
+            host.safeAreaRegions = []
+            return host
+        }
+        let scene = host(sceneList.environment(\.workspacePanelFittingHeight) { [weak actions] height in
+            actions?.controller?.setContentHeight(height, of: .scene)
+        })
+        let viewport = host(viewport.environment(\.workspaceChrome, actions.chrome))
+        let inspector = host(inspector.environment(\.workspacePanelFittingHeight) { [weak actions] height in
+            actions?.controller?.setContentHeight(height, of: .inspector)
+        })
         let controller = WorkspacePanelController(scene: scene, viewport: viewport, inspector: inspector)
         actions.controller = controller
         return controller
@@ -170,32 +210,146 @@ struct WorkspacePanels<SceneList: View, Viewport: View, Inspector: View>: NSView
     }
 
     /// The panels fill what the window offers; the window's root view holds the minimum size. Answering here keeps
-    /// SwiftUI from measuring the split view's whole subtree through Auto Layout on every layout pass.
+    /// SwiftUI from measuring the panes' whole subtree through Auto Layout on every layout pass.
     func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: WorkspacePanelController,
                       context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 1200, height: 780))
     }
 }
 
-// NSSplitView tracks a divider through mouse-up inside mouseDown. Layout callbacks also
-// fire for window resizes and restored projects, so they cannot identify user edits.
-private final class WorkspaceDividerView: NSSplitView {
-    weak var actions: WorkspacePanelActions?
+private struct WorkspaceChromeKey: EnvironmentKey {
+    static let defaultValue: WorkspaceChrome? = nil
+}
 
-    override func mouseDown(with event: NSEvent) {
-        if let actions {
-            actions.trackDivider { super.mouseDown(with: event) }
-        } else {
-            super.mouseDown(with: event)
-        }
+extension EnvironmentValues {
+    /// The floating chrome of the window this view sits in; nil outside the workspace.
+    var workspaceChrome: WorkspaceChrome? {
+        get { self[WorkspaceChromeKey.self] }
+        set { self[WorkspaceChromeKey.self] = newValue }
     }
 }
 
-final class WorkspacePanelController: NSSplitViewController {
-    fileprivate weak var userActions: WorkspacePanelActions? {
-        didSet { dividerView.actions = userActions }
+/// The flipped root of the workspace panes: the viewport fills it and the panels float above.
+private final class WorkspacePanelRootView: NSView {
+    weak var controller: WorkspacePanelController?
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        controller?.layoutPanes()
     }
-    private let dividerView = WorkspaceDividerView(frame: .zero)
+}
+
+/// A floating glass panel. It is a little wider than its glass on the inner side, where the width handle sits half
+/// outside the glass so it does not cover the list's scroller.
+final class WorkspaceFloatingPanelView: NSView {
+    static let handleOverhang: CGFloat = 4
+    let side: WorkspacePanel
+    let content: NSView
+    fileprivate let handle: WorkspacePanelEdgeHandle
+    private let glass = NSGlassEffectView()
+
+    fileprivate init(side: WorkspacePanel, content: NSView) {
+        self.side = side
+        self.content = content
+        handle = WorkspacePanelEdgeHandle(side: side)
+        super.init(frame: .zero)
+        glass.cornerRadius = 16
+        glass.contentView = content
+        addSubview(glass)
+        addSubview(handle)
+        // VoiceOver finds each panel as a named group, as it found the split view's panes.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(side == .scene ? "场景层级" : "检查器")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Workspace panels are created in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// Clicks on the panel's own background stay in the panel rather than reaching the viewport below.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        return super.hitTest(point) ?? self
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+    override func rightMouseDown(with event: NSEvent) {}
+    override func otherMouseDown(with event: NSEvent) {}
+    override func scrollWheel(with event: NSEvent) {}
+    override func magnify(with event: NSEvent) {}
+
+    var glassFrame: NSRect {
+        side == .scene
+            ? NSRect(x: 0, y: 0, width: bounds.width - Self.handleOverhang, height: bounds.height)
+            : NSRect(x: Self.handleOverhang, y: 0, width: bounds.width - Self.handleOverhang, height: bounds.height)
+    }
+
+    override func layout() {
+        super.layout()
+        let glassFrame = glassFrame
+        glass.frame = glassFrame
+        let width: CGFloat = 2 * Self.handleOverhang
+        handle.frame = NSRect(x: side == .scene ? glassFrame.maxX - Self.handleOverhang : 0, y: 12,
+                              width: width, height: max(0, bounds.height - 24))
+    }
+}
+
+/// The inner edge of a floating panel: drag to change the panel's width, as the split view's divider did.
+fileprivate final class WorkspacePanelEdgeHandle: NSView {
+    let side: WorkspacePanel
+    weak var controller: WorkspacePanelController?
+
+    init(side: WorkspacePanel) {
+        self.side = side
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+        setAccessibilityLabel(side == .scene ? "场景层级宽度" : "检查器宽度")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Workspace panels are created in code") }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        controller?.trackEdgeDrag(of: side, from: event)
+    }
+
+    override func accessibilityValue() -> Any? {
+        controller.map { Int($0.displayedWidth(of: side).rounded()) }
+    }
+
+    override func accessibilityPerformIncrement() -> Bool {
+        controller?.userActions?.adjustWidth(of: side, by: 20)
+        return true
+    }
+
+    override func accessibilityPerformDecrement() -> Bool {
+        controller?.userActions?.adjustWidth(of: side, by: -20)
+        return true
+    }
+}
+
+final class WorkspacePanelController: NSViewController {
+    /// The gap between a floating panel and the window edge.
+    static let edgeInset: CGFloat = 10
+    /// Where the floating panels start, below the floating button bar.
+    static let topInset: CGFloat = 52
+    /// How much of the viewport stays clear between the panels when the window narrows.
+    static let minimumClearWidth: CGFloat = 420
+    /// The viewport's bottom controls; a panel reaching into this band pushes them aside.
+    static let bottomControlBand: CGFloat = 64
+    static let sceneWidthRange: ClosedRange<CGFloat> = 155...640
+    static let inspectorWidthRange: ClosedRange<CGFloat> = 230...760
     private static let defaultSceneWidth: CGFloat = 180
     private static let defaultInspectorWidth: CGFloat = 274
     static var standardLayout: WorkspacePanelActions.Layout {
@@ -203,175 +357,246 @@ final class WorkspacePanelController: NSSplitViewController {
               inspectorVisible: true, inspectorWidth: Double(defaultInspectorWidth))
     }
 
-    private let scenePanel: NSSplitViewItem
-    private let viewportPanel: NSSplitViewItem
-    private let inspectorPanel: NSSplitViewItem
-    private var pendingLayout: WorkspacePanelActions.Layout?
-    private var preferredLayout: WorkspacePanelActions.Layout?
-    private var lastAppliedWidth: CGFloat?
-    private var isApplyingLayout = false
-    private var preservesPreferredWidths = false
-    private weak var keyboardPaneBeforeFileBatch: NSSplitViewItem?
+    fileprivate weak var userActions: WorkspacePanelActions? {
+        didSet { publishChrome() }
+    }
 
+    private let sceneController: NSViewController
+    private let viewportController: NSViewController
+    private let inspectorController: NSViewController
+    let scenePanel: WorkspaceFloatingPanelView
+    let inspectorPanel: WorkspaceFloatingPanelView
+    private var preferredLayout: WorkspacePanelActions.Layout
+    private var contentHeights: [WorkspacePanel: CGFloat] = [:]
+    private var animatesHeightChange = false
+    private var windowObservers: [NSObjectProtocol] = []
+    private var keyboardPaneBeforeFileBatch: Pane?
+
+    private enum Pane: CaseIterable {
+        case scene, viewport, inspector
+    }
+
+    /// `legacyAutosaveName` reads the split-view widths older versions saved, for a workspace without a startup layout.
     init(scene: NSViewController, viewport: NSViewController, inspector: NSViewController,
-         autosaveName: NSSplitView.AutosaveName? = "BalloonBox.Workspace.Panels") {
-        scenePanel = NSSplitViewItem(sidebarWithViewController: scene)
-        viewportPanel = NSSplitViewItem(viewController: viewport)
-        inspectorPanel = NSSplitViewItem(inspectorWithViewController: inspector)
+         legacyAutosaveName: String? = "BalloonBox.Workspace.Panels") {
+        sceneController = scene
+        viewportController = viewport
+        inspectorController = inspector
+        scenePanel = WorkspaceFloatingPanelView(side: .scene, content: scene.view)
+        inspectorPanel = WorkspaceFloatingPanelView(side: .inspector, content: inspector.view)
+        preferredLayout = legacyAutosaveName.flatMap(Self.legacyLayout) ?? Self.standardLayout
         super.init(nibName: nil, bundle: nil)
-
-        dividerView.isVertical = true
-        dividerView.dividerStyle = .thin
-        splitView = dividerView
-
-        scenePanel.minimumThickness = 155
-        scenePanel.maximumThickness = 640
-        scenePanel.preferredThicknessFraction = Self.defaultSceneWidth / 1200
-        scenePanel.canCollapseFromWindowResize = false
-        scenePanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-
-        viewportPanel.minimumThickness = 420
-        viewportPanel.holdingPriority = .defaultLow
-
-        inspectorPanel.minimumThickness = 230
-        inspectorPanel.maximumThickness = 760
-        inspectorPanel.preferredThicknessFraction = Self.defaultInspectorWidth / 1200
-        inspectorPanel.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-
-        addSplitViewItem(scenePanel)
-        addSplitViewItem(viewportPanel)
-        addSplitViewItem(inspectorPanel)
-        splitView.autosaveName = autosaveName
+        scenePanel.handle.controller = self
+        inspectorPanel.handle.controller = self
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Workspace panels are created in code") }
 
-    override func toggleSidebar(_ sender: Any?) {
-        guard let userActions, userActions.sceneHistory != nil else {
-            super.toggleSidebar(sender)
-            return
+    override func loadView() {
+        let root = WorkspacePanelRootView(frame: NSRect(x: 0, y: 0, width: 1200, height: 780))
+        root.controller = self
+        view = root
+        for child in [viewportController, sceneController, inspectorController] { addChild(child) }
+        root.addSubview(viewportController.view)
+        root.addSubview(scenePanel)
+        root.addSubview(inspectorPanel)
+        applyVisibility()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        animatesHeightChange = true
+        guard windowObservers.isEmpty, let window = view.window else { return }
+        let names: [Notification.Name] = [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                                          NSWindow.didResizeNotification]
+        windowObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.publishChrome() }
+            }
         }
-        // Use the toolbar's synchronous layout change when recording the native shortcut.
-        userActions.toggle(.scene)
+        publishChrome()
     }
 
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        applyPendingLayout()
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        animatesHeightChange = false
+        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+        windowObservers = []
     }
 
-    var layout: WorkspacePanelActions.Layout? {
-        pendingLayout ?? preferredLayout ?? measuredLayout
+    /// The menu bar's sidebar command (⌃⌘S) toggles the scene panel through the same recorded action as the button.
+    @objc func toggleSidebar(_ sender: Any?) {
+        if let userActions { userActions.toggle(.scene) } else { toggle(.scene) }
     }
 
-    fileprivate var measuredLayout: WorkspacePanelActions.Layout {
-        let sceneWidth = scenePanel.viewController.view.frame.width
-        let inspectorWidth = inspectorPanel.viewController.view.frame.width
-        return WorkspacePanelActions.Layout(
-            sceneVisible: !scenePanel.isCollapsed, sceneWidth: Double(sceneWidth > 0 ? sceneWidth : Self.defaultSceneWidth),
-            inspectorVisible: !inspectorPanel.isCollapsed,
-            inspectorWidth: Double(inspectorWidth > 0 ? inspectorWidth : Self.defaultInspectorWidth)
-        )
+    @objc func toggleInspector(_ sender: Any?) {
+        if let userActions { userActions.toggle(.inspector) } else { toggle(.inspector) }
+    }
+
+    var layout: WorkspacePanelActions.Layout? { preferredLayout }
+
+    /// The panels as shown now: a narrow window can show narrower panels than the remembered layout.
+    var measuredLayout: WorkspacePanelActions.Layout {
+        .init(sceneVisible: !scenePanel.isHidden, sceneWidth: Double(displayedWidth(of: .scene)),
+              inspectorVisible: !inspectorPanel.isHidden, inspectorWidth: Double(displayedWidth(of: .inspector)))
     }
 
     func restoreLayout(_ layout: WorkspacePanelActions.Layout) {
         guard layout.isValid else { return }
-        if preservesPreferredWidths { preferredLayout = layout }
-        pendingLayout = layout
-        applyPendingLayout()
-    }
-
-    fileprivate func preservePreferredWidths() {
-        preservesPreferredWidths = true
-        inspectorPanel.canCollapseFromWindowResize = false
-    }
-
-    private func applyPendingLayout() {
-        let width = splitView.bounds.width
-        guard !isApplyingLayout, isViewLoaded, width >= viewportPanel.minimumThickness,
-              let layout = pendingLayout ?? (lastAppliedWidth != width ? preferredLayout : nil) else { return }
-        isApplyingLayout = true
-        defer { isApplyingLayout = false }
-        pendingLayout = nil
-        lastAppliedWidth = width
         let focusedPane = view.window.flatMap { keyboardPane(in: $0) }
-        defer { handOffKeyboardFocus(from: focusedPane) }
+        preferredLayout = layout
+        applyVisibility()
+        layoutPanes()
+        handOffKeyboardFocus(from: focusedPane)
+    }
 
-        var sceneWidth = layout.sceneWidth
-        var inspectorWidth = layout.inspectorWidth
-        if preservesPreferredWidths && layout.sceneVisible && layout.inspectorVisible {
-            let sceneMinimum = Double(scenePanel.minimumThickness)
-            let inspectorMinimum = Double(inspectorPanel.minimumThickness)
-            let sceneExtra = max(0, min(sceneWidth, Double(scenePanel.maximumThickness)) - sceneMinimum)
-            let inspectorExtra = max(0, min(inspectorWidth, Double(inspectorPanel.maximumThickness)) - inspectorMinimum)
-            let available = max(0, Double(width - viewportPanel.minimumThickness - 2 * splitView.dividerThickness)
-                                - sceneMinimum - inspectorMinimum)
-            let fraction = min(1, available / max(1, sceneExtra + inspectorExtra))
-            sceneWidth = sceneMinimum + sceneExtra * fraction
-            inspectorWidth = inspectorMinimum + inspectorExtra * fraction
-        }
+    func toggle(_ panel: WorkspacePanel) {
+        let layout = preferredLayout
+        restoreLayout(.init(sceneVisible: panel == .scene ? !layout.sceneVisible : layout.sceneVisible,
+                            sceneWidth: layout.sceneWidth,
+                            inspectorVisible: panel == .inspector ? !layout.inspectorVisible : layout.inspectorVisible,
+                            inspectorWidth: layout.inspectorWidth))
+    }
 
-        if preservesPreferredWidths {
-            // The preferred layout already remembers hidden widths. Only collapse panes
-            // that will stay hidden, so controls in the other pane keep their focus.
-            if !layout.sceneVisible { scenePanel.isCollapsed = true }
-            if !layout.inspectorVisible { inspectorPanel.isCollapsed = true }
-        } else {
-            // Record hidden widths in the split view for layouts using its native autosave.
-            if !layout.sceneVisible {
-                inspectorPanel.isCollapsed = true
-                restoreSceneWidth(sceneWidth)
-                scenePanel.isCollapsed = true
-            }
-            if !layout.inspectorVisible {
-                scenePanel.isCollapsed = true
-                restoreInspectorWidth(inspectorWidth)
-                inspectorPanel.isCollapsed = true
+    fileprivate func adjustWidth(of panel: WorkspacePanel, by delta: CGFloat) {
+        guard isShown(panel) else { return }
+        setPreferredWidth(displayedWidth(of: panel) + delta, of: panel)
+    }
+
+    /// Follows an edge drag through mouse-up, as NSSplitView tracks its divider, so the whole drag is one history row.
+    fileprivate func trackEdgeDrag(of panel: WorkspacePanel, from event: NSEvent) {
+        guard let window = view.window, isShown(panel), userActions?.sceneHistory?.isBusy != true else { return }
+        let startX = event.locationInWindow.x
+        let startWidth = displayedWidth(of: panel)
+        let track = { [self] in
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+                let delta = next.locationInWindow.x - startX
+                setPreferredWidth(startWidth + (panel == .scene ? delta : -delta), of: panel)
+                view.displayIfNeeded()
+                if next.type == .leftMouseUp { break }
             }
         }
-        if layout.sceneVisible { restoreSceneWidth(sceneWidth) }
-        if layout.inspectorVisible { restoreInspectorWidth(inspectorWidth) }
-        if layout.sceneVisible && layout.inspectorVisible { restoreSceneWidth(sceneWidth) }
+        if let userActions { userActions.trackDivider(track) } else { track() }
     }
 
-    fileprivate func finishDividerDrag(from before: WorkspacePanelActions.Layout) {
-        guard preservesPreferredWidths else { return }
-        view.layoutSubtreeIfNeeded()
-        let after = measuredLayout
-        guard before != after else { return }
-        let previous = preferredLayout ?? before
-        preferredLayout = WorkspacePanelActions.Layout(
-            sceneVisible: after.sceneVisible,
-            sceneWidth: after.sceneVisible && (!before.sceneVisible || before.sceneWidth != after.sceneWidth)
-                ? after.sceneWidth : previous.sceneWidth,
-            inspectorVisible: after.inspectorVisible,
-            inspectorWidth: after.inspectorVisible && (!before.inspectorVisible || before.inspectorWidth != after.inspectorWidth)
-                ? after.inspectorWidth : previous.inspectorWidth)
-        lastAppliedWidth = splitView.bounds.width
+    func setContentHeight(_ height: CGFloat, of panel: WorkspacePanel) {
+        guard height.isFinite, height >= 0, abs((contentHeights[panel] ?? -1) - height) >= 0.5 else { return }
+        contentHeights[panel] = height
+        layoutPanes(animated: animatesHeightChange)
     }
 
-    private func restoreSceneWidth(_ width: Double) {
-        scenePanel.isCollapsed = false
-        view.layoutSubtreeIfNeeded()
-        let pane = scenePanel.viewController.view
-        let contentOrigin = splitView.convert(pane.bounds, from: pane).minX
-        setDividerPosition(contentOrigin + CGFloat(width), at: 0)
-        view.layoutSubtreeIfNeeded()
+    private func setPreferredWidth(_ width: CGFloat, of panel: WorkspacePanel) {
+        let range = panel == .scene ? Self.sceneWidthRange : Self.inspectorWidthRange
+        // Like the split view's divider, a drag stops where the viewport would lose its clear middle.
+        let other = panel == .scene ? (isShown(.inspector) ? displayedWidth(of: .inspector) : 0)
+            : (isShown(.scene) ? displayedWidth(of: .scene) : 0)
+        let room = view.bounds.width - 2 * Self.edgeInset - Self.minimumClearWidth - other
+        let clamped = Double(min(max(min(width, room), range.lowerBound), range.upperBound))
+        let layout = preferredLayout
+        preferredLayout = panel == .scene
+            ? .init(sceneVisible: layout.sceneVisible, sceneWidth: clamped,
+                    inspectorVisible: layout.inspectorVisible, inspectorWidth: layout.inspectorWidth)
+            : .init(sceneVisible: layout.sceneVisible, sceneWidth: layout.sceneWidth,
+                    inspectorVisible: layout.inspectorVisible, inspectorWidth: clamped)
+        layoutPanes()
     }
 
-    private func restoreInspectorWidth(_ width: Double) {
-        inspectorPanel.isCollapsed = false
-        view.layoutSubtreeIfNeeded()
-        setDividerPosition(splitView.bounds.maxX - CGFloat(width), at: 1)
-        view.layoutSubtreeIfNeeded()
+    private func isShown(_ panel: WorkspacePanel) -> Bool {
+        panel == .scene ? preferredLayout.sceneVisible : preferredLayout.inspectorVisible
+    }
+
+    /// The width a panel shows at the current window width. When both panels do not fit beside the viewport's clear
+    /// middle, both give up the same share of their width above the minimum, as the split view did.
+    func displayedWidth(of panel: WorkspacePanel) -> CGFloat {
+        let layout = preferredLayout
+        let scene = min(max(CGFloat(layout.sceneWidth), Self.sceneWidthRange.lowerBound), Self.sceneWidthRange.upperBound)
+        let inspector = min(max(CGFloat(layout.inspectorWidth), Self.inspectorWidthRange.lowerBound),
+                            Self.inspectorWidthRange.upperBound)
+        let room = view.bounds.width - 2 * Self.edgeInset - Self.minimumClearWidth
+        let sceneExtra = scene - Self.sceneWidthRange.lowerBound
+        let inspectorExtra = inspector - Self.inspectorWidthRange.lowerBound
+        let shownExtra = (layout.sceneVisible ? sceneExtra : 0) + (layout.inspectorVisible ? inspectorExtra : 0)
+        let shownMinimum = (layout.sceneVisible ? Self.sceneWidthRange.lowerBound : 0)
+            + (layout.inspectorVisible ? Self.inspectorWidthRange.lowerBound : 0)
+        let fraction = min(1, max(0, room - shownMinimum) / max(1, shownExtra))
+        return panel == .scene
+            ? Self.sceneWidthRange.lowerBound + sceneExtra * fraction
+            : Self.inspectorWidthRange.lowerBound + inspectorExtra * fraction
+    }
+
+    private func applyVisibility() {
+        scenePanel.isHidden = !preferredLayout.sceneVisible
+        inspectorPanel.isHidden = !preferredLayout.inspectorVisible
+    }
+
+    fileprivate func layoutPanes(animated: Bool = false) {
+        guard isViewLoaded else { return }
+        let bounds = view.bounds
+        viewportController.view.frame = bounds
+        let available = max(0, bounds.height - Self.topInset - Self.edgeInset)
+        func frame(for panel: WorkspacePanel) -> NSRect {
+            let width = displayedWidth(of: panel)
+            // Until the content reports its height, the panel takes the room it has.
+            let height = min(available, contentHeights[panel] ?? available).rounded()
+            let x = panel == .scene ? Self.edgeInset
+                : bounds.maxX - Self.edgeInset - width - WorkspaceFloatingPanelView.handleOverhang
+            return NSRect(x: x.rounded(), y: Self.topInset, width: (width + WorkspaceFloatingPanelView.handleOverhang).rounded(),
+                          height: height)
+        }
+        for (panel, view) in [(WorkspacePanel.scene, scenePanel), (.inspector, inspectorPanel)] {
+            let target = frame(for: panel)
+            guard view.frame != target else { continue }
+            // Only a height change from new content glides; window resizes and edge drags follow at once.
+            if animated, view.frame.width == target.width, view.frame.minX == target.minX, view.window?.isVisible == true {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.15
+                    context.allowsImplicitAnimation = true
+                    view.animator().frame = target
+                }
+            } else {
+                view.frame = target
+            }
+        }
+        publishChrome()
+    }
+
+    private func publishChrome() {
+        guard isViewLoaded, let chrome = userActions?.chrome else { return }
+        let bounds = view.bounds
+        let bottomLimit = bounds.height - Self.bottomControlBand
+        func inset(_ panel: WorkspacePanel, _ view: NSView) -> (full: CGFloat, bottom: CGFloat) {
+            guard !view.isHidden else { return (0, 0) }
+            let full = (Self.edgeInset + displayedWidth(of: panel)).rounded()
+            let reachesBottom = Self.topInset + (contentHeights[panel] ?? .infinity) > bottomLimit
+            return (full, reachesBottom ? full : 0)
+        }
+        let scene = inset(.scene, scenePanel)
+        let inspector = inset(.inspector, inspectorPanel)
+        if chrome.leading != scene.full { chrome.leading = scene.full }
+        if chrome.bottomLeading != scene.bottom { chrome.bottomLeading = scene.bottom }
+        if chrome.trailing != inspector.full { chrome.trailing = inspector.full }
+        if chrome.bottomTrailing != inspector.bottom { chrome.bottomTrailing = inspector.bottom }
+
+        // The traffic lights stay in the hidden title bar; full screen moves them out of this window.
+        var leading = Self.edgeInset
+        var centre: CGFloat = 26
+        if let window = view.window, !window.styleMask.contains(.fullScreen),
+           let zoom = window.standardWindowButton(.zoomButton), zoom.window === window, let superview = zoom.superview,
+           !zoom.isHidden {
+            let frame = view.convert(superview.convert(zoom.frame, to: nil), from: nil)
+            leading = frame.maxX + 14
+            centre = frame.midY
+        }
+        if chrome.titlebarLeading != leading.rounded() { chrome.titlebarLeading = leading.rounded() }
+        if chrome.titlebarCentre != centre.rounded() { chrome.titlebarCentre = centre.rounded() }
     }
 
     func moveKeyboardFocus(forward: Bool) {
         guard let window = view.window else { return }
-        let panes = forward ? [scenePanel, viewportPanel, inspectorPanel] : [inspectorPanel, viewportPanel, scenePanel]
+        let panes: [Pane] = forward ? [.scene, .viewport, .inspector] : [.inspector, .viewport, .scene]
         let current = keyboardPane(in: window)
-        if let index = panes.firstIndex(where: { $0 === current }) {
+        if let index = panes.firstIndex(where: { $0 == current }) {
             focus(Array(panes.dropFirst(index + 1)) + Array(panes.prefix(index)), in: window)
         } else {
             focus(panes, in: window)
@@ -390,18 +615,33 @@ final class WorkspacePanelController: NSSplitViewController {
         keyboardPaneBeforeFileBatch = nil
         // Disabling the workspace for file I/O can leave the window itself as first responder.
         guard window.firstResponder == nil || window.firstResponder === window else { return }
-        if pane.isCollapsed {
+        if isHidden(pane) {
             handOffKeyboardFocus(from: pane)
         } else {
-            let panes = [scenePanel, viewportPanel, inspectorPanel]
-            focus([pane] + panes.filter { $0 !== pane }, in: window)
+            focus([pane] + Pane.allCases.filter { $0 != pane }, in: window)
         }
     }
 
-    private func keyboardPane(in window: NSWindow) -> NSSplitViewItem? {
+    private func content(of pane: Pane) -> NSView {
+        switch pane {
+        case .scene: sceneController.view
+        case .viewport: viewportController.view
+        case .inspector: inspectorController.view
+        }
+    }
+
+    private func isHidden(_ pane: Pane) -> Bool {
+        switch pane {
+        case .scene: scenePanel.isHidden
+        case .viewport: false
+        case .inspector: inspectorPanel.isHidden
+        }
+    }
+
+    private func keyboardPane(in window: NSWindow) -> Pane? {
         guard let responder = window.firstResponder as? NSView else { return nil }
-        for pane in [scenePanel, viewportPanel, inspectorPanel] {
-            let content = pane.viewController.view
+        for pane in Pane.allCases {
+            let content = content(of: pane)
             if responder.isDescendant(of: content) { return pane }
             if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
                let field = fieldEditor.delegate as? NSView, field.isDescendant(of: content) {
@@ -411,60 +651,74 @@ final class WorkspacePanelController: NSSplitViewController {
         return nil
     }
 
-    private func handOffKeyboardFocus(from pane: NSSplitViewItem?) {
-        guard let pane, pane.isCollapsed, let window = view.window, window.attachedSheet == nil else { return }
-        let otherSide = pane === scenePanel ? inspectorPanel : scenePanel
-        focus([otherSide, viewportPanel], in: window)
+    private func handOffKeyboardFocus(from pane: Pane?) {
+        guard let pane, isHidden(pane), let window = view.window, window.attachedSheet == nil else { return }
+        let otherSide: Pane = pane == .scene ? .inspector : .scene
+        focus([otherSide, .viewport], in: window)
     }
 
-    private func focus(_ panes: [NSSplitViewItem], in window: NSWindow) {
+    private func focus(_ panes: [Pane], in window: NSWindow) {
         window.recalculateKeyViewLoop()
-        for pane in panes where !pane.isCollapsed {
-            let content = pane.viewController.view
+        for pane in panes where !isHidden(pane) {
+            let content = content(of: pane)
             // Start at the first native control in the pane, skipping the hosting view itself.
             if let control = content.nextValidKeyView, control !== content, control.isDescendant(of: content),
-               window.makeFirstResponder(control), keyboardPane(in: window) === pane {
+               window.makeFirstResponder(control), keyboardPane(in: window) == pane {
                 return
             }
         }
     }
 
-    fileprivate func adjustWidth(of panel: WorkspacePanel, by delta: CGFloat) {
-        view.layoutSubtreeIfNeeded()
-        switch panel {
-        case .scene:
-            guard !scenePanel.isCollapsed else { return }
-            let view = scenePanel.viewController.view
-            let edge = splitView.convert(view.bounds, from: view).maxX
-            setDividerPosition(edge + delta, at: 0)
-        case .inspector:
-            guard !inspectorPanel.isCollapsed else { return }
-            let view = inspectorPanel.viewController.view
-            let edge = splitView.convert(view.bounds, from: view).minX
-            setDividerPosition(edge - delta, at: 1)
+    /// The widths and visibility an older version's NSSplitView saved under `name`, if any.
+    private static func legacyLayout(_ name: String) -> WorkspacePanelActions.Layout? {
+        guard let frames = UserDefaults.standard.array(forKey: "NSSplitView Subview Frames \(name)") as? [String],
+              frames.count == 3 else { return nil }
+        func pane(_ index: Int) -> (width: Double, hidden: Bool)? {
+            let parts = frames[index].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count >= 5, let width = Double(parts[2]), width.isFinite, width > 0 else { return nil }
+            return (width, parts[4] == "YES")
+        }
+        guard let scene = pane(0), let inspector = pane(2) else { return nil }
+        return .init(sceneVisible: !scene.hidden, sceneWidth: scene.width,
+                     inspectorVisible: !inspector.hidden, inspectorWidth: inspector.width)
+    }
+}
+
+/// The window's own drag area behind the floating button bar: drag to move the window, double-click for the
+/// system's title-bar double-click action, as on the title bar this window no longer shows.
+struct WorkspaceWindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            if event.clickCount == 2 {
+                WorkspaceWindowDragArea.performTitlebarDoubleClick(in: window)
+            } else {
+                window.performDrag(with: event)
+            }
         }
     }
 
-    private func setDividerPosition(_ position: CGFloat, at index: Int) {
-        let lower = splitView.minPossiblePositionOfDivider(at: index)
-        let upper = splitView.maxPossiblePositionOfDivider(at: index)
-        splitView.setPosition(min(max(position, lower), upper), ofDividerAt: index)
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
+
+    static func performTitlebarDoubleClick(in window: NSWindow) {
+        // System Settings › Desktop & Dock › "Double-click a window's title bar to".
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": window.miniaturize(nil)
+        case "None": break
+        default: window.zoom(nil)
+        }
     }
 
-    func toggle(_ panel: WorkspacePanel) {
-        if preservesPreferredWidths, let layout {
-            restoreLayout(.init(sceneVisible: panel == .scene ? !layout.sceneVisible : layout.sceneVisible,
-                                sceneWidth: layout.sceneWidth,
-                                inspectorVisible: panel == .inspector ? !layout.inspectorVisible : layout.inspectorVisible,
-                                inspectorWidth: layout.inspectorWidth))
-            return
-        }
-        let focusedPane = view.window.flatMap { keyboardPane(in: $0) }
-        switch panel {
-        case .scene: scenePanel.isCollapsed.toggle()
-        case .inspector: inspectorPanel.isCollapsed.toggle()
-        }
-        handOffKeyboardFocus(from: focusedPane)
+    /// The workspace window's title bar: hidden, with the content under it and the traffic lights kept.
+    static func configure(_ window: NSWindow) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.toolbar = nil
     }
 }
 
@@ -491,109 +745,156 @@ struct WorkspaceFocusCommands: Commands {
             Button("聚焦上一工作区区域") { panels?.moveKeyboardFocus(in: NSApp.keyWindow, forward: false) }
                 .keyboardShortcut(Self.f6, modifiers: .shift)
                 .disabled(panels == nil)
+            Divider()
+            // The floating panels have no split view, so the system's sidebar item may not appear; these keep
+            // the documented ⌥⌘S and add ⌥⌘I, the inspector key of Pages and Keynote.
+            Button("显示或隐藏场景层级") { panels?.toggle(.scene) }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+                .disabled(panels == nil)
+            Button("显示或隐藏检查器") { panels?.toggle(.inspector) }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(panels == nil)
         }
     }
 }
 
 #if BALLOONBOX_OFFSCREEN
 extension WorkspacePanelController {
-    static func checkWithoutWindow() throws {
-        let name = "BalloonBox.Offscreen.Workspace.\(UUID().uuidString)"
-        let projectName = "\(name).Project"
-        var controllers: [WorkspacePanelController] = []
-        defer {
-            for controller in controllers { controller.splitView.autosaveName = nil }
-            let preferences = UserDefaults.standard
-            for key in preferences.dictionaryRepresentation().keys where key.hasSuffix(name) || key.hasSuffix(projectName) {
-                preferences.removeObject(forKey: key)
-            }
-        }
-
+    /// Pane frames, visibility and widths without a window, then (with `snapshotURL`) the real workspace drawn
+    /// in a hidden window so the floating panels can be looked at.
+    static func checkWithoutWindow(snapshotURL: URL? = nil) async throws {
         func plainPane() -> NSViewController {
             let controller = NSViewController()
             controller.view = NSView()
             return controller
         }
-
-        func makePanels(autosaveName: NSSplitView.AutosaveName = name, width: CGFloat = 1200) -> WorkspacePanelController {
+        func makePanels(width: CGFloat = 1200, height: CGFloat = 780) -> WorkspacePanelController {
             let controller = WorkspacePanelController(scene: plainPane(), viewport: plainPane(), inspector: plainPane(),
-                                                      autosaveName: autosaveName)
-            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 780)
+                                                      legacyAutosaveName: nil)
+            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
             controller.view.layoutSubtreeIfNeeded()
-            controller.splitView.adjustSubviews()
-            controllers.append(controller)
             return controller
         }
+        func resize(_ controller: WorkspacePanelController, width: CGFloat, height: CGFloat = 780) {
+            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            controller.view.layoutSubtreeIfNeeded()
+        }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1.5 }
 
-        func width(_ item: NSSplitViewItem) -> CGFloat { item.viewController.view.frame.width }
-
-        let original = makePanels()
-        try OffscreenCheck.require(!original.scenePanel.isCollapsed && !original.inspectorPanel.isCollapsed,
-                                   "fresh workspace shows both panels")
-        original.splitView.setPosition(232, ofDividerAt: 0)
-        original.splitView.setPosition(1200 - 330 - original.splitView.dividerThickness, ofDividerAt: 1)
-        original.view.layoutSubtreeIfNeeded()
-        let sceneWidth = width(original.scenePanel)
-        let inspectorWidth = width(original.inspectorPanel)
-        try OffscreenCheck.require(sceneWidth > 200 && inspectorWidth > 300, "both native dividers resize their panels")
-
+        let panels = makePanels()
         let actions = WorkspacePanelActions()
-        actions.controller = original
+        actions.controller = panels
+        let viewport = panels.viewportController.view.frame
+        try OffscreenCheck.require(viewport == panels.view.bounds && !panels.scenePanel.isHidden && !panels.inspectorPanel.isHidden,
+                                   "the viewport fills the window and both panels float over it")
+        let scene = panels.scenePanel.frame
+        let inspector = panels.inspectorPanel.frame
+        try OffscreenCheck.require(near(scene.minX, edgeInset) && near(scene.minY, topInset) &&
+                                   near(inspector.maxX, 1200 - edgeInset) && near(inspector.minY, topInset) &&
+                                   near(panels.scenePanel.glassFrame.width, defaultSceneWidth) &&
+                                   near(panels.inspectorPanel.glassFrame.width, defaultInspectorWidth),
+                                   "panels sit inset below the button bar at their standard widths: \(scene), \(inspector)")
+
+        panels.setContentHeight(180, of: .scene)
+        panels.setContentHeight(5000, of: .inspector)
+        try OffscreenCheck.require(near(panels.scenePanel.frame.height, 180) &&
+                                   near(panels.inspectorPanel.frame.maxY, 780 - edgeInset),
+                                   "a short list keeps a short panel; a long inspector stops at the window and scrolls")
+        try OffscreenCheck.require(actions.chrome.leading == edgeInset + defaultSceneWidth && actions.chrome.bottomLeading == 0 &&
+                                   actions.chrome.bottomTrailing == edgeInset + defaultInspectorWidth,
+                                   "viewport controls move aside only for a panel that reaches the bottom")
+        panels.setContentHeight(0, of: .scene)
+        try OffscreenCheck.require(panels.scenePanel.frame.height == 0 || panels.scenePanel.frame.height < 1,
+                                   "an empty report shrinks the panel")
+        panels.setContentHeight(96, of: .scene)
+
+        // Hide, show and remembered widths: what the toolbar toggles and the edge drag change.
+        actions.adjustWidth(of: .scene, by: 52)
+        actions.adjustWidth(of: .inspector, by: 56)
+        try OffscreenCheck.require(near(panels.displayedWidth(of: .scene), 232) && near(panels.displayedWidth(of: .inspector), 330),
+                                   "both panel edges resize their panels")
         actions.toggle(.scene)
-        original.view.layoutSubtreeIfNeeded()
-        try OffscreenCheck.require(original.scenePanel.isCollapsed && !original.inspectorPanel.isCollapsed,
-                                   "scene toggle leaves inspector in place")
+        try OffscreenCheck.require(panels.scenePanel.isHidden && !panels.inspectorPanel.isHidden && actions.chrome.leading == 0,
+                                   "scene toggle leaves the inspector in place and frees the viewport's left side")
         let savedLayout = try OffscreenCheck.value(actions.layout, "workspace layout can be saved")
         let decodedLayout = try JSONDecoder().decode(WorkspacePanelActions.Layout.self, from: JSONEncoder().encode(savedLayout))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-
-        let reopened = makePanels()
-        try OffscreenCheck.require(reopened.scenePanel.isCollapsed && !reopened.inspectorPanel.isCollapsed,
-                                   "restored workspace remembers scene visibility")
-        actions.controller = reopened
         actions.toggle(.scene)
-        reopened.view.layoutSubtreeIfNeeded()
-        try OffscreenCheck.require(!reopened.scenePanel.isCollapsed && abs(width(reopened.scenePanel) - sceneWidth) < 2 &&
-                                   abs(width(reopened.inspectorPanel) - inspectorWidth) < 2,
-                                   "restored workspace remembers both divider widths")
-
+        try OffscreenCheck.require(!panels.scenePanel.isHidden && near(panels.displayedWidth(of: .scene), 232),
+                                   "showing the scene panel again keeps its width")
+        actions.toggle(.scene)
         actions.toggle(.inspector)
-        reopened.view.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        let inspectorHidden = makePanels()
-        try OffscreenCheck.require(inspectorHidden.inspectorPanel.isCollapsed && !inspectorHidden.scenePanel.isCollapsed,
-                                   "restored workspace remembers inspector visibility independently")
-        actions.controller = inspectorHidden
-        actions.toggle(.inspector)
-        inspectorHidden.view.layoutSubtreeIfNeeded()
-        try OffscreenCheck.require(abs(width(inspectorHidden.inspectorPanel) - inspectorWidth) < 2 &&
-                                   controllers.allSatisfy({ $0.view.window == nil }),
-                                   "inspector width restores without creating a window")
+        try OffscreenCheck.require(panels.scenePanel.isHidden && panels.inspectorPanel.isHidden &&
+                                   panels.viewportController.view.frame == panels.view.bounds,
+                                   "with both panels hidden the viewport keeps the whole window")
 
-        let projectActions = WorkspacePanelActions()
-        projectActions.controller = inspectorHidden
-        let visibleLayout = WorkspacePanelActions.Layout(sceneVisible: true, sceneWidth: 242,
-                                                         inspectorVisible: true, inspectorWidth: 312)
-        projectActions.restoreLayout(visibleLayout)
-        try OffscreenCheck.require(projectActions.layout == visibleLayout, "project layout restores both visible dividers")
-
-        let narrowWorkspace = makePanels(autosaveName: projectName, width: 850)
+        // Narrow and small windows: both panels give up width; a short window still shows the panel top.
+        let narrow = makePanels(width: 850, height: 560)
         let narrowActions = WorkspacePanelActions()
+        narrowActions.restoreLayout(.init(sceneVisible: true, sceneWidth: 400, inspectorVisible: true, inspectorWidth: 500))
+        narrowActions.controller = narrow
+        let shown = narrow.displayedWidth(of: .scene) + narrow.displayedWidth(of: .inspector)
+        try OffscreenCheck.require(near(850 - 2 * edgeInset - shown, minimumClearWidth) &&
+                                   narrow.displayedWidth(of: .scene) >= sceneWidthRange.lowerBound &&
+                                   narrow.layout?.sceneWidth == 400 && narrow.layout?.inspectorWidth == 500,
+                                   "a narrow window narrows both panels and keeps the remembered widths")
+        resize(narrow, width: 1600)
+        try OffscreenCheck.require(near(narrow.displayedWidth(of: .scene), 400) && near(narrow.displayedWidth(of: .inspector), 500),
+                                   "the remembered widths return when the window widens")
         narrowActions.restoreLayout(decodedLayout)
-        narrowActions.controller = narrowWorkspace
-        try OffscreenCheck.require(narrowWorkspace.scenePanel.isCollapsed && !narrowWorkspace.inspectorPanel.isCollapsed &&
-                                   abs(width(narrowWorkspace.inspectorPanel) - inspectorWidth) < 2 &&
-                                   abs(width(narrowWorkspace.scenePanel) - sceneWidth) < 2,
-                                   "project layout restores both widths and visibility in a narrower workspace")
-        let importedLayout = WorkspacePanelActions.Layout(sceneVisible: true, sceneWidth: 242,
-                                                          inspectorVisible: false, inspectorWidth: 312)
-        narrowActions.restoreLayout(importedLayout)
-        try OffscreenCheck.require(!narrowWorkspace.scenePanel.isCollapsed && narrowWorkspace.inspectorPanel.isCollapsed &&
-                                   abs(width(narrowWorkspace.scenePanel) - 242) < 2 &&
-                                   abs(width(narrowWorkspace.inspectorPanel) - 312) < 2 && narrowWorkspace.view.window == nil,
-                                   "project layout restores the opposite visibility and both saved widths")
-        print("Workspace divider widths restored: scene \(sceneWidth), inspector \(inspectorWidth) points")
-        print("Both panel visibility states and widths restored from preferences and project settings without a window")
+        try OffscreenCheck.require(narrow.scenePanel.isHidden && !narrow.inspectorPanel.isHidden &&
+                                   near(narrow.displayedWidth(of: .inspector), 330) && narrow.view.window == nil,
+                                   "a project layout restores visibility and widths without a window")
+        print("Floating panels: viewport fills the window; panels inset \(edgeInset) pt below \(topInset) pt, " +
+              "height follows content up to the window, widths shrink for narrow windows and return")
+
+        if let snapshotURL { try await snapshotWorkspace(to: snapshotURL) }
+    }
+
+    /// Draws the real workspace in a hidden window, with a few scene objects and one selected, and saves it as PNG.
+    private static func snapshotWorkspace(to url: URL) async throws {
+        _ = NSApplication.shared
+        let root = BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
+            .frame(minWidth: 850, minHeight: 560)
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 780),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        WorkspaceWindowDragArea.configure(window)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.setContentSize(NSSize(width: 1200, height: 780))
+        defer { window.close() }
+        func settle(_ seconds: Double = 0.6) async throws {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                host.view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await settle()
+        let controller = try OffscreenCheck.value(host.view.firstDescendant(of: WorkspacePanelRootView.self)?.controller,
+                                                  "the workspace panels in the window")
+        let sceneHeight = controller.scenePanel.frame.height
+        let available = 780 - topInset - edgeInset
+        try OffscreenCheck.require(!window.isVisible && sceneHeight > 40 && sceneHeight < available &&
+                                   controller.viewportController.view.frame.size == NSSize(width: 1200, height: 780),
+                                   "the scene panel fits its rows (\(sceneHeight) of \(available) pt) over a full-window viewport")
+        let content = try OffscreenCheck.value(window.contentView, "window content")
+        let image = try OffscreenCheck.value(content.bitmapImageRepForCachingDisplay(in: content.bounds), "window bitmap")
+        content.cacheDisplay(in: content.bounds, to: image)
+        let png = try OffscreenCheck.value(image.representation(using: .png, properties: [:]), "window PNG")
+        try png.write(to: url, options: .atomic)
+        print("Workspace window drawn without showing it: \(image.pixelsWide) × \(image.pixelsHigh), " +
+              "scene panel \(Int(sceneHeight)) pt high, inspector \(Int(controller.inspectorPanel.frame.height)) pt")
+    }
+}
+
+private extension NSView {
+    func firstDescendant<T: NSView>(of type: T.Type) -> T? {
+        for subview in subviews {
+            if let match = subview as? T ?? subview.firstDescendant(of: type) { return match }
+        }
+        return nil
     }
 }
 #endif

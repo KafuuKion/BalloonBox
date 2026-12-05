@@ -64,7 +64,8 @@ enum OffscreenCommands {
             guard arguments.count == 4 else { usage("--offscreen-import-check <ContactPads.usdz> <snapshot.png>") }
             try await SceneViewport.runOffscreenImportCheck(modelURL: url(2), snapshotURL: url(3))
         case "--offscreen-layout-check":
-            try WorkspacePanelController.checkWithoutWindow()
+            guard arguments.count <= 3 else { usage("--offscreen-layout-check [window-snapshot.png]") }
+            try await WorkspacePanelController.checkWithoutWindow(snapshotURL: arguments.count == 3 ? url(2) : nil)
             try await WorkspacePanelHistoryCheck.run()
         case "--offscreen-workspace-navigation-check":
             guard arguments.count <= 3 else { usage("--offscreen-workspace-navigation-check [depth-photo]") }
