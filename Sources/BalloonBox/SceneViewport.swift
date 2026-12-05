@@ -2103,11 +2103,21 @@ final class WorkspaceARView: ARView {
               // Only chords whose press reaches the handles: none, Shift, or the Blender preset's Option.
               modifiers.isEmpty || modifiers == .shift ||
                 (modifiers == .option && mouseNavigation.leftDragAction(modifiers: flags) != nil),
-              let candidate = handle(at: point, objectHit: nil) else { return nil }
+              let candidate = handle(at: point, objectHit: nil), receivesPointer(at: point) else { return nil }
         let hit = objectHit(at: point)
         guard !touchesMarker(at: point, hit: hit, in: state),
               let picked = hit == nil ? candidate : handle(at: point, objectHit: hit) else { return nil }
         return (object.id, HandleKey(tool: picked.tool, axis: picked.axis))
+    }
+
+    /// Whether a press here would reach this view, by the window's own hit test. The tracking area reports the pointer
+    /// over this view's whole rect, also where a floating panel, the button bar or a viewport control covers it (BX-48),
+    /// and a press there goes to that cover instead.
+    private func receivesPointer(at point: CGPoint) -> Bool {
+        guard let content = window?.contentView else { return false }
+        let location = convert(point, to: nil)
+        guard let hit = content.hitTest(content.superview?.convert(location, from: nil) ?? location) else { return false }
+        return hit === self || hit.isDescendant(of: self)
     }
 
     /// Whether a press here lands on a shown marker that `mouseDown` grabs before the transform handles,
@@ -3232,6 +3242,24 @@ extension WorkspaceARView {
     func offscreenBodyGrab(at point: CGPoint) -> UUID? {
         guard let hit = objectHit(at: point), handle(at: point, objectHit: hit) == nil else { return nil }
         return hit.object.id
+    }
+
+    /// Where the selected object's Y move arrow is, in window coordinates.
+    var offscreenSelectedArrowInWindow: CGPoint? {
+        guard let object = selectedObject, let point = project(object.position + Axis.y.direction * handleRadius) else {
+            return nil
+        }
+        return convert(point, to: nil)
+    }
+
+    /// Moves the pointer to `point` (window coordinates) as the tracking area reports it; whether a handle lights.
+    func offscreenHoverLights(atWindowPoint point: CGPoint) -> Bool {
+        guard let window, let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ) else { return false }
+        mouseMoved(with: event)
+        return highlightedHandle != nil
     }
 
     /// How the last left press was interpreted, for diagnosing a press that started no edit.

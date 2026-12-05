@@ -470,10 +470,15 @@ final class WorkspacePanelController: NSViewController {
         let startX = event.locationInWindow.x
         let startWidth = displayedWidth(of: panel)
         let track = { [self] in
+            var moved = false
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 let delta = next.locationInWindow.x - startX
-                setPreferredWidth(startWidth + (panel == .scene ? delta : -delta), of: panel)
-                view.displayIfNeeded()
+                // A click that never moves changes nothing, as on a split view's divider.
+                moved = moved || delta != 0
+                if moved {
+                    setPreferredWidth(startWidth + (panel == .scene ? delta : -delta), of: panel)
+                    view.displayIfNeeded()
+                }
                 if next.type == .leftMouseUp { break }
             }
         }
@@ -494,10 +499,18 @@ final class WorkspacePanelController: NSViewController {
         let room = view.bounds.width - 2 * Self.edgeInset - Self.minimumClearWidth - other
         let clamped = Double(min(max(min(width, room), range.lowerBound), range.upperBound))
         let layout = preferredLayout
+        // The edge sets the widths shown, as a split view's divider does. While a narrow window narrows both panels,
+        // the other one keeps the width it shows; keeping its wider remembered width would let it take back what this
+        // edge gives up, so the edge would not follow the pointer.
+        func kept(_ side: WorkspacePanel, remembered: Double) -> Double {
+            guard isShown(side) else { return remembered }
+            let shown = Double(displayedWidth(of: side))
+            return shown < remembered - 0.5 ? shown : remembered
+        }
         preferredLayout = panel == .scene
-            ? .init(sceneVisible: layout.sceneVisible, sceneWidth: clamped,
-                    inspectorVisible: layout.inspectorVisible, inspectorWidth: layout.inspectorWidth)
-            : .init(sceneVisible: layout.sceneVisible, sceneWidth: layout.sceneWidth,
+            ? .init(sceneVisible: layout.sceneVisible, sceneWidth: clamped, inspectorVisible: layout.inspectorVisible,
+                    inspectorWidth: kept(.inspector, remembered: layout.inspectorWidth))
+            : .init(sceneVisible: layout.sceneVisible, sceneWidth: kept(.scene, remembered: layout.sceneWidth),
                     inspectorVisible: layout.inspectorVisible, inspectorWidth: clamped)
         layoutPanes()
     }
@@ -840,6 +853,18 @@ extension WorkspacePanelController {
         resize(narrow, width: 1600)
         try OffscreenCheck.require(near(narrow.displayedWidth(of: .scene), 400) && near(narrow.displayedWidth(of: .inspector), 500),
                                    "the remembered widths return when the window widens")
+        // An edge moved while the window narrows both panels follows the pointer, as a split view's divider does; the
+        // other panel stays as shown.
+        resize(narrow, width: 1100)
+        narrowActions.restoreLayout(.init(sceneVisible: true, sceneWidth: 300, inspectorVisible: true, inspectorWidth: 400))
+        let shownScene = narrow.displayedWidth(of: .scene)
+        let shownInspector = narrow.displayedWidth(of: .inspector)
+        narrowActions.adjustWidth(of: .scene, by: -20)
+        try OffscreenCheck.require(shownScene < 300 && near(narrow.displayedWidth(of: .scene), shownScene - 20) &&
+                                   near(narrow.displayedWidth(of: .inspector), shownInspector),
+                                   "narrowing the scene panel by 20 pt from \(shownScene) gives " +
+                                   "\(narrow.displayedWidth(of: .scene)) and keeps the inspector at \(shownInspector): " +
+                                   "\(narrow.displayedWidth(of: .inspector))")
         narrowActions.restoreLayout(decodedLayout)
         try OffscreenCheck.require(narrow.scenePanel.isHidden && !narrow.inspectorPanel.isHidden &&
                                    near(narrow.displayedWidth(of: .inspector), 330) && narrow.view.window == nil,
@@ -886,6 +911,103 @@ extension WorkspacePanelController {
         try png.write(to: url, options: .atomic)
         print("Workspace window drawn without showing it: \(image.pixelsWide) × \(image.pixelsHigh), " +
               "scene panel \(Int(sceneHeight)) pt high, inspector \(Int(controller.inspectorPanel.frame.height)) pt")
+        try await checkPanelsOverViewport(controller, window: window, settle: settle)
+    }
+
+    /// Cross checks that need the real panels over the real viewport (BX-21): the gizmo does not light under a panel,
+    /// and a typed size reaches its object however its field loses focus.
+    private static func checkPanelsOverViewport(_ controller: WorkspacePanelController, window: NSWindow,
+                                                settle: (Double) async throws -> Void) async throws {
+        let viewport = try OffscreenCheck.value(controller.viewportController.view.firstDescendant(of: WorkspaceARView.self),
+                                                "the 3D viewport")
+        let state = try OffscreenCheck.value(viewport.offscreenSceneState, "workspace scene")
+        let history = try OffscreenCheck.value(state.sceneHistory, "workspace history")
+        state.isPaused = true
+        let selected = try OffscreenCheck.value(state.selectedObject, "the selected default object")
+
+        // BX-46: as an AppKit field sends its action when editing ends, the typed size goes to the object it was typed
+        // for, also when a viewport click selects another object or starts a camera drag in the same event.
+        _ = state.edit("添加方块") { state.add(.box) }
+        let box = try OffscreenCheck.value(state.selectedObject, "the added box")
+        try await settle(0.6)
+        func textFields(in view: NSView) -> [NSTextField] {
+            view.subviews.flatMap { subview in (subview as? NSTextField).map { [$0] } ?? [] } +
+                view.subviews.flatMap { textFields(in: $0) }
+        }
+        func field(_ name: String) throws -> NSTextField {
+            let fields = textFields(in: controller.inspectorPanel)
+            return try OffscreenCheck.value(fields.first {
+                $0.placeholderString == name || $0.accessibilityLabel() == name
+            }, "the field \(name) among \(fields.map { "\($0.placeholderString ?? "")|\($0.accessibilityLabel() ?? "")" })")
+        }
+        func type(_ text: String, into name: String) async throws -> NSTextView {
+            let target = try field(name)
+            try OffscreenCheck.require(window.makeFirstResponder(target), "focus \(name)")
+            try await settle(0.2)
+            let editor = try OffscreenCheck.value(target.currentEditor() as? NSTextView, "the field editor of \(name)")
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            try await settle(0.2)
+            return editor
+        }
+        func width() -> Float? { state.workspaceObject(box.id)?.size.x }
+        let widthName = "宽（X，毫米）"
+
+        try await type("250", into: widthName).insertTab(nil)
+        try await settle(0.3)
+        try OffscreenCheck.require(width() == 0.25, "Tab commits the typed width: \(width() ?? -1)")
+        _ = try await type("300", into: widthName)
+        // What a left press on another object does first: the viewport takes focus, then selects that object.
+        window.makeFirstResponder(viewport)
+        state.selection = selected.id
+        try await settle(0.3)
+        try OffscreenCheck.require(width() == 0.3, "clicking another object in the viewport commits the typed width: \(width() ?? -1)")
+        state.selection = box.id
+        try await settle(0.6)
+        _ = try await type("350", into: widthName)
+        // A press on the background starts a camera drag after taking focus.
+        window.makeFirstResponder(viewport)
+        let drag = history.begin("环绕视图")
+        try await settle(0.3)
+        try OffscreenCheck.require(width() == 0.35 && history.owns(drag),
+                                   "the typed width commits without ending the camera drag: \(width() ?? -1), drag kept \(history.owns(drag))")
+        history.end(drag, changed: false)
+        let rows = history.rows.count
+        let editor = try await type("999", into: widthName)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        window.makeFirstResponder(viewport)
+        _ = try await type("abc", into: widthName)
+        window.makeFirstResponder(viewport)
+        try await settle(0.3)
+        try OffscreenCheck.require(width() == 0.35 && history.rows.count == rows, "Esc and text that is not a number change nothing")
+        print("Size fields: Tab, a click on another object and a camera drag commit the typed width to its box; Esc and text do not")
+
+        // BX-47 × BX-48: tracking areas follow the viewport's rect, not what floats over it.
+        state.selection = selected.id
+        try await settle(0.6)
+        let clear = try OffscreenCheck.value(viewport.offscreenSelectedArrowInWindow, "the Y arrow in the clear middle")
+        try OffscreenCheck.require(viewport.offscreenHoverLights(atWindowPoint: clear), "the Y arrow lights in the clear middle")
+        let inspector = controller.inspectorPanel.convert(controller.inspectorPanel.glassFrame, to: nil).insetBy(dx: 24, dy: 24)
+        // Slide the object right until its arrow is under the inspector (secant steps; the view is in perspective).
+        var previous = (offset: Float(0), x: clear.x)
+        var offset: Float = 0.1
+        var covered = clear
+        for _ in 0..<8 {
+            state.setPosition(selected.position + [offset, 0, 0], for: selected.id)
+            try await settle(0.3)
+            covered = try OffscreenCheck.value(viewport.offscreenSelectedArrowInWindow, "the moved Y arrow")
+            if inspector.contains(covered) { break }
+            let perMetre = (covered.x - previous.x) / CGFloat(offset - previous.offset)
+            try OffscreenCheck.require(perMetre > 1, "moving the object right moves its arrow right on screen")
+            previous = (offset, covered.x)
+            offset += Float((inspector.midX - covered.x) / perMetre)
+        }
+        try OffscreenCheck.require(inspector.contains(covered), "the Y arrow \(covered) lies under the inspector \(inspector)")
+        try OffscreenCheck.require(!viewport.offscreenHoverLights(atWindowPoint: covered),
+                                   "the pointer over the inspector does not light the arrow under it")
+        state.setPosition(selected.position, for: selected.id)
+        try await settle(0.3)
+        print("Panels over the viewport: the Y arrow lights in the clear middle, not under the inspector")
     }
 }
 
