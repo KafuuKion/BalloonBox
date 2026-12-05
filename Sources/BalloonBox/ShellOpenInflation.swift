@@ -309,7 +309,7 @@ struct ShellOpenInflation: Sendable {
         let normalAir = s.endpointAir[Endpoint.allCases.firstIndex(of: .normal)!]
         guard let normalIndex = s.sampleAir.firstIndex(where: { $0 >= normalAir * (1 - 1e-12) }) else { return nil }
         self.normalIndex = normalIndex
-        guard let display = ShellOpenDisplay(snapshot: s.display, shell: shell) else { return nil }
+        guard let display = ShellOpenDisplay(snapshot: s.display, shell: shell, maxPhysics: s.samplePositions.last!) else { return nil }
         self.display = display
         collapseVolumes = s.collapseVolumes
         mouthArea = s.mouthArea

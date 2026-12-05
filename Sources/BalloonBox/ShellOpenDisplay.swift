@@ -45,6 +45,8 @@ struct ShellOpenDisplay: Sendable {
     private let bead: (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32])
     /// Triangles joining the bead to the walls, in the mesh's vertex numbering.
     private let joins: [UInt32]
+    /// The neck between Normal and MAX, faired (BX-44).
+    private let neck: ShellOpenNeck?
 
     var vertexCount: Int { 2 * stencil.vertexCount + bead.positions.count }
 
@@ -181,6 +183,16 @@ struct ShellOpenDisplay: Sendable {
         let innerRim = rim.map { ($0.0 + count, $0.1) }
         joins = Self.join(rim, outerBead, centre: loopCentre, existing: directed(rim).union(directed(outerBead))) +
             Self.join(innerRim, innerBead, centre: loopCentre, existing: directed(innerRim, reversed: true).union(directed(innerBead)))
+        neck = Self.neck(stencil: stencil, maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets,
+                         neighbours: fineNeighbours, centre: loopCentre, bead: bead.positions)
+    }
+
+    /// The neck's fairing from the drawn MAX, built the same way from a fit and from a snapshot.
+    private static func neck(stencil: SubdivisionStencil, maxPhysics: [SIMD3<Double>], maxOffsets: [SIMD3<Double>],
+                             neighbours: [[Int32]], centre: SIMD3<Double>, bead: [SIMD3<Float>]) -> ShellOpenNeck? {
+        guard let lip = bead.map(\.y).min() else { return nil }
+        let max = zip(stencil.apply(maxPhysics), maxOffsets).map { $0 + $1 }
+        return ShellOpenNeck(max: max, boundary: stencil.boundary, neighbours: neighbours, centre: centre, lip: Double(lip))
     }
 
     // MARK: Snapshots
@@ -214,8 +226,9 @@ struct ShellOpenDisplay: Sendable {
                  beadPositions: bead.positions, beadNormals: bead.normals, beadIndices: bead.indices, joins: joins)
     }
 
-    /// Rebuilds the display of a stored model over its membrane; nil when the snapshot does not fit it.
-    init?(snapshot s: Snapshot, shell: InflationShell) {
+    /// Rebuilds the display of a stored model over its membrane; nil when the snapshot does not fit it. `maxPhysics` is
+    /// the physics' pose at MAX.
+    init?(snapshot s: Snapshot, shell: InflationShell, maxPhysics: [SIMD3<Double>]) {
         let stencil = SubdivisionStencil(nodeCount: shell.rest.count, triangles: shell.triangles, boundary: shell.fixed, levels: s.levels)
         let count = stencil.vertexCount
         let vertexLimit = UInt32(2 * count + s.beadPositions.count)
@@ -232,7 +245,8 @@ struct ShellOpenDisplay: Sendable {
         lowerLogVolumes = s.lowerLogVolumes
         normalDrawn = s.normalDrawn
         corrections = zip(s.correctionLogVolumes, s.correctionOffsets).map { ($0, $1) }
-        let neighbours = s.smoothVertices.isEmpty ? [] : Self.neighbours(stencil.triangles, count: count)
+        guard maxPhysics.count == shell.rest.count else { return nil }
+        let neighbours = Self.neighbours(stencil.triangles, count: count)
         smoothing = (s.smoothVertices, s.smoothWeights)
         smoothingPlan = SmoothingPlan(vertices: s.smoothVertices, neighbours: neighbours)
         slackPuffed = s.slackPuffed
@@ -242,6 +256,8 @@ struct ShellOpenDisplay: Sendable {
         loopCentre = s.loopCentre
         bead = (s.beadPositions, s.beadNormals, s.beadIndices)
         joins = s.joins
+        neck = Self.neck(stencil: stencil, maxPhysics: maxPhysics, maxOffsets: s.correctionOffsets[1],
+                         neighbours: neighbours, centre: s.loopCentre, bead: s.beadPositions)
     }
 
     /// Per vertex, a third of the area of the triangles around it: each triangle's share, then per vertex the shares
@@ -346,6 +362,7 @@ struct ShellOpenDisplay: Sendable {
             let out = Rows(base: x.baseAddress!)
             Self.inChunks(x.count) { range in for v in range { out.base[v] = out.base[v] + offsets[v] } }
         }
+        if let neck { profiled("neck") { neck.apply(to: &surface, toMax: w) } }
         return surface
     }
 

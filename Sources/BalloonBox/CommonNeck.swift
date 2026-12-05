@@ -121,6 +121,57 @@ enum CommonNeck {
         }, pole + SIMD3(0, 0, lift))
     }
 
+    // MARK: Between Normal and MAX
+
+    /// The neck between Normal and MAX (BX-44, BB-D45). Normal holds a thin tube that turns into the body's flare, MAX a
+    /// dome that rounds up into a wide tube, and the same latex lies at quite different places along the two: Normal's
+    /// tube becomes MAX's dome. Blended point for point, Normal's bend and MAX's land on the same latex and fold the
+    /// blend into two pieces (a bulb on a cone). Instead each point of the latex goes to the same fraction of the neck's
+    /// length on both curves, moving from its fraction along Normal to its fraction along MAX; both curves are smooth
+    /// there, so every blend of them is.
+    struct Profile: Sendable {
+        /// Normal's and MAX's neck, (radius, height), at evenly spaced fractions of their length, lip first.
+        private let normal: [SIMD2<Double>]
+        private let max: [SIMD2<Double>]
+        private static let samples = 400
+
+        /// The profile of two curves through the same points of the latex, lip first, and each point's fraction of the
+        /// length along each (x Normal, y MAX).
+        static func make(normal: [SIMD2<Double>], max: [SIMD2<Double>]) -> (profile: Profile, fractions: [SIMD2<Double>]) {
+            let (n, nf) = even(normal), (m, mf) = even(max)
+            return (Profile(normal: n, max: m), zip(nf, mf).map { SIMD2($0, $1) })
+        }
+
+        private init(normal: [SIMD2<Double>], max: [SIMD2<Double>]) {
+            self.normal = normal
+            self.max = max
+        }
+
+        /// The point at `fraction` of the length on Normal (`toMax` 0), on MAX (1), or blended between them.
+        func point(at fraction: Double, toMax w: Double) -> SIMD2<Double> {
+            let u = Swift.min(Swift.max(fraction, 0), 1) * Double(Self.samples)
+            let i = Swift.min(Int(u), Self.samples - 1), t = u - Double(i)
+            let a = normal[i] + t * (normal[i + 1] - normal[i]), b = max[i] + t * (max[i + 1] - max[i])
+            return a + w * (b - a)
+        }
+
+        /// The curve at evenly spaced fractions of its length, and each of its points' fractions.
+        private static func even(_ curve: [SIMD2<Double>]) -> ([SIMD2<Double>], [Double]) {
+            var length = [0.0]
+            for i in curve.indices.dropFirst() { length.append(length[i - 1] + simd_distance(curve[i], curve[i - 1])) }
+            let total = Swift.max(length.last!, 1e-12)
+            var k = 0
+            let points = (0...samples).map { j -> SIMD2<Double> in
+                let s = Double(j) / Double(samples) * total
+                while k < curve.count - 2 && length[k + 1] < s { k += 1 }
+                guard curve.count > 1 else { return curve[0] }
+                let t = Swift.min(Swift.max((s - length[k]) / Swift.max(length[k + 1] - length[k], 1e-15), 0), 1)
+                return curve[k] + t * (curve[k + 1] - curve[k])
+            }
+            return (points, length.map { $0 / total })
+        }
+    }
+
     // MARK: Helpers
 
     /// Midsurface half width and half thickness of the flat neck at a height above the lip's bottom.
