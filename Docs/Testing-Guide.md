@@ -53,7 +53,7 @@ out="$(mktemp -d)"
 | --- | --- | --- |
 | 基础与打包 | `--self-check`、`--check-packaged-resources` | 无 |
 | 视口点选、拖动、旋转 | `--offscreen-check $out/shot.png` | 无 |
-| 布局与键盘导航 | `--offscreen-layout-check`、`--offscreen-workspace-navigation-check [depth.heic]` | 深度照片可选 |
+| 布局与键盘导航 | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图）；深度照片可选 |
 | 撤回与历史 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | |
 | USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check` | |
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |

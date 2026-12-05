@@ -10,7 +10,7 @@
 
 ## 视角和快捷键
 
-- 工作区获得键盘焦点时，`⌥⌘S`收起或展开「场景层级」，与工具栏按钮共用「切换场景层级」历史项。撤回时恢复两侧面板的可见状态和原宽度。
+- 工作区获得键盘焦点时，`⌥⌘S`收起或展开「场景层级」，与窗口顶部的「场景层级」按钮共用「切换场景层级」历史项；`⌥⌘I`同样切换检查器。撤回时恢复两侧面板的可见状态和原宽度。
 - Blender是默认鼠标预设。中键拖动环绕，Shift+中键拖动平移，Control+中键拖动缩放。既有Option+左键环绕也可使用。[Blender 5.0导航](https://docs.blender.org/manual/en/5.0/editors/3dview/navigate/navigation.html)
 - 在macOS「设置」或「视图导航」菜单的「导航设置」可切换Maya或编辑三项自定义鼠标绑定。Maya用Option+左键环绕、Option+中键平移、Option+右键拉近或拉远视点。Mouse 4跟随当前中键绑定和修饰键。自定义会提示重复、占用普通左/右键或Control+左键快捷菜单的组合。「恢复默认设置」切回Blender并重置自定义绑定。[Maya三键鼠标导航](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Basics/files/GUID-941480C1-9BDA-4DB3-8EA8-113A0D6FAF1F.htm)
 - 各鼠标预设共用同一套触控板操作。双指滑动环绕，Shift+双指滑动平移，捏合、滚轮或Control/Command+双指上下滑动缩放。方向键也可平移（每次24点），`+`或`=`拉近，`-`拉远，数字键盘的`+`和`-`同样可用。「视图导航」菜单可执行环绕、平移、缩放和聚焦选中物体。[Blender触控板](https://docs.blender.org/manual/en/4.4/getting_started/configuration/hardware.html#touchpad) · [Blender 5.0捏合实现](https://github.com/blender/blender/blob/v5.0.0/intern/ghost/intern/GHOST_SystemCocoa.mm#L1803-L1815)
