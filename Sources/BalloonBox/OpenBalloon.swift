@@ -274,7 +274,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let seconds: Double
         /// Of that, the dent solve's own (with the base at a new gas), seconds.
         let solveSeconds: Double
+        /// A drape (`ShellDent.wrap`, BX-50): the wall laid on the props as they stood, with no forces between them, so a
+        /// free prop inside it is held where it lies until a solved wall comes back (BB-D52).
+        var draped = false
     }
+
+    /// Whether the wall shown at `air` is a drape (BB-D52).
+    func drapes(at air: Double) -> Bool { lock.withLock { shownDent?.air == air && shownDent?.draped == true } }
 
     enum DentOutcome: Sendable {
         case dent(Dent)
@@ -392,6 +398,56 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
     }
 
+    /// The wall the scene shows (BB-D52): the dent, none for the undented wall, and the key of the request it answers.
+    /// An undo step keeps it, so the wall comes back with the props and the gas it was shown with.
+    struct ShownWall: Sendable {
+        let dent: Dent?
+        let key: [Double]?
+    }
+
+    var shownWall: ShownWall { lock.withLock { ShownWall(dent: shownDent, key: shownKey) } }
+
+    /// Shows `wall` again (undo, redo, a reopened project; BB-D52), and the next solve starts from it, as from the dent
+    /// it was: a wall wrapping a prop inside keeps it inside. A solve still running for the state left is not shown.
+    func restore(_ wall: ShownWall) {
+        let wraps = wall.dent.map { dent in dentModel?.enclosed(dent.result.obstacles, by: dent.result.wall).contains(true) == true } ?? false
+        lock.withLock {
+            if shownDent != nil || wall.dent != nil { dentRevision &+= 1 }
+            shownDent = wall.dent
+            shownKey = wall.key
+            lastDent = wall.dent?.result
+            lastResting = nil
+            lastWrap = wraps ? wall.dent?.result : nil
+            if !dentSolving { dentRequest = nil }
+        }
+    }
+
+    /// The shown wall's membrane nodes (membrane frame, metres) when a dent is shown at `air`, for a saved project
+    /// (BB-D52); nil when the undented wall is shown.
+    func savedWall(air: Double) -> [SIMD3<Float>]? {
+        lock.withLock { shownDent?.air == air ? shownDent?.result.wall.map(SIMD3<Float>.init) : nil }
+    }
+
+    /// Shows a saved wall, `nodes` as `savedWall` gave them, at `air` around `obstacles` (a reopened project, BB-D52):
+    /// the wall shown when the project was saved, wrapping or dented by the props as it was. False when the nodes do not
+    /// fit this balloon's membrane or the balloon at that gas cannot be built.
+    @discardableResult
+    func restoreWall(air: Double, nodes: [SIMD3<Float>], obstacles: [ShellDent.Obstacle]) -> Bool {
+        guard let dentModel, nodes.count == dentModel.shell.rest.count, let pose = pose(air: air),
+              let (drawn, drawing) = dentBase(air: air, pose: pose).map({ ($0.base.drawn, $0.drawing) }) ?? slackDrawing(air: air, pose: pose)
+        else { return false }
+        let wall = nodes.map(SIMD3<Double>.init)
+        let displacement = wall.indices.map { wall[$0] - drawn[$0] }
+        guard let mesh = dentedMesh(drawing, displacement: displacement, outside: obstacles) else { return false }
+        let result = dentModel.resting(wall: wall, displacement: displacement, obstacles: obstacles)
+        // Shown as laid on the props, as a drape is, until the next solve: a prop inside it stays where it was saved.
+        let dent = Dent(air: air, key: [], result: result, motions: [ShellDent.Motion?](repeating: nil, count: obstacles.count),
+                        mesh: mesh, contact: contactSurface(wall: wall, mesh: mesh), seconds: 0, solveSeconds: 0,
+                        draped: dentModel.enclosed(obstacles, by: wall).contains(true))
+        restore(ShownWall(dent: dent, key: nil))
+        return true
+    }
+
     /// Drops the shown dent: the wall is drawn undented.
     func clearDent() {
         lock.withLock {
@@ -441,7 +497,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             return slackOutcome(air: air, pose: pose, obstacles: obstacles, key: key, began: began)
         }
         let (base, drawing) = based
-        let start = lock.withLock { lastDent ?? lastWrap ?? lastResting }
+        var start = lock.withLock { lastDent ?? lastWrap ?? lastResting }
         let asked = obstacles.count
         var obstacles = obstacles
         // Nothing a prop does stops the gas (BX-49). Props held in place (fixed or dragged) press as far as the wall lets
@@ -451,8 +507,22 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         // wall show without a dent, crossing them, which a pause then marks (BX-23).
         // A wall around a prop (BX-50) the solve cannot follow, the gas going out faster than it finds the wall wrapping
         // it, is draped on it from the wall last shown instead, as when slack: the prop stays inside, and the next solve
-        // starts from the drape.
-        let wrap = lock.withLock { lastWrap }
+        // starts from the drape. So too a wall last shown around a free prop inside it (BB-D52), before any solve wrapped it.
+        var wrap = lock.withLock { lastWrap } ?? start.flatMap { dentModel.enclosed(obstacles, by: $0.wall).contains(true) ? $0 : nil }
+        // As the gas comes back, a wall around props inside it lets go of them once the wall the gas draws keeps each on
+        // its side without crossing it (BB-D52), as the undented wall lets go of a fixed prop it clears: the solve starts
+        // afresh from that wall, and where it finds no dent, a free prop rests on it in the rigid step. As the gas goes
+        // out, the wall closing on them keeps holding them (BB-D47).
+        let rising = lock.withLock { shownDent.map { air > $0.air } ?? false }
+        if rising, let around = wrap, dentModel.keepsSides(obstacles, of: around.wall, drawn: base.drawn) {
+            wrap = nil
+            start = nil
+            lock.withLock {
+                lastDent = nil
+                lastWrap = nil
+                lastResting = nil
+            }
+        }
         func draped() -> DentOutcome? {
             guard let wrap else { return nil }
             return wrapped(air: air, key: key, drawn: base.drawn, drawing: drawing, from: wrap.wall, obstacles: obstacles, began: began)
@@ -552,28 +622,18 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         let seconds = Date().timeIntervalSince(began)
         return .dent(Dent(air: air, key: key, result: result, motions: [ShellDent.Motion?](repeating: nil, count: obstacles.count),
-                          mesh: mesh, contact: contact, seconds: seconds, solveSeconds: seconds))
+                          mesh: mesh, contact: contact, seconds: seconds, solveSeconds: seconds, draped: true))
     }
 
     /// Slack (below P) the membrane has no equilibrium to dent: it is draped on the props from the wall last shown
     /// (`ShellDent.wrap`, BX-50), so a prop inside the balloon stays wrapped as the gas goes out, and the wall lets go of
     /// it as the gas comes back. Props are held where they are; a free one presses with its weight in the rigid step.
     private func slackOutcome(air: Double, pose: Pose, obstacles: [ShellDent.Obstacle], key: [Double], began: Date) -> DentOutcome {
-        guard let dentModel, let undented = undentedMesh(air: air) else {
+        guard let dentModel, undentedMesh(air: air) != nil else {
             lock.withLock { lastDent = nil }
             return .clear(air: air, key: key)
         }
-        let drawn = contactTopology.vertices.map { membranePoint(SIMD3<Double>(undented.positions[$0])) }
-        let drawing: DentDrawing
-        switch (model, pose.state) {
-        case (.shell(let shell), .shell(let p)):
-            guard let taut = shell.slackTaut(p, nodeCount: drawn.count) else { return .failed(air: air, key: key) }
-            drawing = .shell(taut)
-        case (.round, .round):
-            drawing = .round(undented)
-        default:
-            return .failed(air: air, key: key)
-        }
+        guard let (drawn, drawing) = slackDrawing(air: air, pose: pose) else { return .failed(air: air, key: key) }
         let start = lock.withLock { (lastDent ?? lastWrap ?? lastResting)?.wall } ?? drawn
         if let outcome = wrapped(air: air, key: key, drawn: drawn, drawing: drawing, from: start, obstacles: obstacles, began: began) {
             return outcome
@@ -585,6 +645,21 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             lastWrap = nil
         }
         return .clear(air: air, key: key)
+    }
+
+    /// Where a slack balloon (below P) draws its membrane's nodes, and what its dented mesh is drawn from.
+    private func slackDrawing(air: Double, pose: Pose) -> (drawn: [SIMD3<Double>], drawing: DentDrawing)? {
+        guard let undented = undentedMesh(air: air) else { return nil }
+        let drawn = contactTopology.vertices.map { membranePoint(SIMD3<Double>(undented.positions[$0])) }
+        switch (model, pose.state) {
+        case (.shell(let shell), .shell(let p)):
+            guard let taut = shell.slackTaut(p, nodeCount: drawn.count) else { return nil }
+            return (drawn, .shell(taut))
+        case (.round, .round):
+            return (drawn, .round(undented))
+        default:
+            return nil
+        }
     }
 
     /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas is published

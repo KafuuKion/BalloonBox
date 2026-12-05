@@ -488,6 +488,14 @@ enum PropRigidDynamics {
         }
     }
 
+    /// Whether `prop`'s centre lies inside the wall `balloon` shows at its gas, by the test this step meets the wall with
+    /// (BB-D48), so a denting wall's solve takes the props this step keeps inside as inside too (BB-D52).
+    static func isInside(_ prop: SceneObject, inflatable balloon: SceneObject) -> Bool {
+        guard balloon.kind.roundOpenBalloon != nil, let body = Body(prop, isManipulated: false, isCompliant: false),
+              let wall = Body(balloon, isManipulated: false, isCompliant: false) else { return false }
+        return isInside(body, wall)
+    }
+
     /// Whether a prop's centre lies inside an inflatable's wall (BB-D48): the ray from it straight away from the mouth
     /// crosses the wall an odd number of times. Heading away from the mouth, the ray never passes through the opening
     /// there, so a centre below the mouth, or in the hole of a Donut, reads as outside.

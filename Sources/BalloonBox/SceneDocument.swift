@@ -443,6 +443,39 @@ struct SceneDocument: Codable, Equatable, Sendable {
             }
         }
 
+        /// An inflatable balloon's wall as shown when saved, dented or wrapped round props (BB-D52): its gas and its
+        /// membrane nodes, membrane frame, metres, as little-endian 32-bit floats x, y, z. Reopened, the wall is shown as
+        /// saved instead of undented through the props. Optional: older files have none, and older apps ignore the key.
+        struct OpenWall: Codable, Equatable, Sendable {
+            let objectID: UUID
+            let air: Double
+            let nodes: Data
+
+            init(objectID: UUID, air: Double, nodes: [SIMD3<Float>]) {
+                self.objectID = objectID
+                self.air = air
+                var data = Data(capacity: nodes.count * 12)
+                for node in nodes {
+                    for value in [node.x, node.y, node.z] {
+                        withUnsafeBytes(of: value.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+                    }
+                }
+                self.nodes = data
+            }
+
+            var points: [SIMD3<Float>] {
+                let values = nodes.withUnsafeBytes { raw in
+                    (0..<raw.count / 4).map { Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 4 * $0, as: UInt32.self))) }
+                }
+                return Swift.stride(from: 0, to: values.count - 2, by: 3).map { SIMD3(values[$0], values[$0 + 1], values[$0 + 2]) }
+            }
+
+            fileprivate var isValid: Bool {
+                air.isFinite && air > 0 && !nodes.isEmpty && nodes.count % 12 == 0
+                    && points.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
+            }
+        }
+
         let remainder: Float
         let bodies: [Body]
         let membranes: [Membrane]
@@ -459,6 +492,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
         /// Local forces kept, not acting, while their balloon is free or its local membrane is off.
         /// Optional: older files have none, and older apps ignore the key.
         let parkedSurfaceForces: [ImportedSurfaceForceState]?
+        let openWalls: [OpenWall]?
 
         init(remainder: Float, bodies: [Body], membranes: [Membrane], platforms: [Platform],
              photoConfiguration: PhotoConfiguration?, panelLayout: WorkspacePanelActions.Layout?,
@@ -468,7 +502,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
              importedSurfaceSculpts: [ImportedSurfaceSculptState]? = nil,
              importedSurfaceAnchors: [ImportedSurfaceAnchor.Record]? = nil,
              roundHeldPads: [RoundHeldPadState]? = nil,
-             parkedSurfaceForces: [ImportedSurfaceForceState]? = nil) {
+             parkedSurfaceForces: [ImportedSurfaceForceState]? = nil, openWalls: [OpenWall]? = nil) {
             self.remainder = remainder
             self.bodies = bodies
             self.membranes = membranes
@@ -483,6 +517,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.importedSurfaceAnchors = importedSurfaceAnchors
             self.roundHeldPads = roundHeldPads
             self.parkedSurfaceForces = parkedSurfaceForces
+            self.openWalls = openWalls
         }
 
         var requiredImportedPropIDs: Set<UUID> {
@@ -565,6 +600,8 @@ struct SceneDocument: Codable, Equatable, Sendable {
                 } &&
                 (requiredProps.isEmpty || !imported.isEmpty || doublePresses.contains { $0.state.hasObliqueWall }) && Set(requiredProps).count == requiredProps.count &&
                 requiredProps.allSatisfy { kinds[$0] == .usdProp } &&
+                Set((openWalls ?? []).map(\.objectID)).count == (openWalls ?? []).count &&
+                (openWalls ?? []).allSatisfy { kinds[$0.objectID] == .roundOpenBalloon && $0.isValid } &&
                 (photoConfiguration?.isValid(for: kinds) ?? true) &&
                 (panelLayout?.isValid ?? true)
         }
