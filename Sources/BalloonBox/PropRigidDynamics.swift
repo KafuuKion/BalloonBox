@@ -204,6 +204,21 @@ enum PropRigidDynamics {
         var reversed: Self { Self(normal: -normal, depth: depth, point: point) }
     }
 
+    /// A prop's mass, its inertia about its origin along its own axes, and how far its surface reaches from the origin,
+    /// as this step takes them, so a denting wall moves it with the same (BB-D39).
+    static func massProperties(of object: SceneObject) -> (mass: Double, inertia: SIMD3<Double>, reach: Double)? {
+        guard let body = Body(object, isManipulated: false, isCompliant: false), body.inverseMass > 0 else { return nil }
+        let mass = 1 / body.inverseMass
+        let inertia = Point(1 / body.inverseInertia.x, 1 / body.inverseInertia.y, 1 / body.inverseInertia.z)
+        let reach: Double
+        switch body.shape {
+        case .sphere(let radius): reach = radius
+        case .box(let box): reach = simd_length(simd_abs(box.center) + box.half)
+        case .mesh(let mesh): reach = mesh.surfaceVertices.reduce(0) { max($0, simd_length(Point($1))) }
+        }
+        return (mass, inertia, reach)
+    }
+
     static func finitePlacementMesh(for object: SceneObject) -> ImportedRigidContact? {
         switch object.kind {
         case .imported(let model):
@@ -244,15 +259,22 @@ enum PropRigidDynamics {
         return affected
     }
 
+    /// One step of the free props. `heldIDs` are free props a denting wall carries (BB-D39): its solve moves them, and
+    /// here they stand still and push others like a dragged prop.
+    /// Returns the props that met an inflatable balloon's wall (BB-D39).
+    @discardableResult
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
-                        compliantBalloonIDs: Set<UUID> = []) {
-        guard objects.contains(where: { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID })
-        else { return }
+                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) -> Set<UUID> {
+        guard objects.contains(where: {
+            !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID && !heldIDs.contains($0.id)
+        }) else { return [] }
         var bodies = objects.map {
-            Body($0, isManipulated: $0.id == manipulatedID, isCompliant: compliantBalloonIDs.contains($0.id))
+            Body($0, isManipulated: $0.id == manipulatedID || heldIDs.contains($0.id),
+                 isCompliant: compliantBalloonIDs.contains($0.id))
         }
         let movable = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
-        guard !movable.isEmpty else { return }
+        guard !movable.isEmpty else { return [] }
+        var metWalls: Set<UUID> = []
 
         let travelRatio = movable.reduce(0.0) { largest, index in
             guard let body = bodies[index] else { return largest }
@@ -291,6 +313,7 @@ enum PropRigidDynamics {
                         resolve(contact, between: &body, and: &obstacle)
                         bodyBounds = body.boundsInScene()
                         foundContact = true
+                        if objects[other].kind.roundOpenBalloon != nil { metWalls.insert(objects[index].id) }
                         if obstacle.inverseMass > 0 {
                             bodies[other] = obstacle
                             sceneBounds[other] = obstacle.boundsInScene()
@@ -315,6 +338,7 @@ enum PropRigidDynamics {
         }
         for index in movable { bodies[index]?.store(in: &objects[index]) }
         for index in touchedBalloons { bodies[index]?.store(in: &objects[index]) }
+        return metWalls
     }
 
     private static func floorContact(_ body: Body) -> Contact? {
