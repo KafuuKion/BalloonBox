@@ -668,7 +668,7 @@ struct ShellDent: Sendable {
     enum Failure: Error {
         /// The props cross the wall at the start and pushing the wall out of them did not clear it.
         case crossing
-        /// No valid state on the way (Gent's limit, a flipped triangle).
+        /// No valid state on the way (a flipped triangle), or no time left.
         case noEquilibrium
         /// A loaded prop sank past `slideLimit`: the wall does not hold it up.
         case slides
@@ -968,7 +968,7 @@ struct ShellDent: Sendable {
     /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Nil when the props are
     /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
     /// seconds, for this and the retry together; the result is then the last iterate, clear of the props but not
-    /// converged. A start that fails (a dent from another gas past Gent's limit here, or one leading the wall to give
+    /// converged. A start that fails (a dent from another gas leading the wall through itself here, or one leading the wall to give
     /// way) is dropped once for the contact-free wall. With `yielding` (BX-49), a dent the balloon gives way into is
     /// returned, marked `gaveWay`, when neither try finds one it holds, unless it folds the wall through itself: props
     /// held in place then still have a wall clear of them, the one from the warm start first, as it carries on from the
@@ -1236,17 +1236,15 @@ struct ShellDent: Sendable {
 
 
 extension ShellDent {
-    /// The Gent energy of triangle `t` with its nodes at p0, p1, p2 (as `InflationShell` has it); nil past Gent's limit
-    /// or for a flipped triangle.
+    /// The Gent energy of triangle `t` with its nodes at p0, p1, p2 (as `InflationShell` has it, past Gent's limit as
+    /// `GentTail`); nil for a flipped triangle.
     func elasticEnergy(_ t: Int, _ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ p2: SIMD3<Double>) -> Double? {
         let a = wa[t], b = wb[t]
         let f0 = a.x * p0 + a.y * p1 + a.z * p2, f1 = b.x * p0 + b.y * p1 + b.z * p2
         let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
         let j = c11 * c22 - c12 * c12
         guard j > 1e-18 else { return nil }
-        let q = 1 - (c11 + c22 + 1 / j - 3) / shell.limit
-        guard q > 1e-9 else { return nil }
-        return scale[t] * -0.5 * shell.limit * Foundation.log(q)
+        return scale[t] * 0.5 * shell.limit * GentTail.log(1 - (c11 + c22 + 1 / j - 3) / shell.limit).value
     }
 
     /// The same with its gradient over the three nodes and, into `hessian` when given, its nine 3×3 blocks by node pair
@@ -1259,11 +1257,10 @@ extension ShellDent {
         let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
         let j = c11 * c22 - c12 * c12
         guard j > 1e-18 else { return nil }
-        let q = 1 - (c11 + c22 + 1 / j - 3) / limit
-        guard q > 1e-9 else { return nil }
+        let g = GentTail.log(1 - (c11 + c22 + 1 / j - 3) / limit)
         let s = scale[t]
-        let energy = s * -0.5 * limit * Foundation.log(q)
-        let w1 = s * 0.5 / q, w2 = s * 0.5 / (limit * q * q)
+        let energy = s * 0.5 * limit * g.value
+        let w1 = s * -0.5 * g.first, w2 = s * 0.5 * g.second / limit
         let jj = j * j
         // I1 against (C11, C22, C12).
         let di = SIMD3<Double>(1 - c22 / jj, 1 - c11 / jj, 2 * c12 / jj)
@@ -2109,7 +2106,7 @@ private struct DentContext {
     // MARK: Energy
 
     /// Active triangle `a`'s elastic energy and volume, and its share of their gradients and second derivatives over
-    /// the region's unknowns. A NaN energy marks a triangle past Gent's limit or flipped.
+    /// the region's unknowns. A NaN energy marks a flipped triangle.
     private static func triangle(_ a: Int, model: ShellDent, triangle t: Int, x: [SIMD3<Double>], local: [Int32],
                                  turn: [simd_double3x3], places: [Int32], starts: [Int],
                                  blocks: UnsafeMutablePointer<simd_double3x3>?, energy: UncheckedSendableBuffer<Double>,
@@ -2168,8 +2165,8 @@ private struct DentContext {
     }
 
     /// Elastic, balance, slide and barrier energy with their gradient over the unknowns, the volume with its
-    /// derivatives, and (with `hessian`) the second derivatives (the barrier's as Gauss–Newton). Nil past Gent's limit,
-    /// for a flipped triangle, or with the wall touching or crossing a prop.
+    /// derivatives, and (with `hessian`) the second derivatives (the barrier's as Gauss–Newton). Nil for a flipped
+    /// triangle, or with the wall touching or crossing a prop.
     func assemble(_ s: State, hessian wantHessian: Bool, contact: Bool = true) -> System? {
         let (x, y) = positions(s)
         let count = pattern.unknownCount
