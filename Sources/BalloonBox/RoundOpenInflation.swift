@@ -387,7 +387,9 @@ struct RoundOpenInflation: Sendable {
     }
 
     private func lathe(_ meridian: [SIMD2<Double>]) -> (rings: [[SIMD3<Double>]], pole: SIMD3<Double>) {
-        let rings = meridian.dropLast().map { point in columns.map { SIMD3(point.x * cos($0), point.x * sin($0), point.y) } }
+        // Each column's turn once, not once a ring (a pumped dent builds the mesh at every new gas, BB-D37).
+        let turns = columns.map { SIMD2(cos($0), sin($0)) }
+        let rings = meridian.dropLast().map { point in turns.map { SIMD3(point.x * $0.x, point.x * $0.y, point.y) } }
         return (rings, SIMD3(0, 0, meridian.last!.y))
     }
 
@@ -451,7 +453,8 @@ struct RoundOpenInflation: Sendable {
     var lipRingCount: Int { lip.count }
     var ringCount: Int { lip.count + Self.membraneRingCount }
 
-    /// Both walls and the rim end as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin.
+    /// Both walls and the rim end as one closed mesh in BalloonBox axes (Y up), metres, mouth at the origin. Built at
+    /// every new gas a pumped dent reaches (BB-D37), so it writes straight into its arrays.
     func mesh(_ pose: Pose) -> PhotoMesh {
         let surface = midsurface(pose)
         let rings = lip + surface.rings
@@ -459,13 +462,14 @@ struct RoundOpenInflation: Sendable {
         let membraneThickness = thickness(pose)
         let n = columns.count
         let ringCount = rings.count
-        func point(_ k: Int, _ j: Int) -> SIMD3<Double> { k < ringCount ? rings[k][(j + n) % n] : surface.pole }
         // Midsurface normals from central differences along the ring and the meridian.
         var normals = [SIMD3<Double>](repeating: .zero, count: ringCount * n)
         for k in 0..<ringCount {
+            let ring = rings[k], lower = rings[Swift.max(k - 1, 0)]
+            let upper = k + 1 < ringCount ? rings[k + 1] : nil
             for j in 0..<n {
-                let around = point(k, j + 1) - point(k, j - 1)
-                let up = (k + 1 <= ringCount ? point(k + 1, j) : point(k, j)) - point(Swift.max(k - 1, 0), j)
+                let around = ring[j + 1 < n ? j + 1 : 0] - ring[j > 0 ? j - 1 : n - 1]
+                let up = (upper?[j] ?? surface.pole) - lower[j]
                 let normal = simd_cross(around, up)
                 normals[k * n + j] = simd_length_squared(normal) > 0 ? simd_normalize(normal) : .zero
             }
@@ -476,50 +480,57 @@ struct RoundOpenInflation: Sendable {
         let sign: Double = simd_dot(normals[widest * n], SIMD3(probe.x, probe.y, 0)) >= 0 ? 1 : -1
         let poleNormal = SIMD3<Double>(0, 0, 1)
 
-        var positions: [SIMD3<Float>] = []
-        var vertexNormals: [SIMD3<Float>] = []
-        positions.reserveCapacity(2 * (ringCount * n + 1))
-        vertexNormals.reserveCapacity(positions.capacity)
+        let wallSize = ringCount * n + 1
+        var positions = [SIMD3<Float>](repeating: .zero, count: 2 * wallSize)
+        var vertexNormals = [SIMD3<Float>](repeating: .zero, count: 2 * wallSize)
         func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
-        for wall in [1.0, -1.0] {
+        for (w, wall) in [1.0, -1.0].enumerated() {
             for k in 0..<ringCount {
                 let h = k < lipCount ? Self.wallThickness : membraneThickness[Swift.min(k - lipCount, membraneThickness.count - 1)]
+                let ring = rings[k]
                 for j in 0..<n {
                     let normal = sign * normals[k * n + j]
-                    positions.append(app(rings[k][j] + wall * h / 2 * normal))
-                    vertexNormals.append(app(wall * normal))
+                    positions[w * wallSize + k * n + j] = app(ring[j] + wall * h / 2 * normal)
+                    vertexNormals[w * wallSize + k * n + j] = app(wall * normal)
                 }
             }
-            positions.append(app(surface.pole + wall * membraneThickness.last! / 2 * poleNormal))
-            vertexNormals.append(app(wall * poleNormal))
+            positions[w * wallSize + ringCount * n] = app(surface.pole + wall * membraneThickness.last! / 2 * poleNormal)
+            vertexNormals[w * wallSize + ringCount * n] = app(wall * poleNormal)
         }
-        let wallSize = UInt32(ringCount * n + 1)
-        var indices: [UInt32] = []
-        indices.reserveCapacity(2 * 6 * ringCount * n + 6 * n)
         func index(_ wall: Int, _ k: Int, _ j: Int) -> UInt32 {
-            UInt32(wall) * wallSize + (k == ringCount ? UInt32(ringCount * n) : UInt32(k * n + (j + n) % n))
+            UInt32(wall * wallSize + (k == ringCount ? ringCount * n : k * n + (j + n) % n))
         }
         // Choose the winding that makes the outer wall's faces agree with its outward normals.
         let a = positions[Int(index(0, widest, 0))], b = positions[Int(index(0, widest, 1))]
         let c = positions[Int(index(0, widest + 1, 0))]
         let outwardWinding = simd_dot(simd_cross(b - a, c - a), vertexNormals[Int(index(0, widest, 0))]) > 0
-        func quad(_ wall: Int, _ k: Int, _ j: Int, flip: Bool) {
-            let p00 = index(wall, k, j), p01 = index(wall, k, j + 1), p10 = index(wall, k + 1, j), p11 = index(wall, k + 1, j + 1)
-            if k + 1 == ringCount {
-                indices += flip ? [p00, p10, p01] : [p00, p01, p10]
-            } else {
-                indices += flip ? [p00, p10, p11, p00, p11, p01] : [p00, p01, p11, p00, p11, p10]
+        let count = 2 * (6 * (ringCount - 1) * n + 3 * n) + 6 * n
+        let indices = [UInt32](unsafeUninitializedCapacity: count) { buffer, written in
+            var at = 0
+            func put(_ v: UInt32) { buffer[at] = v; at += 1 }
+            for wall in 0..<2 {
+                let flip = (wall == 0) != outwardWinding
+                for k in 0..<ringCount {
+                    for j in 0..<n {
+                        let p00 = index(wall, k, j), p01 = index(wall, k, j + 1), p10 = index(wall, k + 1, j), p11 = index(wall, k + 1, j + 1)
+                        if k + 1 == ringCount {
+                            if flip { put(p00); put(p10); put(p01) } else { put(p00); put(p01); put(p10) }
+                        } else if flip {
+                            put(p00); put(p10); put(p11); put(p00); put(p11); put(p01)
+                        } else {
+                            put(p00); put(p01); put(p11); put(p00); put(p11); put(p10)
+                        }
+                    }
+                }
             }
-        }
-        for wall in 0..<2 {
-            let flip = (wall == 0) != outwardWinding
-            for k in 0..<ringCount { for j in 0..<n { quad(wall, k, j, flip: flip) } }
-        }
-        // The material end at the rim joins the two walls.
-        let rimFlip = !outwardWinding
-        for j in 0..<n {
-            let o0 = index(0, 0, j), o1 = index(0, 0, j + 1), i0 = index(1, 0, j), i1 = index(1, 0, j + 1)
-            indices += rimFlip ? [o0, o1, i1, o0, i1, i0] : [o0, i1, o1, o0, i0, i1]
+            // The material end at the rim joins the two walls.
+            let rimFlip = !outwardWinding
+            for j in 0..<n {
+                let o0 = index(0, 0, j), o1 = index(0, 0, j + 1), i0 = index(1, 0, j), i1 = index(1, 0, j + 1)
+                if rimFlip { put(o0); put(o1); put(i1); put(o0); put(i1); put(i0) } else { put(o0); put(i1); put(o1); put(o0); put(i0); put(i1) }
+            }
+            precondition(at == count)
+            written = at
         }
         return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals)
     }

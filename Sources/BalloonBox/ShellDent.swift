@@ -555,12 +555,36 @@ struct ShellDent: Sendable {
         for pass in 1...Self.framePasses {
             let turned = (0..<n).filter { near[$0] && apart($0, Self.frameSpread) }
             guard !turned.isEmpty else { break }
-            let wider = turned.map { i -> simd_double3x3 in
-                var seen: Set<Int32> = [Int32(i)], ring: [Int32] = [Int32(i)]
-                for _ in 0..<(Self.frameRings * pass) {
-                    ring = ring.flatMap { neighbours[Int($0)] }.filter { seen.insert($0).inserted }
+            // A wider frame reads only the two shapes, so they are worked out in parallel (a Treble's eye refits hundreds
+            // at every gas, BB-D37), each over its rings gathered in ascending order as before, so they come out the same.
+            let rings = Self.frameRings * pass, share = 4
+            var wider = [simd_double3x3](repeating: matrix_identity_double3x3, count: turned.count)
+            wider.withUnsafeMutableBufferPointer { buffer in
+                let out = UncheckedSendableBuffer(buffer)
+                DispatchQueue.concurrentPerform(iterations: (turned.count + share - 1) / share) { part in
+                    var mark = [Int](repeating: -1, count: n)
+                    var seen: [Int32] = [], ring: [Int32] = [], next: [Int32] = []
+                    for k in (part * share)..<Swift.min(turned.count, (part + 1) * share) {
+                        let i = turned[k]
+                        mark[i] = k
+                        seen.removeAll(keepingCapacity: true)
+                        ring.removeAll(keepingCapacity: true)
+                        ring.append(Int32(i))
+                        for _ in 0..<rings {
+                            next.removeAll(keepingCapacity: true)
+                            for r in ring {
+                                for j in neighbours[Int(r)] where mark[Int(j)] != k {
+                                    mark[Int(j)] = k
+                                    next.append(j)
+                                }
+                            }
+                            seen += next
+                            swap(&ring, &next)
+                        }
+                        seen.sort()
+                        out.buffer[k] = DentContext.frame(i, model: self, physics: physics, drawn: drawn, ring: seen)
+                    }
                 }
-                return DentContext.frame(i, model: self, physics: physics, drawn: drawn, ring: seen.filter { $0 != Int32(i) }.sorted())
             }
             for (k, i) in turned.enumerated() { frames[i] = wider[k] }
         }
@@ -596,6 +620,8 @@ struct ShellDent: Sendable {
         /// allows: the whole balloon bends over on its neck): kept only by a solve that yields (BX-49), as the nearest
         /// the model comes. A dent that folds the wall through itself is never kept.
         var gaveWay = false
+        /// The damping Newton's first step took, over the mean diagonal: where the next solve's first step looks first.
+        var damping = 0.0
 
         /// The largest move, metres.
         var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
@@ -697,6 +723,7 @@ struct ShellDent: Sendable {
 
     private func solveOnce(base: Base, obstacles: [Obstacle], start: Dent?, budget: Double, tolerance: Double) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
+        let damping = start?.damping ?? 0
         let plain = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin)
         guard !plain.clearWithoutDent() else { return nil }
         // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
@@ -711,7 +738,10 @@ struct ShellDent: Sendable {
             }
         }
         let state = plain.state(from: start)
-        if plain.admits(state) { countProfiled("start: same dent", 1); return try plain.run(from: state, budget: budget, tolerance: tolerance) }
+        if plain.admits(state) {
+            countProfiled("start: same dent", 1)
+            return try plain.run(from: state, budget: budget, tolerance: tolerance, damping: damping)
+        }
         // At a new gas the same dent may reach into the props (the wall grew into them), and a prop moved since may
         // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
         // a prop that moved, and carries the dent with the base elsewhere; failing that, the last dented wall where it
@@ -720,10 +750,13 @@ struct ShellDent: Sendable {
             let predicted = plain.state(predicting: start)
             if plain.admits(predicted) {
                 countProfiled("start: predicted", 1)
-                return try plain.run(from: predicted, budget: budget, tolerance: tolerance)
+                return try plain.run(from: predicted, budget: budget, tolerance: tolerance, damping: damping)
             }
             let held = plain.state(holding: start)
-            if plain.admits(held) { countProfiled("start: same wall", 1); return try plain.run(from: held, budget: budget, tolerance: tolerance) }
+            if plain.admits(held) {
+                countProfiled("start: same wall", 1)
+                return try plain.run(from: held, budget: budget, tolerance: tolerance, damping: damping)
+            }
         }
         // A prop the wall passes into starts backed out and is driven in: from where it was at the last solve, which
         // that dent cleared, or else out along the wall's normal.
@@ -742,7 +775,10 @@ struct ShellDent: Sendable {
                     let along = obstacles[o].load == .zero ? simd_length(moves[o]) : Swift.max(0, simd_dot(moves[o], backed.directions[o]))
                     backedState.shifts[k] = -along
                 }
-                if backed.admits(backedState) { countProfiled("start: prop driven in", 1); return try backed.run(from: backedState, budget: budget, tolerance: tolerance) }
+                if backed.admits(backedState) {
+                    countProfiled("start: prop driven in", 1)
+                    return try backed.run(from: backedState, budget: budget, tolerance: tolerance, damping: damping)
+                }
             }
             return nil
         }
@@ -2051,8 +2087,13 @@ private struct DentContext {
         return state
     }
 
-    /// Newton from `state`, which must be admissible.
-    func run(from start: State, budget: Double, tolerance: Double) throws -> ShellDent.Dent {
+    /// The damping tried after `d` is refused.
+    static func raised(_ d: Double) -> Double { Swift.max(1e-8, d * 10) }
+
+    /// Newton from `state`, which must be admissible. `guess` is the damping the last solve's first step took, where
+    /// this one's first step looks first (BB-D37).
+    func run(from start: State, budget: Double, tolerance: Double, damping guess: Double = 0) throws -> ShellDent.Dent {
+        let raised = Self.raised
         let began = Date()
         var context = self
         let atmosphere = InflationShell.atmosphere, air = base.freeAir
@@ -2079,7 +2120,7 @@ private struct DentContext {
             return norm(r) <= tolerance * (abs(p) + 1_000) * norm(s.volumeGradient)
         }
         var current = residual(system)
-        var iterations = 0, damping = 0.0
+        var iterations = 0, damping = 0.0, needed = 0.0
         var done = converged(system, current)
         let factorizer = topology.factorizer
         while !done && iterations < 100 && Date().timeIntervalSince(began) < budget {
@@ -2102,15 +2143,53 @@ private struct DentContext {
                 diagonalCount += 1
             }
             let diagonal = diagonalSum / Double(Swift.max(diagonalCount, 1))
-            var accepted = false
-            while damping < 1e9 {
+            // The step at damping `d`, nil where the damped matrix with the gas's term is not positive definite (then a
+            // descent direction is not certain). Damping adds to every diagonal, so a matrix refused at `d` is refused at
+            // any less, and one taken at `d` at any more.
+            func tried(_ d: Double) -> [Double]? {
                 var regularized = matrix
-                if damping > 0 { for slot in pattern.diagonal { regularized[slot] += damping * diagonal } }
+                if d > 0 { for slot in pattern.diagonal { regularized[slot] += d * diagonal } }
                 guard let step = profiled("factor", { factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha) }),
                       step.allSatisfy(\.isFinite), dot(step, current) < 0 else {
-                    countProfiled("retries", 1); damping = Swift.max(1e-8, damping * 10)
+                    countProfiled("retries", 1)
+                    return nil
+                }
+                return step
+            }
+            // The first step takes the least damping on the ladder (0, then 1e-8 up tenfold) whose matrix is taken, as
+            // climbing it from 0 does, but after 0 looks where the last solve's first step ended (`guess`), as interior-
+            // point solvers start their inertia correction from the last one (IPOPT); pumped on, the next ends there too
+            // (BB-D37). Refused one rung below `guess`, every lower rung is refused too, so `guess` is next; taken there,
+            // the rungs below it are tried down until one is refused.
+            var known: (damping: Double, step: [Double])?
+            if iterations == 1, guess > 0 {
+                var rungs = [0.0]
+                while rungs.last! < guess { rungs.append(raised(rungs.last!)) }
+                let top = rungs.count - 1
+                if let undamped = tried(0) {
+                    known = (0, undamped)
+                } else if top > 1, let below = tried(rungs[top - 1]) {
+                    known = (rungs[top - 1], below)
+                    var rung = top - 2
+                    while rung > 0, let lower = tried(rungs[rung]) {
+                        known = (rungs[rung], lower)
+                        rung -= 1
+                    }
+                }
+                damping = known?.damping ?? rungs[top]
+            }
+            var accepted = false
+            while damping < 1e9 {
+                let step: [Double]
+                if let known, known.damping == damping {
+                    step = known.step
+                } else if let taken = tried(damping) {
+                    step = taken
+                } else {
+                    damping = raised(damping)
                     continue
                 }
+                known = nil
                 let slope = dot(step, current)
                 var move = State(dent: region.indices.map { SIMD3(step[3 * $0], step[3 * $0 + 1], step[3 * $0 + 2]) },
                                  shifts: (0..<pattern.shiftRows).map { step[nodeUnknowns + $0] })
@@ -2150,12 +2229,14 @@ private struct DentContext {
                     factor /= 2
                 }
                 if accepted {
+                    if iterations == 1 { needed = damping }
                     // Lowered gently: a wall that needs damping (a crease under compression) needs it again next step,
                     // and every refused try costs a factorization.
                     damping = damping < 1e-7 ? 0 : damping / 2
                     break
                 }
-                countProfiled("retries", 1); damping = Swift.max(1e-8, damping * 10)
+                countProfiled("retries", 1)
+                damping = raised(damping)
             }
             if !accepted { break }
             // A loaded prop the wall does not hold up slides away along its load.
@@ -2200,7 +2281,7 @@ private struct DentContext {
                               volume: system.volume, pressure: atmosphere * (air / system.volume - 1), shifts: shifts,
                               iterations: iterations, regionNodes: prepared.freeCount, converged: done, gap: system.gap,
                               forces: system.forces, obstacles: solved, motions: motions,
-                              wall: base.drawn.indices.map { base.drawn[$0] + displacement[$0] })
+                              wall: base.drawn.indices.map { base.drawn[$0] + displacement[$0] }, damping: needed)
     }
 }
 
