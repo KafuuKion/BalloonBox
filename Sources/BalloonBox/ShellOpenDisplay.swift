@@ -127,33 +127,13 @@ struct ShellOpenDisplay: Sendable {
         smoothing = (region.map(Int32.init), region.map { 1 - Double(level[$0]) / Double(Self.smoothingRings + 1) })
         smoothingPlan = SmoothingPlan(vertices: smoothing.vertices, neighbours: fineNeighbours)
 
-        // Slack: P as drawn, and each of its points carried to D: scaled by the walls' extents above the cut, then
-        // onto D's outer wall, then settled where that bridged a notch of D's outline (`bridgesSettled`). The cut
-        // loop stays on the bead.
+        // Slack: P as drawn, and each of its points carried to D (`deflated`).
         let puffedDrawn = targets[.puffed]!
         corners = Corners(stencil.triangles, count: stencil.vertexCount)
         restArea = Self.vertexAreas(puffedDrawn, stencil, corners)
-        func extent(_ wall: ShellWalls.Wall) -> SIMD3<Double> {
-            wall.vertices.reduce(SIMD3<Double>(0, 0, cut)) { SIMD3(Swift.max($0.x, abs($1.x)), Swift.max($0.y, abs($1.y)), Swift.max($0.z, $1.z)) }
-        }
-        let from = extent(outer[.puffed]!), to = extent(outer[.deflated]!)
-        let scale = SIMD3(to.x / from.x, to.y / from.y, (to.z - cut) / (from.z - cut))
-        let deflatedSurface = surfaces[.deflated]!
-        let scaled = puffedDrawn.indices.map { v in
-            stencil.boundary[v] ? puffedDrawn[v] : SIMD3(puffedDrawn[v].x * scale.x, puffedDrawn[v].y * scale.y, cut + (puffedDrawn[v].z - cut) * scale.z)
-        }
-        var deflated = scaled
-        deflated.withUnsafeMutableBufferPointer { buffer in
-            let out = Rows(base: buffer.baseAddress!)
-            DispatchQueue.concurrentPerform(iterations: 16) { chunk in
-                for v in stride(from: chunk, to: scaled.count, by: 16) where !stencil.boundary[v] {
-                    out.base[v] = deflatedSurface.closest(to: scaled[v]).point
-                }
-            }
-        }
         slackPuffed = puffedDrawn
-        slackDeflated = Self.bridgesSettled(deflated, from: scaled, triangles: stencil.triangles, fixed: stencil.boundary,
-                                            neighbours: fineNeighbours, onto: deflatedSurface)
+        slackDeflated = Self.deflated(from: puffedDrawn, scale: Self.slackScale(puffed: outer[.puffed]!, deflated: outer[.deflated]!, cut: cut),
+                                      cut: cut, stencil: stencil, neighbours: fineNeighbours, onto: surfaces[.deflated]!)
         let loop = stencil.boundary.indices.filter { stencil.boundary[$0] }
         let loopCentre = loop.reduce(SIMD3<Double>.zero) { $0 + puffedDrawn[$1] } / Double(Swift.max(loop.count, 1))
         self.loopCentre = loopCentre
@@ -855,8 +835,8 @@ struct ShellOpenDisplay: Sendable {
     /// Settles the slack D where taking each scaled P point's nearest point on D bridged a notch of D's outline: beside
     /// a waist of the flat D the scaled P lies outside it, and neighbouring points snap to the notch's two sides, so
     /// their triangles span the notch as a fan of slivers with a sharp corner (Treble's waists under the curl and
-    /// above the lower lobe). Seeds are the corners of triangles with an edge over three times as long as on the scaled
-    /// P (`from`), and of neighbouring triangles facing apart.
+    /// above the lower lobe). Seeds are the corners of triangles with an edge over `bridgeStretch` times as long as on
+    /// the scaled P (`from`), and of neighbouring triangles facing apart.
     static func bridgesSettled(_ x: [SIMD3<Double>], from start: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool],
                                neighbours: [[Int32]], onto surface: TriangleTree) -> [SIMD3<Double>] {
         func longest(_ p: [SIMD3<Double>], _ t: SIMD3<Int32>) -> Double {
@@ -877,6 +857,155 @@ struct ShellOpenDisplay: Sendable {
     }
 
     static let bridgeStretch = 2.0
+
+    /// Per axis, D's outer wall's extent over P's above the cut, heights from the cut.
+    static func slackScale(puffed: ShellWalls.Wall, deflated: ShellWalls.Wall, cut: Double) -> SIMD3<Double> {
+        func extent(_ wall: ShellWalls.Wall) -> SIMD3<Double> {
+            wall.vertices.reduce(SIMD3<Double>(0, 0, cut)) { SIMD3(Swift.max($0.x, abs($1.x)), Swift.max($0.y, abs($1.y)), Swift.max($0.z, $1.z)) }
+        }
+        let (from, to) = (extent(puffed), extent(deflated))
+        return SIMD3(to.x / from.x, to.y / from.y, (to.z - cut) / (from.z - cut))
+    }
+
+    /// D as drawn: each point of P as drawn scaled by `scale` about the cut, then onto D's outer wall `surface` (its
+    /// nearest point there), then settled where it bridged a notch (`bridgesSettled`). Where that still leaves a fold
+    /// off D (a lobe drawn on the far wall of a slot of D's outline), the sides there are put right from the nearest
+    /// points (`sidesRepaired`) and settled again, except where `sidesRepaired` slid. The cut loop stays on the bead.
+    static func deflated(from puffedDrawn: [SIMD3<Double>], scale: SIMD3<Double>, cut: Double, stencil: SubdivisionStencil,
+                         neighbours: [[Int32]], onto surface: TriangleTree) -> [SIMD3<Double>] {
+        let scaled = puffedDrawn.indices.map { v in
+            stencil.boundary[v] ? puffedDrawn[v] : SIMD3(puffedDrawn[v].x * scale.x, puffedDrawn[v].y * scale.y, cut + (puffedDrawn[v].z - cut) * scale.z)
+        }
+        let nearest = rows(scaled.count) { v in stencil.boundary[v] ? scaled[v] : surface.closest(to: scaled[v]).point }
+        let settled = bridgesSettled(nearest, from: scaled, triangles: stencil.triangles, fixed: stencil.boundary,
+                                     neighbours: neighbours, onto: surface)
+        guard let repaired = sidesRepaired(nearest, settled: settled, from: scaled, triangles: stencil.triangles,
+                                           fixed: stencil.boundary, neighbours: neighbours, onto: surface) else { return settled }
+        var held = stencil.boundary
+        for v in repaired.slid { held[v] = true }
+        return bridgesSettled(repaired.positions, from: scaled, triangles: stencil.triangles, fixed: held,
+                              neighbours: neighbours, onto: surface)
+    }
+
+    /// A settled vertex this far off D is in a fold (Treble's slot: 1.5–2.4 mm; elsewhere under 0.7 mm).
+    static let foldDepth = 1e-3
+    /// Rings around a fold whose rim vertices are looked at.
+    static let foldRings = 16
+    /// A rim vertex faces across D's thin axis within this (the sine of its normal's angle to the axis's plane).
+    static let rimFacing = 0.3
+    /// A rim vertex's own point on D lies on a face within 60° of its facing.
+    static let rimAgreement = 0.5
+    /// A rim vertex whose own point is this far from its nearest point was drawn on the wrong side of a slot.
+    static let sideJump = 2e-3
+    /// Rings around such vertices that are drawn again from their rim.
+    static let sideRings = 24
+    static let harmonicSweeps = 2000
+    /// Rings around what still spans a gap after that, slid over D.
+    static let slideRings = 6
+
+    /// Puts the sides right where a lobe of the scaled P stands into a slot of D's outline: Treble's D has a slot some
+    /// 25 mm deep under its middle lobe, 3–4 mm wide, where P's lower lobe reaches 4–8 mm higher, its notch narrow.
+    /// The nearest points of that lobe's top (its rim and the sheets beside it, standing in the slot) lie on the slot's
+    /// upper wall, so the lobe's top was drawn on the next lobe, its triangles spanning the slot; settling (`settled`)
+    /// folded them into a strip with a pointed root, up to 2.4 mm off D. Only the rim tells the side: facing up or
+    /// down into the slot, it belongs on the wall facing as it does, whichever is nearer.
+    ///
+    /// So only where `settled` has vertices over `foldDepth` off D: every rim vertex of the scaled P (facing across
+    /// D's thin axis) takes its nearest point of D on a face turned as it is (`rimAgreement`); where, within
+    /// `foldRings` of them, that is over `sideJump` from its nearest point, it and `sideRings` rings around are drawn
+    /// again.
+    /// The rim vertices there go to those points; the others move as the mean of their neighbours' moves from the
+    /// scaled P (harmonic, the vertices around held at their nearest points), each then onto D's nearest point on a
+    /// face turned as it is on the scaled P. Triangles there whose middle is still more than
+    /// `openingTolerance` off D (where the slot ends, wider than P's notch) and `slideRings` around are slid over D
+    /// (`slid`), listed in `slid`. Without a fold (Donut, Treble's other waists) it gives nil and `settled` stands.
+    static func sidesRepaired(_ nearest: [SIMD3<Double>], settled: [SIMD3<Double>], from scaled: [SIMD3<Double>],
+                              triangles: [SIMD3<Int32>], fixed: [Bool], neighbours: [[Int32]],
+                              onto surface: TriangleTree) -> (positions: [SIMD3<Double>], slid: [Int])? {
+        let folded = rows(settled.count) { v in !fixed[v] && surface.closest(to: settled[v]).distanceSquared > foldDepth * foldDepth }
+        guard folded.contains(true) else { return nil }
+        var nearFold = [Bool](repeating: false, count: settled.count)
+        for v in region(around: folded, fixed: fixed, neighbours: neighbours, rings: foldRings) { nearFold[v] = true }
+        let s = surface.vertices
+        let faces = surface.triangles.map { t -> SIMD3<Double> in
+            let c = simd_cross(s[Int(t.y)] - s[Int(t.x)], s[Int(t.z)] - s[Int(t.x)])
+            return simd_length_squared(c) > 0 ? simd_normalize(c) : .zero
+        }
+        let normals = ShellOpenFit.vertexNormals(scaled, triangles)
+        let low = s.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
+        let high = s.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
+        let span = high - low
+        let thin = span.x <= span.y && span.x <= span.z ? 0 : span.y <= span.z ? 1 : 2
+        let sided = rows(scaled.count) { v -> SIMD3<Double>? in
+            guard !fixed[v], abs(normals[v][thin]) < rimFacing else { return nil }
+            let hit = surface.closest(to: scaled[v]) { simd_dot(faces[$0], normals[v]) > rimAgreement }
+            return hit.triangle >= 0 ? hit.point : nil
+        }
+        var seeds = [Bool](repeating: false, count: scaled.count)
+        for v in scaled.indices where nearFold[v] { if let p = sided[v], simd_distance(p, nearest[v]) > sideJump { seeds[v] = true } }
+        let patch = region(around: seeds, fixed: fixed, neighbours: neighbours, rings: sideRings)
+        guard !patch.isEmpty else { return nil }
+        var move = zip(nearest, scaled).map { $0 - $1 }
+        var free: [Int] = []
+        for v in patch { if let p = sided[v] { move[v] = p - scaled[v] } else { free.append(v) } }
+        for _ in 0..<harmonicSweeps {
+            for v in free {
+                let ring = neighbours[v]
+                move[v] = ring.reduce(SIMD3<Double>.zero) { $0 + move[Int($1)] } / Double(Swift.max(ring.count, 1))
+            }
+        }
+        var x = nearest
+        for v in patch { x[v] = scaled[v] + move[v] }
+        let moved = x
+        let projected = rows(free.count) { i -> SIMD3<Double> in
+            let v = free[i]
+            let hit = surface.closest(to: moved[v]) { simd_dot(faces[$0], normals[v]) > 0 }
+            return hit.triangle >= 0 ? hit.point : surface.closest(to: moved[v]).point
+        }
+        for (i, v) in free.enumerated() { x[v] = projected[i] }
+        var inPatch = [Bool](repeating: false, count: x.count)
+        for v in patch { inPatch[v] = true }
+        var spanning = [Bool](repeating: false, count: x.count)
+        for t in triangles where inPatch[Int(t.x)] || inPatch[Int(t.y)] || inPatch[Int(t.z)] {
+            let middle = (x[Int(t.x)] + x[Int(t.y)] + x[Int(t.z)]) / 3
+            if surface.closest(to: middle).distanceSquared > openingTolerance * openingTolerance { for k in 0..<3 { spanning[Int(t[k])] = true } }
+        }
+        let around = region(around: spanning, fixed: fixed, neighbours: neighbours, rings: slideRings)
+        return (slid(x, patch: around, neighbours: neighbours, onto: surface, faces: faces), around)
+    }
+
+    /// Rounds of `slideSteps` Jacobi steps halfway to the neighbours' mean, within the plane of the face of D each
+    /// vertex lies on, then each onto D's nearest point on a face turned less than 120° from that one: the vertices
+    /// stay on D, may turn round the end of a slot, and never jump across it to its far wall.
+    static let slideRounds = 40
+    static let slideSteps = 3
+
+    /// `patch` slid over D (`slideRounds`); `faces` are the unit normals of `surface`'s triangles.
+    static func slid(_ x: [SIMD3<Double>], patch: [Int], neighbours: [[Int32]], onto surface: TriangleTree,
+                     faces: [SIMD3<Double>]) -> [SIMD3<Double>] {
+        guard !patch.isEmpty else { return x }
+        var y = x
+        var normal = [SIMD3<Double>](repeating: .zero, count: y.count)
+        for v in patch { let hit = surface.closest(to: y[v]); if hit.triangle >= 0 { normal[v] = faces[hit.triangle] } }
+        for _ in 0..<slideRounds {
+            for _ in 0..<slideSteps {
+                let current = y
+                for v in patch {
+                    let ring = neighbours[v]
+                    let d = ring.reduce(SIMD3<Double>.zero) { $0 + current[Int($1)] } / Double(Swift.max(ring.count, 1)) - current[v]
+                    y[v] = current[v] + 0.5 * (d - simd_dot(d, normal[v]) * normal[v])
+                }
+            }
+            let (smoothed, facing) = (y, normal)
+            let placed = rows(patch.count) { i -> (SIMD3<Double>, SIMD3<Double>)? in
+                let v = patch[i], n = facing[v]
+                let hit = surface.closest(to: smoothed[v]) { simd_dot(faces[$0], n) > -0.5 }
+                return hit.triangle >= 0 ? (hit.point, faces[hit.triangle]) : nil
+            }
+            for (i, v) in patch.enumerated() { if let (p, n) = placed[i] { y[v] = p; normal[v] = n } }
+        }
+        return y
+    }
 
     /// The free `seeds` and the free vertices up to `rings` rings around them, in order.
     static func region(around seeds: [Bool], fixed: [Bool], neighbours: [[Int32]], rings: Int) -> [Int] {
