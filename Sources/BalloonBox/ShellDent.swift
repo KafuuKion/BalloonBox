@@ -19,31 +19,21 @@ import simd
 /// transfer and as-rigid-as-possible fitting take it). The interpolated table pose is not an exact equilibrium, so its
 /// leftover force is cancelled as a constant load: with no prop within reach the dent is exactly zero.
 ///
-/// The neck is held: nodes within `support` of the mouth keep their place unless a prop reaches them, as a balloon on
-/// its stand or in a hand. Every other node is solved, so the whole wall takes up the volume the dent pushes out at its
-/// own stiffness and the pressure rise needs no far-field model. A free prop resting on the wall presses it with its
-/// weight and may sink along it; one the wall meets more from the side than from below is left to the rigid step. Past
-/// a dent (`giveRatio`) the balloon would buckle on its neck, and a wall squeezed flat would fold through itself; neither
-/// is simulated: the solve fails and the scene keeps the wall as it was.
+/// Only the rolled lip is held (BX-53): every other node, the neck's too, is solved, so the whole wall takes up the volume
+/// the dent pushes out at its own stiffness, the neck swells as the gas moves into it, and the pressure rise needs no
+/// far-field model. Pressed far enough, the balloon bends over on its neck into the props and the floor. A free prop
+/// resting on the wall presses it with its weight and may sink along it; one the wall meets more from the side than from
+/// below is left to the rigid step. A wall squeezed flat would fold through itself, which needs self-contact: that one
+/// solve fails and the scene keeps the wall as it was.
 struct ShellDent: Sendable {
     /// Activation distance of the barrier, metres: no force from farther than this.
     static let reach = 0.5e-3
-    /// Nodes of the held neck within this of a prop's bounds join the solve, metres.
-    static let margin = 0.04
-    /// The held neck: nodes within this of the mouth, metres.
-    static let support = 0.1
-    /// How much of the neck past its edge the factorized region keeps as held rows, metres, so the edge can move out
-    /// this far as the balloon fills before the region (and its symbolic factorization) is formed again.
-    static let neckBand = 0.01
     /// Within this of a prop, metres, a solve's predicted start keeps the last wall where it stood (`state(predicting:)`).
     static let blend = 0.01
     /// How far a loaded prop may sink before the wall is taken not to hold it up, metres.
     static let slideLimit = 0.1
-    /// The held neck once a press bends the balloon over on it (BB-D49): nodes within this of the mouth, metres, as a
-    /// hand or a stand grips the neck tube just above the lip.
-    static let looseSupport = 0.02
-    /// How far a bent-over solve's first start leans the balloon off its grip, metres, and over how much of the neck
-    /// past the grip the lean fades in (`DentContext.leaning`).
+    /// How far a bent-over solve's first start leans the balloon off its lip, metres, and over how much of the neck
+    /// from the mouth the lean fades in (`DentContext.leaning`).
     static let lean = 0.005
     static let leanFade = 0.03
 
@@ -542,7 +532,7 @@ struct ShellDent: Sendable {
         /// Per node, the rotation taking its one-ring on the physics into its one-ring as drawn: a physics move `m`
         /// shows as `frames[i] * m` (deformation transfer, Sumner and Popović 2004, reduced to a rotation per node).
         let frames: [simd_double3x3]
-        /// Each node's distance from the mouth, metres: those within `support` are the held neck.
+        /// Each node's distance from the mouth, metres: a bent-over start leans the wall in over `leanFade` of it.
         let fromMouth: [Double]
         /// What solves at this base reuse.
         let cache = DentCache()
@@ -648,14 +638,10 @@ struct ShellDent: Sendable {
         var motions: [Motion?]
         /// Where the dented wall draws each node, metres, so a solve at another gas can start from it.
         var wall: [SIMD3<Double>]
-        /// The balloon gives way into this dent rather than holding it (it moves the wall farther than `giveRatio`
-        /// allows: the whole balloon bends over on its neck): kept only by a solve that yields (BX-49), as the nearest
-        /// the model comes. A dent that folds the wall through itself is never kept.
-        var gaveWay = false
         /// The damping Newton's first step took, over the mean diagonal: where the next solve's first step looks first.
         var damping = 0.0
-        /// The neck held only within `looseSupport` of the mouth (BB-D49): the balloon bends over on it into the props
-        /// and the floor rather than giving way.
+        /// Bent over: solved from a start leant off the lip, or carried on from one that was (`solve`), so solves going on
+        /// from it are not leant again.
         var loose = false
         /// The floor solved against, and its push on the wall along its normal, newtons.
         var floor: Floor?
@@ -668,19 +654,18 @@ struct ShellDent: Sendable {
     enum Failure: Error {
         /// The props cross the wall at the start and pushing the wall out of them did not clear it.
         case crossing
-        /// No valid state on the way (Gent's limit, a flipped triangle).
+        /// No valid state on the way (a flipped triangle), or no time left.
         case noEquilibrium
         /// A loaded prop sank past `slideLimit`: the wall does not hold it up.
         case slides
-        /// The wall moved farther than the props reach into it, or passed through itself: the balloon gives way
-        /// instead of denting.
+        /// The wall passed through itself: it folds, which needs self-contact (BX-55 keeps only this refusal).
         case givesWay
     }
 
-    /// A dent may move the wall at most this many times as far as the props reach into the contact-free wall, plus
-    /// `giveSlack`. A balloon held only at its neck sways a little as it dents (a Treble's top 1.3 times under a 0.34 kg
-    /// box); pressed harder it buckles: past about 24 N on a Donut's top at 11.4 L its push on the prop falls while the
-    /// wall runs on, 1.9 times and more, into a fold through itself, which needs self-contact and the floor.
+    /// A dent moving the wall more than this many times as far as the props reach into the contact-free wall, plus
+    /// `giveSlack`, has the balloon starting to bend over (`solve` tries it leant). One held at its neck swayed a little
+    /// as it dented (a Treble's top 1.3 times under a 0.34 kg box); pressed harder it buckled: past about 24 N on a
+    /// Donut's top at 11.4 L its push on the prop fell while the wall ran on, 1.9 times and more.
     static let giveRatio = 1.5
     static let giveSlack = 0.003
 
@@ -701,28 +686,10 @@ struct ShellDent: Sendable {
         return deepest
     }
 
-    /// Whether `dent` turns a triangle of the wall, at least half the mean size, more than 120° from where it faces
-    /// without contact: the wall folding over or through itself. A dent, even one the balloon sways into, only tilts them.
-    func folds(_ dent: Dent, base: Base) -> Bool {
-        let d = dent.displacement, y = base.drawn
-        var total = 0.0
-        for tri in shell.triangles { total += simd_length(simd_cross(y[Int(tri.y)] - y[Int(tri.x)], y[Int(tri.z)] - y[Int(tri.x)])) }
-        let small = 0.5 * total / Double(shell.triangles.count)
-        for tri in shell.triangles where d[Int(tri.x)] != .zero || d[Int(tri.y)] != .zero || d[Int(tri.z)] != .zero {
-            let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
-            let before = simd_cross(b - a, c - a)
-            // Slivers in a crease the approved shape already folds (a Treble's curl) turn over under any dent.
-            guard simd_length(before) >= small else { continue }
-            let after = simd_cross(b + d[Int(tri.y)] - a - d[Int(tri.x)], c + d[Int(tri.z)] - a - d[Int(tri.x)])
-            if simd_dot(before, after) < -0.5 * simd_length(before) * simd_length(after) { return true }
-        }
-        return false
-    }
-
     /// Whether `dent` has the wall pass through itself where the undented wall does not (BB-D49): an edge of one
     /// triangle through another sharing no node with it, among triangles near each other (a grid of cells twice the
-    /// longest edge). A balloon bent over on its neck creases there, turning triangles over (`folds`) without passing
-    /// through itself; there is no self-contact to keep it from doing so, so a wall that does is refused.
+    /// longest edge). A balloon bent over on its neck may crease, turning triangles over without passing through itself,
+    /// and is shown so; there is no self-contact to keep it from passing through, so a wall that does is refused.
     func crossesItself(_ dent: Dent, base: Base) -> Bool {
         let y = dent.wall, x = base.drawn, triangles = shell.triangles
         guard y.count == x.count else { return false }
@@ -967,100 +934,61 @@ struct ShellDent: Sendable {
 
     /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Nil when the props are
     /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
-    /// seconds, for this and the retry together; the result is then the last iterate, clear of the props but not
-    /// converged. A start that fails (a dent from another gas past Gent's limit here, or one leading the wall to give
-    /// way) is dropped once for the contact-free wall. With `yielding` (BX-49), a dent the balloon gives way into is
-    /// returned, marked `gaveWay`, when neither try finds one it holds, unless it folds the wall through itself: props
-    /// held in place then still have a wall clear of them, the one from the warm start first, as it carries on from the
-    /// dent shown.
+    /// seconds, for this and the retries together; the result is then the last iterate, clear of the props but not
+    /// converged. A start that fails (one from another gas leading the wall through itself here) is dropped once for the
+    /// contact-free wall.
     ///
-    /// Pressed past a dent with the neck held (BB-D49), props held in place bend the balloon over on its neck instead:
-    /// the neck is then held only within `looseSupport` of the mouth, and the wall rests on the props and on `floor`, both
-    /// barriers in the same energy, so it is not refused for moving farther than the props reach, only for passing through
-    /// itself. A held wall creased without passing through itself has given way too. Once a solve gives way or bends over,
-    /// the next one starting from it bends over first.
+    /// Only the rolled lip is held (BX-53): the neck is solved with the rest of the wall, and the balloon bends over on it
+    /// into the props and `floor`, all barriers in the same energy, as gas and latex hold it. Pressed square on its top a
+    /// balloon sinks onto it as symmetrically as it started, and Newton keeps that symmetry (its steps follow the
+    /// gradient); a real one is never quite square and bends over to one side. So a dent that moves the wall much farther
+    /// than the props reach into it (`giveRatio`), the sign of the balloon starting to bend, is solved again from a start
+    /// leant off the lip (`DentContext.leaning`), as path-following solvers perturb a symmetric state to leave it for the
+    /// branch it is unstable to; once leant, solves carrying on from it are not leant again. The only wall refused is one
+    /// through itself (no self-contact holds it, BX-55). `leaning` starts the first try leant (a reference solve for a
+    /// dent that was).
     func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
-               tolerance: Double = 1e-6, yielding: Bool = false, bentOver: Bool = false) throws -> Dent? {
+               tolerance: Double = 1e-6, leaning: Bool = false) throws -> Dent? {
         // The tries share the time limit.
         let deadline = Date().addingTimeInterval(budget)
-        var yielded: Dent?
-        // A wall around a prop (BX-50) is not tried afresh from the undented wall, which would have the prop outside.
+        // A wall around a prop (BX-50) is not tried afresh from the undented wall, which would have the prop outside; it
+        // holds the prop from within, with nothing to bend over on.
         let wraps = start.map { enclosed(obstacles, by: $0.wall).contains(true) } ?? false
-        // Only props held in place bend the balloon over; a free one the wall gives way under is left to the rigid step.
-        let bends = yielding && !wraps
-        // Where the balloon would bend over, a try with the neck held stops as soon as the wall moves past what the props
-        // allow, and the balloon bends over from there: the held try does not spend the time limit finding out.
-        let giveLimit = bends
-            ? Self.giveRatio * reach(into: obstacles, shifts: [Double](repeating: 0, count: obstacles.count), base: base) + Self.giveSlack
-            : .infinity
-        func checked(_ start: Dent?, loose: Bool = false) throws -> Dent? {
+        func checked(_ start: Dent?, leaning: Bool) throws -> Dent? {
             let left = deadline.timeIntervalSinceNow
             guard left > 0 else { throw Failure.noEquilibrium }
             guard var dent = try solveOnce(base: base, obstacles: obstacles, floor: floor, start: start, budget: left,
-                                           tolerance: tolerance, loose: loose, giveLimit: loose ? .infinity : giveLimit) else {
+                                           tolerance: tolerance, leaning: leaning) else {
                 return nil
             }
-            // A wall squeezed flat (a Treble's curl under a box) would fold through itself: no self-contact holds it, and
-            // such a wall is not shown even when yielding.
-            // A prop inside the wall (BX-50) holds it out from within as the gas goes: the balloon has nothing to bend
-            // over on, and the wall wrapping it is the state sought.
-            let enclosing = enclosed(dent.obstacles, by: dent.wall).contains(true)
-            // Triangles turned over (`folds`) are where that starts; whether the wall passes through itself is then
-            // checked (BB-D49). With the neck held, a crease that does not is the balloon buckling: it has given way, and
-            // bends over from there. Bent over, the wall creases where the grip ends: only a wall through itself is
-            // refused, and the balloon rests on the props and the floor.
-            let creased = !enclosing && !loose && folds(dent, base: base)
-            let folded = !enclosing && (loose || creased) && crossesItself(dent, base: base)
-            if folded || creased || !loose && !enclosing && dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack {
-                dent.gaveWay = true
-                if yielding && yielded == nil && !folded && !loose { yielded = dent }
+            if !enclosed(dent.obstacles, by: dent.wall).contains(true) && crossesItself(dent, base: base) {
                 throw Failure.givesWay
             }
+            dent.loose = leaning || start?.loose == true
             return dent
         }
-        // The reference a shown dent is checked against bends over as the shown one did.
-        if bentOver { return try checked(start, loose: true) }
-        var bent = false
-        func bendOver(from start: Dent?) -> Dent?? {
-            guard bends, !bent else { return nil }
-            bent = true
-            do { return .some(try checked(start, loose: true)) } catch { return nil }
-        }
+        if leaning { return try checked(start, leaning: true) }
         do {
-            if let start, start.loose || start.gaveWay, case .some(let dent) = bendOver(from: start) { return dent }
-            do {
-                // Held, a try that does not settle in time is shown as far as it got and carried on from there.
-                return try checked(start)
-            } catch Failure.slides {
-                throw Failure.slides
-            } catch Failure.givesWay {
-                // Given way from the last wall, or folded where the held neck ends: bend over from there (or from the last
-                // wall), before trying afresh from the undented wall.
-                if case .some(let dent) = bendOver(from: yielded ?? start) { return dent }
-                if wraps || start == nil { throw Failure.givesWay }
-                return try checked(nil)
-            } catch {
-                if let yielded, case .some(let dent) = bendOver(from: yielded) { return dent }
-                if wraps || start == nil { throw error }
-                return try checked(nil)
+            guard let dent = try checked(start, leaning: false) else { return nil }
+            guard !wraps, !dent.loose, dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
+                return dent
             }
+            // Bending over: leant from where it got, kept as it was if the leant try fails.
+            if case .some(.some(let bent)) = try? checked(dent, leaning: true) { return bent }
+            return dent
         } catch Failure.slides {
             throw Failure.slides
         } catch {
-            if let dent = bendOver(from: yielded ?? start) { return dent }
-            if let yielded { return yielded }
-            throw error
+            if wraps || start == nil { throw error }
+            return try checked(nil, leaning: false)
         }
     }
 
     private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, tolerance: Double,
-                           loose: Bool, giveLimit: Double) throws -> Dent? {
+                           leaning: Bool) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
         let damping = start?.damping ?? 0
-        let support = loose ? ShellDent.looseSupport : ShellDent.support
-        var plain = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin, floor: floor,
-                                support: support)
-        plain.giveLimit = giveLimit
+        let plain = DentContext(model: self, base: base, obstacles: obstacles, floor: floor)
         // Which props the wall last shown encloses (BX-50): a start must keep each on its side. A start that only keeps
         // clear of the props could otherwise have the wall pass a prop inside it as the gas goes out, a step too long.
         let sides = start.map { enclosed(obstacles, by: $0.wall) } ?? []
@@ -1080,10 +1008,10 @@ struct ShellDent: Sendable {
             }
         }
         var state = plain.state(from: start)
-        // Bending over from a wall the held neck kept upright, the balloon is first leant off its grip (BB-D49).
-        if loose, let start, !start.loose {
-            let leaning = plain.leaning(state)
-            if plain.admits(leaning), keepsSides(leaning, in: plain) { state = leaning }
+        // Bending over, the balloon is first leant off its lip.
+        if leaning {
+            let leant = plain.leaning(state)
+            if plain.admits(leant), keepsSides(leant, in: plain) { state = leant }
         }
         if plain.admits(state), keepsSides(state, in: plain) {
             countProfiled("start: same dent", 1)
@@ -1110,9 +1038,8 @@ struct ShellDent: Sendable {
         func drive(_ moves: [SIMD3<Double>]) throws -> Dent? {
             // A loaded prop already slides along its load, and starts back along it as far as it moved that way; a body
             // moves freely and starts backed out by the whole move, which its inertia then takes back.
-            var backed = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin, floor: floor,
-                                     support: support, backed: obstacles.indices.map { obstacles[$0].isHeld ? moves[$0] : .zero })
-            backed.giveLimit = giveLimit
+            let backed = DentContext(model: self, base: base, obstacles: obstacles, floor: floor,
+                                     backed: obstacles.indices.map { obstacles[$0].isHeld ? moves[$0] : .zero })
             for var backedState in [backed.state(from: start)] + (start.map { [backed.state(holding: $0)] } ?? []) {
                 for (o, unknown) in backed.shiftUnknown.enumerated() where unknown >= 0 && moves[o] != .zero {
                     let k = unknown - backed.nodeUnknowns
@@ -1236,17 +1163,15 @@ struct ShellDent: Sendable {
 
 
 extension ShellDent {
-    /// The Gent energy of triangle `t` with its nodes at p0, p1, p2 (as `InflationShell` has it); nil past Gent's limit
-    /// or for a flipped triangle.
+    /// The Gent energy of triangle `t` with its nodes at p0, p1, p2 (as `InflationShell` has it, past Gent's limit as
+    /// `GentTail`); nil for a flipped triangle.
     func elasticEnergy(_ t: Int, _ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ p2: SIMD3<Double>) -> Double? {
         let a = wa[t], b = wb[t]
         let f0 = a.x * p0 + a.y * p1 + a.z * p2, f1 = b.x * p0 + b.y * p1 + b.z * p2
         let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
         let j = c11 * c22 - c12 * c12
         guard j > 1e-18 else { return nil }
-        let q = 1 - (c11 + c22 + 1 / j - 3) / shell.limit
-        guard q > 1e-9 else { return nil }
-        return scale[t] * -0.5 * shell.limit * Foundation.log(q)
+        return scale[t] * 0.5 * shell.limit * GentTail.log(1 - (c11 + c22 + 1 / j - 3) / shell.limit).value
     }
 
     /// The same with its gradient over the three nodes and, into `hessian` when given, its nine 3×3 blocks by node pair
@@ -1259,11 +1184,10 @@ extension ShellDent {
         let c11 = simd_dot(f0, f0), c22 = simd_dot(f1, f1), c12 = simd_dot(f0, f1)
         let j = c11 * c22 - c12 * c12
         guard j > 1e-18 else { return nil }
-        let q = 1 - (c11 + c22 + 1 / j - 3) / limit
-        guard q > 1e-9 else { return nil }
+        let g = GentTail.log(1 - (c11 + c22 + 1 / j - 3) / limit)
         let s = scale[t]
-        let energy = s * -0.5 * limit * Foundation.log(q)
-        let w1 = s * 0.5 / q, w2 = s * 0.5 / (limit * q * q)
+        let energy = s * 0.5 * limit * g.value
+        let w1 = s * -0.5 * g.first, w2 = s * 0.5 * g.second / limit
         let jj = j * j
         // I1 against (C11, C22, C12).
         let di = SIMD3<Double>(1 - c22 / jj, 1 - c11 / jj, 2 * c12 / jj)
@@ -1632,7 +1556,7 @@ final class DentTopologies: @unchecked Sendable {
     }
 }
 
-/// Per base, the prepared regions in use (usually one: every node off the held neck).
+/// Per base, the prepared regions in use (one: every node but the rolled lip's).
 final class DentCache: @unchecked Sendable {
     fileprivate struct Key: Hashable {
         let region: [Int]
@@ -1702,10 +1626,6 @@ private struct DentContext {
     var kappa = 0.0
     /// The volume of props inside the wall (BX-50), which the gas does not fill: the assembled volume is the gas's.
     var insideVolume = 0.0
-    /// With the neck held where the balloon would bend over on it (BB-D49), Newton stops once a node moves farther than
-    /// this, metres: the wall gives way, and the solve bends it over from there.
-    var giveLimit = Double.infinity
-
     var topology: Topology { prepared.topology }
     var region: [Int] { prepared.topology.region }
     var local: [Int32] { prepared.topology.local }
@@ -1719,45 +1639,22 @@ private struct DentContext {
     /// The floor (BB-D49), and the region's nodes it holds up: those that move and stand above it without a dent.
     let floor: ShellDent.Floor?
     let grounded: [Int32]
-    /// The held neck: nodes within this of the mouth, metres (`ShellDent.support`, or `looseSupport` bent over).
-    let support: Double
 
     /// A fixed prop's spring, newtons per metre: about a micrometre off its place under ten newtons.
     static let spring = 1e7
 
-    /// The free nodes are every node off the held neck (within `support` of the mouth at this gas), and the neck's nodes
-    /// a prop reaches. The factorized region holds them all and up to `neckBand` more of the neck (`DentTopologies`),
-    /// held there. A free prop slides along its load; a fixed prop with a `backed` move (into the wall, the length how
-    /// far it starts backed out) slides along it too, held at its place by a stiff spring, so it can start clear of the
-    /// wall and be driven in (moving boundary conditions as IPC has them). A body (BB-D39) moves and turns freely, six
-    /// unknowns of its own, coupled to the wall's through the contact pairs only.
-    init(model: ShellDent, base: ShellDent.Base, obstacles: [Obstacle], margin: Double, floor: ShellDent.Floor? = nil,
-         support: Double = ShellDent.support, backed: [SIMD3<Double>] = []) {
+    /// The free nodes are every node but the rolled lip's (`InflationShell.fixed`, BX-53), and the factorized region
+    /// holds them all, the same for every solve. A free prop slides along its load; a fixed prop with a `backed` move
+    /// (into the wall, the length how far it starts backed out) slides along it too, held at its place by a stiff spring,
+    /// so it can start clear of the wall and be driven in (moving boundary conditions as IPC has them). A body (BB-D39)
+    /// moves and turns freely, six unknowns of its own, coupled to the wall's through the contact pairs only.
+    init(model: ShellDent, base: ShellDent.Base, obstacles: [Obstacle], floor: ShellDent.Floor? = nil,
+         backed: [SIMD3<Double>] = []) {
         let shell = model.shell
         let backed = backed.isEmpty ? [SIMD3<Double>](repeating: .zero, count: obstacles.count) : backed
-        let boxes = obstacles.indices.map { o -> (SIMD3<Double>, SIMD3<Double>) in
-            let b = obstacles[o].bounds
-            let slide: SIMD3<Double>
-            if let body = obstacles[o].body {
-                // About as far as it can move in its step.
-                let travel = (simd_length(body.velocity) + simd_length(body.angularVelocity) * body.radius) * body.step
-                    + simd_length(body.gravity) * body.step * body.step
-                slide = SIMD3(repeating: margin + travel)
-            } else {
-                slide = obstacles[o].load == .zero ? simd_abs(backed[o]) : SIMD3(repeating: margin)
-            }
-            return (b.lower - margin - slide, b.upper + margin + slide)
-        }
         let n = shell.rest.count
-        let reached = base.drawn.map { p in boxes.contains { simd_reduce_max($0.0 - p) <= 0 && simd_reduce_max(p - $0.1) <= 0 } }
-        func off(_ support: Double) -> [Bool] {
-            (0..<n).map { !shell.fixed[$0] && (base.fromMouth[$0] >= support || reached[$0]) }
-        }
-        let free = off(support)
-        let region = model.topologies.region(free: free, within: off(support - 2 * ShellDent.neckBand)) {
-            let wider = off(support - ShellDent.neckBand)
-            return (0..<n).filter { wider[$0] }
-        }
+        let free = shell.fixed.map { !$0 }
+        let region = model.topologies.region(free: free, within: free) { (0..<n).filter { free[$0] } }
         let bodies = obstacles.map(\.body)
         let unknowns = obstacles.indices.map { o in
             bodies[o] != nil ? 6 : obstacles[o].load != .zero || backed[o] != .zero ? 1 : 0
@@ -1788,7 +1685,6 @@ private struct DentContext {
         loads = obstacles.map { $0.body == nil ? simd_length($0.load) : 0 }
         springs = obstacles.indices.map { obstacles[$0].isHeld && backed[$0] != .zero ? Self.spring : 0 }
         self.floor = floor
-        self.support = support
         // A node the undented wall already has within the barrier's reach of the floor or under it (a balloon set into
         // it) is left to cross it, so the undented wall stays the state with no force on it.
         grounded = floor.map { floor in
@@ -1796,8 +1692,8 @@ private struct DentContext {
         } ?? []
     }
 
-    /// `s` with the wall past the grip moved `ShellDent.lean` across the balloon's axis (membrane z), fading in over
-    /// `ShellDent.leanFade` from the grip (BB-D49): the way the wall already leans, else away from the props, else along x.
+    /// `s` with the wall moved `ShellDent.lean` across the balloon's axis (membrane z), fading in over `ShellDent.leanFade`
+    /// from the mouth (BB-D49): the way the wall already leans, else away from the props, else along x.
     /// Pressed square on its top, a balloon held at its neck sinks onto it as symmetrically as it started, and Newton keeps
     /// that symmetry (its steps follow the gradient); a real one is never quite square, and bends over to one side. As
     /// path-following solvers perturb a symmetric state to leave it for the branch it is unstable to, the bent-over solve
@@ -1820,7 +1716,7 @@ private struct DentContext {
         let unit = simd_normalize(direction)
         var leant = s
         for (k, i) in region.enumerated() where !prepared.held[k] {
-            let t = simd_clamp((base.fromMouth[i] - support) / ShellDent.leanFade, 0, 1)
+            let t = simd_clamp(base.fromMouth[i] / ShellDent.leanFade, 0, 1)
             let w = t * t * (3 - 2 * t)
             leant.dent[k] += SIMD3(unit.x, unit.y, 0) * (w * ShellDent.lean)
         }
@@ -2109,7 +2005,7 @@ private struct DentContext {
     // MARK: Energy
 
     /// Active triangle `a`'s elastic energy and volume, and its share of their gradients and second derivatives over
-    /// the region's unknowns. A NaN energy marks a triangle past Gent's limit or flipped.
+    /// the region's unknowns. A NaN energy marks a flipped triangle.
     private static func triangle(_ a: Int, model: ShellDent, triangle t: Int, x: [SIMD3<Double>], local: [Int32],
                                  turn: [simd_double3x3], places: [Int32], starts: [Int],
                                  blocks: UnsafeMutablePointer<simd_double3x3>?, energy: UncheckedSendableBuffer<Double>,
@@ -2168,8 +2064,8 @@ private struct DentContext {
     }
 
     /// Elastic, balance, slide and barrier energy with their gradient over the unknowns, the volume with its
-    /// derivatives, and (with `hessian`) the second derivatives (the barrier's as Gauss–Newton). Nil past Gent's limit,
-    /// for a flipped triangle, or with the wall touching or crossing a prop.
+    /// derivatives, and (with `hessian`) the second derivatives (the barrier's as Gauss–Newton). Nil for a flipped
+    /// triangle, or with the wall touching or crossing a prop.
     func assemble(_ s: State, hessian wantHessian: Bool, contact: Bool = true) -> System? {
         let (x, y) = positions(s)
         let count = pattern.unknownCount
@@ -2732,7 +2628,6 @@ private struct DentContext {
                 damping = raised(damping)
             }
             if !accepted { break }
-            if giveLimit < .infinity, state.dent.contains(where: { simd_length($0) > giveLimit }) { break }
             // A loaded prop the wall does not hold up slides away along its load.
             for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && loads[o] > 0
             && abs(state.shifts[unknown - nodeUnknowns]) > ShellDent.slideLimit {
@@ -2780,7 +2675,7 @@ private struct DentContext {
                               iterations: iterations, regionNodes: prepared.freeCount, converged: done, gap: system.gap,
                               forces: system.forces, obstacles: solved, motions: motions,
                               wall: base.drawn.indices.map { base.drawn[$0] + displacement[$0] }, damping: needed,
-                              loose: support < ShellDent.support, floor: floor, floorPush: system.floorPush)
+                              floor: floor, floorPush: system.floorPush)
     }
 }
 
@@ -2788,7 +2683,7 @@ private struct DentContext {
 extension ShellDent {
     /// Finite-difference check of the assembled Hessian (debug only).
     func debugCheck(base: Base, obstacles: [Obstacle], contact: Bool) {
-        var context = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin)
+        var context = DentContext(model: self, base: base, obstacles: obstacles)
         context.kappa = 1e6
         var state = context.zero
         var generator = SystemRandomNumberGenerator()

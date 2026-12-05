@@ -346,7 +346,8 @@ struct InflationShell: Sendable {
         var volumeHessian: [Double]
     }
 
-    /// Elastic energy, the volume, and their first and second derivatives; nil past Gent's limit or for a flipped triangle.
+    /// Elastic energy, the volume, and their first and second derivatives; nil for a flipped triangle. Past Gent's limit
+    /// the stiffening carries on as `GentTail` (BX-54).
     private func assemble(_ x: [SIMD3<Double>]) -> System? {
         var system = System(energy: 0, gradient: [Double](repeating: 0, count: unknownCount),
                             hessian: [Double](repeating: 0, count: rowIndices.count), volume: capVolume,
@@ -365,11 +366,10 @@ struct InflationShell: Sendable {
             let j = c11 * c22 - c12 * c12
             guard j > 1e-18 else { return nil }
             let i1 = c11 + c22 + 1 / j
-            let q = 1 - (i1 - 3) / limit
-            guard q > 1e-9 else { return nil }
+            let g = GentTail.log(1 - (i1 - 3) / limit)
             let scale = stiffness[index] * restArea[index]
-            system.energy += scale * -0.5 * limit * log(q)
-            let w1 = scale * 0.5 / q, w2 = scale * 0.5 / (limit * q * q)
+            system.energy += scale * 0.5 * limit * g.value
+            let w1 = scale * -0.5 * g.first, w2 = scale * 0.5 * g.second / limit
             // I1 against (C11, C22, C12), first and second derivatives.
             let dj = SIMD3(c22, c11, -2 * c12)
             let di = SIMD3(1 - c22 / (j * j), 1 - c11 / (j * j), 2 * c12 / (j * j))

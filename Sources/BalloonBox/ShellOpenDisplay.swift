@@ -961,7 +961,7 @@ struct ShellOpenDisplay: Sendable {
             Swift.max(simd_distance(p[Int(t.x)], p[Int(t.y)]), simd_distance(p[Int(t.y)], p[Int(t.z)]), simd_distance(p[Int(t.z)], p[Int(t.x)]))
         }
         let pleats = Pleats(triangles)
-        var y = x
+        let y = x
         var seeds = [Bool](repeating: false, count: y.count)
         for t in triangles where longest(y, t) > bridgeStretch * longest(start, t) { for k in 0..<3 { seeds[Int(t[k])] = true } }
         for (f, g) in pleats.pairs {

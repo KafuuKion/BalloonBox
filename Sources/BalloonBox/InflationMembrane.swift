@@ -242,16 +242,15 @@ struct InflationMembrane: Sendable {
     private func gent(_ l1: Double, _ l2: Double) -> Gent? {
         let inverse = 1 / (l1 * l1 * l2 * l2)
         let i1 = l1 * l1 + l2 * l2 + inverse
-        let q = 1 - (i1 - 3) / material.limit
-        guard q > 1e-9 else { return nil }
-        let wp = 0.5 / q
-        let wpp = 0.5 / (material.limit * q * q)
+        let g = GentTail.log(1 - (i1 - 3) / material.limit)
+        let wp = -0.5 * g.first
+        let wpp = 0.5 * g.second / material.limit
         let i1a = 2 * l1 - 2 * inverse / l1
         let i1b = 2 * l2 - 2 * inverse / l2
         let i1aa = 2 + 6 * inverse / (l1 * l1)
         let i1bb = 2 + 6 * inverse / (l2 * l2)
         let i1ab = 4 * inverse / (l1 * l2)
-        return Gent(value: -0.5 * material.limit * log(q), d1: wp * i1a, d2: wp * i1b,
+        return Gent(value: 0.5 * material.limit * g.value, d1: wp * i1a, d2: wp * i1b,
                     d11: wpp * i1a * i1a + wp * i1aa, d12: wpp * i1a * i1b + wp * i1ab,
                     d22: wpp * i1b * i1b + wp * i1bb)
     }
@@ -436,5 +435,24 @@ struct BandMatrix: Sendable {
         guard factors.negativePivots == 0 ? denominator > 0 : denominator < 0 else { return nil }
         let scale = alpha * uy / denominator
         return zip(y, w).map { $0 - scale * $1 }
+    }
+}
+
+/// Gent's stiffening term −ln q, q = 1 − (I1 − 3)/Jm, carried past `start` by its second-order Taylor polynomial
+/// (BX-54): latex may stretch past Gent's limit, its resistance rising fast but finitely, as BalloonSpace 2D caps its
+/// hardening factor (`LatexLaw.hardeningClamped`, read only) instead of letting it reach infinity. Short of `start` it is
+/// −ln q exactly, so a state stretched less than that (every fitted shape) is unchanged; past it the energy, its slope
+/// and its curvature in q stay continuous, and the tension keeps growing (the extended log barrier of modified-barrier
+/// methods, Ben-Tal and Zibulevsky 1997). Returns −ln q and its first and second derivatives against q.
+enum GentTail {
+    /// Where the tail starts: the tension 1/q times the unhardened one, 250 as BalloonSpace 2D's cap (1/(1 − 0.999⁴)).
+    static let start = 0.004
+
+    @inline(__always)
+    static func log(_ q: Double) -> (value: Double, first: Double, second: Double) {
+        if q >= start { return (-Foundation.log(q), -1 / q, 1 / (q * q)) }
+        let d = q - start
+        return (-Foundation.log(start) - d / start + d * d / (2 * start * start), -1 / start + d / (start * start),
+                1 / (start * start))
     }
 }
