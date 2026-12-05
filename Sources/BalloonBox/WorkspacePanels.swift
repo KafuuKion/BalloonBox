@@ -981,6 +981,8 @@ extension WorkspacePanelController {
         try await settle(0.3)
         try OffscreenCheck.require(width() == 0.35 && history.rows.count == rows, "Esc and text that is not a number change nothing")
         print("Size fields: Tab, a click on another object and a camera drag commit the typed width to its box; Esc and text do not")
+        try await checkAnchorFields(controller, window: window, viewport: viewport, state: state, history: history,
+                                    other: box.id, field: field, typeInto: type, settle: settle)
 
         // BX-47 × BX-48: tracking areas follow the viewport's rect, not what floats over it.
         state.selection = selected.id
@@ -1008,6 +1010,72 @@ extension WorkspacePanelController {
         state.setPosition(selected.position, for: selected.id)
         try await settle(0.3)
         print("Panels over the viewport: the Y arrow lights in the clear middle, not under the inspector")
+    }
+
+    /// BX-21: a balloon anchor's world target typed in the inspector reaches that balloon's anchor however its field
+    /// loses focus, as the size fields do; Esc keeps it, and undo right after a commit takes the move back.
+    private static func checkAnchorFields(_ controller: WorkspacePanelController, window: NSWindow,
+                                          viewport: WorkspaceARView, state: SceneState, history: ProjectActionHistory,
+                                          other: UUID, field: (String) throws -> NSTextField,
+                                          typeInto: (String, String) async throws -> NSTextView,
+                                          settle: (Double) async throws -> Void) async throws {
+        _ = state.edit("添加气球") { state.add(.balloon) }
+        let balloon = try OffscreenCheck.value(state.selectedObject, "the added balloon")
+        let top = try OffscreenCheck.value(await WorkspaceSurfacePicker.pick(
+            in: state, origin: balloon.position + [0, balloon.size.y / 2 + 1, 0], direction: [0, -1, 0],
+            visibleIDs: [balloon.id]), "a surface pick on the balloon's top")
+        // The anchor's row opens as it appears: the hidden window routes no click to its disclosure chevron.
+        OffscreenInspectorOptions.opensAnchorRows = true
+        defer { OffscreenInspectorOptions.opensAnchorRows = false }
+        try OffscreenCheck.require(state.edit("添加局部锚点", { state.addSurfaceAnchor(at: top) }) == true,
+                                   "an anchor on the balloon's top")
+        try await settle(0.6)
+        let xName = "锚点1世界位置 X（米）"
+        _ = try field(xName)
+        func x() -> Double? { state.importedSurfaceAnchor(on: balloon.id, at: 0)?.worldTargetMetres.x }
+        func near(_ value: Double?, _ target: Double) -> Bool { value.map { abs($0 - target) < 1e-6 } ?? false }
+        // Targets a few centimetres beside where the anchor was added, written as typed.
+        let start = try OffscreenCheck.value(x(), "the new anchor's X")
+        func typed(_ offset: Double) -> (text: String, value: Double) {
+            let text = String(format: "%.3f", start + offset)
+            return (text, Double(Float(text) ?? .nan))
+        }
+
+        let first = typed(0.05), second = typed(0.07)
+        _ = try await typeInto(first.text, xName)
+        // A press on another object in the viewport takes focus first, then selects it.
+        window.makeFirstResponder(viewport)
+        state.selection = other
+        try await settle(0.3)
+        try OffscreenCheck.require(near(x(), first.value), "clicking another object commits the typed anchor X: \(x() ?? -1)")
+        state.selection = balloon.id
+        try await settle(0.6)
+        let rows = history.rows.count
+        // Return commits and keeps the field focused; undo right after takes the move back, as in an inspector.
+        try await typeInto(second.text, xName).insertNewline(nil)
+        try await settle(0.3)
+        try OffscreenCheck.require(near(x(), second.value) && history.rows.count == rows + 1,
+                                   "Return commits the typed anchor X as one history row: \(x() ?? -1)")
+        // ⌘Z with the field still focused and nothing typed since Return.
+        try OffscreenCheck.require(WorkspaceUndoCommand.undo.perform(in: window, history: history), "undo from the field")
+        try await settle(0.3)
+        let undone = x()
+        let shown = try field(xName).currentEditor()?.string ?? ""
+        window.makeFirstResponder(viewport)
+        try await settle(0.3)
+        try OffscreenCheck.require(near(undone, first.value) && near(x(), first.value) &&
+                                   Float(shown).map { abs(Double($0) - first.value) < 1e-6 } == true,
+                                   "undo right after Return takes the anchor X back to \(first.value): \(undone ?? -1), " +
+                                   "the field shows \(shown), after leaving it \(x() ?? -1)")
+        let committed = x()
+        let editor = try await typeInto(typed(0.09).text, xName)
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        window.makeFirstResponder(viewport)
+        state.selection = other
+        try await settle(0.3)
+        try OffscreenCheck.require(x() == committed, "Esc keeps the anchor X: \(x() ?? -1)")
+        print("Anchor fields: a click on another object and Return commit the typed X to its balloon's anchor; " +
+              "⌘Z right after Return takes it back; Esc does not commit")
     }
 }
 

@@ -24,7 +24,8 @@ enum WorkspaceUndoCommand: String {
         let action = Selector(rawValue + ":")
         let navigatingDuringImport = history?.isLoadingImport == true
         if window is NSPanel || window.sheetParent != nil || window !== keyWindow ||
-            (!navigatingDuringImport && WorkspaceKeyboardFocus.isTextEditing(responder)) {
+            (!navigatingDuringImport && WorkspaceKeyboardFocus.isTextEditing(responder) &&
+             !WorkspaceKeyboardFocus.isIdleCoordinateField(responder)) {
             // A native editor keeps its shortcut even when its local history is empty.
             return responder.tryToPerform(action, with: nil)
         }
@@ -72,6 +73,13 @@ private enum WorkspaceKeyboardFocus {
             return field.isEditable || field.isSelectable
         }
         return (responder as? NSControl)?.currentEditor() != nil
+    }
+
+    /// A focused inspector number field with nothing typed since it last committed. Its text history holds nothing a
+    /// person would take back there, so ⌘Z after Return undoes the committed value, as in Keynote's or Xcode's inspector.
+    static func isIdleCoordinateField(_ responder: NSResponder) -> Bool {
+        let field = ((responder as? NSTextView)?.delegate as? LiveCoordinateTextField) ?? (responder as? LiveCoordinateTextField)
+        return field.map { !$0.holdsTypedValue } ?? false
     }
 }
 

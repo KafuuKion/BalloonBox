@@ -302,7 +302,34 @@ final class SceneState {
               vrm.isSpringPaused(for: pick.actor) else { return nil }
         return pick
     }
-    var vrmForceDraft: VRMForceDraft?
+    @ObservationIgnored private var vrmForceDraftStorage: VRMForceDraft?
+    /// Changes when a force draft appears or goes, or its person, attachment, magnitude, switch or validity changes.
+    private(set) var vrmForceDraftStructureRevision = 0
+    /// Changes when the draft's direction changes: what dragging the arrow's end changes on every event.
+    private(set) var vrmForceDraftDirectionRevision = 0
+    /// Reading this observes the direction too. Views that show no direction read `shownVRMSpringForceIgnoringDirection`;
+    /// the workspace viewport follows the draft itself.
+    var vrmForceDraft: VRMForceDraft? {
+        get {
+            _ = vrmForceDraftStructureRevision
+            _ = vrmForceDraftDirectionRevision
+            return vrmForceDraftStorage
+        }
+        set {
+            let previous = vrmForceDraftStorage
+            vrmForceDraftStorage = newValue
+            let sameStructure = switch (previous, newValue) {
+            case (nil, nil): true
+            case let (a?, b?): a.actor == b.actor && a.force.attachment == b.force.attachment &&
+                a.force.magnitude == b.force.magnitude && a.force.enabled == b.force.enabled && a.force.isValid == b.force.isValid
+            default: false
+            }
+            if !sameStructure { vrmForceDraftStructureRevision &+= 1 }
+            if previous?.force.directionInModel != newValue?.force.directionInModel { vrmForceDraftDirectionRevision &+= 1 }
+        }
+    }
+    /// The current draft, unobserved: for the workspace viewport, which follows it itself.
+    var vrmForceDraftIgnoringChanges: VRMForceDraft? { vrmForceDraftStorage }
     private(set) var pendingSurfaceForcePick: SurfaceForcePick?
     private(set) var pendingSurfaceSculptPick: SurfaceSculptPick?
     private(set) var importedSurfaceSculptRevision = UUID()

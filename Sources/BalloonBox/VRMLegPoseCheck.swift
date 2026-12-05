@@ -447,10 +447,12 @@ enum VRMLegPoseCheck {
     }
 
     /// BX-30: what one viewport drag event costs the main thread in the real workspace (hidden window, physics paused):
-    /// a box against this person, each by its move arrow and its rotation ring, then a hair anchor by its marker; 240
-    /// events about 60 Hz apart. Prints the per-event medians, which depend on load. Asserts only what load cannot
-    /// change: each drag moves what it grabs and is one history row that undo and redo restore, the inspector's fields
-    /// follow a move or turn, and SwiftUI updates the viewport only for the press and changed penetration outlines.
+    /// a box against this person, each by its move arrow and its rotation ring, then a hair anchor by its marker, a paused
+    /// hair tail by its handle and the local force arrow by its end; 240 events about 60 Hz apart. Prints the per-event
+    /// medians, which depend on load. Asserts only what load cannot change: each drag moves what it grabs and is one
+    /// history row that undo and redo restore (the arrow only previews a direction, applied as one row), Esc leaves no
+    /// row, the inspector's fields follow a move or turn, and SwiftUI updates the viewport only for the press, changed
+    /// penetration outlines and a force draft starting.
     static func checkWorkspaceDrag(model: URL) async throws {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let host = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
@@ -521,9 +523,10 @@ enum VRMLegPoseCheck {
         print("Workspace drag cost (hidden window, physics paused, \(events) events): idle tick \(summary(idle))")
 
         /// Presses at `start`, drags in a swaying line that ends `amplitude` to the right, and releases. SwiftUI may
-        /// update the viewport once for the press and once for each change of the orange penetration outlines, which
-        /// the viewport takes from SwiftUI; any more means the drag reaches the viewport through SwiftUI.
-        func run(_ name: String, from start: CGPoint, amplitude: CGFloat) async throws -> Int {
+        /// update the viewport once for the press, once for each change of the orange penetration outlines, which
+        /// the viewport takes from SwiftUI, and `allowing` more for what the drag starts once; any more means the drag
+        /// reaches the viewport through SwiftUI.
+        func run(_ name: String, from start: CGPoint, amplitude: CGFloat, allowing extra: Int = 0) async throws -> Int {
             let updates = viewport.offscreenUpdateCount
             let texts = LiveCoordinateTextField.shownTextChanges
             var outlines = scene.penetrationHighlightIDs
@@ -550,7 +553,7 @@ enum VRMLegPoseCheck {
             let fieldChanges = LiveCoordinateTextField.shownTextChanges - texts
             print("  \(name): \(summary(costs)); SwiftUI viewport updates during the drag \(dragUpdates) " +
                   "(penetration outline changes \(outlineChanges)), inspector field changes \(fieldChanges)")
-            try OffscreenCheck.require(dragUpdates <= 1 + outlineChanges,
+            try OffscreenCheck.require(dragUpdates <= 1 + outlineChanges + extra,
                                        "SwiftUI leaves the viewport alone while the \(name) moves (\(dragUpdates) updates)")
             return fieldChanges
         }
@@ -621,6 +624,115 @@ enum VRMLegPoseCheck {
             try OffscreenCheck.require(scene.vrm.anchors(for: person) == after, "redo restores the dragged anchor")
         } else {
             print("  person hair anchor marker: no grabbable marker after \(attempts) sampled spring surfaces; skipped")
+        }
+
+        /// Presses at `start`, drags a few events and presses Esc: the drag must leave no history row.
+        func escape(from start: CGPoint, amplitude: CGFloat) throws {
+            let rows = history.rows.count
+            try pointer(.leftMouseDown, at: start)
+            for index in 1...12 {
+                try pointer(.leftMouseDragged, at: CGPoint(x: start.x + amplitude * CGFloat(index) / 12, y: start.y))
+            }
+            viewport.cancelOperation(nil)
+            try pointer(.leftMouseUp, at: CGPoint(x: start.x + amplitude, y: start.y))
+            try OffscreenCheck.require(history.rows.count == rows, "Esc during the drag leaves no history row")
+        }
+        // Spring surfaces in view, for the hair tail and the local force below.
+        var springSurfaces: [(surface: VRMPhotoStage.SurfaceAnchor.SurfacePoint, node: Int)] = []
+        for (part, object) in try subject.photoObjects().enumerated() {
+            let triangles = object.mesh.indices.count / 3
+            for triangle in stride(from: 0, to: triangles, by: max(1, triangles / 40)) {
+                guard let surface = subject.avatar.anchorSurface(part: part, triangle: triangle, barycentric: [1, 1, 1] / 3),
+                      let joint = subject.avatar.springAnchorBinding(surface),
+                      let position = try subject.surfacePosition(surface), let projected = viewport.project(position),
+                      viewport.bounds.insetBy(dx: 100, dy: 100).contains(projected) else { continue }
+                springSurfaces.append((surface, joint.node))
+            }
+        }
+
+        // The hair tail handle of a picked spring joint, on a person whose hair is paused (BX-30).
+        scene.setVRMSpringPaused(true, for: person)
+        var tail: (node: Int, point: CGPoint)?
+        for candidate in springSurfaces.prefix(24) {
+            scene.vrmSpringPosePick = .init(actor: person, node: candidate.node, surface: candidate.surface)
+            try await settle(0.1)
+            if let point = viewport.offscreenSpringTailGrabPoint() {
+                tail = (candidate.node, point)
+                break
+            }
+        }
+        if let tail {
+            let before = scene.vrm.springSwingAngles(for: tail.node, actor: person)
+            let shownBefore = viewport.offscreenSpringTailPosition
+            try escape(from: tail.point, amplitude: 30)
+            try OffscreenCheck.require(scene.vrm.springSwingAngles(for: tail.node, actor: person) == before,
+                                       "Esc restores the hair tail before the drag")
+            let rows = history.rows.count
+            _ = try await run("person hair tail handle", from: tail.point, amplitude: 20)
+            let after = scene.vrm.springSwingAngles(for: tail.node, actor: person)
+            let shownAfter = viewport.offscreenSpringTailPosition
+            try OffscreenCheck.require(after != before && history.rows.count == rows + 1,
+                                       "the hair tail drag swings it in one history row")
+            try OffscreenCheck.require(shownBefore != nil && shownAfter != nil && shownAfter != shownBefore,
+                                       "the viewport draws the hair tail where the drag left it")
+            try history.undoNow()
+            try OffscreenCheck.require(scene.vrm.springSwingAngles(for: tail.node, actor: person) == before,
+                                       "undo restores the hair tail before the drag")
+            try history.redoNow()
+            try OffscreenCheck.require(scene.vrm.springSwingAngles(for: tail.node, actor: person) == after,
+                                       "redo restores the dragged hair tail")
+        } else {
+            print("  person hair tail handle: no grabbable tail after \(min(24, springSurfaces.count)) sampled spring joints; skipped")
+        }
+        scene.vrmSpringPosePick = nil
+
+        // The local force arrow, dragged by its end: a preview draft, applied only by the inspector's button.
+        var force: CGPoint?
+        for candidate in springSurfaces.prefix(24) {
+            scene.vrmForceDraft = .init(actor: person, force: VRMLocalSpringForce(attachment: candidate.surface))
+            try await settle(0.1)
+            if let point = viewport.offscreenForceDirectionGrabPoint() {
+                force = point
+                break
+            }
+        }
+        if let force {
+            let rows = history.rows.count
+            try scene.applyVRMForceDraft(for: person)
+            try OffscreenCheck.require(scene.vrmForceDraft == nil && history.rows.count == rows + 1, "apply the local force")
+            try await settle(0.1)
+            let applied = try OffscreenCheck.value(scene.vrm.localSpringForce(for: person), "read the applied force")
+            let shownBefore = viewport.offscreenForceArrowDirection
+            try escape(from: force, amplitude: 30)
+            try OffscreenCheck.require(scene.vrmForceDraft == nil, "Esc drops the direction draft")
+            // The drag's first event starts a draft, which shows the inspector's apply buttons and a teal arrow through
+            // SwiftUI; count what a draft starting costs outside a drag, and allow that once.
+            let updates = viewport.offscreenUpdateCount
+            scene.vrmForceDraft = .init(actor: person, force: applied)
+            try await settle(0.2)
+            let draftUpdates = viewport.offscreenUpdateCount - updates
+            scene.vrmForceDraft = nil
+            try await settle(0.2)
+            print("  person local force draft starting outside a drag: SwiftUI viewport updates \(draftUpdates)")
+            _ = try await run("person local force arrow end", from: force, amplitude: 20, allowing: draftUpdates)
+            let draft = try OffscreenCheck.value(scene.vrmForceDraft?.force, "the drag leaves a direction draft")
+            let shownAfter = viewport.offscreenForceArrowDirection
+            try OffscreenCheck.require(draft.directionInModel != applied.directionInModel &&
+                                       scene.vrm.localSpringForce(for: person) == applied &&
+                                       history.rows.count == rows + 1,
+                                       "the arrow drag previews a direction without editing the project")
+            try OffscreenCheck.require(shownBefore != nil && shownAfter != nil && shownAfter != shownBefore,
+                                       "the viewport draws the arrow where the drag left it")
+            try scene.applyVRMForceDraft(for: person)
+            try OffscreenCheck.require(scene.vrm.localSpringForce(for: person) == draft && scene.vrmForceDraft == nil &&
+                                       history.rows.count == rows + 2, "applying the draft is one history row")
+            try history.undoNow()
+            try OffscreenCheck.require(scene.vrm.localSpringForce(for: person) == applied, "undo restores the applied force")
+            try history.redoNow()
+            try OffscreenCheck.require(scene.vrm.localSpringForce(for: person) == draft, "redo restores the dragged force")
+        } else {
+            scene.vrmForceDraft = nil
+            print("  person local force arrow end: no grabbable arrow after \(min(24, springSurfaces.count)) sampled spring surfaces; skipped")
         }
     }
 
