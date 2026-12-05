@@ -316,12 +316,15 @@ struct SceneDocument: Codable, Equatable, Sendable {
         let springPaused: Bool?
         let anchors: [VRMPosePlaybackSnapshot.Anchor]?
         let springForce: VRMLocalSpringForce?
+        /// BX-46: the person's uniform scale of its VRM, written only when it is not 1, as an imported prop's `scale`.
+        /// Older files open at the original size; older apps ignore the key. Every other field stays in person space.
+        let scale: Float?
 
         init(id: UUID, resource: Resource, name: String? = nil, position: SIMD3<Float>, rotationDegrees: SIMD3<Float>,
              angles: [String: SIMD3<Float>], expressions: [String: Float], lookTarget: SIMD3<Float>?,
              springCheckpoint: VRMSpringBone.Checkpoint? = nil, motion: Motion? = nil, followsPhotoCamera: Bool? = nil,
              selectedPoseLimb: VRMLimbPose.Limb? = nil, springPaused: Bool? = nil,
-             anchors: [VRMPosePlaybackSnapshot.Anchor]? = nil, springForce: VRMLocalSpringForce? = nil) {
+             anchors: [VRMPosePlaybackSnapshot.Anchor]? = nil, springForce: VRMLocalSpringForce? = nil, scale: Float? = nil) {
             self.id = id
             self.resource = resource
             self.name = name
@@ -337,6 +340,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             self.springPaused = springPaused
             self.anchors = anchors
             self.springForce = springForce
+            self.scale = scale
         }
 
         fileprivate var isValid: Bool {
@@ -344,7 +348,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
             angles.values.allSatisfy(\.allFinite) && expressions.values.allSatisfy { (0...1).contains($0) } &&
             lookTarget?.allFinite != false && springCheckpoint?.isValid != false && motion?.isValid != false &&
             (anchors.map { Set($0.map(\.id)).count == $0.count && $0.allSatisfy(\.isValid) } ?? true) &&
-            springForce?.isValid != false &&
+            springForce?.isValid != false && scale.map(SceneObject.scaleRange.contains) != false &&
             ((springCheckpoint == nil && springPaused != true && anchors?.isEmpty != false && springForce == nil) ||
                 resource.sha256 != nil)
         }

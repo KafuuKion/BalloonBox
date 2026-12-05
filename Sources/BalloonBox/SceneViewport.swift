@@ -1259,7 +1259,7 @@ final class WorkspaceARView: ARView {
         }
         guard let actor, let object = selectedObject else { return }
         for value in anchors {
-            let position = actor.position + actor.orientation.act(value.targetInModel)
+            let position = actor.scenePoint(fromModelOffset: value.targetInModel)
             let marker = vrmAnchorMarkers[value.id] ?? newAnchorMarker()
             vrmAnchorMarkers[value.id] = marker
             showAnchorMarker(marker, at: position, active: value.isEnabled, object: object)
@@ -1924,7 +1924,7 @@ final class WorkspaceARView: ARView {
                 return
             }
             if let destination = planePoint(at: point, center: drag.position, normal: drag.normal) {
-                moveVRMAnchor(drag, to: drag.anchor.targetInModel + actor.orientation.inverse.act(destination - drag.grab))
+                moveVRMAnchor(drag, to: drag.anchor.targetInModel + actor.orientation.inverse.act(destination - drag.grab) / actor.scale)
             }
         case .fixedPoint(let drag):
             guard state?.selection == drag.objectID else { finishDrag(); return }

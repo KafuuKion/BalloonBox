@@ -2113,7 +2113,7 @@ private struct ObjectSizeSection: View {
         let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
         let canResize = state.canResize(object.id)
         Section("尺寸") {
-            switch object.resizing {
+            switch state.resizing(of: object) {
             case .box:
                 ForEach(Array(["宽（X，毫米）", "高（Y，毫米）", "深（Z，毫米）"].enumerated()), id: \.offset) { axis, name in
                     ObjectCoordinateField(name: name, value: object.size[axis] * 1000) { millimetres in
@@ -2148,7 +2148,7 @@ private struct ObjectSizeSection: View {
     }
 
     private var isFixed: Bool {
-        if case .fixed = object.resizing { true } else { false }
+        if case .fixed = state.resizing(of: object) { true } else { false }
     }
 
     private func commit(_ owner: ObjectEditorOwner, _ apply: () -> Void) {

@@ -306,12 +306,15 @@ struct VRMAvatar: Sendable {
                     document: document, center: low + size / 2, restPose: restPose, rest: rest)
     }
 
-    fileprivate func photoObjects(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf, objectID: UUID,
-                                  lookTarget: SIMD3<Float>?, springPose: SkinPose?, photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
-        let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
+    /// `scale` (BX-46) enlarges the posed meshes about `position`, the rest bounds' centre. Scene points such as the
+    /// look target and the photography eye come back into the original size first, so the pose itself is the same.
+    fileprivate func photoObjects(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf,
+                                  scale: Float, objectID: UUID, lookTarget: SIMD3<Float>?, springPose: SkinPose?,
+                                  photographyEye: SIMD3<Float>? = nil) throws -> [PhotoObject] {
+        let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) / scale }
         let parts: [Part]
         if let photographyEye {
-            let target = center + orientation.inverse.act(photographyEye - position)
+            let target = center + orientation.inverse.act(photographyEye - position) / scale
             let followed = try cameraPose(edit: edit, motionRotations: motionRotations, originalTarget: modelTarget,
                                           cameraTarget: target, springPose: springPose)
             parts = try Self.meshParts(document, pose: followed.pose, expressions: followed.expressions)
@@ -325,7 +328,7 @@ struct VRMAvatar: Sendable {
         }
         return try parts.map { part in
             try Task.checkCancellation()
-            var mesh = PhotoMesh(positions: part.mesh.positions.map { $0 - center }, indices: part.mesh.indices)
+            var mesh = PhotoMesh(positions: part.mesh.positions.map { ($0 - center) * scale }, indices: part.mesh.indices)
             mesh.normals = part.mesh.normals
             mesh.texcoords = part.mesh.texcoords
             mesh.vertexColors = part.mesh.vertexColors
@@ -361,9 +364,11 @@ struct VRMAvatar: Sendable {
         return SkinPose(pose: Pose(matrices: matrices, meshNodes: springPose.pose.meshNodes), expressions: followed.expressions)
     }
 
+    /// The springs run in person space: the person at its original size, placed at `position`. Only the look target,
+    /// a scene point, is brought back into it from a scaled person (BX-46).
     fileprivate func springInput(edit: Edit, motionRotations: [Int: simd_quatf], position: SIMD3<Float>, orientation: simd_quatf,
-                                 lookTarget: SIMD3<Float>?) throws -> SpringInput {
-        let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) }
+                                 scale: Float, lookTarget: SIMD3<Float>?) throws -> SpringInput {
+        let modelTarget = lookTarget.map { center + orientation.inverse.act($0 - position) / scale }
         let authored = try authoredPose(edit: edit, motionRotations: motionRotations, lookTarget: modelTarget)
         var worldFromModel = simd_float4x4(orientation)
         worldFromModel.columns.3 = SIMD4(position - orientation.act(center), 1)
@@ -692,12 +697,25 @@ struct VRMPhotoSubject: Sendable {
     var edit = VRMAvatar.Edit() { didSet { springPose = nil } }
     fileprivate var motionRotations: [Int: simd_quatf] = [:] { didSet { springPose = nil } }
     var lookTarget: SIMD3<Float>? { didSet { springPose = nil } }
+    /// BX-46: the uniform scale of this person relative to its VRM as imported (BB-D41). Every person computation —
+    /// the pose, springs and their colliders, look-at, anchors, the local force and limb chains — stays at the original
+    /// size in person space, which matches the scene at `position`; `scenePoint(fromPerson:)` and the posed meshes apply
+    /// the scale about `position`, and `personPoint(fromScene:)` takes scene inputs back. A scaled person therefore
+    /// behaves as the original scaled about its centre.
+    fileprivate(set) var scale: Float = 1 { didSet { springPose = nil } }
     fileprivate(set) var followsPhotoCamera = false
     var heading: Float {
         get { rotationDegrees.y }
         set { rotationDegrees.y = newValue }
     }
     var orientation: simd_quatf { workspaceOrientation(rotationDegrees) }
+    /// The rest extents at this person's scale.
+    var size: SIMD3<Float> { avatar.size * scale }
+    func scenePoint(fromPerson point: SIMD3<Float>) -> SIMD3<Float> { position + scale * (point - position) }
+    func personPoint(fromScene point: SIMD3<Float>) -> SIMD3<Float> { position + (point - position) / scale }
+    /// An anchor target or other centred model offset, as a scene point.
+    func scenePoint(fromModelOffset offset: SIMD3<Float>) -> SIMD3<Float> { position + scale * orientation.act(offset) }
+    func modelOffset(fromScene point: SIMD3<Float>) -> SIMD3<Float> { orientation.inverse.act(point - position) / scale }
     private(set) var poseID = UUID()
     private var geometry = Geometry()
     fileprivate var springPose: VRMAvatar.SkinPose? {
@@ -716,13 +734,14 @@ struct VRMPhotoSubject: Sendable {
     // Together these two cover every field a view can show; a new field belongs to at least one.
     /// Placement and the presented pose. Every edit to the pose's inputs also replaces `poseID`.
     fileprivate func hasSamePose(as other: Self) -> Bool {
-        poseID == other.poseID && position == other.position && rotationDegrees == other.rotationDegrees
+        poseID == other.poseID && position == other.position && rotationDegrees == other.rotationDegrees && scale == other.scale
     }
 
     /// Identity, the avatar and the authored edits that controls show.
     fileprivate func hasSameStructure(as other: Self) -> Bool {
         id == other.id && avatar.modelFingerprint == other.avatar.modelFingerprint && avatar.name == other.avatar.name &&
-            customName == other.customName && avatar.size == other.avatar.size && avatar.sceneResource == other.avatar.sceneResource &&
+            customName == other.customName && avatar.size == other.avatar.size && scale == other.scale &&
+            avatar.sceneResource == other.avatar.sceneResource &&
             edit == other.edit && lookTarget == other.lookTarget && followsPhotoCamera == other.followsPhotoCamera
     }
 
@@ -748,7 +767,7 @@ struct VRMPhotoSubject: Sendable {
         let vertices = try avatar.posedAnchorTriangle(surface, skinPose: springPose)
         let normal = simd_normalize(simd_cross(vertices[1] - vertices[0], vertices[2] - vertices[0]))
         let source = (0..<3).reduce(SIMD3<Float>.zero) { $0 + Float(surface.barycentric[$1]) * vertices[$1] }
-        return (position + orientation.act(avatar.centeredModelPoint(source)), orientation.act(normal))
+        return (scenePoint(fromModelOffset: avatar.centeredModelPoint(source)), orientation.act(normal))
     }
     #endif
 
@@ -791,7 +810,8 @@ struct VRMPhotoSubject: Sendable {
                 return cached.parts
             }
             let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
-                                               objectID: id, lookTarget: lookTarget, springPose: springPose, photographyEye: photographyEye)
+                                               scale: scale, objectID: id, lookTarget: lookTarget, springPose: springPose,
+                                               photographyEye: photographyEye)
             try Task.checkCancellation()
             // A fixed photograph keeps the same eye while its exposure, focus or depth is edited.
             geometry.photography.withLock { $0 = (photographyEye, posed) }
@@ -799,15 +819,16 @@ struct VRMPhotoSubject: Sendable {
         }
         return try geometry.parts.withLock { parts in
             if let parts { return parts }
-            let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, objectID: id,
-                                               lookTarget: lookTarget, springPose: springPose)
+            let posed = try avatar.photoObjects(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, scale: scale,
+                                               objectID: id, lookTarget: lookTarget, springPose: springPose)
             parts = posed
             return posed
         }
     }
 
     fileprivate func springInput() throws -> VRMAvatar.SpringInput {
-        try avatar.springInput(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation, lookTarget: lookTarget)
+        try avatar.springInput(edit: edit, motionRotations: motionRotations, position: position, orientation: orientation,
+                               scale: scale, lookTarget: lookTarget)
     }
 }
 
@@ -1133,7 +1154,8 @@ final class VRMPhotoStage {
                                         followsPhotoCamera: subject.followsPhotoCamera ? true : nil,
                                         selectedPoseLimb: selectedPoseLimb,
                                         springPaused: spring?.simulation.isLocallyPaused == true ? true : nil,
-                                        anchors: anchors.isEmpty ? nil : anchors, springForce: localForce)
+                                        anchors: anchors.isEmpty ? nil : anchors, springForce: localForce,
+                                        scale: subject.scale == 1 ? nil : subject.scale)
         }
     }
 
@@ -1228,14 +1250,16 @@ final class VRMPhotoStage {
         if entry.isPlayingMotion { entry.isPlayingMotion = false }
         guard let subject = entry.subject, let playback = entry.spring,
               let frame = try playback.simulation.swingDragFrame(for: node, authored: playback.input.worldMatrices) else { return nil }
-        return SpringTailEdit(actor: id, node: node, frame: frame, subject: subject,
+        // The drag works in the scene; the swing angles only read directions, which a uniform scale keeps.
+        return SpringTailEdit(actor: id, node: node, frame: frame.scaled(about: subject.position, by: subject.scale), subject: subject,
                               playback: playback, penetratingAnchorIDs: entry.penetratingAnchorIDs,
                               unavailableMotion: entry.unavailableMotion)
     }
 
     func updateSpringTail(_ edit: SpringTailEdit, toward target: SIMD3<Float>?) throws {
         guard let entry = characters[edit.actor], let current = entry.subject, entry.spring?.simulation.isLocallyPaused == true,
-              current.position == edit.subject.position, current.rotationDegrees == edit.subject.rotationDegrees else {
+              current.position == edit.subject.position, current.rotationDegrees == edit.subject.rotationDegrees,
+              current.scale == edit.subject.scale else {
             throw VRMSpringBone.Failure.springPoseRequiresPause
         }
         if let target, let angles = edit.frame.angles(toward: target),
@@ -1252,9 +1276,11 @@ final class VRMPhotoStage {
 
     func springTailChanged(_ edit: SpringTailEdit) -> Bool { characters[edit.actor]?.subject?.poseID != edit.subject.poseID }
 
+    /// In scene coordinates, at the person's scale.
     func displayedSpringSegment(for node: Int, actor id: UUID) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
-        guard let playback = characters[id]?.spring else { return nil }
-        return try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices)
+        guard let character = characters[id], let subject = character.subject, let playback = character.spring,
+              let segment = try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices) else { return nil }
+        return (subject.scenePoint(fromPerson: segment.head), subject.scenePoint(fromPerson: segment.tail))
     }
 
     func springSwingAngles(for node: Int, actor id: UUID) -> SIMD2<Float>? {
@@ -1325,7 +1351,7 @@ final class VRMPhotoStage {
             throw VRMPosePlaybackSnapshot.Failure.unsupportedSpringSurface
         }
         return SurfaceAnchor(id: UUID(), attachment: attachment,
-            targetInModel: subject.orientation.inverse.act(worldPoint - subject.position), isEnabled: true)
+            targetInModel: subject.modelOffset(fromScene: worldPoint), isEnabled: true)
     }
 
     struct PreparedSurfaceAnchors {
@@ -1405,7 +1431,7 @@ final class VRMPhotoStage {
     var rightEdge: Float {
         subjects.reduce(0) { edge, subject in
             let localX = subject.orientation.inverse.act([1, 0, 0])
-            let halfWidth = simd_dot(simd_abs(localX), subject.avatar.size) / 2
+            let halfWidth = simd_dot(simd_abs(localX), subject.size) / 2
             return max(edge, subject.position.x + halfWidth)
         }
     }
@@ -1466,6 +1492,7 @@ final class VRMPhotoStage {
         var subject = VRMPhotoSubject(id: saved.id, avatar: avatar, position: saved.position)
         subject.customName = Self.customName(saved.name, for: avatar)
         subject.rotationDegrees = saved.rotationDegrees
+        subject.scale = saved.scale ?? 1
         subject.edit = VRMAvatar.Edit(angles: saved.angles, expressions: saved.expressions)
         subject.lookTarget = saved.lookTarget
         subject.followsPhotoCamera = saved.followsPhotoCamera == true && avatar.supportsLookAt
@@ -1732,6 +1759,14 @@ final class VRMPhotoStage {
         applyEdit(to: character) { $0.rotationDegrees = rotation }
     }
 
+    /// BX-46: the person's uniform scale, already clamped by the caller, which also records the history row. Person
+    /// space is unchanged, so the springs keep their state; a look target, being a scene point, is re-aimed.
+    func setScale(_ scale: Float, for id: UUID) {
+        guard scale.isFinite, scale > 0, let character = characters[id], let subject = character.subject,
+              subject.scale != scale else { return }
+        applyEdit(to: character) { $0.scale = scale }
+    }
+
     func setLookTarget(_ target: SIMD3<Float>?) {
         guard let current = subject, current.avatar.supportsLookAt, current.lookTarget != target,
               target.map({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) != false else { return }
@@ -1790,7 +1825,8 @@ final class VRMPhotoStage {
             let rotation = needsRotation ? try? VRMAnimation.restOrientation(matrix) : workspaceOrientation(.zero)
             guard let rotation else { return nil }
             let origin = matrix.columns.3
-            return VRMLimbPose.Joint(position: SIMD3(origin.x, origin.y, origin.z), rotation: rotation,
+            // The chain is solved in the scene; a uniform scale keeps every angle the solver reads (BX-46).
+            return VRMLimbPose.Joint(position: subject.scenePoint(fromPerson: SIMD3(origin.x, origin.y, origin.z)), rotation: rotation,
                                      manualAngles: subject.edit.angles[name] ?? .zero)
         }
         let bones = limb.bones

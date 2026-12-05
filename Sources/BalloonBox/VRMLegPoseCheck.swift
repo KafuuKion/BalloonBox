@@ -299,6 +299,151 @@ enum VRMLegPoseCheck {
         print("Motion history kept playback across undo, redo and jumps over unrelated edits for one of two people, under running (\(springs)) and paused physics, and restored it across a scrub, a new clip and a removal.")
     }
 
+    /// BX-46 (BB-D41): a person's uniform scale. One history row, the 1%–10000% clamp, undo and redo, save and reopen,
+    /// and two people from the same VRM at the same place — one at 100%, one at 200% — whose look-at, limb chain,
+    /// spring tail, surface anchor, running springs and photo meshes match after scaling the first about its centre.
+    static func checkResize(model: URL) async throws {
+        let scene = SceneState()
+        scene.isPaused = true
+        try await scene.importVRM(from: model)
+        try await scene.importVRM(from: model)
+        let stage = scene.vrm
+        let ids = stage.characterIDs
+        try OffscreenCheck.require(ids.count == 2, "place two people from the same VRM")
+        let (a, b) = (ids[0], ids[1])
+        let size = try OffscreenCheck.value(stage.subject(withID: a)?.avatar.size, "read the VRM size")
+        let centre: SIMD3<Float> = [0.1, size.y / 2, -0.2]
+        for id in ids {
+            scene.setPosition(centre, for: id)
+            scene.setRotation([0, -12, 0], for: id)
+        }
+        let photo = PhotoBackground()
+        photo.presentVRM(camera: scene.editorCamera)
+        scene.installActionHistory(photography: photo, panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "install history for resizing a person")
+        func scale(_ id: UUID) -> Float? { stage.subjectIgnoringPose(withID: id)?.scale }
+
+        // History, clamp, undo and redo.
+        let name = try OffscreenCheck.value(scene.workspaceObject(b)?.name, "name the person")
+        let rows = history.rows.count
+        let person = try OffscreenCheck.value(scene.workspaceObject(b), "read the person as an object")
+        try OffscreenCheck.require(scene.canResize(b) && scene.resizing(of: person) == .uniform(scale: 1),
+                                   "a person offers the uniform scale field")
+        scene.editScale(2, for: b)
+        try OffscreenCheck.require(scale(b) == 2 && history.rows.count == rows + 1 &&
+                                   history.rows[history.cursor - 1].title == "调整\(name)尺寸" &&
+                                   scene.workspaceObject(b)?.size == size * 2,
+                                   "one committed scale is one history row and doubles the shown size")
+        scene.editScale(1000, for: b)
+        try OffscreenCheck.require(scale(b) == 100, "the scale is clamped to 10000%")
+        scene.editScale(0, for: b)
+        try OffscreenCheck.require(scale(b) == 0.01, "the scale is clamped to 1%")
+        try history.undoNow()
+        try history.undoNow()
+        try OffscreenCheck.require(scale(b) == 2, "undo returns through the clamped edits")
+        try history.undoNow()
+        try OffscreenCheck.require(scale(b) == 1 && scene.workspaceObject(b)?.size == size, "undo returns the person to its original size")
+        try history.redoNow()
+        try OffscreenCheck.require(scale(b) == 2, "redo restores 200%")
+
+        // A look target the second person sees from the same relative place.
+        let look = centre + SIMD3<Float>(0.4, 0.3, 1.5)
+        stage.selectSubject(a)
+        stage.setLookTarget(look)
+        stage.selectSubject(b)
+        stage.setLookTarget(centre + 2 * (look - centre))
+        func scaled(_ point: SIMD3<Float>) -> SIMD3<Float> { centre + 2 * (point - centre) }
+        func vertices(_ id: UUID) throws -> [SIMD3<Float>] {
+            let subject = try OffscreenCheck.value(stage.subject(withID: id), "read the posed person")
+            return try subject.photoObjects().flatMap { part in
+                part.mesh.positions.map { part.position + part.orientation.act($0 * part.size) }
+            }
+        }
+        func meshGap() throws -> Float {
+            let first = try vertices(a), second = try vertices(b)
+            guard first.count == second.count else { return .infinity }
+            return zip(first, second).map { simd_distance(scaled($0), $1) }.max() ?? .infinity
+        }
+        let tolerance: Float = 2e-4
+        var gap = try meshGap()
+        try OffscreenCheck.require(gap < tolerance, "the 200% look-at pose is the 100% pose scaled about the centre (\(gap) m)")
+        let first = try vertices(a), second = try vertices(b)
+        func extent(_ points: [SIMD3<Float>]) -> SIMD3<Float> {
+            points.reduce(SIMD3(repeating: -.infinity), simd_max) - points.reduce(SIMD3(repeating: .infinity), simd_min)
+        }
+        try OffscreenCheck.require(simd_length(extent(second) - 2 * extent(first)) < tolerance, "the photo mesh bounds double")
+
+        for limb in [VRMLimbPose.Limb.leftArm, .rightLeg] {
+            stage.selectSubject(a)
+            let small = try snapshot(stage, limb).chain
+            stage.selectSubject(b)
+            let large = try snapshot(stage, limb).chain
+            for (one, two) in [(small.root, large.root), (small.bend, large.bend), (small.endpoint, large.endpoint)] {
+                try OffscreenCheck.require(simd_distance(scaled(one.position), two.position) < tolerance,
+                                           "the \(limb) limb handles sit on the scaled joints")
+            }
+        }
+
+        // A hair surface pinned by an anchor, and its spring tail handle.
+        let subject = try OffscreenCheck.value(stage.subject(withID: a), "read the first person")
+        var surface: VRMAvatar.SurfaceAnchor.SurfacePoint?
+        search: for (part, object) in try subject.photoObjects().enumerated() {
+            for triangle in 0..<(object.mesh.indices.count / 3) {
+                if let found = subject.avatar.anchorSurface(part: part, triangle: triangle, barycentric: [1, 1, 1] / 3) {
+                    surface = found
+                    break search
+                }
+            }
+        }
+        var springs = "no spring surface"
+        if let surface, stage.hasSpringPlayback(for: a) {
+            let node = try OffscreenCheck.value(subject.avatar.springAnchorBinding(surface)?.node, "bind the hair surface")
+            let small = try OffscreenCheck.value(stage.displayedSpringSegment(for: node, actor: a), "spring segment at 100%")
+            let large = try OffscreenCheck.value(stage.displayedSpringSegment(for: node, actor: b), "spring segment at 200%")
+            try OffscreenCheck.require(simd_distance(scaled(small.tail), large.tail) < tolerance &&
+                                       simd_distance(scaled(small.head), large.head) < tolerance,
+                                       "the spring tail handle sits on the scaled spring")
+            for id in ids {
+                scene.selection = id
+                try scene.placeVRMSurfaceAnchor(at: surface, for: id)
+            }
+            let anchors = (stage.anchors(for: a), stage.anchors(for: b))
+            try OffscreenCheck.require(anchors.0.count == 1 && anchors.1.count == 1 &&
+                                       simd_distance(anchors.0[0].targetInModel, anchors.1[0].targetInModel) < 1e-4,
+                                       "an anchor placed on the scaled person keeps its target in person units")
+            for id in ids {
+                let anchor = stage.anchors(for: id)[0]
+                try scene.editVRMAnchors([.init(id: anchor.id, attachment: anchor.attachment,
+                                                targetInModel: anchors.0[0].targetInModel + [0.03, -0.02, 0.02],
+                                                isEnabled: true)], for: id, action: "移动人物锚点")
+            }
+            gap = try meshGap()
+            try OffscreenCheck.require(gap < tolerance, "the moved anchor pins the same scaled hair (\(gap) m)")
+
+            // Running springs: turn both people, then step physics for half a second.
+            for id in ids { scene.setRotation([0, 20, 0], for: id) }
+            scene.isPaused = false
+            for _ in 0..<60 { scene.advance(by: 1 / 120) }
+            scene.isPaused = true
+            let steps = stage.springStepCounts
+            gap = try meshGap()
+            try OffscreenCheck.require(steps[a] != nil && steps[a] == steps[b] && (steps[a] ?? 0) > 0 && gap < tolerance,
+                                       "running springs match the scaled original (\(gap) m)")
+            springs = "springs and anchor after \(steps[a] ?? 0) steps"
+        }
+
+        // Save and reopen.
+        let saved = try scene.makeProjectDocument(photography: photo)
+        try OffscreenCheck.require(saved.avatars.first { $0.id == b }?.scale == 2 && saved.avatars.first { $0.id == a }?.scale == nil,
+                                   "the document records only the scaled person's scale")
+        let reopened = SceneState()
+        try await reopened.open(JSONDecoder().decode(SceneDocument.self, from: JSONEncoder().encode(saved)))
+        try OffscreenCheck.require(reopened.vrm.subjectIgnoringPose(withID: b)?.scale == 2 &&
+                                   reopened.workspaceObject(b)?.size == size * 2 && reopened.workspaceObject(a)?.size == size,
+                                   "reopen restores both people at their sizes")
+        print("Person resize passed: one row, 1%–10000% clamp, undo and redo, reopen, look-at, limb chains, \(springs) and photo meshes at 200% match 100% scaled (≤ \(tolerance) m).")
+    }
+
     /// A small VRMC_vrm_animation 1.0 clip: both upper arms raise steadily and the spine leans, so any two
     /// times show different poses.
     private static func writeArmMotion(to url: URL, duration: Float, degrees: Float) throws {

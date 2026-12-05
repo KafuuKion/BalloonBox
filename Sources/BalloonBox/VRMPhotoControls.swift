@@ -149,7 +149,7 @@ struct VRMPhotoControls: View {
                             scene.edit("设置人物视线") {
                                 if enabled, let subject = stage.subject {
                                     let localTarget = SIMD3<Float>(0, subject.avatar.size.y / 3, 2)
-                                    stage.setLookTarget(subject.position + subject.orientation.act(localTarget))
+                                    stage.setLookTarget(subject.scenePoint(fromModelOffset: localTarget))
                                 } else {
                                     stage.setLookTarget(nil)
                                 }
