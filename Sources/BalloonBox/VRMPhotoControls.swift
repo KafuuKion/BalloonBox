@@ -66,13 +66,7 @@ struct VRMPhotoControls: View {
                     Picker("骨骼", selection: $bone) {
                         ForEach(subject.avatar.bones, id: \.self) { Text(Self.boneNames[$0] ?? $0).tag($0) }
                     }
-                    LabeledContent("局部旋转（度）") {
-                        axisFields(
-                            "局部旋转（度）",
-                            value: { (stage.subjectIgnoringPose?.edit.angles[bone] ?? .zero)[$0] },
-                            set: { axis, value in scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) } }
-                        )
-                    }
+                    LabeledContent("局部旋转（度）") { boneAngleFields() }
                     Button("清除手调骨骼姿势") {
                         scene.edit("清除手调骨骼姿势") { stage.clearManualBonePose(for: subject.id) }
                     }
@@ -644,18 +638,33 @@ struct VRMPhotoControls: View {
         return response == .OK ? panel.url : nil
     }
 
-    /// `title` names the row, so each field reads as, for example, 「局部旋转（度） X」.
-    private func axisFields(_ title: String, value: @escaping (Int) -> Float,
-                            set: @escaping (Int, Float) -> Void) -> some View {
-        HStack {
+    private struct BoneAngleFieldID: Hashable {
+        let documentRevision: UUID
+        let id: UUID
+        let bone: String
+        let axis: Int
+    }
+
+    /// The chosen bone's hand-set rotation, degrees, each axis read as 「局部旋转（度） X」. As the placement fields, the
+    /// AppKit field commits once, as editing ends, to the bone and person it was typed for (BX-21). The SwiftUI number
+    /// field wrote its binding on every keystroke: typing −30 posed the bone at −3 first and left two history rows, so
+    /// ⌘Z went back to −3 instead of the angle before.
+    private func boneAngleFields() -> some View {
+        let id = subject.id, bone = bone
+        return HStack {
             ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
                 Text(name).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField(name, value: Binding(get: { value(axis) }, set: { set(axis, $0) }),
-                          format: .number.precision(.fractionLength(0...2)))
-                    .labelsHidden()
-                    .accessibilityLabel("\(title) \(name)")
-                    .monospacedDigit()
+                LiveCoordinateField(
+                    identity: BoneAngleFieldID(documentRevision: documentRevision, id: id, bone: bone, axis: axis),
+                    accessibilityLabel: "局部旋转（度） \(name)",
+                    value: { [stage] in stage.subjectIgnoringPose(withID: id).map { ($0.edit.angles[bone] ?? .zero)[axis] } }
+                ) { [scene, stage, documentRevision] value in
+                    // `setAngle` writes to the active person, so the commit goes only to the person it was typed for.
+                    guard scene.openedDocumentRevision == documentRevision, stage.subjectIgnoringPose?.id == id,
+                          value.isFinite, (stage.subject(withID: id)?.edit.angles[bone] ?? .zero)[axis] != value else { return }
+                    scene.edit("调整骨骼姿势") { stage.setAngle(value, axis: axis, bone: bone) }
+                }
             }
         }
     }
