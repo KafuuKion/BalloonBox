@@ -997,7 +997,6 @@ enum RoundOpenInflationCheck {
         scene.isPaused = false
         var steps: [String] = []
         var waits: [Int] = []
-        var pressures: [Double] = []
         var pressed: OpenBalloon.Dent?
         var pressedDepth: Float = 0
         var refused: Float?
@@ -1012,7 +1011,6 @@ enum RoundOpenInflationCheck {
             }
             pressed = dent
             pressedDepth = depth
-            pressures.append(dent.result.pressure)
             steps.append(String(format: "%.0f mm: dent %.2f mm%@, %+.0f Pa, %+.1f mL, gap %.3f mm, %d iterations, %.0f ms", depth * 1000,
                                 dent.result.depth * 1000, holding(dent.result),
                                 dent.result.pressure - dent.result.basePressure,
@@ -1036,15 +1034,15 @@ enum RoundOpenInflationCheck {
         let contactTop = pressed.map { Float($0.contact.nodes[0].bounds.upper.y) + open.position.y } ?? .infinity
         let drawnTop = (balloon.mesh(air: normal)?.positions.map(\.y).max() ?? .infinity) + open.position.y
         let pressedClear = !crossing()
-        let rising = zip(pressures, pressures.dropFirst()).allSatisfy { $0 < $1 }
         lines.append("- running, the fixed box pressed into the Normal top 2 mm a step with the gas at Normal (BB-D36): " +
                      steps.joined(separator: "; ") + refusal)
         lines.append(String(format: "- at %.0f mm the dented contact wall's top is %.3f mm and the drawn wall's %.3f mm below the box; pause found no crossing %@; frames until each dent was shown %@; main-actor time per frame %@",
                             pressedDepth * 1000, (boxBottom - contactTop) * 1000, (boxBottom - drawnTop) * 1000, pressedClear ? "yes" : "NO",
                             waits.map(String.init).joined(separator: ", "), costSummary(pressCosts)) + reference(pressed))
-        if steps.count < 2 || !rising || !pressedClear || contactTop > boxBottom || drawnTop > boxBottom
-            || (pressed?.result.depth ?? 0) < Double(pressedDepth) * 0.8
-            || (pressed?.result.volume ?? .infinity) >= (pressed?.result.baseVolume ?? 0) {
+        // Held only at its lip (BX-53) the balloon tips as the box pushes it, staying against it: the wall moves at least
+        // as far as the box went in, while the gas may rise or fall a little as the shape changes.
+        if steps.count < 2 || !pressedClear || contactTop > boxBottom || drawnTop > boxBottom
+            || (pressed?.result.depth ?? 0) < Double(pressedDepth) * 0.8 {
             failures.append("a fixed prop pressed into the wall does not dent it cleanly")
         }
 

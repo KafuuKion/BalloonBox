@@ -36,6 +36,29 @@ struct ShellDent: Sendable {
     /// from the mouth the lean fades in (`DentContext.leaning`).
     static let lean = 0.005
     static let leanFade = 0.03
+    /// Pairs of the wall against itself within the barrier's reach in the undented wall at the same gas are left out
+    /// (sheets the approved shape already draws touching), so with no prop there is no self-contact force and the dent
+    /// stays zero (BX-53). So are pairs of nodes one edge apart or nearer (`selfNear`): a crease folds them onto each other.
+    static let selfRest = reach
+
+    /// Whether node `i` is `j` or one edge from it.
+    @inline(__always) func adjacent(_ i: Int32, _ j: Int32) -> Bool {
+        if i == j { return true }
+        for k in Int(ringStarts[Int(i)])..<Int(ringStarts[Int(i) + 1]) where ringItems[k] == j { return true }
+        return false
+    }
+
+    /// Whether any node of the first is one of the second's or one edge from one: the wall's pairs against itself a crease
+    /// folds together (BX-53), left out of self-contact and of the test for passing through itself alike.
+    @inline(__always) func selfNear(node p: Int32, _ t: SIMD3<Int32>) -> Bool {
+        adjacent(p, t.x) || adjacent(p, t.y) || adjacent(p, t.z)
+    }
+    @inline(__always) func selfNear(edge e: SIMD2<Int32>, _ f: SIMD2<Int32>) -> Bool {
+        adjacent(e.x, f.x) || adjacent(e.x, f.y) || adjacent(e.y, f.x) || adjacent(e.y, f.y)
+    }
+    @inline(__always) func selfNear(triangle s: SIMD3<Int32>, _ t: SIMD3<Int32>) -> Bool {
+        selfNear(node: s.x, t) || selfNear(node: s.y, t) || selfNear(node: s.z, t)
+    }
 
     /// The floor under the balloon (BB-D49), in the membrane's frame: the plane `normal · p = height`, the balloon on the
     /// side `normal` points to. Its contact is one more barrier on the wall's nodes, as a prop's is.
@@ -53,6 +76,12 @@ struct ShellDent: Sendable {
     fileprivate let scale: [Double]
     fileprivate let nodeTriangles: [[Int32]]
     let neighbours: [[Int32]]
+    /// `neighbours` flat: node i's ring is `ringItems[ringStarts[i]..<ringStarts[i + 1]]`, read in the self-contact loops
+    /// without touching a nested array.
+    fileprivate let ringStarts: [Int32]
+    fileprivate let ringItems: [Int32]
+    /// The wall's edges, each once, lower node first: the edge–edge pairs of its contact with itself (BX-53).
+    fileprivate let edges: [SIMD2<Int32>]
     fileprivate let capVolume: Double
     /// Regions' patterns and symbolic factorizations, shared by the solves at every gas.
     let topologies = DentTopologies()
@@ -87,6 +116,11 @@ struct ShellDent: Sendable {
         }
         nodeTriangles = around
         neighbours = ring.map { $0.sorted() }
+        edges = neighbours.enumerated().flatMap { i, ring in ring.filter { $0 > Int32(i) }.map { SIMD2(Int32(i), $0) } }
+        var ringStarts: [Int32] = [0]
+        for ring in neighbours { ringStarts.append(ringStarts[ringStarts.count - 1] + Int32(ring.count)) }
+        self.ringStarts = ringStarts
+        ringItems = neighbours.flatMap { $0 }
         var directed = Set<SIMD2<Int32>>()
         for t in shell.triangles { for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert([a, b]) } }
         var cap = 0.0
@@ -687,28 +721,29 @@ struct ShellDent: Sendable {
     }
 
     /// Whether `dent` has the wall pass through itself where the undented wall does not (BB-D49): an edge of one
-    /// triangle through another sharing no node with it, among triangles near each other (a grid of cells twice the
-    /// longest edge). A balloon bent over on its neck may crease, turning triangles over without passing through itself,
-    /// and is shown so; there is no self-contact to keep it from passing through, so a wall that does is refused.
-    func crossesItself(_ dent: Dent, base: Base) -> Bool {
-        let y = dent.wall, x = base.drawn, triangles = shell.triangles
+    /// triangle through another with no node of either one edge from the other's (`selfNear`, which a crease may fold
+    /// together and self-contact leaves out), among triangles near each other (a grid of cells twice the longest edge).
+    /// Self-contact keeps a solve from doing so; a start brought from another gas or prop may.
+    func crossesItself(_ dent: Dent, base: Base) -> Bool { crossesItself(wall: dent.wall, base: base) }
+
+    /// The same for the wall drawn at `y`: the triangles that moved, each against those sharing a bucket of a grid of
+    /// cells twice the longest edge (`SelfCandidates.Grid`), in parallel.
+    func crossesItself(wall y: [SIMD3<Double>], base: Base) -> Bool {
+        let x = base.drawn, triangles = shell.triangles
         guard y.count == x.count else { return false }
+        let moved = triangles.indices.filter { index in
+            let s = triangles[index]
+            return y[Int(s.x)] != x[Int(s.x)] || y[Int(s.y)] != x[Int(s.y)] || y[Int(s.z)] != x[Int(s.z)]
+        }
+        guard !moved.isEmpty else { return false }
         var longest = 0.0
-        for t in triangles {
-            for k in 0..<3 { longest = Swift.max(longest, simd_distance(y[Int(t[k])], y[Int(t[(k + 1) % 3])])) }
-        }
-        let cell = Swift.max(2 * longest, 1e-4)
-        func cells(_ t: SIMD3<Int32>) -> (SIMD3<Int32>, SIMD3<Int32>) {
+        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
+        @Sendable func box(_ t: SIMD3<Int32>) -> (SIMD3<Double>, SIMD3<Double>) {
             let a = y[Int(t.x)], b = y[Int(t.y)], c = y[Int(t.z)]
-            return (SIMD3<Int32>((simd_min(a, simd_min(b, c)) / cell).rounded(.down)),
-                    SIMD3<Int32>((simd_max(a, simd_max(b, c)) / cell).rounded(.down)))
+            return (simd_min(a, simd_min(b, c)), simd_max(a, simd_max(b, c)))
         }
-        var grid: [SIMD3<Int32>: [Int32]] = [:]
-        for (index, t) in triangles.enumerated() {
-            let (low, high) = cells(t)
-            for k in low.z...high.z { for j in low.y...high.y { for i in low.x...high.x { grid[SIMD3(i, j, k), default: []].append(Int32(index)) } } }
-        }
-        func crosses(_ p: [SIMD3<Double>], _ s: SIMD3<Int32>, _ t: SIMD3<Int32>) -> Bool {
+        let grid = SelfCandidates.Grid(count: triangles.count, cell: Swift.max(2 * longest, 1e-4), grow: 0) { box(triangles[$0]) }
+        @Sendable func crosses(_ p: [SIMD3<Double>], _ s: SIMD3<Int32>, _ t: SIMD3<Int32>) -> Bool {
             for k in 0..<3 {
                 if Self.segmentCrossesTriangle(p[Int(s[k])], p[Int(s[(k + 1) % 3])], p[Int(t.x)], p[Int(t.y)], p[Int(t.z)])
                     || Self.segmentCrossesTriangle(p[Int(t[k])], p[Int(t[(k + 1) % 3])], p[Int(s.x)], p[Int(s.y)], p[Int(s.z)]) {
@@ -717,19 +752,30 @@ struct ShellDent: Sendable {
             }
             return false
         }
-        let d = dent.displacement
-        for (index, s) in triangles.enumerated() where d[Int(s.x)] != .zero || d[Int(s.y)] != .zero || d[Int(s.z)] != .zero {
-            let (low, high) = cells(s)
-            var seen = Set<Int32>()
-            for k in low.z...high.z { for j in low.y...high.y { for i in low.x...high.x {
-                for other in grid[SIMD3(i, j, k)] ?? [] where Int(other) != index && seen.insert(other).inserted {
-                    let t = triangles[Int(other)]
-                    guard (0..<3).allSatisfy({ s[$0] != t.x && s[$0] != t.y && s[$0] != t.z }) else { continue }
-                    if crosses(y, s, t) && !crosses(x, s, t) { return true }
+        let chunk = 256, parts = (moved.count + chunk - 1) / chunk
+        let found = UnsafeMutableBufferPointer<Bool>.allocate(capacity: parts)
+        found.initialize(repeating: false)
+        defer { found.deallocate() }
+        let out = UncheckedSendableBuffer(found)
+        DispatchQueue.concurrentPerform(iterations: parts) { part in
+            var scratch: [Int32] = []
+            for index in moved[(part * chunk)..<Swift.min(moved.count, (part + 1) * chunk)] {
+                let s = triangles[index], (lo, hi) = box(s)
+                var hit = false
+                grid.visit((lo, hi), scratch: &scratch) { other in
+                    guard !hit, Int(other) != index else { return }
+                    let t = triangles[Int(other)], (tl, th) = box(t)
+                    guard simd_reduce_max(tl - hi) <= 0, simd_reduce_max(lo - th) <= 0,
+                          !selfNear(triangle: s, t) else { return }
+                    if crosses(y, s, t) && !crosses(x, s, t) { hit = true }
                 }
-            } } }
+                if hit {
+                    out.buffer[part] = true
+                    return
+                }
+            }
         }
-        return false
+        return found.contains(true)
     }
 
     /// Per prop, whether `wall` (the membrane's nodes as drawn) encloses its centre, placed by `placed` if given: a
@@ -963,9 +1009,9 @@ struct ShellDent: Sendable {
     /// gradient); a real one is never quite square and bends over to one side. So a dent that moves the wall much farther
     /// than the props reach into it (`giveRatio`), the sign of the balloon starting to bend, is solved again from a start
     /// leant off the lip (`DentContext.leaning`), as path-following solvers perturb a symmetric state to leave it for the
-    /// branch it is unstable to; once leant, solves carrying on from it are not leant again. The only wall refused is one
-    /// through itself (no self-contact holds it, BX-55). `leaning` starts the first try leant (a reference solve for a
-    /// dent that was).
+    /// branch it is unstable to; once leant, solves carrying on from it are not leant again. The wall's contact with itself
+    /// keeps it from folding through itself; the only wall refused is one a start still brings through itself (BX-55).
+    /// `leaning` starts the first try leant (a reference solve for a dent that was).
     func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
                tolerance: Double = 1e-6, leaning: Bool = false) throws -> Dent? {
         // The tries share the time limit.
@@ -1644,6 +1690,8 @@ private struct DentContext {
     let directions: [SIMD3<Double>]
     let loads: [Double]
     let springs: [Double]
+    /// The neighbour list of the wall's contact with itself (BX-53), shared by this context's copies.
+    let selfCandidates = SelfCandidates()
     var kappa = 0.0
     /// The volume of props inside the wall (BX-50), which the gas does not fill: the assembled volume is the gas's.
     var insideVolume = 0.0
@@ -1757,6 +1805,7 @@ private struct DentContext {
         let (_, y) = positions(s)
         let places = placements(s)
         return floorGap(y) > 0 && pairs(y, at: places, limit: ShellDent.reach) != nil && crossings(y, at: places).isEmpty
+            && selfPairs(y, limit: ShellDent.reach) != nil && !model.crossesItself(wall: y, base: base)
     }
 
     /// For each prop the wall at `s` passes into, the move that takes it back out: along the mean outward normal of the
@@ -1984,6 +2033,251 @@ private struct DentContext {
             }
         }
         return result
+    }
+
+    /// A barrier pair of the wall against itself (BX-53): a node against a triangle (`nodes` the node, then the
+    /// triangle's corners) or an edge against an edge (two and two); ∂d over each node's drawn position.
+    struct SelfPair {
+        var nodes: SIMD4<Int32>
+        var g: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)
+        var distance: Double
+        var edges: Bool
+
+        func gradient(_ n: Int) -> SIMD3<Double> { n == 0 ? g.0 : n == 1 ? g.1 : n == 2 ? g.2 : g.3 }
+    }
+
+    /// The pair's distance with its nodes at `p`.
+    static func selfDistance(_ pair: SelfPair, _ p: (Int32) -> SIMD3<Double>) -> Double {
+        let n = pair.nodes
+        if pair.edges {
+            let p0 = p(n.x), p1 = p(n.y), q0 = p(n.z), q1 = p(n.w)
+            let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
+            return simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0))
+        }
+        let q = p(n.x)
+        return simd_distance(q, ShellDent.closestOnTriangle(q, p(n.y), p(n.z), p(n.w)).point)
+    }
+
+    /// The wall's pairs against itself within `limit`, as IPC's self-contact has them; nil when it touches itself. A
+    /// node is not paired with a triangle it is a corner of or one edge from one, nor an edge with one sharing or one edge
+    /// from a node (`ShellDent.selfNear`), and a pair the undented wall at this gas has within reach is left out. The pairs are sought among
+    /// `selfCandidates`, a neighbour list with a skin (as molecular dynamics keeps Verlet lists): every pair within a
+    /// radius when it was built, good while no node has moved more than half the radius beyond `limit` since.
+    func selfPairs(_ y: [SIMD3<Double>], limit: Double) -> [SelfPair]? {
+        let candidates = selfCandidates.pairs(for: y, limit: limit) { radius in self.buildSelfCandidates(y, radius: radius) }
+        let count = candidates.count, chunk = 4096, parts = (count + chunk - 1) / chunk
+        guard parts > 0 else { return [] }
+        let found = UnsafeMutableBufferPointer<[SelfPair]?>.allocate(capacity: parts)
+        found.initialize(repeating: [])
+        defer { found.deinitialize(); found.deallocate() }
+        let out = UncheckedSendableBuffer(found)
+        DispatchQueue.concurrentPerform(iterations: parts) { part in
+            var pairs: [SelfPair] = []
+            for c in candidates[(part * chunk)..<Swift.min(count, (part + 1) * chunk)] {
+                let n = c.nodes
+                if c.edges {
+                    let p0 = y[Int(n.x)], p1 = y[Int(n.y)], q0 = y[Int(n.z)], q1 = y[Int(n.w)]
+                    guard simd_reduce_max(simd_min(q0, q1) - limit - simd_max(p0, p1)) <= 0,
+                          simd_reduce_max(simd_min(p0, p1) - limit - simd_max(q0, q1)) <= 0 else { continue }
+                    let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
+                    let pp = p0 + s * (p1 - p0), qq = q0 + u * (q1 - q0)
+                    let d = simd_distance(pp, qq)
+                    guard d < limit else { continue }
+                    guard d > 0 else { out.buffer[part] = nil; return }
+                    let normal = (pp - qq) / d
+                    pairs.append(SelfPair(nodes: n, g: ((1 - s) * normal, s * normal, -(1 - u) * normal, -u * normal),
+                                          distance: d, edges: true))
+                } else {
+                    let p = y[Int(n.x)], a = y[Int(n.y)], b = y[Int(n.z)], c = y[Int(n.w)]
+                    guard simd_reduce_max(simd_min(a, simd_min(b, c)) - limit - p) <= 0,
+                          simd_reduce_max(p - simd_max(a, simd_max(b, c)) - limit) <= 0 else { continue }
+                    let (q, w) = ShellDent.closestOnTriangle(p, a, b, c)
+                    let d = simd_distance(p, q)
+                    guard d < limit else { continue }
+                    guard d > 0 else { out.buffer[part] = nil; return }
+                    let normal = (p - q) / d
+                    pairs.append(SelfPair(nodes: n, g: (normal, -w.x * normal, -w.y * normal, -w.z * normal), distance: d,
+                                          edges: false))
+                }
+            }
+            out.buffer[part] = pairs
+        }
+        var result: [SelfPair] = []
+        for part in 0..<parts {
+            guard let pairs = found[part] else { return nil }
+            result += pairs
+        }
+        return result
+    }
+
+    /// The largest fraction of the step `moved` from `y`, at most `bound`, that closes no pair of the wall against itself
+    /// by more than four fifths of its gap (BX-53). Broad phase as IPC's: each primitive's box swept over the step and
+    /// grown by the barrier's reach, in a grid of cells about an edge plus the step long; a pair whose boxes meet is
+    /// skipped unless the most its gap can close (the largest relative move of a node of one side against one of the
+    /// other: the gap between points of each moves by a weighted mean of those) reaches four fifths of its gap within
+    /// the bound, and only then advanced as the prop pairs are (additive CCD). The pairs whose boxes meet are every pair
+    /// that can come within reach anywhere on the step, so the line search's tries along it take them as candidates
+    /// (`SelfCandidates.keep`), as IPC reuses its CCD broad phase, instead of building a list for each.
+    private func selfSafeFraction(_ y: [SIMD3<Double>], _ moved: [SIMD3<Double>], within bound: Double) -> Double {
+        let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn, reach = ShellDent.reach, model = model
+        var longest = 0.0, largest = 0.0
+        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
+        for m in moved { largest = Swift.max(largest, simd_length(m)) }
+        // Each node's, triangle's and edge's box swept over the step.
+        let nodeLow = y.indices.map { simd_min(y[$0], y[$0] + moved[$0]) }, nodeHigh = y.indices.map { simd_max(y[$0], y[$0] + moved[$0]) }
+        let triangleLow = triangles.map { simd_min(nodeLow[Int($0.x)], simd_min(nodeLow[Int($0.y)], nodeLow[Int($0.z)])) }
+        let triangleHigh = triangles.map { simd_max(nodeHigh[Int($0.x)], simd_max(nodeHigh[Int($0.y)], nodeHigh[Int($0.z)])) }
+        let edgeLow = edges.map { simd_min(nodeLow[Int($0.x)], nodeLow[Int($0.y)]) }
+        let edgeHigh = edges.map { simd_max(nodeHigh[Int($0.x)], nodeHigh[Int($0.y)]) }
+        let grow = reach
+        let cell = Swift.max(longest + largest + 2 * grow, 1e-4)
+        let triangleGrid = SelfCandidates.Grid(count: triangles.count, cell: cell, grow: grow) { (triangleLow[$0], triangleHigh[$0]) }
+        let edgeGrid = SelfCandidates.Grid(count: edges.count, cell: cell, grow: grow) { (edgeLow[$0], edgeHigh[$0]) }
+        @Sendable func overlap(_ al: SIMD3<Double>, _ ah: SIMD3<Double>, _ bl: SIMD3<Double>, _ bh: SIMD3<Double>) -> Bool {
+            simd_reduce_max(al - grow - bh) <= 0 && simd_reduce_max(bl - grow - ah) <= 0
+        }
+        // The most a gap between points of two primitives can close over the whole step is the largest move of a node of
+        // one against a node of the other (each point moves by a weighted mean of its nodes').
+        @Sendable func closing(_ i: Int32, _ j: Int32) -> Double { simd_distance(moved[Int(i)], moved[Int(j)]) }
+        // Advances one pair from its gap `d`, closing at most `most` over the whole step.
+        @Sendable func advance(_ d: Double, _ most: Double, _ limit: Double, _ distance: (Double) -> Double) -> Double {
+            let target = 0.2 * d
+            var t = 0.0, step = 0.8 * d / most
+            for _ in 0..<60 {
+                if t + step >= limit { return limit }
+                t += step
+                let gap = distance(t)
+                guard gap > target else { return t }
+                step = 0.9 * gap / most
+            }
+            return limit
+        }
+        @Sendable func gap(_ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ q0: SIMD3<Double>, _ q1: SIMD3<Double>) -> Double {
+            let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
+            return simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0))
+        }
+        let chunk = 256, nodeParts = (y.count + chunk - 1) / chunk, edgeParts = (edges.count + chunk - 1) / chunk
+        let found = UnsafeMutableBufferPointer<Double>.allocate(capacity: nodeParts + edgeParts)
+        found.initialize(repeating: bound)
+        defer { found.deallocate() }
+        let out = UncheckedSendableBuffer(found)
+        let kept = UnsafeMutableBufferPointer<[SelfCandidates.Pair]>.allocate(capacity: nodeParts + edgeParts)
+        kept.initialize(repeating: [])
+        defer { kept.deinitialize(); kept.deallocate() }
+        let keep = UncheckedSendableBuffer(kept)
+        DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
+            var limit = bound
+            var pairs: [SelfCandidates.Pair] = []
+            var scratch: [Int32] = []
+            if part < nodeParts {
+                for i in (part * chunk)..<Swift.min(y.count, (part + 1) * chunk) {
+                    let node = Int32(i), low = nodeLow[i], high = nodeHigh[i]
+                    triangleGrid.visit((low, high), scratch: &scratch) { t in
+                        let tri = triangles[Int(t)]
+                        guard overlap(low, high, triangleLow[Int(t)], triangleHigh[Int(t)]), !model.selfNear(node: node, tri) else { return }
+                        let r = rest[i]
+                        guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
+                                >= ShellDent.selfRest else { return }
+                        pairs.append(SelfCandidates.Pair(nodes: SIMD4(node, tri.x, tri.y, tri.z), edges: false))
+                        let most = Swift.max(closing(node, tri.x), closing(node, tri.y), closing(node, tri.z))
+                        guard most > 0 else { return }
+                        let p = y[i], a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+                        let d = simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point)
+                        guard 0.8 * d < most * limit else { return }
+                        let mp = moved[i], ma = moved[Int(tri.x)], mb = moved[Int(tri.y)], mc = moved[Int(tri.z)]
+                        limit = advance(d, most, limit) { s in
+                            let q = p + s * mp
+                            return simd_distance(q, ShellDent.closestOnTriangle(q, a + s * ma, b + s * mb, c + s * mc).point)
+                        }
+                    }
+                }
+            } else {
+                let first = (part - nodeParts) * chunk
+                for e in first..<Swift.min(edges.count, first + chunk) {
+                    let me = edges[e], low = edgeLow[e], high = edgeHigh[e]
+                    edgeGrid.visit((low, high), scratch: &scratch) { f in
+                        guard Int(f) > e, overlap(low, high, edgeLow[Int(f)], edgeHigh[Int(f)]) else { return }
+                        let other = edges[Int(f)]
+                        guard !model.selfNear(edge: me, other),
+                              gap(rest[Int(me.x)], rest[Int(me.y)], rest[Int(other.x)], rest[Int(other.y)]) >= ShellDent.selfRest
+                        else { return }
+                        pairs.append(SelfCandidates.Pair(nodes: SIMD4(me.x, me.y, other.x, other.y), edges: true))
+                        let most = Swift.max(Swift.max(closing(me.x, other.x), closing(me.x, other.y)),
+                                             Swift.max(closing(me.y, other.x), closing(me.y, other.y)))
+                        guard most > 0 else { return }
+                        let p0 = y[Int(me.x)], p1 = y[Int(me.y)], q0 = y[Int(other.x)], q1 = y[Int(other.y)]
+                        let d = gap(p0, p1, q0, q1)
+                        guard 0.8 * d < most * limit else { return }
+                        let m0 = moved[Int(me.x)], m1 = moved[Int(me.y)], n0 = moved[Int(other.x)], n1 = moved[Int(other.y)]
+                        limit = advance(d, most, limit) { s in gap(p0 + s * m0, p1 + s * m1, q0 + s * n0, q1 + s * n1) }
+                    }
+                }
+            }
+            out.buffer[part] = limit
+            keep.buffer[part] = pairs
+        }
+        selfCandidates.keep(step: y, moved: moved, limit: reach, pairs: kept.flatMap { $0 })
+        return found.reduce(bound) { Swift.min($0, $1) }
+    }
+
+    /// Every node–triangle and edge–edge pair of the wall at `y` within `radius`, but the incident ones and those the
+    /// undented wall has nearer than `ShellDent.selfRest`, from a grid of the primitives' boxes grown by `radius`, queried in
+    /// parallel.
+    private func buildSelfCandidates(_ y: [SIMD3<Double>], radius: Double) -> [SelfCandidates.Pair] {
+        let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn
+        var longest = 0.0
+        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
+        let cell = Swift.max(longest + 2 * radius, 1e-4)
+        let triangleGrid = SelfCandidates.Grid(count: triangles.count, cell: cell, grow: radius) { t in
+            let tri = triangles[t], a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+            return (simd_min(a, simd_min(b, c)), simd_max(a, simd_max(b, c)))
+        }
+        let edgeGrid = SelfCandidates.Grid(count: edges.count, cell: cell, grow: radius) { e in
+            (simd_min(y[Int(edges[e].x)], y[Int(edges[e].y)]), simd_max(y[Int(edges[e].x)], y[Int(edges[e].y)]))
+        }
+        let chunk = 256, nodeParts = (y.count + chunk - 1) / chunk, edgeParts = (edges.count + chunk - 1) / chunk
+        let found = UnsafeMutableBufferPointer<[SelfCandidates.Pair]>.allocate(capacity: nodeParts + edgeParts)
+        found.initialize(repeating: [])
+        defer { found.deinitialize(); found.deallocate() }
+        let out = UncheckedSendableBuffer(found)
+        DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
+            var pairs: [SelfCandidates.Pair] = []
+            var scratch: [Int32] = []
+            if part < nodeParts {
+                for i in (part * chunk)..<Swift.min(y.count, (part + 1) * chunk) {
+                    let p = y[i], node = Int32(i)
+                    triangleGrid.visit((p, p), scratch: &scratch) { t in
+                        let tri = triangles[Int(t)]
+                        guard !model.selfNear(node: node, tri) else { return }
+                        let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+                        guard simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point) < radius else { return }
+                        let r = rest[i]
+                        guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
+                                >= ShellDent.selfRest else { return }
+                        pairs.append(SelfCandidates.Pair(nodes: SIMD4(node, tri.x, tri.y, tri.z), edges: false))
+                    }
+                }
+            } else {
+                let first = (part - nodeParts) * chunk
+                for e in first..<Swift.min(edges.count, first + chunk) {
+                    let me = edges[e], p0 = y[Int(me.x)], p1 = y[Int(me.y)]
+                    edgeGrid.visit((simd_min(p0, p1), simd_max(p0, p1)), scratch: &scratch) { f in
+                        guard Int(f) > e else { return }
+                        let other = edges[Int(f)]
+                        guard !model.selfNear(edge: me, other) else { return }
+                        let q0 = y[Int(other.x)], q1 = y[Int(other.y)]
+                        let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
+                        guard simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0)) < radius else { return }
+                        let r0 = rest[Int(me.x)], r1 = rest[Int(me.y)], s0 = rest[Int(other.x)], s1 = rest[Int(other.y)]
+                        let (rs, ru) = ShellDent.closestOnSegments(r0, r1, s0, s1)
+                        guard simd_distance(r0 + rs * (r1 - r0), s0 + ru * (s1 - s0)) >= ShellDent.selfRest else { return }
+                        pairs.append(SelfCandidates.Pair(nodes: SIMD4(me.x, me.y, other.x, other.y), edges: true))
+                    }
+                }
+            }
+            out.buffer[part] = pairs
+        }
+        return found.flatMap { $0 }
     }
 
     /// Whether the prop's edges pass through the wall's triangles or the wall's edges through the prop's faces.
@@ -2216,6 +2510,23 @@ private struct DentContext {
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * n[r] * n[c] } }
             }
         }
+        // The wall against itself (BX-53), the same barrier. Its pairs join nodes the pattern does not couple, so each
+        // node takes only its own block of the Gauss–Newton term (dropping a positive semidefinite rank-one term's
+        // off-diagonal blocks keeps it so): the gradient is exact and the step a little shorter than Newton's.
+        guard let selves = selfPairs(y, limit: ShellDent.reach) else { return nil }
+        for pair in selves {
+            let (b, b1, b2) = ShellDent.barrier(pair.distance)
+            system.energy += weight * b
+            for n in 0..<4 {
+                let k = Int(local[Int(pair.nodes[n])])
+                guard k >= 0 else { continue }
+                let g = pair.gradient(n)
+                for r in 0..<3 { system.gradient[3 * k + r] += weight * b1 * g[r] }
+                guard wantHessian else { continue }
+                let h = weight * b2
+                for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * g[r] * g[c] } }
+            }
+        }
         return constrained(system)
     }
 
@@ -2341,6 +2652,8 @@ private struct DentContext {
         for i in region { largest = Swift.max(largest, simd_length(moved[i])) }
         let travels = obstacles.indices.map { travel($0, move) }
         let slideLargest = travels.reduce(0) { Swift.max($0, $1) }
+        // The wall against itself (BX-53).
+        if largest > 0 { fraction = selfSafeFraction(y, moved, within: fraction) }
         guard largest + slideLargest > 0, let near = pairs(y, at: placements(s), limit: ShellDent.reach + largest + slideLargest)
         else { return fraction }
         for pair in near {
@@ -2751,3 +3064,125 @@ extension ShellDent {
     }
 }
 #endif
+
+/// A dent solve's neighbour list for the wall's contact with itself (BX-53): the candidate pairs within `radius` of the
+/// wall at `built`. Any pair within `limit` of a wall `y` is among them while no node has moved more than
+/// (radius − limit) / 2 from `built`; otherwise it is built again with a skin of twice the move that ran out.
+final class SelfCandidates: @unchecked Sendable {
+    struct Pair: Sendable {
+        var nodes: SIMD4<Int32>
+        var edges: Bool
+    }
+
+    /// Primitives' boxes grown by `grow` in a uniform grid of cells `cell` wide, hashed into buckets by counting sort, as
+    /// spatial hashing for collision detection keeps them (Teschner et al. 2003).
+    struct Grid {
+        private let cell: Double
+        private let starts: [Int32]
+        private let items: [Int32]
+        private static let buckets = 1 << 16
+
+        private static func index(_ p: SIMD3<Double>, _ cell: Double) -> SIMD3<Int32> { SIMD3<Int32>((p / cell).rounded(.down)) }
+        private static func bucket(_ c: SIMD3<Int32>) -> Int {
+            (Int(c.x) &* 73_856_093 ^ Int(c.y) &* 19_349_663 ^ Int(c.z) &* 83_492_791) & (buckets - 1)
+        }
+
+        init(count: Int, cell: Double, grow: Double, box: (Int) -> (SIMD3<Double>, SIMD3<Double>)) {
+            self.cell = cell
+            // Each primitive's buckets, once each even where two of its cells share one, so a query meets it once per bucket.
+            var lists: [Int32] = [], ends: [Int] = []
+            ends.reserveCapacity(count)
+            var starts = [Int32](repeating: 0, count: Self.buckets + 1)
+            for e in 0..<count {
+                let (lo, hi) = box(e)
+                let a = Self.index(lo - grow, cell), b = Self.index(hi + grow, cell), first = lists.count
+                for k in a.z...b.z { for j in a.y...b.y { for i in a.x...b.x {
+                    let at = Int32(Self.bucket(SIMD3(i, j, k)))
+                    if !lists[first...].contains(at) { lists.append(at); starts[Int(at) + 1] += 1 }
+                } } }
+                ends.append(lists.count)
+            }
+            for k in 0..<Self.buckets { starts[k + 1] += starts[k] }
+            var fill = Array(starts.dropLast())
+            var items = [Int32](repeating: 0, count: Int(starts[Self.buckets]))
+            var from = 0
+            for e in 0..<count {
+                for at in lists[from..<ends[e]].map(Int.init) {
+                    items[Int(fill[at])] = Int32(e)
+                    fill[at] += 1
+                }
+                from = ends[e]
+            }
+            self.starts = starts
+            self.items = items
+        }
+
+        /// Calls `body` once for each primitive sharing a bucket with a cell the box `lo…hi` meets. A box over several cells
+        /// gathers their buckets' primitives in `scratch`, kept by the caller to be reused, and calls each once.
+        func visit(_ box: (SIMD3<Double>, SIMD3<Double>), scratch: inout [Int32], _ body: (Int32) -> Void) {
+            let a = Self.index(box.0, cell), b = Self.index(box.1, cell)
+            if a == b {
+                let at = Self.bucket(a)
+                for slot in Int(starts[at])..<Int(starts[at + 1]) { body(items[slot]) }
+                return
+            }
+            scratch.removeAll(keepingCapacity: true)
+            for k in a.z...b.z { for j in a.y...b.y { for i in a.x...b.x {
+                let at = Self.bucket(SIMD3(i, j, k))
+                for slot in Int(starts[at])..<Int(starts[at + 1]) { scratch.append(items[slot]) }
+            } } }
+            scratch.sort()
+            var last: Int32 = -1
+            for item in scratch where item != last {
+                last = item
+                body(item)
+            }
+        }
+    }
+
+    /// The least margin beyond the asked limit a list is built with, metres.
+    static let skin = 0.004
+
+    private let lock = NSLock()
+    private var built: [SIMD3<Double>] = []
+    private var radius = 0.0
+    private var list: [Pair] = []
+    /// The pairs that can come within `limit` anywhere on the last step's segment `from + t·moved`, 0 ≤ t ≤ 1.
+    private var step: (from: [SIMD3<Double>], moved: [SIMD3<Double>], fastest: Int, limit: Double, pairs: [Pair])?
+
+    /// Keeps `pairs`, every pair that can come within `limit` on the segment from `from` along `moved`, for walls on it.
+    func keep(step from: [SIMD3<Double>], moved: [SIMD3<Double>], limit: Double, pairs: [Pair]) {
+        var fastest = 0
+        for i in moved.indices where simd_length_squared(moved[i]) > simd_length_squared(moved[fastest]) { fastest = i }
+        lock.lock()
+        defer { lock.unlock() }
+        step = (from, moved, fastest, limit, pairs)
+    }
+
+    /// Whether `y` lies on the kept step's segment (to a nanometre).
+    private func onStep(_ y: [SIMD3<Double>]) -> Bool {
+        guard let step, step.from.count == y.count else { return false }
+        let m = step.moved[step.fastest], length = simd_length_squared(m)
+        guard length > 0 else { return false }
+        let t = simd_dot(y[step.fastest] - step.from[step.fastest], m) / length
+        guard t >= -1e-9, t <= 1 + 1e-9 else { return false }
+        for i in y.indices where simd_distance_squared(y[i], step.from[i] + t * step.moved[i]) > 1e-18 { return false }
+        return true
+    }
+
+    func pairs(for y: [SIMD3<Double>], limit: Double, build: (Double) -> [Pair]) -> [Pair] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let step, limit <= step.limit, onStep(y) { return step.pairs }
+        if built.count == y.count {
+            var moved = 0.0
+            for i in y.indices { moved = Swift.max(moved, simd_distance_squared(y[i], built[i])) }
+            if 2 * moved.squareRoot() <= radius - limit { return list }
+        }
+        let wanted = limit + Swift.max(Self.skin, limit)
+        list = build(wanted)
+        built = y
+        radius = wanted
+        return list
+    }
+}
