@@ -447,6 +447,12 @@ struct ShellOpenInflation: Sendable {
         display.mesh(taut, dent: dent, outside: obstacles)
     }
 
+    /// A slack pose's drawn surface and rest thickness, which a wall wrapped on props starts from (BX-50); nil while taut.
+    func slackTaut(_ pose: Pose, nodeCount: Int) -> ShellOpenDisplay.Taut? {
+        guard positions(pose) == nil || pose.span == nil else { return nil }
+        return display.slackTaut(collapse: pose.collapse, nodeCount: nodeCount)
+    }
+
     /// Half-widths across X and Y and the height of the top above the mouth, metres, in the handoff's axes.
     func extent(_ pose: Pose) -> (halfX: Double, halfY: Double, height: Double) {
         let surface = positions(pose).map { display.outerSurface(taut: $0, volume: pose.volume, upper: upper(pose.span!)) }

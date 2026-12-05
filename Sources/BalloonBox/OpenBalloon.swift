@@ -66,6 +66,14 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// its outcome once solved.
     private var shownDent: Dent?
     private var lastDent: ShellDent.Dent?
+    /// The undented wall of the last solve that found the props clear of it (BX-50): the next solve starts from it when
+    /// no dent is shown, so a wall closing on a prop (one inside it, as the gas goes out) starts from where it stood
+    /// clear of it. Kept when a later solve finds no state clear of the props.
+    private var lastResting: ShellDent.Dent?
+    /// The last wall solved around a prop inside it (BX-50), kept through solves that find no state and through the wall
+    /// shown undented meanwhile, so the next solve still starts with the prop inside. It holds a prop only while that
+    /// prop's centre is inside it.
+    private var lastWrap: ShellDent.Dent?
     private var dentRequest: (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], outcome: DentOutcome?)?
     private var dentSolving = false
     /// Changes whenever the shown dent does, so a view drawn for an earlier one knows to redraw.
@@ -372,6 +380,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             shownDent = nil
             shownKey = nil
             lastDent = nil
+            lastResting = nil
+            lastWrap = nil
             dentRequest = dentSolving ? dentRequest : nil
         }
     }
@@ -409,10 +419,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let began = Date()
         guard let dentModel, let pose = profiled("pose", { self.pose(air: air) }) else { return .failed(air: air, key: key) }
         guard let based = profiled("base", { self.dentBase(air: air, pose: pose) }) else {
-            return slackOutcome(air: air, obstacles: obstacles, key: key)
+            return slackOutcome(air: air, pose: pose, obstacles: obstacles, key: key, began: began)
         }
         let (base, drawing) = based
-        let start = lock.withLock { lastDent }
+        let start = lock.withLock { lastDent ?? lastWrap ?? lastResting }
         let asked = obstacles.count
         var obstacles = obstacles
         // Nothing a prop does stops the gas (BX-49). Props held in place (fixed or dragged) press as far as the wall lets
@@ -420,11 +430,20 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         // which needs self-contact), that dent is shown rather than none; one the time limit left short of a prop's
         // place is shown too, and the next solve carries on from it. Only when no state clear of them is found does the
         // wall show without a dent, crossing them, which a pause then marks (BX-23).
+        // A wall around a prop (BX-50) the solve cannot follow, the gas going out faster than it finds the wall wrapping
+        // it, is draped on it from the wall last shown instead, as when slack: the prop stays inside, and the next solve
+        // starts from the drape.
+        let wrap = lock.withLock { lastWrap }
+        func draped() -> DentOutcome? {
+            guard let wrap else { return nil }
+            return wrapped(air: air, key: key, drawn: base.drawn, drawing: drawing, from: wrap.wall, obstacles: obstacles, began: began)
+        }
         let result: ShellDent.Dent?
         do {
             result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget,
                                          yielding: obstacles.allSatisfy(\.isHeld))
         } catch {
+            if let outcome = draped() { return outcome }
             // A free prop the wall does not hold up is left to the rigid step; the held props still press.
             let held = obstacles.filter(\.isHeld)
             guard held.count < obstacles.count, !held.isEmpty else {
@@ -440,43 +459,111 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             }
         }
         guard let result else {
-            lock.withLock { lastDent = nil }
+            // Clear of an undented wall that keeps each prop on its side: a wall around a prop lets go of it here.
+            let resting = dentModel.resting(wall: base.drawn, obstacles: obstacles)
+            lock.withLock {
+                lastDent = nil
+                lastResting = resting
+                lastWrap = nil
+            }
             return .clear(air: air, key: key, dropped: obstacles.count < asked)
         }
         let motions = obstacles.count == asked ? result.motions : [ShellDent.Motion?](repeating: nil, count: asked)
         // The drawn wall keeps out of the props where the solve left them: a body where its step took it.
         let solved = result.obstacles
-        lock.withLock { lastDent = result }
+        let wraps = dentModel.enclosed(result.obstacles, by: result.wall).contains(true)
+        lock.withLock {
+            lastDent = result
+            lastResting = nil
+            lastWrap = wraps ? result : nil
+        }
         let solveSeconds = Date().timeIntervalSince(began)
-        let mouth = mouth
-        let mesh: PhotoMesh
-        switch (model, drawing) {
-        case (.shell(let shell), .shell(let taut)):
-            let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: solved) }
-            var moved = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
-            moved.normals = local.normals
-            mesh = moved
-        case (.round(let round), .round(let undented)):
-            mesh = profiled("mesh") { round.dentedMesh(undented, mouth: mouth, dent: result.displacement, outside: solved) }
-        default:
+        guard let mesh = profiled("mesh", { dentedMesh(drawing, displacement: result.displacement, outside: solved) }) else {
             return .failed(air: air, key: key)
         }
         // The contact surface takes the solved nodes themselves, so a prop meets exactly the wall the solve kept it off.
-        let rows = base.drawn.indices.map { i -> SIMD3<Float> in
-            let h = base.drawn[i] + result.displacement[i]
-            return SIMD3<Float>(Float(h.x), Float(h.z), Float(-h.y)) + mouth
-        }
         let contact = profiled("contact") {
-            contactTopology.surface(nodes: rows, normals: mesh.normals.map { normals in contactTopology.vertices.map { normals[$0] } })
+            contactSurface(wall: base.drawn.indices.map { base.drawn[$0] + result.displacement[$0] }, mesh: mesh)
         }
         return .dent(Dent(air: air, key: key, result: result, motions: motions, mesh: mesh, contact: contact,
                           seconds: Date().timeIntervalSince(began), solveSeconds: solveSeconds))
     }
 
-    /// Slack (below P) the membrane has no equilibrium to dent, and the wall is the rigid one of BB-D33: the gas moves on
-    /// (BX-49), a fixed prop the wall there reaches into crossing it.
-    private func slackOutcome(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
-        lock.withLock { lastDent = nil }
+    /// The wall `drawing` draws displaced by `displacement`, each prop in `outside` left outside it.
+    private func dentedMesh(_ drawing: DentDrawing, displacement: [SIMD3<Double>], outside: [ShellDent.Obstacle]) -> PhotoMesh? {
+        switch (model, drawing) {
+        case (.shell(let shell), .shell(let taut)):
+            let local = shell.mesh(taut, dent: displacement, outside: outside)
+            let mouth = mouth
+            var moved = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
+            moved.normals = local.normals
+            return moved
+        case (.round(let round), .round(let undented)):
+            return round.dentedMesh(undented, mouth: mouth, dent: displacement, outside: outside)
+        default:
+            return nil
+        }
+    }
+
+    /// The contact surface on the membrane's nodes at `wall` (membrane frame), with the drawn mesh's normals.
+    private func contactSurface(wall: [SIMD3<Double>], mesh: PhotoMesh) -> ImportedRigidContact {
+        let mouth = mouth
+        let rows = wall.map { h in SIMD3<Float>(Float(h.x), Float(h.z), Float(-h.y)) + mouth }
+        return contactTopology.surface(nodes: rows, normals: mesh.normals.map { normals in contactTopology.vertices.map { normals[$0] } })
+    }
+
+    /// The wall draped on the props from `start` toward where `drawn` puts it (`ShellDent.wrap`, BX-50), shown as a dent
+    /// the next solve starts from. Props are held where they are; a free one presses with its weight in the rigid step.
+    /// Nil when the props hold no node off its drawn place.
+    private func wrapped(air: Double, key: [Double], drawn: [SIMD3<Double>], drawing: DentDrawing, from start: [SIMD3<Double>],
+                         obstacles: [ShellDent.Obstacle], began: Date) -> DentOutcome? {
+        guard let dentModel, let wall = profiled("wrap", { dentModel.wrap(drawn: drawn, from: start, obstacles: obstacles) }) else {
+            return nil
+        }
+        let displacement = wall.indices.map { wall[$0] - drawn[$0] }
+        guard let mesh = dentedMesh(drawing, displacement: displacement, outside: obstacles) else { return nil }
+        let contact = contactSurface(wall: wall, mesh: mesh)
+        let result = dentModel.resting(wall: wall, displacement: displacement, obstacles: obstacles)
+        let wraps = dentModel.enclosed(obstacles, by: wall).contains(true)
+        lock.withLock {
+            lastDent = result
+            lastResting = nil
+            lastWrap = wraps ? result : nil
+        }
+        let seconds = Date().timeIntervalSince(began)
+        return .dent(Dent(air: air, key: key, result: result, motions: [ShellDent.Motion?](repeating: nil, count: obstacles.count),
+                          mesh: mesh, contact: contact, seconds: seconds, solveSeconds: seconds))
+    }
+
+    /// Slack (below P) the membrane has no equilibrium to dent: it is draped on the props from the wall last shown
+    /// (`ShellDent.wrap`, BX-50), so a prop inside the balloon stays wrapped as the gas goes out, and the wall lets go of
+    /// it as the gas comes back. Props are held where they are; a free one presses with its weight in the rigid step.
+    private func slackOutcome(air: Double, pose: Pose, obstacles: [ShellDent.Obstacle], key: [Double], began: Date) -> DentOutcome {
+        guard let dentModel, let undented = undentedMesh(air: air) else {
+            lock.withLock { lastDent = nil }
+            return .clear(air: air, key: key)
+        }
+        let drawn = contactTopology.vertices.map { membranePoint(SIMD3<Double>(undented.positions[$0])) }
+        let drawing: DentDrawing
+        switch (model, pose.state) {
+        case (.shell(let shell), .shell(let p)):
+            guard let taut = shell.slackTaut(p, nodeCount: drawn.count) else { return .failed(air: air, key: key) }
+            drawing = .shell(taut)
+        case (.round, .round):
+            drawing = .round(undented)
+        default:
+            return .failed(air: air, key: key)
+        }
+        let start = lock.withLock { (lastDent ?? lastWrap ?? lastResting)?.wall } ?? drawn
+        if let outcome = wrapped(air: air, key: key, drawn: drawn, drawing: drawing, from: start, obstacles: obstacles, began: began) {
+            return outcome
+        }
+        let resting = dentModel.resting(wall: drawn, obstacles: obstacles)
+        lock.withLock {
+            lastDent = nil
+            lastResting = resting
+            lastWrap = nil
+        }
         return .clear(air: air, key: key)
     }
 
@@ -485,6 +572,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     static let dentBudget = 1.0
 
     #if BALLOONBOX_OFFSCREEN
+    /// Whether the shown dent's wall encloses a prop's centre (BX-50).
+    func shownDentWraps() -> Bool {
+        guard let dentModel, let dent = shown.dent else { return false }
+        return dentModel.enclosed(dent.result.obstacles, by: dent.result.wall).contains(true)
+    }
+
     /// What a shown dent is checked against: the same gas and props solved afresh from the undented wall, to a tolerance
     /// a thousand times tighter. Call with no solve running.
     func referenceDent(for dent: Dent) -> ShellDent.Dent? {

@@ -457,6 +457,12 @@ struct ShellOpenDisplay: Sendable {
         return slackPuffed.indices.map { slackPuffed[$0] + c * (slackDeflated[$0] - slackPuffed[$0]) }
     }
 
+    /// A slack state's drawn surface and the rest thickness over it, which a wall wrapped on props starts from (BX-50).
+    func slackTaut(collapse: Double, nodeCount: Int) -> Taut {
+        Taut(surface: slackSurface(collapse: collapse), thickness: [Double](repeating: restThickness, count: stencil.vertexCount),
+             nodeCount: nodeCount)
+    }
+
     /// Gas volume under the slack surface, closed across its cut loop.
     func slackVolume(collapse: Double) -> Double {
         let surface = slackSurface(collapse: collapse)

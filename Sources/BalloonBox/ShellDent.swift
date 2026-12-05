@@ -332,6 +332,21 @@ struct ShellDent: Sendable {
             }
         }
 
+        /// The space it takes up, metres³ (a mesh's as its faces enclose it).
+        var volume: Double {
+            switch shape {
+            case .box(_, _, let half): return 8 * half.x * half.y * half.z
+            case .sphere(_, let radius): return 4 / 3 * .pi * radius * radius * radius
+            case .mesh(let mesh):
+                var total = 0.0
+                for t in mesh.triangles {
+                    let a = mesh.vertices[Int(t.x)], b = mesh.vertices[Int(t.y)], c = mesh.vertices[Int(t.z)]
+                    total += simd_dot(a, simd_cross(b, c)) / 6
+                }
+                return abs(total)
+            }
+        }
+
         var bounds: (lower: SIMD3<Double>, upper: SIMD3<Double>) {
             switch shape {
             case .box(let centre, let axes, let half):
@@ -652,6 +667,206 @@ struct ShellDent: Sendable {
         return false
     }
 
+    /// Per prop, whether `wall` (the membrane's nodes as drawn) encloses its centre, placed by `placed` if given: a
+    /// winding number over the membrane's triangles above one half (the mouth's small opening barely counts).
+    func enclosed(_ obstacles: [Obstacle], by wall: [SIMD3<Double>], placed: [Placement]? = nil) -> [Bool] {
+        guard wall.count == shell.rest.count else { return obstacles.map { _ in false } }
+        return obstacles.indices.map { o in
+            let b = (placed.map { obstacles[o].placed($0[o]) } ?? obstacles[o]).bounds
+            return DentContext.winding(of: (b.lower + b.upper) / 2, wall: wall, triangles: shell.triangles) > 0.5
+        }
+    }
+
+    /// A wall clear of `obstacles` as a dent to start a later solve from (BX-50), its nodes moved by `displacement` from
+    /// where the wall draws them undented (none for the undented wall): a wall that then closes on a prop (one inside
+    /// it, as the gas goes out) starts from where it stood, as from a dent.
+    func resting(wall: [SIMD3<Double>], displacement: [SIMD3<Double>]? = nil, obstacles: [Obstacle]) -> Dent {
+        Dent(displacement: displacement ?? [SIMD3<Double>](repeating: .zero, count: wall.count), baseVolume: 0, basePressure: 0,
+             volume: 0, pressure: 0, shifts: [Double](repeating: 0, count: obstacles.count), iterations: 0, regionNodes: 0,
+             converged: true, gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count),
+             obstacles: obstacles, motions: [Motion?](repeating: nil, count: obstacles.count), wall: wall)
+    }
+
+    // MARK: Drape (BX-50)
+
+    /// The most a node moves toward its drawn place in a round of `wrap`, metres; otherwise a tenth of the way.
+    static let wrapStep = 0.003
+    static let wrapRounds = 600
+    /// Passes over the edges per round of `wrap`.
+    static let wrapPasses = 4
+    /// How far past its limit `wrap` lets an edge stretch before its nodes stay where they stood.
+    static let wrapStretch = 1.05
+    /// How far outside a prop `wrap` puts a node it holds off beyond its triangles' reach, metres.
+    static let wrapClearance = 0.001
+
+    /// The wall held out by props where the membrane solve finds no wall (BX-50): slack below P, where no pressure holds
+    /// a shape to dent, or a wall wrapping a prop the solve cannot follow as the gas goes. From `start`, the wall last
+    /// shown, clear of the props, each node moves a tenth of the way toward where the wall is drawn, `drawn`, at most
+    /// `wrapStep` a round; every edge is then brought back within the longer of its length at the start and as drawn,
+    /// edge after edge (Gauss–Seidel), and the nodes of an edge still more than `wrapStretch` past that stay where they
+    /// stood (strain limiting). A node a round takes into a box or sphere goes back out through the face nearest to where
+    /// it stood before (the one it entered), and stays off it by its triangles' reach and `wrapClearance`: a point of a
+    /// triangle lies within its longest edge over √3 of a corner (the equilateral's centre is farthest), so a box's edges
+    /// and corners do not poke through between the nodes while the edges keep within what is allowed; a triangle still
+    /// across a prop at the end has its nodes held farther off. This drapes the membrane on the props as real-time engines
+    /// drape cloth on colliders (position-based dynamics, Müller et al. 2007): limp latex has no shape of its own but the
+    /// drawn one, so it lies on a prop inside it as the gas goes, and lets go as the gas comes back. The neck's held nodes
+    /// stay as drawn; a mesh prop does not hold the wall. Nil when no node is held off its drawn place, or when no wall
+    /// clear of the props is found (a prop already across the wall).
+    func wrap(drawn x: [SIMD3<Double>], from start: [SIMD3<Double>], obstacles: [Obstacle]) -> [SIMD3<Double>]? {
+        let n = x.count
+        guard start.count == n, n == shell.rest.count, !obstacles.isEmpty else { return nil }
+        var pairs = Set<SIMD2<Int32>>()
+        for t in shell.triangles {
+            for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { pairs.insert(a < b ? SIMD2(a, b) : SIMD2(b, a)) }
+        }
+        let edges = Array(pairs)
+        let limit = edges.map { e in
+            Swift.max(simd_distance(start[Int(e.x)], start[Int(e.y)]), simd_distance(x[Int(e.x)], x[Int(e.y)]))
+        }
+        let held = shell.fixed
+        let solid = obstacles.filter { if case .mesh = $0.shape { return false } else { return true } }
+        guard !solid.isEmpty else { return nil }
+        // Each node's clearance from its triangles' longest edge as allowed.
+        var reaches = [Double](repeating: 0, count: n)
+        for t in shell.triangles {
+            let corners = [Int(t.x), Int(t.y), Int(t.z)]
+            var longest = 0.0
+            for k in 0..<3 {
+                let a = corners[k], b = corners[(k + 1) % 3]
+                longest = Swift.max(longest, simd_distance(start[a], start[b]), simd_distance(x[a], x[b]))
+            }
+            for i in corners { reaches[i] = Swift.max(reaches[i], longest / 3.0.squareRoot()) }
+        }
+        // Nothing to drape when no node passes near a prop on its way from the start to its drawn place.
+        let near = 4 * (reaches.max() ?? 0) + Self.wrapClearance
+        let passes = (0..<n).contains { i in
+            let low = simd_min(start[i], x[i]) - near, high = simd_max(start[i], x[i]) + near
+            return solid.contains { o in
+                let b = o.bounds
+                return simd_reduce_max(b.lower - high) <= 0 && simd_reduce_max(low - b.upper) <= 0
+            }
+        }
+        guard passes else { return nil }
+        var clearance = [Double](repeating: 0, count: n), boxes: [(SIMD3<Double>, SIMD3<Double>)] = []
+        func hold(boosts: [Double]) {
+            for i in 0..<n { clearance[i] = reaches[i] * boosts[i] + Self.wrapClearance }
+            let reach = clearance.max() ?? Self.wrapClearance
+            boxes = solid.map { o in (o.bounds.lower - reach, o.bounds.upper + reach) }
+        }
+        var boosts = [Double](repeating: 1, count: n)
+        hold(boosts: boosts)
+        /// `p`, where node `i` moved from `q`, kept off the props.
+        func keptOut(_ p: SIMD3<Double>, from q: SIMD3<Double>, _ i: Int) -> SIMD3<Double> {
+            var p = p
+            for (o, obstacle) in solid.enumerated()
+            where simd_reduce_max(boxes[o].0 - p) <= 0 && simd_reduce_max(p - boxes[o].1) <= 0 {
+                guard let hit = obstacle.nearest(to: p, offset: .zero, limit: clearance[i]) else { continue }
+                if hit.inside, let back = obstacle.nearest(to: q, offset: .zero, limit: .infinity), !back.inside,
+                   simd_length(q - back.point) > 0 {
+                    // Back out through the face it came in by, to the clearance.
+                    let normal = simd_normalize(q - back.point)
+                    p += normal * (simd_dot(back.point - p, normal) + clearance[i])
+                    continue
+                }
+                let away = hit.inside ? hit.point - p : p - hit.point
+                let length = simd_length(away)
+                guard length > 0 else { continue }
+                p = hit.point + away / length * clearance[i]
+            }
+            return p
+        }
+        var y = start
+        for i in 0..<n where held[i] { y[i] = x[i] }
+        var before = y
+        func tighten() {
+            for e in edges.indices {
+                let a = Int(edges[e].x), b = Int(edges[e].y)
+                let d = y[b] - y[a]
+                let length = simd_length(d)
+                guard length > limit[e] else { continue }
+                let wa: Double = held[a] ? 0 : 1, wb: Double = held[b] ? 0 : 1
+                guard wa + wb > 0 else { continue }
+                let c = d * ((length - limit[e]) / length / (wa + wb))
+                y[a] += wa * c
+                y[b] -= wb * c
+            }
+        }
+        for _ in 0..<Self.wrapRounds {
+            before = y
+            for i in 0..<n where !held[i] {
+                // A tenth of the way, so the passes over the edges keep up with it.
+                var d = (x[i] - y[i]) * 0.1
+                let length = simd_length(d)
+                if length > Self.wrapStep { d *= Self.wrapStep / length }
+                y[i] = keptOut(y[i] + d, from: y[i], i)
+            }
+            let moved = y
+            for _ in 0..<Self.wrapPasses { tighten() }
+            for i in 0..<n where !held[i] && y[i] != moved[i] { y[i] = keptOut(y[i], from: moved[i], i) }
+            // Strain limiting: a node whose edge the passes leave well past its limit stays where it stood when the
+            // round began, so the wall does not stretch on round after round and no prop passes between its nodes.
+            var back = [Bool](repeating: false, count: n)
+            for e in edges.indices {
+                let a = Int(edges[e].x), b = Int(edges[e].y)
+                guard simd_distance(y[a], y[b]) > limit[e] * Self.wrapStretch else { continue }
+                back[a] = true
+                back[b] = true
+            }
+            for i in 0..<n where back[i] && !held[i] { y[i] = before[i] }
+            var largest = 0.0
+            for i in 0..<n { largest = Swift.max(largest, simd_distance(y[i], before[i])) }
+            if largest < 1e-6 { break }
+        }
+        // A prop the wall does not keep to one side (one already across it) is not draped: no wall is found.
+        var clear = false
+        for _ in 0..<8 {
+            let crossing = crossingNodes(y, obstacles: solid)
+            if crossing.isEmpty {
+                clear = true
+                break
+            }
+            for i in crossing { boosts[i] = Swift.min(boosts[i] * 1.5, 4) }
+            hold(boosts: boosts)
+            for i in crossing where !held[i] { y[i] = keptOut(y[i], from: y[i], i) }
+        }
+        guard clear, y.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else { return nil }
+        let offset = (0..<n).reduce(0.0) { Swift.max($0, simd_distance(y[$1], x[$1])) }
+        return offset > Self.wrapClearance / 10 ? y : nil
+    }
+
+    /// The nodes of the triangles of wall `y` that cross a box or sphere: a box's edge through one, or one's edge through
+    /// a box's face; any part of one inside a sphere.
+    private func crossingNodes(_ y: [SIMD3<Double>], obstacles: [Obstacle]) -> Set<Int> {
+        var nodes = Set<Int>()
+        for obstacle in obstacles {
+            let b = obstacle.bounds
+            let features = obstacle.features(offset: .zero, near: b.lower, b.upper)
+            let faces = obstacle.faces(offset: .zero, near: b.lower, b.upper)
+            for t in shell.triangles {
+                let p = y[Int(t.x)], q = y[Int(t.y)], r = y[Int(t.z)]
+                let low = simd_min(p, simd_min(q, r)), high = simd_max(p, simd_max(q, r))
+                guard simd_reduce_max(b.lower - high) <= 0, simd_reduce_max(low - b.upper) <= 0 else { continue }
+                let hit: Bool
+                switch obstacle.shape {
+                case .sphere(let centre, let radius):
+                    hit = simd_distance(centre, Self.closestOnTriangle(centre, p, q, r).point) < radius
+                case .box:
+                    hit = features.edges.contains { Self.segmentCrossesTriangle($0.0, $0.1, p, q, r) }
+                        || [(p, q), (q, r), (r, p)].contains { u, v in faces.contains { Self.segmentCrossesTriangle(u, v, $0.0, $0.1, $0.2) } }
+                case .mesh:
+                    hit = false
+                }
+                if hit {
+                    nodes.insert(Int(t.x))
+                    nodes.insert(Int(t.y))
+                    nodes.insert(Int(t.z))
+                }
+            }
+        }
+        return nodes
+    }
+
     /// The dented equilibrium for `obstacles` at `base`, starting from `start`'s dent if given. Nil when the props are
     /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
     /// seconds, for this and the retry together; the result is then the last iterate, clear of the props but not
@@ -672,14 +887,19 @@ struct ShellDent: Sendable {
             else { return nil }
             // A wall squeezed flat (a Treble's curl under a box) would fold through itself: no self-contact holds it, and
             // such a wall is not shown even when yielding.
-            let folded = folds(dent, base: base)
-            if folded || dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack {
+            // A prop inside the wall (BX-50) holds it out from within as the gas goes: the balloon has nothing to bend
+            // over on, and the wall wrapping it is the state sought.
+            let enclosing = enclosed(dent.obstacles, by: dent.wall).contains(true)
+            let folded = !enclosing && folds(dent, base: base)
+            if folded || !enclosing && dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack {
                 dent.gaveWay = true
                 if yielding && yielded == nil && !folded { yielded = dent }
                 throw Failure.givesWay
             }
             return dent
         }
+        // A wall around a prop (BX-50) is not tried afresh from the undented wall, which would have the prop outside.
+        let wraps = start.map { enclosed(obstacles, by: $0.wall).contains(true) } ?? false
         do {
             guard start != nil else { return try checked(nil) }
             do {
@@ -687,6 +907,7 @@ struct ShellDent: Sendable {
             } catch Failure.slides {
                 throw Failure.slides
             } catch {
+                if wraps { throw error }
                 return try checked(nil)
             }
         } catch {
@@ -698,7 +919,13 @@ struct ShellDent: Sendable {
     private func solveOnce(base: Base, obstacles: [Obstacle], start: Dent?, budget: Double, tolerance: Double) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
         let plain = DentContext(model: self, base: base, obstacles: obstacles, margin: ShellDent.margin)
-        guard !plain.clearWithoutDent() else { return nil }
+        // Which props the wall last shown encloses (BX-50): a start must keep each on its side. A start that only keeps
+        // clear of the props could otherwise have the wall pass a prop inside it as the gas goes out, a step too long.
+        let sides = start.map { enclosed(obstacles, by: $0.wall) } ?? []
+        func keepsSides(_ s: DentContext.State, in context: DentContext) -> Bool {
+            sides.isEmpty || enclosed(obstacles, by: context.positions(s).y, placed: context.placements(s)) == sides
+        }
+        guard !plain.clearWithoutDent() || !keepsSides(plain.zero, in: plain) else { return nil }
         // A loaded prop presses only where the wall is under it: one that meets the contact-free wall more from the side
         // than from below (leaning on it from the floor) would slide down it, and is left to the rigid step at once.
         if let near = plain.pairs(base.drawn, at: [Placement](repeating: Placement(), count: obstacles.count),
@@ -711,19 +938,25 @@ struct ShellDent: Sendable {
             }
         }
         let state = plain.state(from: start)
-        if plain.admits(state) { countProfiled("start: same dent", 1); return try plain.run(from: state, budget: budget, tolerance: tolerance) }
+        if plain.admits(state), keepsSides(state, in: plain) {
+            countProfiled("start: same dent", 1)
+            return try plain.run(from: state, budget: budget, tolerance: tolerance)
+        }
         // At a new gas the same dent may reach into the props (the wall grew into them), and a prop moved since may
         // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
         // a prop that moved, and carries the dent with the base elsewhere; failing that, the last dented wall where it
         // stood cleared the props where they were, as each IPC step starts from the last intersection-free state.
         if let start {
             let predicted = plain.state(predicting: start)
-            if plain.admits(predicted) {
+            if plain.admits(predicted), keepsSides(predicted, in: plain) {
                 countProfiled("start: predicted", 1)
                 return try plain.run(from: predicted, budget: budget, tolerance: tolerance)
             }
             let held = plain.state(holding: start)
-            if plain.admits(held) { countProfiled("start: same wall", 1); return try plain.run(from: held, budget: budget, tolerance: tolerance) }
+            if plain.admits(held), keepsSides(held, in: plain) {
+                countProfiled("start: same wall", 1)
+                return try plain.run(from: held, budget: budget, tolerance: tolerance)
+            }
         }
         // A prop the wall passes into starts backed out and is driven in: from where it was at the last solve, which
         // that dent cleared, or else out along the wall's normal.
@@ -742,7 +975,10 @@ struct ShellDent: Sendable {
                     let along = obstacles[o].load == .zero ? simd_length(moves[o]) : Swift.max(0, simd_dot(moves[o], backed.directions[o]))
                     backedState.shifts[k] = -along
                 }
-                if backed.admits(backedState) { countProfiled("start: prop driven in", 1); return try backed.run(from: backedState, budget: budget, tolerance: tolerance) }
+                if backed.admits(backedState), keepsSides(backedState, in: backed) {
+                    countProfiled("start: prop driven in", 1)
+                    return try backed.run(from: backedState, budget: budget, tolerance: tolerance)
+                }
             }
             return nil
         }
@@ -1311,6 +1547,8 @@ private struct DentContext {
     let loads: [Double]
     let springs: [Double]
     var kappa = 0.0
+    /// The volume of props inside the wall (BX-50), which the gas does not fill: the assembled volume is the gas's.
+    var insideVolume = 0.0
 
     var topology: Topology { prepared.topology }
     var region: [Int] { prepared.topology.region }
@@ -1730,7 +1968,7 @@ private struct DentContext {
         let starts = pattern.columnStarts
         var system = System(energy: 0, gradient: [Double](repeating: 0, count: count),
                             hessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
-                            volume: prepared.farVolume, volumeGradient: [Double](repeating: 0, count: count),
+                            volume: prepared.farVolume - insideVolume, volumeGradient: [Double](repeating: 0, count: count),
                             volumeHessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
                             gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count))
         // Triangles of one colour share no node, so each colour's run in parallel without two writing one entry.
@@ -2051,6 +2289,35 @@ private struct DentContext {
         return state
     }
 
+    /// The volume of the props whose centres the wall at `s` encloses (winding number over its triangles above one
+    /// half; the mouth's small opening barely counts), metres³.
+    func insideVolume(at s: State) -> Double {
+        let (_, y) = positions(s)
+        let places = placements(s)
+        var total = 0.0
+        for (o, obstacle) in obstacles.enumerated() {
+            let placed = obstacle.placed(places[o])
+            let b = placed.bounds
+            let centre = (b.lower + b.upper) / 2
+            guard Self.winding(of: centre, wall: y, triangles: model.shell.triangles) > 0.5 else { continue }
+            total += placed.volume
+        }
+        return total
+    }
+
+    /// How many times the outward-facing wall winds about `p` (solid angles, Van Oosterom and Strackee 1983).
+    static func winding(of p: SIMD3<Double>, wall y: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> Double {
+        var total = 0.0
+        for t in triangles {
+            let a = y[Int(t.x)] - p, b = y[Int(t.y)] - p, c = y[Int(t.z)] - p
+            let la = simd_length(a), lb = simd_length(b), lc = simd_length(c)
+            let numerator = simd_dot(a, simd_cross(b, c))
+            let denominator = la * lb * lc + simd_dot(a, b) * lc + simd_dot(a, c) * lb + simd_dot(b, c) * la
+            total += 2 * atan2(numerator, denominator)
+        }
+        return total / (4 * .pi)
+    }
+
     /// Newton from `state`, which must be admissible.
     func run(from start: State, budget: Double, tolerance: Double) throws -> ShellDent.Dent {
         let began = Date()
@@ -2064,6 +2331,8 @@ private struct DentContext {
             prepared.balance = (0..<nodeUnknowns).map { rest.gradient[$0] - pressure * rest.volumeGradient[$0] }
         }
         let basePressure = atmosphere * (air / prepared.restVolume - 1)
+        // A prop inside the wall at the start (BX-50) takes up room the gas would fill; one outside dents it instead.
+        context.insideVolume = insideVolume(at: start)
         // Pressure balances the barrier at about a quarter of its reach.
         context.kappa = Swift.max(abs(basePressure), 1000) / (4.3 * ShellDent.reach)
         var state = start
@@ -2196,6 +2465,10 @@ private struct DentContext {
                 solved[o] = obstacles[o].placed(places[o])
             }
         }
+        // Each step's CCD keeps every pair from closing, yet a deep dent wrapping a box from inside has been seen to end
+        // with a triangle across one of its edges: that is no state, and the solve fails as for one with no start.
+        let (_, ended) = positions(state)
+        guard crossings(ended, at: placements(state)).isEmpty else { throw ShellDent.Failure.crossing }
         return ShellDent.Dent(displacement: displacement, baseVolume: prepared.restVolume, basePressure: basePressure,
                               volume: system.volume, pressure: atmosphere * (air / system.volume - 1), shifts: shifts,
                               iterations: iterations, regionNodes: prepared.freeCount, converged: done, gap: system.gap,
