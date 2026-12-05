@@ -931,8 +931,6 @@ private struct Pattern {
     }
 }
 
-enum FreePropTrace { static let on = ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil }
-
 #if DENT_PROFILE
 private let dentProfileLock = NSLock()
 nonisolated(unsafe) private var dentProfile: [String: Double] = [:]
@@ -2094,10 +2092,6 @@ private struct DentContext {
                         }
                     }
                     factor /= 2
-                }
-                if FreePropTrace.on {
-                    let bodyResidual = shiftUnknown.indices.filter { bodies[$0] != nil }.flatMap { o in (0..<6).map { current[shiftUnknown[o] + $0] } }
-                    FileHandle.standardError.write(String(format: "TRACE it %d cap %.3g ccd %.3g factor %.3g acc %d damp %.2g res %.3g body %.3g largest %.3g mm\n", iterations, cap, first, factor, accepted ? 1 : 0, damping, norm(current), norm(bodyResidual), largest * 1000).data(using: .utf8)!)
                 }
                 if accepted {
                     // Lowered gently: a wall that needs damping (a crease under compression) needs it again next step,

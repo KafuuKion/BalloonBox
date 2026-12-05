@@ -1157,9 +1157,6 @@ final class SceneState {
                   let index = objects.firstIndex(where: { $0.id == request.id }) else { continue }
             var prop = objects[index]
             let pose = MembranePose(prop)
-            if ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil {
-                FileHandle.standardError.write(String(format: "TRACE carry held %d contacts %d off %.4f mm\n", request.carried ? 1 : 0, motion.contacts.count, simd_distance(pose.origin, request.pose.origin) * 1000).data(using: .utf8)!)
-            }
             guard !prop.fixed, prop.id != manipulatedID, prop.participatesInPhysics,
                   !motion.contacts.isEmpty || request.carried,
                   simd_distance(pose.origin, request.pose.origin) <= 0.001,
