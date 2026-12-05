@@ -450,7 +450,7 @@ enum VRMLegPoseCheck {
     /// a box against this person, each by its move arrow and its rotation ring, then a hair anchor by its marker; 240
     /// events about 60 Hz apart. Prints the per-event medians, which depend on load. Asserts only what load cannot
     /// change: each drag moves what it grabs and is one history row that undo and redo restore, the inspector's fields
-    /// follow a move or turn, and SwiftUI updates the viewport at most once per drag (the press, not each event).
+    /// follow a move or turn, and SwiftUI updates the viewport only for the press and changed penetration outlines.
     static func checkWorkspaceDrag(model: URL) async throws {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let host = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
@@ -520,10 +520,14 @@ enum VRMLegPoseCheck {
         }
         print("Workspace drag cost (hidden window, physics paused, \(events) events): idle tick \(summary(idle))")
 
-        /// Presses at `start`, drags in a swaying line that ends `amplitude` to the right, and releases.
-        func run(_ name: String, from start: CGPoint, amplitude: CGFloat) async throws -> (updates: Int, fieldChanges: Int) {
+        /// Presses at `start`, drags in a swaying line that ends `amplitude` to the right, and releases. SwiftUI may
+        /// update the viewport once for the press and once for each change of the orange penetration outlines, which
+        /// the viewport takes from SwiftUI; any more means the drag reaches the viewport through SwiftUI.
+        func run(_ name: String, from start: CGPoint, amplitude: CGFloat) async throws -> Int {
             let updates = viewport.offscreenUpdateCount
             let texts = LiveCoordinateTextField.shownTextChanges
+            var outlines = scene.penetrationHighlightIDs
+            var outlineChanges = 0
             try pointer(.leftMouseDown, at: start)
             var costs: [Double] = []
             var point = start
@@ -535,14 +539,20 @@ enum VRMLegPoseCheck {
                 try pointer(.leftMouseDragged, at: point)
                 try await Task.sleep(for: .milliseconds(16))
                 costs.append(cpu() - begin)
+                if scene.penetrationHighlightIDs != outlines {
+                    outlines = scene.penetrationHighlightIDs
+                    outlineChanges += 1
+                }
             }
             let dragUpdates = viewport.offscreenUpdateCount - updates
             try pointer(.leftMouseUp, at: point)
             try await settle(0.2)
             let fieldChanges = LiveCoordinateTextField.shownTextChanges - texts
-            print("  \(name): \(summary(costs)); SwiftUI viewport updates during the drag \(dragUpdates), " +
-                  "inspector field changes \(fieldChanges)")
-            return (dragUpdates, fieldChanges)
+            print("  \(name): \(summary(costs)); SwiftUI viewport updates during the drag \(dragUpdates) " +
+                  "(penetration outline changes \(outlineChanges)), inspector field changes \(fieldChanges)")
+            try OffscreenCheck.require(dragUpdates <= 1 + outlineChanges,
+                                       "SwiftUI leaves the viewport alone while the \(name) moves (\(dragUpdates) updates)")
+            return fieldChanges
         }
 
         func drag(_ id: UUID, _ name: String, rotation: Bool) async throws {
@@ -552,15 +562,13 @@ enum VRMLegPoseCheck {
             let start = try OffscreenCheck.value(viewport.offscreenHandlePoint(rotation: rotation), "find the \(name) handle")
             let before = try OffscreenCheck.value(scene.workspaceObject(id), "read the \(name)")
             let rows = history.rows.count
-            let outcome = try await run("\(name) \(rotation ? "rotation ring" : "move arrow")", from: start, amplitude: 60)
+            let fieldChanges = try await run("\(name) \(rotation ? "rotation ring" : "move arrow")", from: start, amplitude: 60)
             let after = try OffscreenCheck.value(scene.workspaceObject(id), "read the dragged \(name)")
             let moved = simd_distance(after.position, before.position) > 0.01 ||
                 abs(simd_dot(after.orientation.vector, before.orientation.vector)) < 0.9999
             try OffscreenCheck.require(moved && history.rows.count == rows + 1,
                                        "the \(name) drag moves it in one history row")
-            try OffscreenCheck.require(outcome.fieldChanges > 0, "the inspector follows the \(name) drag live")
-            try OffscreenCheck.require(outcome.updates <= 1,
-                                       "SwiftUI leaves the viewport alone while the \(name) moves (\(outcome.updates) updates)")
+            try OffscreenCheck.require(fieldChanges > 0, "the inspector follows the \(name) drag live")
             try history.undoNow()
             try OffscreenCheck.require(scene.workspaceObject(id)?.position == before.position &&
                                        scene.workspaceObject(id)?.orientation.vector == before.orientation.vector,
@@ -604,11 +612,9 @@ enum VRMLegPoseCheck {
         if let grab {
             let before = scene.vrm.anchors(for: person)
             let rows = history.rows.count
-            let outcome = try await run("person hair anchor marker", from: grab.point, amplitude: 20)
+            _ = try await run("person hair anchor marker", from: grab.point, amplitude: 20)
             let after = scene.vrm.anchors(for: person)
             try OffscreenCheck.require(after != before && history.rows.count == rows + 1, "the anchor drag moves it in one history row")
-            try OffscreenCheck.require(outcome.updates <= 1,
-                                       "SwiftUI leaves the viewport alone while the anchor moves (\(outcome.updates) updates)")
             try history.undoNow()
             try OffscreenCheck.require(scene.vrm.anchors(for: person) == before, "undo restores the anchor before the drag")
             try history.redoNow()
