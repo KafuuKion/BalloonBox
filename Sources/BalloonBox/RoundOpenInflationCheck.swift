@@ -914,10 +914,10 @@ enum RoundOpenInflationCheck {
 
         // Pressed deeper with the gas at Normal (BB-D49): past what a dent with the neck held takes, the balloon bends
         // over on its neck and rests on the floor rather than letting the box through. Each depth from the last one's
-        // dent, until the wall takes no dent there (a pause then flags the crossing, BX-23); every dent shown must be
-        // clear of the box.
+        // dent, until the wall takes no dent there (a pause then flags the crossing, BX-23).
         let floorY = -open.position.y
-        var deepSteps: [String] = [], deepest: (depth: Float, dent: OpenBalloon.Dent)?, deepRefused: Float?, deepCrossed = 0
+        var deepSteps: [String] = [], deepest: (depth: Float, dent: OpenBalloon.Dent)?, deepRefused: Float?
+        var deepCrossed: Float?, deepEnd = ""
         let deepCosts = costs.count
         scene.isPaused = false
         for depth in [Float(0.02), 0.04, 0.06, 0.08, 0.1, 0.12, 0.16, 0.2] {
@@ -929,16 +929,25 @@ enum RoundOpenInflationCheck {
             }
             deepest = (depth, dent)
             let crosses = boxCrossesShownWall()
-            if crosses { deepCrossed += 1 }
             let lowest = (dent.mesh.positions.map(\.y).min() ?? 0) - floorY
             deepSteps.append(String(format: "%.0f mm: dent %.1f mm%@, the box takes %.1f N, %+.0f Pa, %d iterations%@, lowest drawn point %.1f mm above the floor, %d frames%@",
                                     depth * 1000, dent.result.depth * 1000, holding(dent.result),
                                     simd_length(dent.result.forces.reduce(.zero, +)), dent.result.pressure - dent.result.basePressure,
                                     dent.result.iterations, dent.result.converged ? "" : " (time limit)", lowest * 1000, wait,
-                                    crosses ? ", CROSSES the box" : ""))
+                                    crosses ? ", crosses the box" : ""))
+            // Beyond what the neck-held dent and bending over reach (no self-contact), a shown dent may still cross the
+            // box; as for any crossing left past the model's range (BB-D46), a pause must flag it (BX-23). The flag then
+            // holds physics, so the deeper steps end here.
+            if crosses {
+                deepCrossed = depth
+                let flagged = crossing()
+                deepEnd = String(format: "; from %.0f mm the shown dent crosses the box: a pause flags it %@", depth * 1000,
+                                 flagged ? "yes" : "NO")
+                if !flagged { failures.append("a deep press whose shown dent crosses the box is not flagged") }
+                break
+            }
         }
-        var deepEnd = ""
-        if let deepRefused {
+        if deepCrossed == nil, let deepRefused {
             let flagged = crossing()
             deepEnd = String(format: "; at %.0f mm the wall takes no dent: a pause flags the crossing %@", deepRefused * 1000,
                              flagged ? "yes" : "NO")
@@ -954,7 +963,6 @@ enum RoundOpenInflationCheck {
                                 boxBottom: wallTop - deepest.depth - open.position.y, floor: floorY,
                                 to: output.appending(path: "dent-deep-section.png"))
         }
-        if deepCrossed > 0 { failures.append("a deep press shown crosses the box") }
         lines.append("- pressed deeper with the gas at Normal (BB-D49): " + (deepSteps.isEmpty ? "no deeper dent" : deepSteps.joined(separator: "; "))
                      + deepEnd + "; main-actor time per frame " + costSummary(Array(costs.dropFirst(deepCosts))) + "; dent-deep-section.png")
         // A crossing a pause found holds physics (BX-23) until the box is moved off it.
