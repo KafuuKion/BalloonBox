@@ -75,7 +75,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// prop's centre is inside it.
     private var lastWrap: ShellDent.Dent?
     private var dentRequest: (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?,
-                              outcome: DentOutcome?)?
+                              budget: Double, outcome: DentOutcome?)?
     private var dentSolving = false
     /// Changes whenever the shown dent does, so a view drawn for an earlier one knows to redraw.
     private var dentRevision = 0
@@ -339,11 +339,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
 
     /// Solves off the main actor the dent at `air` pressed by `obstacles` (membrane frame) over `floor`, starting from the
     /// newest dent solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and
-    /// only the newest request is solved next. The outcome waits in `dentOutcome(for:)`.
-    func requestDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor? = nil, key: [Double]) {
+    /// only the newest request is solved next. The outcome waits in `dentOutcome(for:)`. `budget` bounds the solve's time.
+    func requestDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor? = nil, key: [Double],
+                     budget: Double = OpenBalloon.dentBudget) {
         let starts = lock.withLock { () -> Bool in
             guard dentModel != nil, dentRequest?.key != key else { return false }
-            dentRequest = (key, air, obstacles, floor, nil)
+            dentRequest = (key, air, obstacles, floor, budget, nil)
             guard !dentSolving else { return false }
             dentSolving = true
             return true
@@ -351,15 +352,16 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         guard starts else { return }
         Task.detached(priority: .userInitiated) { [self] in
             while true {
-                let next = lock.withLock { () -> (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?)? in
+                let next = lock.withLock { () -> (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?,
+                                                  budget: Double)? in
                     if let request = dentRequest, request.outcome == nil {
-                        return (request.key, request.air, request.obstacles, request.floor)
+                        return (request.key, request.air, request.obstacles, request.floor, request.budget)
                     }
                     dentSolving = false
                     return nil
                 }
                 guard let next else { return }
-                let outcome = solveDent(air: next.air, obstacles: next.obstacles, floor: next.floor, key: next.key)
+                let outcome = solveDent(air: next.air, obstacles: next.obstacles, floor: next.floor, key: next.key, budget: next.budget)
                 lock.withLock { if dentRequest?.key == next.key { dentRequest?.outcome = outcome } }
             }
         }
@@ -490,7 +492,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return (base, drawing)
     }
 
-    private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?, key: [Double]) -> DentOutcome {
+    private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?, key: [Double], budget: Double)
+        -> DentOutcome {
         let began = Date()
         guard let dentModel, let pose = profiled("pose", { self.pose(air: air) }) else { return .failed(air: air, key: key) }
         guard let based = profiled("base", { self.dentBase(air: air, pose: pose) }) else {
@@ -526,9 +529,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             guard let wrap else { return nil }
             return wrapped(air: air, key: key, drawn: base.drawn, drawing: drawing, from: wrap.wall, obstacles: obstacles, began: began)
         }
+        // A newer request (the props or gas moved on) ends this solve at its next step; what it reached is kept as the
+        // next solve's start (`lastDent`), and its outcome, for a key no longer asked, is dropped.
+        let superseded = { [self] in lock.withLock { dentRequest.map { $0.key != key } ?? false } }
         let result: ShellDent.Dent?
         do {
-            result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: Self.dentBudget)
+            result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget,
+                                         driving: Self.dentBudget, stop: superseded)
         } catch {
             if let outcome = draped() { return outcome }
             // A free prop the wall does not hold up is left to the rigid step; the held props still press.
@@ -539,7 +546,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             }
             obstacles = held
             do {
-                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: Self.dentBudget)
+                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: budget,
+                                             driving: Self.dentBudget, stop: superseded)
             } catch {
                 lock.withLock { lastDent = nil }
                 return .clear(air: air, key: key, dropped: true)
@@ -662,6 +670,11 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas is published
     /// with its dent (lockstep), so this bounds how long a running inflation can wait for one.
     static let dentBudget = 1.0
+    /// The time limit of a solve for props held in place and the gas (BX-34): the wall is shown as far as it got, and the
+    /// next solve carries on from there, as interactive simulators take a fixed number of solver iterations a frame
+    /// instead of solving each frame to the end. Held still, it is solved on in rounds this long, so a drag or a gas
+    /// begun meanwhile waits at most one of them.
+    static let motionBudget = 0.1
 
     #if BALLOONBOX_OFFSCREEN
     /// Whether the shown dent's wall encloses a prop's centre (BX-50).

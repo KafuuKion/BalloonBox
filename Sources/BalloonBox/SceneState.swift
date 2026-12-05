@@ -1075,7 +1075,11 @@ final class SceneState {
         step.refining = key.count > inputs.count
         let asked = dentObstacles(pressing, on: balloon, frame: frame, step: duration, balloonID: id)
         step.pendingProps = asked.props
-        balloon.requestDent(air: next, obstacles: asked.obstacles, floor: balloon.dentFloor(at: frame), key: key)
+        // Props held in place (fixed or dragged) and the gas are solved briefly, the wall shown as far as it got and the
+        // next solve carrying on from there, so a new pose or gas waits at most one short solve; a body's step takes the
+        // whole time limit.
+        let budget = pressing.allSatisfy({ $0.mode == .held }) ? OpenBalloon.motionBudget : OpenBalloon.dentBudget
+        balloon.requestDent(air: next, obstacles: asked.obstacles, floor: balloon.dentFloor(at: frame), key: key, budget: budget)
         return (published, shown, moved)
     }
 
@@ -1115,7 +1119,8 @@ final class SceneState {
     private static let carrySpeed = 0.1
 
     /// How many more times a dent the time limit cut short is solved on with nothing else changed (BB-D49).
-    private static let dentRounds = 12.0
+    /// About ten seconds of further solving at `OpenBalloon.motionBudget` a round.
+    private static let dentRounds = 100.0
 
     /// Whether nothing but `balloon`'s wall can hold up a free prop over it (BB-D39): its box keeps 5 mm off the floor
     /// and off every other object's box, and no other inflatable balloon reaches it. A stack, or a prop also leaning on

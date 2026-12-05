@@ -1013,17 +1013,21 @@ struct ShellDent: Sendable {
     /// keeps it from folding through itself; the only wall refused is one a start still brings through itself (BX-55).
     /// `leaning` starts the first try leant (a reference solve for a dent that was).
     func solve(base: Base, obstacles: [Obstacle], floor: Floor? = nil, start: Dent? = nil, budget: Double = .infinity,
-               tolerance: Double = 1e-6, leaning: Bool = false) throws -> Dent? {
-        // The tries share the time limit.
-        let deadline = Date().addingTimeInterval(budget)
+               driving: Double? = nil, tolerance: Double = 1e-6, leaning: Bool = false, stop: (() -> Bool)? = nil) throws -> Dent? {
+        // The tries share the time limit. One that drives a prop in from outside the wall (none of the wall last solved
+        // reaches it) may take up to `driving` instead: a short limit would stop it each time on the way in, and the next
+        // solve would back the prop out again. `stop` ends the solve at its next step with the iterate it has (a newer
+        // request supersedes it), and no further try follows.
+        let began = Date()
+        let deadline = began.addingTimeInterval(budget), driveDeadline = began.addingTimeInterval(Swift.max(budget, driving ?? budget))
         // A wall around a prop (BX-50) is not tried afresh from the undented wall, which would have the prop outside; it
         // holds the prop from within, with nothing to bend over on.
         let wraps = start.map { enclosed(obstacles, by: $0.wall).contains(true) } ?? false
         func checked(_ start: Dent?, leaning: Bool) throws -> Dent? {
-            let left = deadline.timeIntervalSinceNow
-            guard left > 0 else { throw Failure.noEquilibrium }
+            let left = deadline.timeIntervalSinceNow, driveLeft = driveDeadline.timeIntervalSinceNow
+            guard driveLeft > 0 else { throw Failure.noEquilibrium }
             guard var dent = try solveOnce(base: base, obstacles: obstacles, floor: floor, start: start, budget: left,
-                                           tolerance: tolerance, leaning: leaning) else {
+                                           driving: driveLeft, tolerance: tolerance, leaning: leaning, stop: stop) else {
                 return nil
             }
             if !enclosed(dent.obstacles, by: dent.wall).contains(true) && crossesItself(dent, base: base) {
@@ -1035,7 +1039,7 @@ struct ShellDent: Sendable {
         if leaning { return try checked(start, leaning: true) }
         do {
             guard let dent = try checked(start, leaning: false) else { return nil }
-            guard !wraps, !dent.loose, dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
+            guard !wraps, !dent.loose, !(stop?() ?? false), dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else {
                 return dent
             }
             // Bending over: leant from where it got, kept as it was if the leant try fails.
@@ -1044,13 +1048,13 @@ struct ShellDent: Sendable {
         } catch Failure.slides {
             throw Failure.slides
         } catch {
-            if wraps || start == nil { throw error }
+            if wraps || start == nil || stop?() == true { throw error }
             return try checked(nil, leaning: false)
         }
     }
 
-    private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, tolerance: Double,
-                           leaning: Bool) throws -> Dent? {
+    private func solveOnce(base: Base, obstacles: [Obstacle], floor: Floor?, start: Dent?, budget: Double, driving: Double,
+                           tolerance: Double, leaning: Bool, stop: (() -> Bool)?) throws -> Dent? {
         guard !obstacles.isEmpty else { return nil }
         let damping = start?.damping ?? 0
         let plain = DentContext(model: self, base: base, obstacles: obstacles, floor: floor)
@@ -1082,7 +1086,7 @@ struct ShellDent: Sendable {
         }
         if plain.admits(state), keepsSides(state, in: plain) {
             countProfiled("start: same dent", 1)
-            return try plain.run(from: state, budget: budget, tolerance: tolerance, damping: damping)
+            return try plain.run(from: state, budget: budget, tolerance: tolerance, damping: damping, stop: stop)
         }
         // At a new gas the same dent may reach into the props (the wall grew into them), and a prop moved since may
         // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
@@ -1092,12 +1096,12 @@ struct ShellDent: Sendable {
             let predicted = plain.state(predicting: start)
             if plain.admits(predicted), keepsSides(predicted, in: plain) {
                 countProfiled("start: predicted", 1)
-                return try plain.run(from: predicted, budget: budget, tolerance: tolerance, damping: damping)
+                return try plain.run(from: predicted, budget: budget, tolerance: tolerance, damping: damping, stop: stop)
             }
             let held = plain.state(holding: start)
             if plain.admits(held), keepsSides(held, in: plain) {
                 countProfiled("start: same wall", 1)
-                return try plain.run(from: held, budget: budget, tolerance: tolerance, damping: damping)
+                return try plain.run(from: held, budget: budget, tolerance: tolerance, damping: damping, stop: stop)
             }
         }
         // A prop the wall passes into starts backed out and is driven in: from where it was at the last solve, which
@@ -1119,7 +1123,7 @@ struct ShellDent: Sendable {
                 }
                 if backed.admits(backedState), keepsSides(backedState, in: backed) {
                     countProfiled("start: prop driven in", 1)
-                    return try backed.run(from: backedState, budget: budget, tolerance: tolerance, damping: damping)
+                    return try backed.run(from: backedState, budget: driving, tolerance: tolerance, damping: damping, stop: stop)
                 }
             }
             return nil
@@ -2787,7 +2791,8 @@ private struct DentContext {
 
     /// Newton from `state`, which must be admissible. `guess` is the damping the last solve's first step took, where
     /// this one's first step looks first (BB-D37).
-    func run(from start: State, budget: Double, tolerance: Double, damping guess: Double = 0) throws -> ShellDent.Dent {
+    func run(from start: State, budget: Double, tolerance: Double, damping guess: Double = 0, stop: (() -> Bool)? = nil) throws
+        -> ShellDent.Dent {
         let raised = Self.raised
         let began = Date()
         var context = self
@@ -2820,7 +2825,7 @@ private struct DentContext {
         var iterations = 0, damping = 0.0, needed = 0.0
         var done = converged(system, current)
         let factorizer = topology.factorizer
-        while !done && iterations < 100 && Date().timeIntervalSince(began) < budget {
+        while !done && iterations < 100 && Date().timeIntervalSince(began) < budget && !(stop?() ?? false) {
             iterations += 1
             let p = atmosphere * (air / system.volume - 1)
             var matrix = system.hessian
