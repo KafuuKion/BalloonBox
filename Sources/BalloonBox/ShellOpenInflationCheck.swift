@@ -143,6 +143,16 @@ enum ShellOpenInflationCheck {
                   String(format: "- Normal mesh: %d vertices, %d triangles, built in %.1f ms; %d unpaired edges (%d with no reverse, %d repeated); wall material %.2f cm³",
                          mesh.positions.count, mesh.indices.count / 3, meshTime * 1000, open, holes, repeated, materialVolume * 1e6)]
         if open > 0 { failures.append("the mesh is not closed") }
+        // The undented drawn surface at a new gas, which every dent at that gas starts from (BB-D37), halfway from
+        // Normal to MAX, where Treble's eye is smoothed.
+        if let midway = model.pose(freeAir: normalAir + 0.5 * (maxAir - normalAir)) {
+            let times = (0..<15).map { _ in
+                let begin = Date()
+                _ = model.taut(midway)
+                return Date().timeIntervalSince(begin)
+            }.sorted()
+            lines.append(String(format: "- undented drawn surface and wall thickness halfway from Normal to MAX: %.2f ms median of 15", times[7] * 1000))
+        }
 
         try drawFrontView(model: model, source: source, poses: kept, to: output.appending(path: "shell-open-poses.png"))
         lines.append("- front view of the cycle poses over the approved outer walls (grey): shell-open-poses.png")

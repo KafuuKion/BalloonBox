@@ -25,6 +25,8 @@ struct ShellOpenDisplay: Sendable {
 
     /// Per drawn vertex, a third of the area of its triangles on P as drawn: the wall thins as this grows.
     private let restArea: [Double]
+    /// Per drawn vertex, the triangles around it.
+    private let corners: Corners
     /// Log volumes of P and Normal, the ends of the straight segment.
     private let lowerLogVolumes: [Double]
     /// Normal as drawn: every vertex on the approved Normal surface.
@@ -32,8 +34,10 @@ struct ShellOpenDisplay: Sendable {
     /// From Normal to MAX: the moves from the physics' pose to the approved surface at Normal and at MAX.
     private let corrections: [(logVolume: Double, offsets: [SIMD3<Double>])]
     /// Where the blended corrections would fold or sharply bend the surface between Normal and MAX (Treble's eye): the
-    /// vertices, how strongly each is smoothed (fading over a few rings), and their neighbours.
-    private let smoothing: (vertices: [Int32], weights: [Double], neighbours: [[Int32]])
+    /// vertices and how strongly each is smoothed (fading over a few rings).
+    private let smoothing: (vertices: [Int32], weights: [Double])
+    /// The same region laid out for the smoothing steps.
+    private let smoothingPlan: SmoothingPlan
     /// P as drawn, the start of both the straight segment and the slack one.
     private let slackPuffed: [SIMD3<Double>]
     private let slackDeflated: [SIMD3<Double>]
@@ -103,13 +107,14 @@ struct ShellOpenDisplay: Sendable {
             front = next
         }
         let region = level.indices.filter { level[$0] != Int.max && !stencil.boundary[$0] }
-        smoothing = (region.map(Int32.init), region.map { 1 - Double(level[$0]) / Double(Self.smoothingRings + 1) },
-                     region.map { fineNeighbours[$0] })
+        smoothing = (region.map(Int32.init), region.map { 1 - Double(level[$0]) / Double(Self.smoothingRings + 1) })
+        smoothingPlan = SmoothingPlan(vertices: smoothing.vertices, neighbours: fineNeighbours)
 
         // Slack: P as drawn, and each of its points carried to D: scaled by the walls' extents above the cut, then
         // onto D's outer wall. The cut loop stays on the bead.
         let puffedDrawn = targets[.puffed]!
-        restArea = Self.vertexAreas(puffedDrawn, stencil)
+        corners = Corners(stencil.triangles, count: stencil.vertexCount)
+        restArea = Self.vertexAreas(puffedDrawn, stencil, corners)
         func extent(_ wall: ShellWalls.Wall) -> SIMD3<Double> {
             wall.vertices.reduce(SIMD3<Double>(0, 0, cut)) { SIMD3(Swift.max($0.x, abs($1.x)), Swift.max($0.y, abs($1.y)), Swift.max($0.z, $1.z)) }
         }
@@ -228,24 +233,93 @@ struct ShellOpenDisplay: Sendable {
         normalDrawn = s.normalDrawn
         corrections = zip(s.correctionLogVolumes, s.correctionOffsets).map { ($0, $1) }
         let neighbours = s.smoothVertices.isEmpty ? [] : Self.neighbours(stencil.triangles, count: count)
-        smoothing = (s.smoothVertices, s.smoothWeights, s.smoothVertices.map { neighbours[Int($0)] })
+        smoothing = (s.smoothVertices, s.smoothWeights)
+        smoothingPlan = SmoothingPlan(vertices: s.smoothVertices, neighbours: neighbours)
         slackPuffed = s.slackPuffed
-        restArea = Self.vertexAreas(s.slackPuffed, stencil)
+        corners = Corners(stencil.triangles, count: count)
+        restArea = Self.vertexAreas(s.slackPuffed, stencil, corners)
         slackDeflated = s.slackDeflated
         loopCentre = s.loopCentre
         bead = (s.beadPositions, s.beadNormals, s.beadIndices)
         joins = s.joins
     }
 
-    /// Per vertex, a third of the area of the triangles around it.
-    private static func vertexAreas(_ x: [SIMD3<Double>], _ stencil: SubdivisionStencil) -> [Double] {
-        var area = [Double](repeating: 0, count: x.count)
-        for t in stencil.triangles {
-            let a = simd_length(simd_cross(x[Int(t.y)] - x[Int(t.x)], x[Int(t.z)] - x[Int(t.x)])) / 6
-            for k in 0..<3 { area[Int(t[k])] += a }
-        }
-        return area
+    /// Per vertex, a third of the area of the triangles around it: each triangle's share, then per vertex the shares
+    /// of its triangles added in the triangles' order, as one pass over the triangles adds them.
+    private static func vertexAreas(_ x: [SIMD3<Double>], _ stencil: SubdivisionStencil, _ corners: Corners) -> [Double] {
+        vertexAreas(x, stencil, corners) { _, area in area }
     }
+
+    /// The same, each vertex's area passed through `result` with its number.
+    private static func vertexAreas<T>(_ x: [SIMD3<Double>], _ stencil: SubdivisionStencil, _ corners: Corners,
+                                       _ result: (Int, Double) -> T) -> [T] {
+        let triangles = stencil.triangles
+        let shares = rows(triangles.count) { i in
+            let t = triangles[i]
+            return simd_length(simd_cross(x[Int(t.y)] - x[Int(t.x)], x[Int(t.z)] - x[Int(t.x)])) / 6
+        }
+        return shares.withUnsafeBufferPointer { shares in
+            corners.starts.withUnsafeBufferPointer { starts in
+                corners.triangles.withUnsafeBufferPointer { around in
+                    rows(x.count) { v in
+                        var area = 0.0
+                        for k in Int(starts[v])..<Int(starts[v + 1]) { area += shares[Int(around[k])] }
+                        return result(v, area)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The wall's thickness over `surface`: P's, thinned as each vertex's area grows over P's.
+    private func thickness(over surface: [SIMD3<Double>]) -> [Double] {
+        Self.vertexAreas(surface, stencil, corners) { v, area in restThickness * restArea[v] / Swift.max(area, 1e-12) }
+    }
+
+    /// Per vertex, its triangles in ascending order.
+    struct Corners: Sendable {
+        let starts: [Int32]
+        let triangles: [Int32]
+
+        init(_ triangles: [SIMD3<Int32>], count: Int) {
+            var starts = [Int32](repeating: 0, count: count + 1)
+            for t in triangles { for k in 0..<3 { starts[Int(t[k]) + 1] += 1 } }
+            for v in 0..<count { starts[v + 1] += starts[v] }
+            var fill = Array(starts.dropLast())
+            var around = [Int32](repeating: 0, count: Int(starts[count]))
+            for (i, t) in triangles.enumerated() {
+                for k in 0..<3 { around[Int(fill[Int(t[k])])] = Int32(i); fill[Int(t[k])] += 1 }
+            }
+            self.starts = starts
+            self.triangles = around
+        }
+    }
+
+    /// Rows `0..<count` of an array, each from `row`, filled in parallel chunks.
+    private static func rows<T>(_ count: Int, _ row: (Int) -> T) -> [T] {
+        guard count > 0 else { return [] }
+        return [T](unsafeUninitializedCapacity: count) { buffer, initialized in
+            let out = Rows(base: buffer.baseAddress!)
+            inChunks(count) { range in for i in range { (out.base + i).initialize(to: row(i)) } }
+            initialized = count
+        }
+    }
+
+    /// Rows per parallel chunk: enough that dispatching costs little against the work.
+    private static let chunk = 8192
+
+    /// Runs `body` over `0..<count` in chunks, in parallel when there is more than one.
+    private static func inChunks(_ count: Int, _ body: (Range<Int>) -> Void) {
+        let chunks = (count + chunk - 1) / chunk
+        guard chunks > 1 else { if count > 0 { body(0..<count) }; return }
+        withoutActuallyEscaping(body) { body in
+            let shared = SharedBody(run: body)
+            DispatchQueue.concurrentPerform(iterations: chunks) { c in shared.run(c * chunk..<Swift.min(count, (c + 1) * chunk)) }
+        }
+    }
+
+    /// A row body the chunks share; each chunk writes its own rows.
+    private struct SharedBody: @unchecked Sendable { let run: (Range<Int>) -> Void }
 
     // MARK: Surfaces
 
@@ -258,13 +332,21 @@ struct ShellOpenDisplay: Sendable {
         }
         guard upper else {
             let w = share(lowerLogVolumes[0], lowerLogVolumes[1])
-            return zip(slackPuffed, normalDrawn).map { $0 + w * ($1 - $0) }
+            let (p, n) = (slackPuffed, normalDrawn)
+            return Self.rows(p.count) { p[$0] + w * (n[$0] - p[$0]) }
         }
         let (a, b) = (corrections[0], corrections[1])
         let w = share(a.logVolume, b.logVolume)
-        var offsets = zip(a.offsets, b.offsets).map { $0 + w * ($1 - $0) }
+        let (o0, o1) = (a.offsets, b.offsets)
+        var offsets = Self.rows(o0.count) { o0[$0] + w * (o1[$0] - o0[$0]) }
         profiled("smooth") { smooth(&offsets, strength: Swift.min(1, 8 * w * (1 - w))) }
-        return zip(stencil.apply(nodes), offsets).map { $0 + $1 }
+        // The physics subdivided, plus the correction.
+        var surface = stencil.apply(nodes)
+        surface.withUnsafeMutableBufferPointer { x in
+            let out = Rows(base: x.baseAddress!)
+            Self.inChunks(x.count) { range in for v in range { out.base[v] = out.base[v] + offsets[v] } }
+        }
+        return surface
     }
 
     static let smoothingRings = 6
@@ -273,17 +355,64 @@ struct ShellOpenDisplay: Sendable {
     /// Smooths the blended correction among neighbours where it would fold the surface: Jacobi steps halfway to the
     /// neighbours' mean, scaled by each vertex's weight and by `strength`, which is 0 at Normal and at MAX so both
     /// stay on their approved surfaces.
+    ///
+    /// The steps run on a compact copy of the region and the neighbours around it, which stay put, alternating
+    /// between two buffers; each vertex sums its neighbours in the same order as ever, so the result is the same.
     private func smooth(_ offsets: inout [SIMD3<Double>], strength: Double) {
-        guard strength > 0, !smoothing.vertices.isEmpty else { return }
-        var next = [SIMD3<Double>](repeating: .zero, count: smoothing.vertices.count)
-        for _ in 0..<Self.smoothingSteps {
-            for (i, v) in smoothing.vertices.enumerated() {
-                let ring = smoothing.neighbours[i]
-                var sum = SIMD3<Double>.zero
-                for j in ring { sum += offsets[Int(j)] }
-                next[i] = offsets[Int(v)] + 0.5 * strength * smoothing.weights[i] * (sum / Double(Swift.max(ring.count, 1)) - offsets[Int(v)])
+        let plan = smoothingPlan
+        guard strength > 0, plan.smoothed > 0 else { return }
+        let half = 0.5 * strength
+        let factors = smoothing.weights.map { half * $0 }
+        var current = plan.slots.map { offsets[Int($0)] }
+        var next = current
+        plan.starts.withUnsafeBufferPointer { starts in
+            plan.ring.withUnsafeBufferPointer { ring in
+                plan.counts.withUnsafeBufferPointer { counts in
+                    factors.withUnsafeBufferPointer { factors in
+                        for _ in 0..<Self.smoothingSteps {
+                            current.withUnsafeBufferPointer { x in
+                                next.withUnsafeMutableBufferPointer { y in
+                                    for i in 0..<plan.smoothed {
+                                        var sum = SIMD3<Double>.zero
+                                        for k in Int(starts[i])..<Int(starts[i + 1]) { sum += x[Int(ring[k])] }
+                                        y[i] = x[i] + factors[i] * (sum / counts[i] - x[i])
+                                    }
+                                }
+                            }
+                            swap(&current, &next)
+                        }
+                    }
+                }
             }
-            for (i, v) in smoothing.vertices.enumerated() { offsets[Int(v)] = next[i] }
+        }
+        for i in 0..<plan.smoothed { offsets[Int(plan.slots[i])] = current[i] }
+    }
+
+    /// The smoothed region in local slots: its vertices first, in order, then their neighbours outside it; per
+    /// smoothed vertex its neighbours' slots, in the mesh's order, and how many there are.
+    struct SmoothingPlan: Sendable {
+        let slots: [Int32]
+        let smoothed: Int
+        let starts: [Int32]
+        let ring: [Int32]
+        let counts: [Double]
+
+        init(vertices: [Int32], neighbours: [[Int32]]) {
+            var slot: [Int32: Int32] = [:]
+            for (i, v) in vertices.enumerated() { slot[v] = Int32(i) }
+            var slots = vertices, starts: [Int32] = [0], ring: [Int32] = []
+            for v in vertices {
+                for j in neighbours[Int(v)] {
+                    if slot[j] == nil { slot[j] = Int32(slots.count); slots.append(j) }
+                    ring.append(slot[j]!)
+                }
+                starts.append(Int32(ring.count))
+            }
+            self.slots = slots
+            smoothed = vertices.count
+            self.starts = starts
+            self.ring = ring
+            counts = vertices.map { Double(Swift.max(neighbours[Int($0)].count, 1)) }
         }
     }
 
@@ -307,8 +436,7 @@ struct ShellOpenDisplay: Sendable {
     func mesh(taut nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> PhotoMesh {
         // The latex keeps its volume, so the wall thins as the drawn surface's area grows over P's.
         let surface = outerSurface(taut: nodes, volume: volume, upper: upper)
-        let area = Self.vertexAreas(surface, stencil)
-        return mesh(surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) })
+        return mesh(surface, thickness: thickness(over: surface))
     }
 
     /// A taut state's undented outer surface and the wall's thickness over it: every dent at that gas starts from them.
@@ -322,9 +450,7 @@ struct ShellOpenDisplay: Sendable {
 
     func taut(nodes: [SIMD3<Double>], volume: Double, upper: Bool) -> Taut {
         let surface = outerSurface(taut: nodes, volume: volume, upper: upper)
-        let area = Self.vertexAreas(surface, stencil)
-        return Taut(surface: surface, thickness: zip(restArea, area).map { restThickness * $0 / Swift.max($1, 1e-12) },
-                    nodeCount: nodes.count)
+        return Taut(surface: surface, thickness: thickness(over: surface), nodeCount: nodes.count)
     }
 
     /// The same with the membrane's nodes as drawn moved by `dent` (BB-D36): the subdivision carries the move to the
