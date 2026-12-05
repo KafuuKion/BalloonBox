@@ -987,15 +987,13 @@ enum RoundOpenInflationCheck {
                           (full.volume - full.baseVolume) * 1e6)
         }
 
-        // How a dent holds besides its prop: given way with the neck held, or bent over on its neck (BB-D49).
+        // How a dent holds besides its prop: bent over on its free neck (BX-53), the floor taking some of it (BB-D49).
         func holding(_ result: ShellDent.Dent) -> String {
-            if result.loose {
-                return String(format: " (bent over on its neck, the floor taking %.1f N)", result.floorPush)
-            }
-            return result.gaveWay ? " (gives way)" : ""
+            guard result.loose || result.floorPush > 0 else { return "" }
+            return String(format: " (%@the floor taking %.1f N)", result.loose ? "bent over on its neck, " : "", result.floorPush)
         }
         // Pressed in 2 mm a step while the gas holds at Normal, up to 10 mm or until the wall takes no further dent
-        // (one that would fold it or buckle the balloon, `ShellDent.giveRatio`).
+        // (one that would fold it through itself).
         scene.isPaused = false
         var steps: [String] = []
         var waits: [Int] = []
@@ -1073,8 +1071,8 @@ enum RoundOpenInflationCheck {
             failures.append("the wall does not come back undented")
         }
 
-        // Pressed deeper with the gas at Normal (BB-D49): past what a dent with the neck held takes, the balloon bends
-        // over on its neck and rests on the floor rather than letting the box through. Each depth from the last one's
+        // Pressed deeper with the gas at Normal (BB-D49): the balloon bends over on its free neck (BX-53) and rests on the
+        // floor rather than letting the box through. Each depth from the last one's
         // dent, until the wall takes no dent there (a pause then flags the crossing, BX-23).
         let floorY = -open.position.y
         var deepSteps: [String] = [], deepest: (depth: Float, dent: OpenBalloon.Dent)?, deepRefused: Float?
@@ -1173,8 +1171,8 @@ enum RoundOpenInflationCheck {
         }
 
         // Fixed over the top while the gas rises toward MAX: the wall dents under it, and the gas reaches MAX (BX-49).
-        // Where denting further would have the balloon give way on its neck (`ShellDent.giveRatio`), the dent is still
-        // shown, flagged as giving way; a wall shown without a dent and crossing the box is flagged on pause (BX-23).
+        // Pressed further the balloon bends over on its free neck (BX-53); a wall shown without a dent and crossing the box
+        // is flagged on pause (BX-23).
         let rise = Float(maxWall.nodes[0].bounds.upper.y) + open.position.y - wallTop
         let clearance = Swift.min(Float(0.02), rise / 2)
         scene.setPosition(boxAt(wallTop + clearance), for: box)
@@ -1187,7 +1185,7 @@ enum RoundOpenInflationCheck {
         var solves: [Double] = []
         var risingTimes: [Date] = [], risingDents: [OpenBalloon.Dent] = []
         // Every gas published is a new wall shown, dented or not (BX-49); `held` times those from the first dent to the
-        // first gas after it that is not a dent the wall holds (one it gives way into, or the wall shown undented).
+        // first gas after it that is not a dent the wall holds (the wall shown undented).
         var published: [Date] = [], held: [Date] = [], heldUntil: Double?
         var lastAir = scene.workspaceObject(id)?.inflation?.air
         while frames < 1800, scene.workspaceObject(id)?.inflation?.air != maxAir {
@@ -1207,7 +1205,7 @@ enum RoundOpenInflationCheck {
                 published.append(Date())
                 lastAir = air
                 if heldUntil == nil {
-                    if let dent = shown.dent, dent.air == air, !dent.result.gaveWay {
+                    if let dent = shown.dent, dent.air == air {
                         held.append(Date())
                     } else if !held.isEmpty {
                         heldUntil = air
@@ -1259,12 +1257,12 @@ enum RoundOpenInflationCheck {
                             dent?.result.converged == true ? " until it settled" : "", settlingCrossed,
                             risingClear ? "yes" : "no", released ? "yes" : "NO", solves.count,
                             (solves.isEmpty ? 0 : solves[solves.count / 2]) * 1000, (solves.last ?? 0) * 1000, costSummary(risingCosts)))
-        // Next to where the balloon gives way, a fresh solve from the undented wall, which drives the box in all at
-        // once, may find the buckled state the pumped wall never reached; a dent from mid-way is then compared instead.
+        // Near where the balloon bends over, a fresh solve from the undented wall, which drives the box in all at once,
+        // may find no dent the pumped wall reached; a dent from mid-way is then compared instead.
         var risingReference = reference(dent)
         if risingReference.hasSuffix("found no dent"), risingDents.count > 2 {
             let midway = risingDents[risingDents.count / 2]
-            risingReference = String(format: "; the last dent's fresh solve gives way, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
+            risingReference = String(format: "; the last dent's fresh solve finds none, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
         }
         let heldEnd = heldUntil.map { String(format: " until %.3f L", $0 * 1000) } ?? " to the end"
         lines.append(String(format: "- pumping into the fixed box (BX-34): %d dents shown, %.1f per second from the first to the last; each %@; walls shown (a gas published, dented or not) %d, %.1f per second; dents the wall holds %d, %.1f per second%@",

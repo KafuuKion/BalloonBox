@@ -10,7 +10,7 @@ import simd
 /// is meridian node j (`displayMeridian` puts its Catmull–Rom points between nodes), and every drawn ring is turned at
 /// the same column angles. A dent's node moves are carried to the drawn grid as the drawn meridian carries the nodes:
 /// Catmull–Rom along the meridian, and the same around. The rolled lip stays as drawn: the attachment ring below it is
-/// fixed and the held neck above it does not move unless a prop reaches it.
+/// fixed, and the neck above it is solved with the rest of the wall (BX-53).
 extension RoundOpenInflation {
     /// Drawn columns per segment of the dent membrane.
     static let dentColumnStride = 4

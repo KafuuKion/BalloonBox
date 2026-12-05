@@ -501,9 +501,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let asked = obstacles.count
         var obstacles = obstacles
         // Nothing a prop does stops the gas (BX-49). Props held in place (fixed or dragged) press as far as the wall lets
-        // them: where the balloon gives way instead of holding them (it would buckle on its neck, or fold through itself,
-        // which needs self-contact), that dent is shown rather than none; one the time limit left short of a prop's
-        // place is shown too, and the next solve carries on from it. Only when no state clear of them is found does the
+        // them, the balloon bending over on its free neck (BX-53); one the time limit left short of a prop's place is
+        // shown too, and the next solve carries on from it. Only when no state clear of them is found does the
         // wall show without a dent, crossing them, which a pause then marks (BX-23).
         // A wall around a prop (BX-50) the solve cannot follow, the gas going out faster than it finds the wall wrapping
         // it, is draped on it from the wall last shown instead, as when slack: the prop stays inside, and the next solve
@@ -529,8 +528,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         let result: ShellDent.Dent?
         do {
-            result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: Self.dentBudget,
-                                         yielding: obstacles.allSatisfy(\.isHeld))
+            result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: Self.dentBudget)
         } catch {
             if let outcome = draped() { return outcome }
             // A free prop the wall does not hold up is left to the rigid step; the held props still press.
@@ -541,8 +539,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             }
             obstacles = held
             do {
-                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: Self.dentBudget,
-                                             yielding: true)
+                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: Self.dentBudget)
             } catch {
                 lock.withLock { lastDent = nil }
                 return .clear(air: air, key: key, dropped: true)
@@ -678,7 +675,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     func referenceDent(for dent: Dent) -> ShellDent.Dent? {
         guard let dentModel, let pose = pose(air: dent.air), let based = dentBase(air: dent.air, pose: pose) else { return nil }
         return try? dentModel.solve(base: based.base, obstacles: dent.result.obstacles, floor: dent.result.floor, budget: 10,
-                                    tolerance: 1e-9, bentOver: dent.result.loose)
+                                    tolerance: 1e-9, leaning: dent.result.loose)
     }
     #endif
 

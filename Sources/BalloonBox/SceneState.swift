@@ -1025,14 +1025,13 @@ final class SceneState {
         let inputs = [next] + props
         var key = inputs
         // A dent shown short of settling (the time limit cut it; a balloon bending over on its neck takes a few, BB-D49),
-        // or one the balloon gave way into (BX-49; it bends over from there), for these same props, all held in place, and
-        // gas is solved on from where it got, up to `dentRounds` more times, the round counted after the inputs. (A carried
+        // for these same props, all held in place, and gas is solved on from where it got, up to `dentRounds` more times, the round counted after the inputs. (A carried
         // prop's request is a step of its motion, and is not repeated.)
         if let shownKey = balloon.shownDentKey, shownKey.count <= inputs.count + 1, Array(shownKey.prefix(inputs.count)) == inputs {
             key = shownKey
             let round = shownKey.count > inputs.count ? shownKey[inputs.count] : 0
             if round < Self.dentRounds, pressing.allSatisfy({ $0.mode == .held }), let dent = balloon.shown.dent,
-               !dent.result.converged || dent.result.gaveWay {
+               !dent.result.converged {
                 key = inputs + [round + 1]
             }
         }
