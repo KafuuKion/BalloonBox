@@ -1300,9 +1300,9 @@ final class VRMPhotoStage {
         } else if current.poseID != edit.subject.poseID {
             entry.subject = edit.subject
             entry.spring = edit.playback
-            entry.penetratingAnchorIDs = edit.penetratingAnchorIDs
+            if entry.penetratingAnchorIDs != edit.penetratingAnchorIDs { entry.penetratingAnchorIDs = edit.penetratingAnchorIDs }
             entry.unavailableMotion = edit.unavailableMotion
-            revision = UUID()
+            publishPausedSpringRevision()
         }
     }
 
@@ -1336,12 +1336,21 @@ final class VRMPhotoStage {
         var playback = playback
         try playback.simulation.setPausedSwing(angles, for: node, authored: playback.input.worldMatrices)
         subject.springPose = try playback.displayedPose()
-        let penetrations = try subject.avatar.penetratingAnchors(character.anchors, skinPose: subject.springPose)
-        character.unavailableMotion?.checkpoint = nil
+        let penetrations = try subject.avatar.penetratingAnchors(character.anchorsIgnoringChanges, skinPose: subject.springPose)
+        // A hair tail drag comes through here on every event. Write observed fields only when they change, and keep the
+        // spring status views: posing a paused joint keeps the person's spring playback and its local pause.
+        if character.unavailableMotion?.checkpoint != nil { character.unavailableMotion?.checkpoint = nil }
         character.spring = playback
         character.subject = subject
-        character.penetratingAnchorIDs = penetrations
+        if character.penetratingAnchorIDs != penetrations { character.penetratingAnchorIDs = penetrations }
+        publishPausedSpringRevision()
+    }
+
+    /// A paused joint's new pose is an edit (`revision`) that leaves the spring status alone, as subject edits do.
+    private func publishPausedSpringRevision() {
+        isApplyingSubjectEdit = true
         revision = UUID()
+        isApplyingSubjectEdit = false
     }
 
     func localSpringForce(for id: UUID) -> VRMLocalSpringForce? { characters[id]?.localForce }

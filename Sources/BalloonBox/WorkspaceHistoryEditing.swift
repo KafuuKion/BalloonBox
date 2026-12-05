@@ -116,6 +116,14 @@ extension SceneState {
         vrmForceDraft?.actor == id ? vrmForceDraft?.force : vrm.localSpringForce(for: id)
     }
 
+    /// Like `shownVRMSpringForce(for:)`, observing all but a draft's direction, which dragging the arrow's end changes.
+    /// The returned direction is current but untracked.
+    func shownVRMSpringForceIgnoringDirection(for id: UUID) -> VRMLocalSpringForce? {
+        _ = vrmForceDraftStructureRevision
+        let draft = vrmForceDraftIgnoringChanges
+        return draft?.actor == id ? draft?.force : vrm.localSpringForce(for: id)
+    }
+
     func selectVRMSpringPose(at hit: WorkspaceSurfacePicker.Hit) throws {
         let id = hit.objectID
         guard selection == id, let subject = vrm.subject(withID: id),

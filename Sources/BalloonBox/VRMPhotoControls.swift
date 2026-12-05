@@ -231,12 +231,16 @@ struct VRMPhotoControls: View {
 
     private var localForceControls: some View {
         let id = subject.id
-        let hasDraft = scene.vrmForceDraft?.actor == id
+        // Dragging the arrow's end changes the draft's direction on every event. This form observes the rest of the
+        // force; the direction fields read the live direction themselves, so the drag re-evaluates only them.
+        let shown = scene.shownVRMSpringForceIgnoringDirection(for: id)
+        let hasDraft = shown != nil && scene.vrmForceDraftIgnoringChanges?.actor == id
         return Section("弹簧骨局部施力") {
-            if let force = scene.shownVRMSpringForce(for: id) {
+            if let force = shown {
                 LabeledContent("方向（人物坐标）") {
-                    axisFields("方向（人物坐标）", value: { (scene.shownVRMSpringForce(for: id) ?? force).directionInModel[$0] },
-                               set: { axis, value in
+                    VRMForceDirectionFields(fallback: force.directionInModel,
+                                            direction: { scene.shownVRMSpringForce(for: id)?.directionInModel },
+                                            set: { axis, value in
                         guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
                         updated.directionInModel[axis] = value
                         scene.vrmForceDraft = .init(actor: id, force: updated)
@@ -247,7 +251,7 @@ struct VRMPhotoControls: View {
                     updated.magnitude = value
                     scene.vrmForceDraft = .init(actor: id, force: updated)
                 }
-                Toggle("启用施力", isOn: Binding(get: { scene.shownVRMSpringForce(for: id)?.isEnabled ?? false },
+                Toggle("启用施力", isOn: Binding(get: { scene.shownVRMSpringForceIgnoringDirection(for: id)?.isEnabled ?? false },
                                                set: { enabled in
                     performLocalForceEdit { try scene.setVRMLocalSpringForceEnabled(enabled, for: id) }
                 }))
@@ -273,7 +277,7 @@ struct VRMPhotoControls: View {
                     Text("弹簧骨暂停。启用的施力会在该人物恢复后生效。").foregroundStyle(.secondary)
                 }
             }
-            Text(scene.shownVRMSpringForce(for: id) == nil
+            Text(shown == nil
                  ? "在视口右键点选支持的发束或配饰，再应用施力。"
                  : "拖动箭头末端调整方向。右键点选另一处可更改施力点。").foregroundStyle(.secondary)
             if let localForceError { Text(localForceError).foregroundStyle(.secondary) }
@@ -668,6 +672,30 @@ private struct VRMAnchorTargetControls: View {
                 }), format: .number.precision(.fractionLength(0...2)))
                     .labelsHidden()
                     .accessibilityLabel("锚点\(number)目标 \(name)")
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
+/// A force's direction as fields that read the live direction themselves: dragging the arrow's end in the viewport
+/// re-evaluates these, not the person's whole form.
+private struct VRMForceDirectionFields: View {
+    /// Shown when the force is no longer current (another project opened).
+    let fallback: SIMD3<Float>
+    let direction: @MainActor () -> SIMD3<Float>?
+    let set: @MainActor (_ axis: Int, _ value: Float) -> Void
+
+    var body: some View {
+        let shown = direction() ?? fallback
+        HStack {
+            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                Text(name).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                TextField(name, value: Binding(get: { shown[axis] }, set: { set(axis, $0) }),
+                          format: .number.precision(.fractionLength(0...2)))
+                    .labelsHidden()
+                    .accessibilityLabel("方向（人物坐标） \(name)")
                     .monospacedDigit()
             }
         }
