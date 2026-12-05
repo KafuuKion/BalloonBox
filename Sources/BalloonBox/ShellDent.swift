@@ -465,6 +465,9 @@ struct ShellDent: Sendable {
         var contacts: [Obstacle.Body.Contact]
         /// The wall's push on the prop at the end of the step, newtons.
         var push: SIMD3<Double>
+        /// The prop's least distance to the wall at the end of the step, metres (infinity when apart by more than the
+        /// barrier's reach).
+        var clearance: Double
     }
 
     /// Coulomb friction between a body and the wall: the rigid step's, so a prop slides alike on a dented wall and on a
@@ -473,8 +476,9 @@ struct ShellDent: Sendable {
     /// Slip speed under which a body's friction is taken as sticking (IPC's ε_v), metres per second. Over a step it
     /// leaves a held prop a creep of about this times the step, under a micrometre, which `rest` then stops.
     static let stickSpeed = 5e-5
-    /// A body whose step moves no point of it more than this, metres, is at rest: the scene keeps it where it is.
-    static let rest = 1e-6
+    /// A body whose step moves no point of it more than this, metres, is at rest: the scene keeps it where it is. A
+    /// settled prop's steps scatter a few micrometres with the solve's tolerance.
+    static let rest = 1e-5
 
     static func skew(_ v: SIMD3<Double>) -> simd_double3x3 {
         simd_double3x3(columns: ([0, v.z, -v.y], [-v.z, 0, v.x], [v.y, -v.x, 0]))
@@ -926,6 +930,8 @@ private struct Pattern {
         return start + (3 - c) + 3 * neighbourIndex(k, below: j) + r
     }
 }
+
+enum FreePropTrace { static let on = ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil }
 
 #if DENT_PROFILE
 private let dentProfileLock = NSLock()
@@ -1714,7 +1720,7 @@ private struct DentContext {
         guard contact else { return constrained(system) }
 
         // Slides do work against the loads; a fixed prop's spring pulls it to its place.
-        let places = placements(s)
+        let poses = placements(s)
         for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && bodies[o] == nil {
             let shift = s.shifts[unknown - nodeUnknowns]
             system.energy += 0.5 * springs[o] * shift * shift - loads[o] * shift
@@ -1729,7 +1735,7 @@ private struct DentContext {
             addBody(body, row: unknown, move: move, turn: turn, to: &system, hessian: wantHessian)
             jacobians[o] = ShellDent.leftJacobian(turn)
         }
-        guard let pairs = pairs(y, at: places, limit: ShellDent.reach) else { return nil }
+        guard let pairs = pairs(y, at: poses, limit: ShellDent.reach) else { return nil }
         let weight = kappa * prepared.nodeArea
         for pair in pairs {
             let (b, b1, b2) = ShellDent.barrier(pair.distance)
@@ -2089,6 +2095,10 @@ private struct DentContext {
                     }
                     factor /= 2
                 }
+                if FreePropTrace.on {
+                    let bodyResidual = shiftUnknown.indices.filter { bodies[$0] != nil }.flatMap { o in (0..<6).map { current[shiftUnknown[o] + $0] } }
+                    FileHandle.standardError.write(String(format: "TRACE it %d cap %.3g ccd %.3g factor %.3g acc %d damp %.2g res %.3g body %.3g largest %.3g mm\n", iterations, cap, first, factor, accepted ? 1 : 0, damping, norm(current), norm(bodyResidual), largest * 1000).data(using: .utf8)!)
+                }
                 if accepted {
                     // Lowered gently: a wall that needs damping (a crease under compression) needs it again next step,
                     // and every refused try costs a factorization.
@@ -2122,15 +2132,17 @@ private struct DentContext {
                 guard let body else { continue }
                 let (move, turn) = bodyState(o, state)
                 var contacts: [ShellDent.Obstacle.Body.Contact] = []
-                var push = SIMD3<Double>.zero
+                var push = SIMD3<Double>.zero, clearance = Double.infinity
                 for pair in pairs(y, at: places, limit: ShellDent.reach, only: o) ?? [] {
+                    clearance = Swift.min(clearance, pair.distance)
                     let force = -weight * ShellDent.barrier(pair.distance).first
                     let normal = -(pair.g0 + pair.g1 + pair.g2)
                     contacts.append(.init(lever: pair.lever, normal: normal, force: force))
                     push += force * normal
                 }
                 motions[o] = ShellDent.Motion(shift: move, turn: turn, velocity: move / body.step,
-                                              angularVelocity: turn / body.step, contacts: contacts, push: push)
+                                              angularVelocity: turn / body.step, contacts: contacts, push: push,
+                                              clearance: clearance)
                 solved[o] = obstacles[o].placed(places[o])
             }
         }

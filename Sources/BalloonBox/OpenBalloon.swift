@@ -418,6 +418,9 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         do {
             result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget)
         } catch {
+            if ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil {
+                FileHandle.standardError.write("TRACE solve threw \(error) after \(Date().timeIntervalSince(began))\n".data(using: .utf8)!)
+            }
             // A free prop the wall does not hold up is left to the rigid step; the fixed props still press.
             let fixed = obstacles.filter(\.isHeld)
             guard fixed.count < obstacles.count else { return .failed(air: air, key: key) }
@@ -437,6 +440,17 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             return .failed(air: air, key: key)
         }
         let motions = obstacles.count == asked ? result.motions : [ShellDent.Motion?](repeating: nil, count: asked)
+        if ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil {
+            var text = String(format: "TRACE solve %.0f ms it %d conv %d depth %.3f mm", Date().timeIntervalSince(began) * 1000,
+                              result.iterations, result.converged ? 1 : 0, result.depth * 1000)
+            for case let (o, motion?) in motions.enumerated() {
+                text += String(format: " | o%d h %.4f shift %.6f mm turn %.6f mrad v %.5f w %.5f contacts %d push %.4f",
+                               o, obstacles[o].body?.step ?? 0, simd_length(motion.shift) * 1000, simd_length(motion.turn) * 1000,
+                               simd_length(motion.velocity), simd_length(motion.angularVelocity), motion.contacts.count,
+                               simd_length(motion.push))
+            }
+            FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
+        }
         // The drawn wall keeps out of the props where the solve left them: a body where its step took it.
         let solved = result.obstacles
         lock.withLock { lastDent = result }

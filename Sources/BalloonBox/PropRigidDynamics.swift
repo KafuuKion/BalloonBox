@@ -261,17 +261,20 @@ enum PropRigidDynamics {
 
     /// One step of the free props. `heldIDs` are free props a denting wall carries (BB-D39): its solve moves them, and
     /// here they stand still and push others like a dragged prop.
+    /// Returns the props that met an inflatable balloon's wall (BB-D39).
+    @discardableResult
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
-                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) {
+                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) -> Set<UUID> {
         guard objects.contains(where: {
             !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID && !heldIDs.contains($0.id)
-        }) else { return }
+        }) else { return [] }
         var bodies = objects.map {
             Body($0, isManipulated: $0.id == manipulatedID || heldIDs.contains($0.id),
                  isCompliant: compliantBalloonIDs.contains($0.id))
         }
         let movable = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
-        guard !movable.isEmpty else { return }
+        guard !movable.isEmpty else { return [] }
+        var metWalls: Set<UUID> = []
 
         let travelRatio = movable.reduce(0.0) { largest, index in
             guard let body = bodies[index] else { return largest }
@@ -310,6 +313,7 @@ enum PropRigidDynamics {
                         resolve(contact, between: &body, and: &obstacle)
                         bodyBounds = body.boundsInScene()
                         foundContact = true
+                        if objects[other].kind.roundOpenBalloon != nil { metWalls.insert(objects[index].id) }
                         if obstacle.inverseMass > 0 {
                             bodies[other] = obstacle
                             sceneBounds[other] = obstacle.boundsInScene()
@@ -334,6 +338,7 @@ enum PropRigidDynamics {
         }
         for index in movable { bodies[index]?.store(in: &objects[index]) }
         for index in touchedBalloons { bodies[index]?.store(in: &objects[index]) }
+        return metWalls
     }
 
     private static func floorContact(_ body: Body) -> Contact? {

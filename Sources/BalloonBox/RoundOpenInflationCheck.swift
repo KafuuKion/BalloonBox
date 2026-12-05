@@ -425,19 +425,21 @@ enum RoundOpenInflationCheck {
                     failures.append("a free prop the wall takes no dent from does not rest on it")
                 }
             }
-            // Upright and away, back at Normal, until the wall is shown undented again.
+            // Upright and away (out of the way of the sphere below, which rolls toward +x), back at Normal, until the wall is
+            // shown undented again.
             scene.isPaused = true
             scene.setInflationTarget(normal, for: id)
             scene.setRotation(.zero, for: box)
-            scene.setPosition(boxAt(bottom: wallTop + 0.5) + [2, 0, 0], for: box)
+            scene.setPosition(boxAt(bottom: wallTop + 0.5) + [0, 0, 3], for: box)
             scene.isPaused = false
             for _ in 0..<60 where balloon.shown.dent != nil {
                 scene.advance(by: 1.0 / 120)
                 try await Task.sleep(for: .milliseconds(8))
             }
 
-            // The box set on the side, tilted to the wall where it slopes 35°, 5 mm off it: the wall's push and the box's
-            // weight turn and slide it off instead of holding it in a dent of its own making (BB-D39).
+            // The box set on the side, tilted to the wall where it slopes 35°, 1 mm off it: the wall's push and the box's
+            // weight turn and slide it off instead of holding it in a dent of its own making (BB-D39). It lands slowly
+            // enough for the wall's solve to move it, until it slides off faster.
             // The highest such face on the outside of the wall: no part of the wall reaches past its plane.
             var slope: (point: SIMD3<Double>, normal: SIMD3<Double>)?
             for face in normalWall.triangles.indices {
@@ -456,7 +458,14 @@ enum RoundOpenInflationCheck {
             }
             if let slope {
                 let angle = atan2(slope.normal.x, slope.normal.y)
-                let centre = SIMD3<Float>(slope.point + slope.normal * 0.355) + placed.position
+                // 1 mm off the wall's farthest reach along the face's normal.
+                var support = -Double.infinity
+                for f in normalWall.triangles.indices {
+                    let u = normalWall[f]
+                    support = max(support, simd_dot(u.a, slope.normal), simd_dot(u.b, slope.normal), simd_dot(u.c, slope.normal))
+                }
+                let lift = support - simd_dot(slope.point, slope.normal) + 0.001 + 0.35
+                let centre = SIMD3<Float>(slope.point + slope.normal * lift) + placed.position
                 scene.isPaused = true
                 scene.setRotation([0, 0, -Float(angle * 180 / .pi)], for: box)
                 scene.setPosition(centre, for: box)
@@ -481,7 +490,7 @@ enum RoundOpenInflationCheck {
                 let (quarter, quarterTurn) = travelled(30), (half, halfTurn) = travelled(60)
                 let (one, oneTurn) = travelled(120), (two, twoTurn) = travelled(240)
                 solves.sort()
-                lines.append(String(format: "- free box set on the side, tilted %.1f° to the Normal wall where it slopes so, 5 mm off it: after 0.25 / 0.5 / 1 / 2 s its centre moved %.1f / %.1f / %.1f / %.1f mm and it turned %.1f / %.1f / %.1f / %.1f°; %d dents carried it (median %.0f ms); frames crossing the wall %d; pause found no crossing %@",
+                lines.append(String(format: "- free box set on the side, tilted %.1f° to the Normal wall where it slopes so, 1 mm off it: after 0.25 / 0.5 / 1 / 2 s its centre moved %.1f / %.1f / %.1f / %.1f mm and it turned %.1f / %.1f / %.1f / %.1f°; %d dents carried it (median %.0f ms); frames crossing the wall %d; pause found no crossing %@",
                                     angle * 180 / .pi, quarter * 1000, half * 1000, one * 1000, two * 1000, quarterTurn, halfTurn,
                                     oneTurn, twoTurn, carried, (solves.isEmpty ? 0 : solves[solves.count / 2]) * 1000,
                                     slopeCrossed, slopeClear ? "yes" : "NO"))
@@ -490,7 +499,7 @@ enum RoundOpenInflationCheck {
                 }
                 scene.isPaused = true
                 scene.setRotation(.zero, for: box)
-                scene.setPosition(boxAt(bottom: wallTop + 0.5) + [2, 0, 0], for: box)
+                scene.setPosition(boxAt(bottom: wallTop + 0.5) + [0, 0, 3], for: box)
                 scene.isPaused = false
                 for _ in 0..<60 where balloon.shown.dent != nil {
                     scene.advance(by: 1.0 / 120)
@@ -501,7 +510,8 @@ enum RoundOpenInflationCheck {
             }
 
             // The preset sphere (0.72 m, 0.195 kg) dropped 5 mm onto the top, 1 cm off its highest point: it rolls to the
-            // bottom of its dent and stays there, or rolls off the balloon; it never crosses the wall.
+            // bottom of its dent and stays there, or rolls off the balloon; it never crosses the wall. (It presses with its
+            // weight and the rigid step rolls it, BB-D39.)
             scene.isPaused = true
             let sphere = scene.add(.sphere)
             scene.setFixed(false, for: sphere)
@@ -511,21 +521,22 @@ enum RoundOpenInflationCheck {
             revision = balloon.shown.revision
             carried = 0
             solves.removeAll()
-            var spin: Float = 0, stillFrames = 0
+            var spin: Float = 0, lastSecond = sphereStart
             frame = 0
             let sphereCrossed = try await run(360, costs: &costs, watching: sphere, each: {
                 frame += 1
                 countCarried()
                 guard let ball = scene.workspaceObject(sphere) else { return }
                 spin = max(spin, simd_length(ball.angularVelocity))
-                stillFrames = ball.velocity == .zero && ball.angularVelocity == .zero ? stillFrames + 1 : 0
+                if frame == 240 { lastSecond = ball.position }
             })
             let sphereClear = pausedClear()
             let ball = scene.workspaceObject(sphere)
             let off = ball.map { simd_length(($0.position - sphereStart) * [1, 0, 1]) } ?? 0
-            let rests = stillFrames >= 120
+            let settle = ball.map { simd_distance($0.position, lastSecond) } ?? 1
+            let rests = settle < 0.001
             lines.append(String(format: "- preset sphere (0.72 m, 0.195 kg) dropped 5 mm onto the top, 1 cm off its highest point: after 3 s it %@, %.1f mm sideways from where it fell, its centre %.1f mm above the undented top; turning at most %.2f rad/s; %d dents carried it (median %.0f ms); frames crossing the wall %d; pause found no crossing %@",
-                                rests ? String(format: "rests, still for the last %d frames", stillFrames) : "has rolled away", off * 1000,
+                                rests ? String(format: "rests, moving %.3f mm in the last second", settle * 1000) : "has rolled away", off * 1000,
                                 ((ball?.position.y ?? 0) - wallTop) * 1000, spin, carried,
                                 (solves.sorted().dropFirst(solves.count / 2).first ?? 0) * 1000, sphereCrossed, sphereClear ? "yes" : "NO"))
             if sphereCrossed > 0 || !sphereClear || (!rests && off < 0.1) {
@@ -569,6 +580,7 @@ enum RoundOpenInflationCheck {
         let df = SIMD3<Float>(d)
         let origin = placed.position * [1, 0, 1]
         let beside = origin + SIMD3<Float>(side) * [1, 0, 1] + df * 0.352 + [0, 0.35, 0]
+        scene.setRotation(.zero, for: box)
         scene.setPosition(beside, for: box)
         scene.setInflationRate(2e-3, for: id)
         scene.isPaused = false

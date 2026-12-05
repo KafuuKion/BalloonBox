@@ -447,6 +447,8 @@ final class SceneState {
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
     /// Free props denting walls carry (BB-D39), by prop.
     @ObservationIgnored private var carriedProps: [UUID: CarriedProp] = [:]
+    /// Free props that met an inflatable balloon's wall in the last frame's rigid step (BB-D39).
+    @ObservationIgnored private var metWalls: Set<UUID> = []
     /// Inflatable balloons whose running gas a fixed prop holds (BB-D33), for the inspector.
     private(set) var inflationStoppedIDs: Set<UUID> = []
 
@@ -903,6 +905,7 @@ final class SceneState {
     private func stepDentedInflation(of object: SceneObject, _ balloon: OpenBalloon, pressing: [(prop: SceneObject, mode: PressMode)],
                                      interval: Double, objects: inout [SceneObject]) -> (air: Double?, held: Bool, shown: Bool, moved: Bool) {
         guard let inflation = object.inflation else { return (nil, false, false, false) }
+        var pressing = pressing
         let id = object.id
         let frame = MembranePose(object)
         var step = inflationSteps[id] ?? InflationStep(pending: nil, obstacles: [], placement: frame, crossing: [])
@@ -935,6 +938,10 @@ final class SceneState {
             balloon.show(outcome)
             if case .dent(let dent) = outcome {
                 moved = carry(dent, asked: step.pendingProps, on: object, in: &objects)
+                // The next request starts where the step left them.
+                if moved {
+                    pressing = pressing.map { entry in (objects.first { $0.id == entry.prop.id } ?? entry.prop, entry.mode) }
+                }
             } else {
                 release(on: id)
             }
@@ -993,9 +1000,22 @@ final class SceneState {
                   Self.reaches(shape, at: MembranePose(prop), inflatable: balloon) else { return nil }
             if prop.fixed || prop.id == manipulatedID { return (prop, .held) }
             guard prop.position.y - prop.collisionRadius > 0.001 else { return nil }
-            return (prop, Self.heldUpByWallAlone(prop, shape: shape, over: balloon, among: objects) ? .body : .loaded)
+            // A sphere's contact with the wall solves slowly (tenths of a second, BB-D39): it presses with its weight.
+            guard prop.kind != .sphere, Self.heldUpByWallAlone(prop, shape: shape, over: balloon, among: objects) else {
+                return (prop, .loaded)
+            }
+            // A prop moving fast is left to the rigid step against the wall shown, pressing with its weight (BB-D36): the
+            // solve would carry it in steps of centimetres, a few a second. One the wall carries is carried on up to twice
+            // that speed, so it does not flicker between the two.
+            let speed = simd_length(SIMD3<Double>(prop.velocity))
+                + simd_length(SIMD3<Double>(prop.angularVelocity)) * Double(prop.collisionRadius)
+            let limit = carriedProps[prop.id]?.balloon == balloon.id ? 2 * Self.carrySpeed : Self.carrySpeed
+            return (prop, speed <= limit ? .body : .loaded)
         }
     }
+
+    /// The fastest a free prop's surface may move, metres per second, for a denting wall's solve to move it (BB-D39).
+    private static let carrySpeed = 0.1
 
     /// Whether nothing but `balloon`'s wall can hold up a free prop over it (BB-D39): its box keeps 5 mm off the floor
     /// and off every other object's box, and no other inflatable balloon reaches it. A stack, or a prop also leaning on
@@ -1087,7 +1107,14 @@ final class SceneState {
                 let lagged = carriedProps[prop.id].flatMap { $0.balloon == balloonID && stillCarried($0, prop) ? $0.contacts : nil }
                 // Turning a sphere about its centre moves none of its surface.
                 reach = prop.kind == .sphere ? 0 : properties.reach
-                carried = lagged != nil
+                // A prop the wall carries, or one that met it in the last rigid step, waits for this solve: the rigid
+                // step would otherwise slide or roll it on the wall shown meanwhile, and the step would come back for a
+                // place it has left.
+                carried = lagged != nil || metWalls.contains(prop.id)
+                if carried {
+                    carriedProps[prop.id] = CarriedProp(balloon: balloonID, pose: pose, velocity: prop.velocity,
+                                                       angularVelocity: prop.angularVelocity, contacts: lagged ?? [])
+                }
                 obstacle.body = .init(mass: properties.mass, inertia: inertia, centre: balloon.membranePoint(origin),
                                       velocity: membrane(prop.velocity), angularVelocity: membrane(prop.angularVelocity),
                                       gravity: down * 9.81, step: step, radius: reach, contacts: lagged ?? [])
@@ -1130,11 +1157,16 @@ final class SceneState {
                   let index = objects.firstIndex(where: { $0.id == request.id }) else { continue }
             var prop = objects[index]
             let pose = MembranePose(prop)
+            if ProcessInfo.processInfo.environment["BBOX_FREEPROP_TRACE"] != nil {
+                FileHandle.standardError.write(String(format: "TRACE carry held %d contacts %d off %.4f mm\n", request.carried ? 1 : 0, motion.contacts.count, simd_distance(pose.origin, request.pose.origin) * 1000).data(using: .utf8)!)
+            }
             guard !prop.fixed, prop.id != manipulatedID, prop.participatesInPhysics,
                   !motion.contacts.isEmpty || request.carried,
                   simd_distance(pose.origin, request.pose.origin) <= 0.001,
                   abs(simd_dot(pose.rotation.vector, request.pose.rotation.vector)) >= cos(0.0005) else { continue }
+            // Left where it was, it stays clear of the wall the step leaves it near.
             let still = simd_length(motion.shift) + simd_length(motion.turn) * request.reach <= ShellDent.rest
+                && motion.clearance > 2 * ShellDent.rest
             let turn = still ? SIMD3<Double>.zero : world(motion.turn)
             prop.position = SIMD3<Float>(request.pose.origin + (still ? .zero : world(motion.shift)))
             let angle = simd_length(turn)
@@ -3196,12 +3228,18 @@ final class SceneState {
             !$0.isBalloon && ($0.fixed || $0.id == manipulatedID) && $0.participatesInPhysics
         }
         let compliantBalloons = Set(membranes.keys).union(importedMembranes.keys).subtracting(outOfPhysics)
+        // Props a denting wall carries (BB-D39) while still where its last step left them; one moved meanwhile (undo,
+        // a pose typed in while paused) is the rigid step's again.
+        let carried = Set(carriedProps.compactMap { id, prop in
+            objects.first { $0.id == id }.map { stillCarried(prop, $0) } == true ? id : nil
+        })
         let completeSolids = membraneSolids.compactMapValues { $0.isComplete ? $0.solids : nil }
             .filter { !outOfPhysics.contains($0.key) }
         var updated = objects
         var membraneChanged = false
         var pairedExperimentNeedsPause = false
         let drives = freeBalloonDrives(activeBalloons.map { objects[$0] })
+        metWalls = []
 
         while simulationRemainder >= Self.step && !pairedExperimentNeedsPause {
             let previous = membranes.isEmpty ? [] : updated
@@ -3223,8 +3261,8 @@ final class SceneState {
             }
             if hasFreeProp {
                 // Props a denting wall carries move with its solve (BB-D39); here they stand.
-                PropRigidDynamics.advance(&updated, step: Self.step, manipulatedID: manipulatedID,
-                                          compliantBalloonIDs: compliantBalloons, heldIDs: Set(carriedProps.keys))
+                metWalls.formUnion(PropRigidDynamics.advance(&updated, step: Self.step, manipulatedID: manipulatedID,
+                                                             compliantBalloonIDs: compliantBalloons, heldIDs: carried))
             }
             if !membranes.isEmpty {
                 let platforms = takeMembranePlatforms(at: updated.filter(\.participatesInPhysics))
