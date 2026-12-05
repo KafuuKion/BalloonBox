@@ -238,30 +238,36 @@ struct VRMPhotoControls: View {
         return Section("弹簧骨局部施力") {
             if let force = shown {
                 LabeledContent("方向（人物坐标）") {
-                    VRMForceDirectionFields(fallback: force.directionInModel,
-                                            direction: { scene.shownVRMSpringForce(for: id)?.directionInModel },
-                                            set: { axis, value in
-                        guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
-                        updated.directionInModel[axis] = value
-                        scene.vrmForceDraft = .init(actor: id, force: updated)
-                    })
+                    HStack {
+                        ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
+                            Text(name).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            localForceField(axis: axis, label: "方向（人物坐标） \(name)")
+                        }
+                    }
                 }
-                ObjectCoordinateField(name: "力度（m/s²）", value: force.magnitude) { value in
-                    guard isCurrentLocalForceOwner, var updated = scene.shownVRMSpringForce(for: id) else { return }
-                    updated.magnitude = value
-                    scene.vrmForceDraft = .init(actor: id, force: updated)
+                HStack {
+                    Text("力度（m/s²）")
+                        .accessibilityHidden(true)
+                    localForceField(axis: 3, label: "力度（m/s²）")
                 }
                 Toggle("启用施力", isOn: Binding(get: { scene.shownVRMSpringForceIgnoringDirection(for: id)?.isEnabled ?? false },
                                                set: { enabled in
+                    Self.endTyping()
                     performLocalForceEdit { try scene.setVRMLocalSpringForceEnabled(enabled, for: id) }
                 }))
                 if hasDraft {
                     HStack {
                         Button(force.isEnabled ? "应用施力" : "保存停用设置") {
+                            // A value still being typed is part of what the button applies, as in an inspector's
+                            // Apply after editing a field without Return.
+                            Self.endTyping()
                             performLocalForceEdit { try scene.applyVRMForceDraft(for: id) }
                         }
                         .disabled(!force.isValid)
                         Button("取消调整") {
+                            // The typed value goes with the rest of the draft; the field does not bring it back later.
+                            Self.endTyping()
                             guard isCurrentLocalForceOwner, scene.vrmForceDraft?.actor == id else { return }
                             scene.vrmForceDraft = nil
                         }
@@ -286,6 +292,40 @@ struct VRMPhotoControls: View {
 
     private var isCurrentLocalForceOwner: Bool {
         isCurrentDocument && scene.selection == subject.id
+    }
+
+    private struct LocalForceFieldID: Hashable {
+        let documentRevision: UUID
+        let id: UUID
+        /// 0–2 for the direction's axes, 3 for the magnitude.
+        let axis: Int
+    }
+
+    /// One component of the local force draft, as the placement fields: the AppKit field commits as editing ends, so a
+    /// value typed before a viewport click or a button reaches this person's draft while the person is still selected
+    /// (BX-21). A SwiftUI field heard of the focus change only after the click had changed the selection, which also
+    /// discards the draft by design.
+    private func localForceField(axis: Int, label: String) -> some View {
+        let id = subject.id
+        return LiveCoordinateField(
+            identity: LocalForceFieldID(documentRevision: documentRevision, id: id, axis: axis),
+            accessibilityLabel: label,
+            value: { [scene] in
+                scene.shownVRMSpringForce(for: id).map { axis < 3 ? $0.directionInModel[axis] : $0.magnitude }
+            }
+        ) { value in
+            guard isCurrentLocalForceOwner, value.isFinite, var updated = scene.shownVRMSpringForce(for: id) else { return }
+            if axis < 3 { updated.directionInModel[axis] = value } else { updated.magnitude = value }
+            scene.vrmForceDraft = .init(actor: id, force: updated)
+        }
+    }
+
+    /// Ends the key window's text editing, so a field commits what was typed before a button acts on its result.
+    static func endTyping() {
+        guard let window = NSApp.keyWindow, let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else {
+            return
+        }
+        window.makeFirstResponder(nil)
     }
 
     private func performLocalForceEdit(_ edit: () throws -> Void) {
@@ -678,29 +718,6 @@ private struct VRMAnchorTargetControls: View {
     }
 }
 
-/// A force's direction as fields that read the live direction themselves: dragging the arrow's end in the viewport
-/// re-evaluates these, not the person's whole form.
-private struct VRMForceDirectionFields: View {
-    /// Shown when the force is no longer current (another project opened).
-    let fallback: SIMD3<Float>
-    let direction: @MainActor () -> SIMD3<Float>?
-    let set: @MainActor (_ axis: Int, _ value: Float) -> Void
-
-    var body: some View {
-        let shown = direction() ?? fallback
-        HStack {
-            ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
-                Text(name).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField(name, value: Binding(get: { shown[axis] }, set: { set(axis, $0) }),
-                          format: .number.precision(.fractionLength(0...2)))
-                    .labelsHidden()
-                    .accessibilityLabel("方向（人物坐标） \(name)")
-                    .monospacedDigit()
-            }
-        }
-    }
-}
 
 /// Placement fields that read the live position themselves, as the inspector's coordinate fields do:
 /// a drag or a playing motion updates the digits without re-evaluating the surrounding controls.

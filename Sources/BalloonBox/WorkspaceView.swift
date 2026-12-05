@@ -1774,6 +1774,15 @@ private struct SceneListBackspace: NSViewRepresentable {
     }
 }
 
+#if BALLOONBOX_OFFSCREEN
+@MainActor
+enum OffscreenInspectorOptions {
+    /// Opens a balloon's anchor rows as they appear, for the layout check: its hidden window routes no click to a
+    /// disclosure chevron, which SwiftUI draws without a view of its own.
+    static var opensAnchorRows = false
+}
+#endif
+
 private struct ObjectInspector: View {
     let state: SceneState
     let photography: PhotoBackground
@@ -1787,6 +1796,33 @@ private struct ObjectInspector: View {
         case doublePress(UUID)
         case sculpt(UUID)
         case force(UUID)
+    }
+
+    private struct AnchorFieldID: Hashable {
+        let owner: ObjectEditorOwner
+        let index: Int
+        let axis: Int
+    }
+
+    /// A disclosure group that starts collapsed, as a plain one; the layout check opens it in its hidden window.
+    private struct AnchorRowDisclosure<Content: View, Label: View>: View {
+        let content: Content
+        let label: Label
+        @State private var isExpanded: Bool
+
+        init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+            self.content = content()
+            self.label = label()
+            #if BALLOONBOX_OFFSCREEN
+            _isExpanded = State(initialValue: OffscreenInspectorOptions.opensAnchorRows)
+            #else
+            _isExpanded = State(initialValue: false)
+            #endif
+        }
+
+        var body: some View {
+            DisclosureGroup(isExpanded: $isExpanded) { content } label: { label }
+        }
     }
 
     private func localMembraneToggle(for object: SceneObject) -> some View {
@@ -1808,19 +1844,33 @@ private struct ObjectInspector: View {
     private func surfaceAnchorSection(for object: SceneObject) -> some View {
         let anchors = state.importedSurfaceAnchors(on: object.id)
         let live = state.workspaceObjectIgnoringPose(object.id) ?? object
+        let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
         return Section("局部锚点（试验）") {
-            ForEach(Array(anchors.enumerated()), id: \.offset) { index, anchor in
-                DisclosureGroup {
+            ForEach(Array(anchors.enumerated()), id: \.offset) { index, _ in
+                AnchorRowDisclosure {
                     ForEach(Array(["X", "Y", "Z"].enumerated()), id: \.offset) { axis, name in
-                        ObjectCoordinateField(name: name, value: anchor.worldTargetMetres[axis]) { value in
-                            guard state.selection == object.id,
-                                  let current = state.importedSurfaceAnchor(on: object.id, at: index) else { return }
-                            var target = current.worldTargetMetres
-                            target[axis] = value
-                            guard target != current.worldTargetMetres else { return }
-                            state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: object.id, at: index, to: target) }
+                        HStack {
+                            // The field's own label names the anchor, axis and unit, so VoiceOver reads it once.
+                            Text(name)
+                                .accessibilityHidden(true)
+                            // As the position fields: the AppKit field commits as editing ends, so a value typed before
+                            // a viewport click selects another object still moves this balloon's anchor (BX-21).
+                            LiveCoordinateField(
+                                identity: AnchorFieldID(owner: owner, index: index, axis: axis),
+                                accessibilityLabel: "锚点\(index + 1)世界位置 \(name)（米）",
+                                value: { [state] in
+                                    state.importedSurfaceAnchor(on: owner.objectID, at: index)
+                                        .map { Float($0.worldTargetMetres[axis]) }
+                                }
+                            ) { [state] value in
+                                guard state.openedDocumentRevision == owner.documentRevision, value.isFinite,
+                                      let current = state.importedSurfaceAnchor(on: owner.objectID, at: index) else { return }
+                                var target = current.worldTargetMetres
+                                target[axis] = Double(value)
+                                guard target != current.worldTargetMetres else { return }
+                                state.edit("移动局部锚点") { state.moveSurfaceAnchor(on: owner.objectID, at: index, to: target) }
+                            }
                         }
-                        .accessibilityLabel("锚点\(index + 1)世界位置 \(name)（米）")
                     }
                     Button("移除锚点", role: .destructive) {
                         state.edit("移除局部锚点") { state.removeSurfaceAnchor(on: object.id, at: index) }
