@@ -10,9 +10,10 @@
 
 ## 视角和快捷键
 
-- 工作区获得键盘焦点时，`⌥⌘S`收起或展开「场景层级」，与工具栏按钮共用「切换场景层级」历史项。撤回时恢复两侧面板的可见状态和原宽度。
-- Blender是默认鼠标预设。中键拖动环绕，Shift+中键拖动平移，Control+中键拖动缩放。既有Option+左键环绕也可使用。[Blender 5.0导航](https://docs.blender.org/manual/en/5.0/editors/3dview/navigate/navigation.html)
-- 在macOS「设置」或「视图导航」菜单的「导航设置」可切换Maya或编辑三项自定义鼠标绑定。Maya用Option+左键环绕、Option+中键平移、Option+右键拉近或拉远视点。Mouse 4跟随当前中键绑定和修饰键。自定义会提示重复、占用普通左/右键或Control+左键快捷菜单的组合。「恢复默认设置」切回Blender并重置自定义绑定。[Maya三键鼠标导航](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Basics/files/GUID-941480C1-9BDA-4DB3-8EA8-113A0D6FAF1F.htm)
+- 工作区获得键盘焦点时，`⌥⌘S`收起或展开「场景层级」，与窗口顶部的「场景层级」按钮共用「切换场景层级」历史项；`⌥⌘I`同样切换检查器。撤回时恢复两侧面板的可见状态和原宽度。
+- Blender是默认鼠标预设。中键拖动环绕，Shift+中键拖动平移，Control+中键拖动缩放。另有两个左键组合（BX-45）：Shift+左键拖动平移，Option+左键拖动缩放（向上拉近，与Control+中键同向同速），触控板按下拖动即左键拖动。它们在指针移动3点后才开始导航，所以Shift单击照常选择；从物体或场景布景上开始也移动镜头，不拖动物体；从移动轴、旋转环或标记上开始仍操作它们（Shift在旋转环上照旧是边转边移）；开启框选时Shift仍是加选。按下时选定的动作在拖动中不随修饰键变化，一次拖动记一行历史。原先Blender预设附带的Option+左键环绕改为缩放。[Blender 5.0导航](https://docs.blender.org/manual/en/5.0/editors/3dview/navigate/navigation.html)
+- 在macOS「设置」或「视图导航」菜单的「导航设置」可切换Maya或编辑三项自定义鼠标绑定。Maya用Option+左键环绕、Option+中键平移、Option+右键拉近或拉远视点（Maya自身的约定，不带Blender预设的Shift/Option+左键组合；自定义预设也不带，它们不占自定义组合，不参与重复检查）。Mouse 4跟随当前中键绑定和修饰键。自定义会提示重复、占用普通左/右键或Control+左键快捷菜单的组合。「恢复默认设置」切回Blender并重置自定义绑定。[Maya三键鼠标导航](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Basics/files/GUID-941480C1-9BDA-4DB3-8EA8-113A0D6FAF1F.htm)
+- 指针停在移动轴或旋转环上时，该轴（箭头连同箭杆，或整条环）变为黄色（BX-47），与按下时会抓取的轴一致，被其他物体挡住的部分不亮；拖动时保持高亮，离开、控件隐藏、切换工具或窗口失去焦点时恢复原色。按住Command（框选）或开启框选时不高亮。
 - 各鼠标预设共用同一套触控板操作。双指滑动环绕，Shift+双指滑动平移，捏合、滚轮或Control/Command+双指上下滑动缩放。方向键也可平移（每次24点），`+`或`=`拉近，`-`拉远，数字键盘的`+`和`-`同样可用。「视图导航」菜单可执行环绕、平移、缩放和聚焦选中物体。[Blender触控板](https://docs.blender.org/manual/en/4.4/getting_started/configuration/hardware.html#touchpad) · [Blender 5.0捏合实现](https://github.com/blender/blender/blob/v5.0.0/intern/ghost/intern/GHOST_SystemCocoa.mm#L1803-L1815)
 - 视口获得键盘焦点后的默认键参照Blender，均可在「导航设置」改绑：数字键盘`4` `6` `8` `2`每次环绕15°；数字键盘`.`聚焦选中物体，没有数字键盘时用`F`（同Maya）；`G`／`R`切换移动／旋转工具（Blender的抓取与旋转），各记一行，开启「合并移动和旋转控件」时不起作用；`P`暂停或继续物理，与工具栏按钮一样记一行，有穿模等阻挡时不会继续；不用空格，因为开启全键盘操控时空格会按下焦点所在的按钮；`⌥⇧Z`切换作画参考视图（Blender的叠加层开关），只改偏好，不记历史。工具、物理和作画参考视图的键按住不放只执行一次。不带修饰键的`⌫`（Delete）或`⌦`把所有选中物体作为一项移出场景，与场景列表的右键菜单一致，不删除原文件；这两个键与`⌘Z`、`⌘⇧Z`、`⌘A`、`⌘S`、`⌘⇧S`、`Esc`、`Tab`、`F6`一样保留给固定操作，不能改绑给导航。场景列表获得焦点时`⌫`同样移除所选行。焦点在其他控件上时不移除物体：例如摄影灯光列表的行有焦点时，`⌫`删除该灯（主光和补光行不响应），与Finder按焦点所在视图删除一致。文本框有焦点时这些键照常输入文字。
 - 自定义绑定重复时，「导航设置」显示具体组合、冲突的操作及当前生效的操作。选好不同组合后点「应用自定义绑定」。已应用的设置在切换Blender、Maya以及返回自定义后保留。

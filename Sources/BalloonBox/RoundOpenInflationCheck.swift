@@ -36,10 +36,12 @@ enum RoundOpenInflationCheck {
             let shape = source.shapes[endpoint]!
             let approvedWidth = shape.rings.flatMap { $0 }.reduce(0.0) { Swift.max($0, 2 * Swift.max(abs($1.x), abs($1.y))) }
             let extent = model.extent(pose)
-            lines.append(String(format: "| %@ | %.3f | %.3f | %.0f | %.1f | %.1f | %.1f / %.1f |", endpoint.rawValue,
+            // Heights as drawn with the shared neck (BX-44); the handoff's own in parentheses.
+            let approvedHeight = model.approvedHeight(endpoint)
+            lines.append(String(format: "| %@ | %.3f | %.3f | %.0f | %.1f | %.1f | %.1f (%.1f) / %.1f |", endpoint.rawValue,
                                 pose.freeAir * 1000, pose.volume * 1000, pose.pressure, extent.height * 1000,
-                                extent.width * 1000, shape.pole.z * 1000, approvedWidth * 1000))
-            if abs(extent.height - shape.pole.z) > 0.002 || abs(extent.width - approvedWidth) > 0.003 {
+                                extent.width * 1000, approvedHeight * 1000, shape.pole.z * 1000, approvedWidth * 1000))
+            if abs(extent.height - approvedHeight) > 0.002 || abs(extent.width - approvedWidth) > 0.003 {
                 failures.append("\(endpoint.rawValue) does not reach its approved size")
             }
         }
@@ -158,9 +160,12 @@ enum RoundOpenInflationCheck {
         }
 
         // The workspace viewport, framed on the balloon's box: its painted area must grow with the gas.
-        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) }
+        // Then a third and two thirds of the way from Normal to MAX by size, where the neck moves (BX-44).
+        let (normalSize, maxSize) = (cbrt(balloon.air(at: .normal)), cbrt(balloon.air(at: .max)))
+        let airs = RoundOpenSource.Endpoint.allCases.map { balloon.air(at: $0) } +
+            [1.0 / 3, 2.0 / 3].map { pow(normalSize + (maxSize - normalSize) * $0, 3) }
         let shots = try await SceneViewport.captureRoundOpenOffscreen(state: reopened, id: id, airs: airs, output: output)
-        let areas = try shots.map(balloonPixels)
+        let areas = try shots.prefix(4).map(balloonPixels)
         // D is pressed flat, so only P → Normal → MAX must grow on screen.
         if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
             failures.append("the viewport balloon does not grow with its gas")
@@ -172,7 +177,7 @@ enum RoundOpenInflationCheck {
                 String(format: "- object box %.1f × %.1f mm; mesh height over every endpoint %.1f to %.1f mm about the centre",
                        balloon.envelope.x * 1000, balloon.envelope.y * 1000, low * 1000, high * 1000),
                 "- viewport (hidden window, framed on the box): balloon-coloured pixels at D, P, Normal, MAX = " +
-                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png"] + contact
+                    areas.map(String.init).joined(separator: ", ") + "; round-open-viewport-0…3.png, and 4, 5 a third and two thirds from Normal to MAX"] + contact
     }
 
     /// Props meet the drawn wall (BB-D33), with the 0.7 m preset box: how closely the contact wall follows the drawn one;
@@ -971,9 +976,19 @@ enum RoundOpenInflationCheck {
     }
 
     /// Front views (X right, Z up) of the approved endpoints in grey and the cycle's poses in colour.
+    /// Side views of the drawn silhouettes at the samples over the approved outlines (grey; P, Normal and MAX with the
+    /// shared neck, BX-44): the whole balloon, and the lowest 100 mm four times larger.
     private static func drawSideViews(model: RoundOpenInflation, source: RoundOpenSource,
                                       samples: [RoundOpenInflation.Pose], to url: URL) throws {
-        let scale = 1400.0, width = 1200, height = 1000
+        let meshes = samples.map { model.mesh($0) }
+        try draw(model: model, source: source, meshes: meshes, scale: 1400, bin: 0.0005, to: url)
+        try draw(model: model, source: source, meshes: meshes, scale: 5600, bin: 0.0001,
+                 to: url.deletingLastPathComponent().appending(path: "round-open-neck.png"))
+    }
+
+    private static func draw(model: RoundOpenInflation, source: RoundOpenSource, meshes: [PhotoMesh], scale: Double,
+                             bin: Double, to url: URL) throws {
+        let width = 1200, height = 1000
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
@@ -981,35 +996,33 @@ enum RoundOpenInflationCheck {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let origin = CGPoint(x: Double(width) / 2, y: 60)
         func outline(_ points: [SIMD3<Double>]) {
-            // The silhouette in the X–Z plane: the widest |x| per ring, mirrored.
             guard let first = points.first else { return }
             context.move(to: CGPoint(x: origin.x + first.x * scale, y: origin.y + first.z * scale))
             for p in points.dropFirst() { context.addLine(to: CGPoint(x: origin.x + p.x * scale, y: origin.y + p.z * scale)) }
             context.strokePath()
         }
+        func mirrored(_ side: [SIMD3<Double>]) -> [SIMD3<Double>] { side + side.reversed().map { SIMD3(-$0.x, 0, $0.z) } }
         func silhouette(_ mesh: PhotoMesh) -> [SIMD3<Double>] {
-            // Mesh positions are in app axes (x, z_up → y); keep points near the X–Z plane on the outer wall.
+            // Mesh positions are in app axes (x, z_up → y); the widest |x| per height bin near the X–Z plane, mirrored.
             var right: [Double: Double] = [:]
             for p in mesh.positions where abs(p.z) < 0.002 {
-                let key = (Double(p.y) * 2000).rounded() / 2000
+                let key = (Double(p.y) / bin).rounded() * bin
                 right[key] = Swift.max(right[key] ?? -.infinity, Double(p.x))
             }
-            let side = right.sorted { $0.key < $1.key }.map { SIMD3($0.value, 0, $0.key) }
-            return side + side.reversed().map { SIMD3(-$0.x, 0, $0.z) }
+            return mirrored(right.sorted { $0.key < $1.key }.map { SIMD3($0.value, 0, $0.key) })
         }
         context.setLineWidth(3)
         context.setStrokeColor(CGColor(gray: 0.75, alpha: 1))
-        for endpoint in RoundOpenSource.Endpoint.allCases {
-            let shape = source.shapes[endpoint]!
-            let right = shape.rings.map { ring in ring.max { $0.x < $1.x }! } + [shape.pole]
-            outline(right + right.reversed().map { SIMD3(-$0.x, $0.y, $0.z) })
+        let deflated = source.shapes[.deflated]!
+        outline(mirrored(deflated.rings.map { ring in ring.max { $0.x < $1.x }! } + [deflated.pole]))
+        for meridian in [model.puffed, model.normal, model.max] {
+            outline(mirrored(meridian.map { SIMD3($0.x, 0, $0.y) }))
         }
         context.setLineWidth(1)
-        for (i, pose) in samples.enumerated() {
-            let hue = Double(i) / Double(Swift.max(samples.count - 1, 1)) * 0.75
-            let color = NSColor(hue: hue, saturation: 0.9, brightness: 0.8, alpha: 0.8).cgColor
-            context.setStrokeColor(color)
-            outline(silhouette(model.mesh(pose)))
+        for (i, mesh) in meshes.enumerated() {
+            let hue = Double(i) / Double(Swift.max(meshes.count - 1, 1)) * 0.75
+            context.setStrokeColor(NSColor(hue: hue, saturation: 0.9, brightness: 0.8, alpha: 0.8).cgColor)
+            outline(silhouette(mesh))
         }
         guard let image = context.makeImage(),
               let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }

@@ -216,12 +216,32 @@ final class WorkspaceMouseNavigation {
         // current middle-button binding including all of its modifier keys.
         guard let button = Button(rawValue: buttonNumber == 3 ? Button.middle.rawValue : buttonNumber),
               let modifiers = Modifiers(eventFlags: modifiers) else { return nil }
-        return action(for: Chord(button: button, modifiers: modifiers))
+        // Immediate press-to-navigate chords only; `leftDragAction` covers the thresholded ones.
+        let bindings = active
+        let chord = Chord(button: button, modifiers: modifiers)
+        return Action.allCases.first { bindings[$0] == chord }
     }
 
     func action(for chord: Chord) -> Action? {
-        if preset == .blender && chord == Chord(button: .left, modifiers: .option) { return .orbit }
         let bindings = active
-        return Action.allCases.first { bindings[$0] == chord }
+        return Action.allCases.first { bindings[$0] == chord } ?? leftDragAction(for: chord)
+    }
+
+    /// Fixed left-button chords of the Blender preset (BX-45): Shift pans and Option zooms. They are not
+    /// part of any `Mapping`, so a custom preset neither inherits nor collides with them. Unlike mapped
+    /// chords they start navigation only once the pointer has moved, so a Shift-click still selects and a
+    /// press on a transform handle still edits.
+    static let blenderLeftDrags: [Chord: Action] = [
+        Chord(button: .left, modifiers: .shift): .pan,
+        Chord(button: .left, modifiers: .option): .zoom
+    ]
+
+    func leftDragAction(for chord: Chord) -> Action? {
+        preset == .blender ? Self.blenderLeftDrags[chord] : nil
+    }
+
+    func leftDragAction(modifiers: NSEvent.ModifierFlags) -> Action? {
+        guard let modifiers = Modifiers(eventFlags: modifiers) else { return nil }
+        return leftDragAction(for: Chord(button: .left, modifiers: modifiers))
     }
 }

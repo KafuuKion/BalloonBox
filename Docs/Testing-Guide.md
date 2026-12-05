@@ -52,16 +52,16 @@ out="$(mktemp -d)"
 | 范围 | 命令 | 输入 |
 | --- | --- | --- |
 | 基础与打包 | `--self-check`、`--check-packaged-resources` | 无 |
-| 视口点选、拖动、旋转 | `--offscreen-check $out/shot.png` | 无 |
-| 布局与键盘导航 | `--offscreen-layout-check`、`--offscreen-workspace-navigation-check [depth.heic]` | 深度照片可选 |
-| 撤回与历史 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | |
+| 视口点选、拖动、旋转、操控轴悬停高亮、调整尺寸后重建方块 | `--offscreen-check $out/shot.png` | 无 |
+| 布局、键盘与鼠标导航（含 Shift／Option+左键拖动） | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图）；深度照片可选 |
+| 撤回与历史、单个物体调整尺寸 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | 尺寸段（BB-D41）：方块一行历史与夹限、撤回重做、保存重开、暂停改大穿入高亮并拦继续、解除固定后按新半高落地；给出 USDZ 时另验 200% 缩放的碰撞索引、摄影网格与重开 |
 | USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check` | |
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |
 | 气球膜、施力、锚点 | `--offscreen-balloon-surface-check $out <压具.usdz> <气球.usdz>…`、`--offscreen-free-balloon-check $out <气球.usdz>…` | torus 夹具、Round P、Heart Normal #2 |
 | 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz round_normal_open.usdz Docs/WidePad_r866.usdz` | 过渡包、WidePad |
-| 充放气气球（BX-42） | `--offscreen-round-open-check <交接包.zip> $out` | 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；接触（BB-D33）：接触面离画出的面多远、暂停穿入高亮并拦住继续、固定方块压凹（BB-D36、BB-D38，各项同下面 Donut、Treble 一行）、固定方块仍在顶上时放气越过 P 到 D、自由方块落在顶上压出凹陷与在旁边被鼓起的气球推开（逐帧不穿入）、运行帧主线程耗时；写出报告和侧视图 |
+| 充放气气球（BX-42） | `--offscreen-round-open-check <交接包.zip> $out` | 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；接触（BB-D33）：接触面离画出的面多远、暂停穿入高亮并拦住继续、固定方块压凹（BB-D36、BB-D38，各项同下面 Donut、Treble 一行）、固定方块仍在顶上时放气越过 P 到 D、自由方块落在顶上压出凹陷与在旁边被鼓起的气球推开（逐帧不穿入）、运行帧主线程耗时；写出报告和侧视图（`round-open-neck.png` 为下部放大四倍的侧视，BX-44）；视口截图另有 Normal 到 MAX 按尺寸三分之一、三分之二处两张（`round-open-viewport-4/5.png`） |
 | 三维膜（BX-43） | `--offscreen-shell-check <Round交接包.zip> $out` | 三维膜求解器对照 Round 轴对称模型，用的就是 Round 凹陷时求解的那份三维膜（BB-D38）：导数、同气量同起始形的平衡、各自从 P 充过 MAX 的颈部伸长；约 1 分钟，写出 `shell-check.md` |
-| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip> $out` | 四个端点的气量、体积、表压与批准外壁范围对照；Normal 接缝（Normal 气量下方与正好在 Normal 时画出的表面相差 ≤2 mm）；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图；与 Round 相同的接触一节（凹陷，BB-D36）：逐 2 mm 压入 Normal 顶部的凹深、气压、体积，压到墙不再凹时停住并被暂停高亮，移开后复原，充向 MAX 时压凹到极限再停住，自由方块落进承住重量的凹陷，写出 `dent-section.png`、`dent-rising-section.png` 和 `dent/` 视口截图。缓存为空时首次拟合约 1.5–3 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
+| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip> $out` | 四个端点的气量、体积、表压与批准外壁范围对照；Normal 接缝（Normal 气量下方与正好在 Normal 时画出的表面相差 ≤2 mm）；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图；与 Round 相同的接触一节（凹陷，BB-D36）：逐 2 mm 压入 Normal 顶部的凹深、气压、体积，压到墙不再凹时停住并被暂停高亮，移开后复原，充向 MAX 时压凹到极限再停住，自由方块落进承住重量的凹陷，写出 `dent-section.png`、`dent-rising-section.png` 和 `dent/` 视口截图。另写出 `shell-open-neck.png`（P 到 MAX 按尺寸取 17 个气量，最低 160 mm 过气嘴轴的切面，放大约四倍；Donut 的环、Treble 的卷曲在切面里会叠出横线，只看颈部），视口截图同 Round 一行多两张 Normal 到 MAX 之间的。缓存为空时首次拟合约 1.5–3 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
 | 项目存档与重开 | `--offscreen-project-checkpoint-save …`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录>` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md) |
 | 照片合成与导出 | `--offscreen-photo-check`、`--offscreen-photo-export-check depth.heic $out`、`--offscreen-object-png-check $out` | |
 | EXIF 与 HDR | `--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，然后 `--offscreen-photo-hdr-read $out/first.heic` | HDR 回读要求画面有高光；没有高光的人像照片会不通过，属正常 |
@@ -86,7 +86,7 @@ out="$(mktemp -d)"
 - 同一请求在 CPU 和 GPU 上各渲染一次，逐像素比较，结果写入 `gpu-compare.json`。
 - 加 `--lightweight` 比较轻量预览，否则比较写实静帧。
 - 加 `--layers` 比较 PSD 和物体导出的图层。
-- 加 `--open-balloon <交接包 zip 或文件夹>`（可重复，只用于写实）检查充放气气球的材质菜单、撤回、项目保存与重开、正常与 MAX 的透光色调，再在 CPU 和 GPU 上比较两态的粉色预设（场景名以 `open-` 开头）。
+- 加 `--open-balloon <交接包 zip 或文件夹>`（可重复，只用于写实）检查充放气气球的材质菜单、撤回、项目保存与重开、正常与 MAX 的透光色调，再在 CPU 和 GPU 上比较两态的粉色预设（场景名以 `open-` 开头）。与 `--layers` 同用时改为比较这两个场景的 PSD 和物体导出，并核对气球自己的图层（完整 PSD、画布物体 PSD、紧裁 PSD 与 PNG）盖住按导出尺寸追踪出的轮廓、最低 1 cm（气嘴）和穿过两层壁的像素；只跑一态可加 `--only open-round-pink-normal` 之类。
 - 判读：p99 为 0，超过 8/255 的像素在万分之一以下，即属正常。少数大差异出在光栅三角形边缘，[开发进展](Progress.md) 里有每个场景的记录。
 
 诊断开关只在诊断版有效：

@@ -33,6 +33,20 @@ enum PhotoGPUCheck {
         var drag: Drag? = nil
         /// A normalized photo point on an in-focus occluding edge, for crops.
         var edge: SIMD2<Float>? = nil
+        /// An open balloon's traced silhouette, which its PSD layer and object exports must cover.
+        var silhouette: OpenSilhouette? = nil
+    }
+
+    /// The export-size pixels whose camera ray meets the open balloon first (all its latex is optical, so any ray
+    /// with an interface), those on its lowest centimetre (the bead and neck), and those crossing four interfaces:
+    /// outer and inner wall in front, inner and outer wall behind.
+    private struct OpenSilhouette {
+        let name: String
+        let width: Int
+        let height: Int
+        let pixels: Set<Int>
+        let bead: Set<Int>
+        let through: Set<Int>
     }
 
     private struct Drag {
@@ -52,8 +66,8 @@ enum PhotoGPUCheck {
         var scenarios = try await studioScenarios(roundModel: roundModel, photoreal: !lightweight)
         if let vrm { scenarios.append(try await vrmScenario(vrm, photoreal: !lightweight)) }
         if let photo { scenarios.append(try await photoScenario(photo, photoreal: !lightweight)) }
-        if !lightweight, !layers {
-            for url in openBalloons { scenarios += try await openBalloonScenarios(url, output: output) }
+        if !lightweight {
+            for url in openBalloons { scenarios += try await openBalloonScenarios(url, output: output, layers: layers) }
         }
         if !lightweight, !layers, let vrm, let photo {
             // A photoreal frame's lens over unaligned relative depth focuses on the GPU raster's virtual depth.
@@ -64,7 +78,12 @@ enum PhotoGPUCheck {
             for url in edgePhotos { scenarios.append(try await edgeScenario(url, painted: true, photoreal: !lightweight)) }
             if let only { scenarios.removeAll { !$0.name.hasPrefix(only) } }
             var report: [LayerComparison] = []
-            for scenario in scenarios { report += try await layerComparisons(scenario, output: output, gpuOnly: gpuOnly) }
+            for scenario in scenarios {
+                report += try await layerComparisons(scenario, output: output, gpuOnly: gpuOnly)
+                if let silhouette = scenario.silhouette {
+                    try checkOpenLayers(scenario.name, silhouette, output: output, gpuOnly: gpuOnly)
+                }
+            }
             PhotoGPU.diagnosticPreference.withLock { $0 = .automatic }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -196,8 +215,8 @@ enum PhotoGPUCheck {
     /// that the default stays opaque, that a preset survives undo, redo, save and reopen, and (CPU ray evidence) that
     /// light through both walls is less tinted at MAX than at Normal because the walls are thinner. Returns the Round P
     /// pink preset at Normal and at MAX in front of a wall and stripes, over a floor with membrane shadows, for the
-    /// CPU and GPU comparison.
-    private static func openBalloonScenarios(_ url: URL, output: URL) async throws -> [Scenario] {
+    /// CPU and GPU comparison. With `layers`, each also carries its traced export-size silhouette.
+    private static func openBalloonScenarios(_ url: URL, output: URL, layers: Bool = false) async throws -> [Scenario] {
         let balloon = try await OpenBalloon.load(from: url)
         let family: String
         switch balloon.model {
@@ -342,8 +361,23 @@ enum PhotoGPUCheck {
         for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
             scene.setInflationTarget(balloon.air(at: endpoint), for: id)
             let request = try photography.prepareRender(objects: scene.objects + setPieces, mode: photography.renderMode)
-            scenarios.append(Scenario(name: "open-\(family)-pink-\(endpoint.rawValue)", request: request,
-                                      depthRevision: photography.depthEditRevision))
+            let name = "open-\(family)-pink-\(endpoint.rawValue)"
+            var scenario = Scenario(name: name, request: request, depthRevision: photography.depthEditRevision)
+            if layers {
+                let frame = try await photography.render(objects: scene.objects + setPieces, mode: photography.renderMode,
+                                                         captureEvidence: true)
+                let rays = try OffscreenCheck.value(frame.transmission, "\(name) export-size ray evidence")
+                try write(frame.image, to: output.appendingPathComponent("\(name)-export-evidence.png"))
+                let object = try OffscreenCheck.value(scene.workspaceObject(id), "the open balloon")
+                let mesh = try OffscreenCheck.value(balloon.mesh(air: balloon.air(at: endpoint)), "the \(endpoint.rawValue) mesh")
+                let lowest = Double(object.position.y) + Double(mesh.positions.map(\.y).min() ?? 0)
+                let hits = rays.rays.filter { !$0.value.interfaces.isEmpty }
+                scenario.silhouette = OpenSilhouette(
+                    name: object.name, width: rays.width, height: rays.height, pixels: Set(hits.keys),
+                    bead: Set(hits.filter { $0.value.interfaces[0].point.y < lowest + 0.01 }.keys),
+                    through: Set(hits.filter { $0.value.interfaces.count >= 4 }.keys))
+            }
+            scenarios.append(scenario)
         }
         return scenarios
     }
@@ -854,6 +888,64 @@ enum PhotoGPUCheck {
             report.append(result)
         }
         return report
+    }
+
+    /// The open balloon's own layer in the full PSD and the canvas object PSD, read back in canvas pixels, must cover
+    /// its traced silhouette, bead and through-both-walls pixels; its tight object PSD and PNG must hold about as many
+    /// covered pixels in about the silhouette's box.
+    private static func checkOpenLayers(_ scene: String, _ silhouette: OpenSilhouette, output: URL, gpuOnly: Bool) throws {
+        let threshold: Float = 0.5 / 255
+        var box = PhotoPixelBounds(top: .max, left: .max, bottom: .min, right: .min)
+        for pixel in silhouette.pixels { box.include(x: pixel % silhouette.width, y: pixel / silhouette.width) }
+        print("\(scene) silhouette: \(silhouette.pixels.count) px, bead \(silhouette.bead.count), " +
+              "through both walls \(silhouette.through.count), box \(box.width)x\(box.height) at (\(box.left), \(box.top))")
+        try OffscreenCheck.require(silhouette.pixels.count > 1000 && silhouette.bead.count > 20 && silhouette.through.count > 100,
+                                   "\(scene) traces the balloon, its bead and both walls")
+        for device in gpuOnly ? ["gpu"] : ["gpu", "cpu"] {
+            let folder = output.appendingPathComponent("\(scene)-\(device)", isDirectory: true)
+            for file in ["frame.psd", "merged.psd"] {
+                let psd = try PSDReader(url: folder.appendingPathComponent(file))
+                try OffscreenCheck.require(psd.width == silhouette.width && psd.height == silhouette.height, "\(file) is the frame's canvas")
+                let layer = try OffscreenCheck.value(psd.layers.first { $0.name == silhouette.name }, "\(file) has a \(silhouette.name) layer")
+                let b = layer.bounds
+                var alpha = [Float](repeating: 0, count: psd.width * psd.height)
+                for y in b.top..<b.bottom {
+                    for x in b.left..<b.right where (0..<psd.width).contains(x) && (0..<psd.height).contains(y) {
+                        let i = (y - b.top) * b.width + x - b.left
+                        alpha[y * psd.width + x] = (layer.channels[-1]?[i] ?? 1) * (layer.channels[-2]?[i] ?? 1)
+                    }
+                }
+                func covered(_ pixels: Set<Int>) -> Double {
+                    Double(pixels.count { alpha[$0] > threshold }) / Double(max(1, pixels.count))
+                }
+                let outside = alpha.indices.count { alpha[$0] > threshold && !silhouette.pixels.contains($0) }
+                let mean = silhouette.pixels.reduce(0.0) { $0 + Double(alpha[$1]) } / Double(silhouette.pixels.count)
+                let (all, bead, through) = (covered(silhouette.pixels), covered(silhouette.bead), covered(silhouette.through))
+                print(String(format: "  %@ %@ layer %dx%d at (%d, %d): covers %.4f of the silhouette, bead %.4f, " +
+                             "both walls %.4f, mean alpha %.3f, %d covered px outside", device, file, b.width, b.height,
+                             b.left, b.top, all, bead, through, mean, outside))
+                try OffscreenCheck.require(all > 0.99 && bead > 0.99 && through > 0.99,
+                                           "\(device) \(file) covers the open balloon's silhouette, bead and walls")
+            }
+            let tight = try PSDReader(url: folder.appendingPathComponent("batch-0.psd"))
+            let layer = try OffscreenCheck.value(tight.layers.first { $0.name == silhouette.name }, "batch-0.psd is the balloon")
+            let alphas = layer.channels[-1] ?? []
+            let masks = layer.channels[-2] ?? []
+            let tightCovered = alphas.indices.count { alphas[$0] * (masks.isEmpty ? 1 : masks[$0]) > threshold }
+            let png = try RGBAImage(try { () throws -> CGImage in
+                let url = folder.appendingPathComponent("single.png")
+                let source = try OffscreenCheck.value(CGImageSourceCreateWithURL(url as CFURL, nil), "open single.png")
+                return try OffscreenCheck.value(CGImageSourceCreateImageAtIndex(source, 0, nil), "decode single.png")
+            }())
+            let pngCovered = (0..<(png.width * png.height)).count { png[$0].w > 0 }
+            print("  \(device) batch-0.psd \(tight.width)x\(tight.height), \(tightCovered) covered px; " +
+                  "single.png \(png.width)x\(png.height), \(pngCovered) covered px")
+            for (count, width, height, file) in [(tightCovered, tight.width, tight.height, "batch-0.psd"),
+                                                 (pngCovered, png.width, png.height, "single.png")] {
+                try OffscreenCheck.require(count >= silhouette.pixels.count * 99 / 100 && abs(width - box.width) <= 4 &&
+                                           abs(height - box.height) <= 4, "\(device) \(file) holds the open balloon")
+            }
+        }
     }
 
     private static func comparePSD(cpu: URL, gpu: URL, into result: inout LayerComparison) throws -> ChannelStats {

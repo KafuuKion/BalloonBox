@@ -64,7 +64,8 @@ enum OffscreenCommands {
             guard arguments.count == 4 else { usage("--offscreen-import-check <ContactPads.usdz> <snapshot.png>") }
             try await SceneViewport.runOffscreenImportCheck(modelURL: url(2), snapshotURL: url(3))
         case "--offscreen-layout-check":
-            try WorkspacePanelController.checkWithoutWindow()
+            guard arguments.count <= 3 else { usage("--offscreen-layout-check [window-snapshot.png]") }
+            try await WorkspacePanelController.checkWithoutWindow(snapshotURL: arguments.count == 3 ? url(2) : nil)
             try await WorkspacePanelHistoryCheck.run()
         case "--offscreen-workspace-navigation-check":
             guard arguments.count <= 3 else { usage("--offscreen-workspace-navigation-check [depth-photo]") }
@@ -223,7 +224,8 @@ enum OffscreenCommands {
             // full PSD and the object exports (single, merged, batch) read back, with timings and GPU file digests
             // (with --gpu-only, only those digests, for comparing processes).
             // Each --open-balloon (photoreal only) checks that inflatable balloon's walled materials, their history and
-            // project file, and its wall tint at Normal and MAX, then compares its pink preset at both on CPU and GPU.
+            // project file, and its wall tint at Normal and MAX, then compares its pink preset at both on CPU and GPU
+            // (with --layers, their PSD and object exports, and that the balloon's layer covers its traced silhouette).
             func values(_ name: String) -> [URL] {
                 arguments.indices.filter { arguments[$0] == name && $0 + 1 < arguments.count }
                     .map { URL(fileURLWithPath: arguments[$0 + 1]) }

@@ -143,9 +143,24 @@ enum ShellOpenInflationCheck {
                   String(format: "- Normal mesh: %d vertices, %d triangles, built in %.1f ms; %d unpaired edges (%d with no reverse, %d repeated); wall material %.2f cm³",
                          mesh.positions.count, mesh.indices.count / 3, meshTime * 1000, open, holes, repeated, materialVolume * 1e6)]
         if open > 0 { failures.append("the mesh is not closed") }
+        // The undented drawn surface at a new gas, which every dent at that gas starts from (BB-D37), halfway from
+        // Normal to MAX, where Treble's eye is smoothed.
+        if let midway = model.pose(freeAir: normalAir + 0.5 * (maxAir - normalAir)) {
+            let times = (0..<15).map { _ in
+                let begin = Date()
+                _ = model.taut(midway)
+                return Date().timeIntervalSince(begin)
+            }.sorted()
+            lines.append(String(format: "- undented drawn surface and wall thickness halfway from Normal to MAX: %.2f ms median of 15", times[7] * 1000))
+        }
 
         try drawFrontView(model: model, source: source, poses: kept, to: output.appending(path: "shell-open-poses.png"))
         lines.append("- front view of the cycle poses over the approved outer walls (grey): shell-open-poses.png")
+        // The neck close up (BX-44): gases spread by size from P to MAX.
+        let (lowest, highest) = (cbrt(model.endpointAir[.puffed]!), cbrt(model.endpointAir[.max]!))
+        let neckPoses = (0...16).compactMap { k in model.pose(freeAir: pow(lowest + (highest - lowest) * Double(k) / 16, 3)) }
+        try drawNeckView(model: model, source: source, poses: neckPoses, to: output.appending(path: "shell-open-neck.png"))
+        lines.append("- the lowest 160 mm as a slice through the mouth's axis, 17 gases from P to MAX: shell-open-neck.png")
         lines += try await RoundOpenInflationCheck.checkScene(source: url, output: output, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "shell-open-check.md"), atomically: true, encoding: .utf8)
@@ -155,6 +170,51 @@ enum ShellOpenInflationCheck {
 
     /// Front view (X right, height up) of the approved outer walls in grey and the cycle's poses in colour:
     /// each outline is the widest |x| per 2 mm of height, mirrored.
+    /// The X–height slice (depth within 1.5 mm) of the lowest 160 mm, both sides as they are, over the approved walls.
+    private static func drawNeckView(model: ShellOpenInflation, source: ShellOpenSource, poses: [ShellOpenInflation.Pose],
+                                     to url: URL) throws {
+        // Points as (x, height, depth); per side the outermost point in each 0.2 mm of height.
+        func slice(_ points: [SIMD3<Double>]) -> [[SIMD2<Double>]] {
+            var right: [Double: Double] = [:], left: [Double: Double] = [:]
+            for p in points where abs(p.z) < 0.0015 {
+                let key = (p.y / 0.0002).rounded() * 0.0002
+                if p.x >= 0 { right[key] = Swift.max(right[key] ?? 0, p.x) } else { left[key] = Swift.min(left[key] ?? 0, p.x) }
+            }
+            return [right, left].map { side in side.sorted { $0.key < $1.key }.map { SIMD2($0.value, $0.key) } }
+        }
+        let approved = RoundOpenSource.Endpoint.allCases.map { endpoint in
+            slice(ShellWalls.walls(of: source.shapes[endpoint]!, above: ShellOpenInflation.cut)[0].vertices.map { SIMD3($0.x, $0.z, $0.y) })
+        }
+        let cycle = poses.map { slice(model.mesh($0).positions.map { SIMD3<Double>($0) }) }
+        let bottom = cycle.joined().joined().map(\.y).min() ?? 0
+        let width = 1200, height = 1000, scale = 5600.0
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        func outline(_ points: [SIMD2<Double>]) {
+            guard let first = points.first else { return }
+            context.move(to: CGPoint(x: Double(width) / 2 + first.x * scale, y: 40 + (first.y - bottom) * scale))
+            for p in points.dropFirst() {
+                context.addLine(to: CGPoint(x: Double(width) / 2 + p.x * scale, y: 40 + (p.y - bottom) * scale))
+            }
+            context.strokePath()
+        }
+        context.setLineWidth(3)
+        context.setStrokeColor(CGColor(gray: 0.75, alpha: 1))
+        approved.joined().forEach(outline)
+        context.setLineWidth(1)
+        for (i, sides) in cycle.enumerated() {
+            let hue = Double(i) / Double(Swift.max(cycle.count - 1, 1)) * 0.75
+            context.setStrokeColor(NSColor(hue: hue, saturation: 0.9, brightness: 0.8, alpha: 0.8).cgColor)
+            sides.forEach(outline)
+        }
+        guard let image = context.makeImage(),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
+        try data.write(to: url)
+    }
+
     private static func drawFrontView(model: ShellOpenInflation, source: ShellOpenSource,
                                       poses: [ShellOpenInflation.Pose], to url: URL) throws {
         // Points as (x, height, depth).

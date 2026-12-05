@@ -36,6 +36,8 @@ struct ImportedRigidContact: Sendable {
             upper = simd_max(upper, other.upper)
         }
 
+        func scaled(by factor: Float) -> Self { Self(lower: lower * factor, upper: upper * factor) }
+
         func distanceSquared(to point: Point, padding: Point = .zero) -> Double {
             let distance = simd_max(Point(lower) - padding - point, simd_max(point - Point(upper) - padding, .zero))
             return simd_length_squared(distance)
@@ -111,6 +113,12 @@ struct ImportedRigidContact: Sendable {
         var isClosedPlacementFace: Bool {
             get { cornerStorage.w & 1 != 0 }
             set { cornerStorage.w = (cornerStorage.w & ~1) | (newValue ? 1 : 0) }
+        }
+
+        func scaled(by factor: Float) -> Self {
+            var scaled = Self(corners: corners, bounds: bounds.scaled(by: factor), sourceFace: sourceFace)
+            scaled.isClosedPlacementFace = isClosedPlacementFace
+            return scaled
         }
     }
 
@@ -311,6 +319,20 @@ struct ImportedRigidContact: Sendable {
     }
 
     var isEmpty: Bool { nodes.isEmpty }
+
+    /// BX-46: the same surface uniformly scaled about the editor pivot. A positive uniform scale keeps every face, its
+    /// winding, the welding and the hierarchy, so only coordinates and boxes change; rounding is monotonic, so each
+    /// scaled box still bounds its scaled triangles exactly.
+    func scaled(by factor: Float) -> Self {
+        precondition(factor.isFinite && factor > 0)
+        guard factor != 1 else { return self }
+        var copy = self
+        copy.vertices = vertices.map { $0 * factor }
+        copy.triangles = triangles.map { $0.scaled(by: factor) }
+        copy.nodes = nodes.map { Node(bounds: $0.bounds.scaled(by: factor), range: $0.range, children: $0.children) }
+        copy.samples = samples.map { $0 * Double(factor) }
+        return copy
+    }
 
     /// Source vertices in a local support ball, in the same order as the authored mesh.
     func vertexIndices(near point: Point, radius: Double) -> [Int] {

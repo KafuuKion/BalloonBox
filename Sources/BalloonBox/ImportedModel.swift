@@ -34,6 +34,15 @@ struct ImportedModel: Equatable {
         var materialSlot = MaterialSlot(node: 0, material: 0)
         /// Source UVs in RealityKit's convention, for the deformed workspace copy.
         var viewportUVs: [SIMD2<Float>]? = nil
+
+        /// A uniform scale moves the vertices only; normals, winding, UVs and materials stay.
+        func scaled(by factor: Float) -> Self {
+            let scaledMesh = PhotoMesh(positions: mesh.positions.map { $0 * factor }, indices: mesh.indices,
+                                       normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
+                                       reversesWinding: mesh.reversesWinding)
+            return Self(mesh: scaledMesh, color: color, material: material, opaqueFaceRanges: opaqueFaceRanges,
+                        roundNormalHRoles: roundNormalHRoles, materialSlot: materialSlot, viewportUVs: viewportUVs)
+        }
     }
 
     @MainActor
@@ -76,8 +85,46 @@ struct ImportedModel: Equatable {
     private(set) var rigidContact: ImportedRigidContact?
     private let content: Entity
     private let photoPartsCache: PhotoPartsCache
+    /// BX-46: the uniform scale of this copy relative to the source as imported; 1 for the source itself.
+    private(set) var scale: Float = 1
+    /// The model as imported, which every scaled copy is made from, so repeated resizing never compounds rounding.
+    private var unscaled: Unscaled? = nil
+
+    private final class Unscaled {
+        let model: ImportedModel
+        init(_ model: ImportedModel) { self.model = model }
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+
+    /// BX-46: this prop at `factor` times its imported size, as a new model identity. Size, box proxies, the rigid
+    /// contact index, the viewport entity and the photography parts are all scaled about the editor pivot, so the rigid
+    /// step, dents, the paused crossing check, photography and export read the resized geometry unchanged.
+    @MainActor
+    func scaled(to factor: Float) -> ImportedModel {
+        precondition(factor.isFinite && factor > 0)
+        let base = unscaled?.model ?? self
+        guard factor != 1 else {
+            var source = base
+            source.sceneResource = sceneResource
+            return source
+        }
+        let placed = base.content.clone(recursive: true)
+        placed.scale = SIMD3(repeating: factor)
+        let root = Entity()
+        root.addChild(placed)
+        let cache = PhotoPartsCache()
+        let source = base.photoParts()
+        cache.result = (source.parts.map { $0.scaled(by: factor) }, source.isIncomplete)
+        var model = ImportedModel(name: base.name, size: base.size * factor,
+                                  proxies: base.proxies.map { BoxProxy(center: $0.center * factor, halfSize: $0.halfSize * factor) },
+                                  sceneResource: sceneResource, sourceSHA256: base.sourceSHA256, content: root,
+                                  photoPartsCache: cache)
+        model.rigidContact = base.rigidContact?.scaled(by: factor)
+        model.scale = factor
+        model.unscaled = Unscaled(base)
+        return model
+    }
 
     static func acceptsFilename(_ name: String) -> Bool {
         ["usdz", "glb", "gltf"].contains((name as NSString).pathExtension.lowercased())

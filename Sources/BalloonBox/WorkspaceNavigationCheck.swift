@@ -352,6 +352,37 @@ enum WorkspaceNavigationCheck {
         try OffscreenCheck.require(bindings.preset == .blender && delegatesMiddle([[], .shift, .control]),
                                    "Mouse 4 shares all Blender middle-button bindings")
         try await checkEdit("Mouse 4 on Blender Shift-pan", .pan, title: .pan) { try mouseDrag(3, .shift) }
+        let sphere = try OffscreenCheck.value(scene.objects.first(where: { $0.kind == .sphere }), "an unselected sphere")
+        func spherePoint() throws -> CGPoint {
+            try OffscreenCheck.value(viewport.project(sphere.position), "project an unselected object for mouse input")
+        }
+
+        // BX-45: Blender's Shift-left pans and Option-left zooms, but only once the pointer moves.
+        typealias Chord = WorkspaceMouseNavigation.Chord
+        try OffscreenCheck.require(bindings.action(buttonNumber: 0, modifiers: .shift) == nil &&
+                                   bindings.action(buttonNumber: 0, modifiers: .option) == nil &&
+                                   bindings.action(for: Chord(button: .left, modifiers: .shift)) == .pan &&
+                                   bindings.action(for: Chord(button: .left, modifiers: .option)) == .zoom &&
+                                   bindings.leftDragAction(modifiers: .control) == nil &&
+                                   bindings.leftDragAction(modifiers: [.shift, .option]) == nil,
+                                   "Blender's Shift- and Option-left wait for a drag; Control-left stays the context click")
+        try await checkEdit("Blender Shift-left drag starting on another object", .pan, title: .pan) {
+            try mouseDrag(0, .shift, continuedFlags: [], at: spherePoint())
+        }
+        try await checkEdit("Blender Option-left drag upward, Shift pressed mid-drag", .zoom, title: .zoom) {
+            try mouseDrag(0, .option, continuedFlags: [.option, .shift], at: spherePoint())
+        }
+        let clickCamera = scene.editorCamera
+        let clickPoint = try spherePoint()
+        try pointer(.leftMouseDown, at: clickPoint, flags: .shift, viewport: viewport, window: window)
+        try pointer(.leftMouseDragged, at: CGPoint(x: clickPoint.x + 2, y: clickPoint.y), flags: .shift, viewport: viewport, window: window)
+        try pointer(.leftMouseUp, at: CGPoint(x: clickPoint.x + 2, y: clickPoint.y), flags: .shift, viewport: viewport, window: window)
+        try OffscreenCheck.require(scene.selection == sphere.id && scene.editorCamera == clickCamera &&
+                                   scene.workspaceObject(sphere.id) == sphere,
+                                   "a Shift-click that stays under the drag threshold selects the object as before")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(scene.selection == balloon.id, "undo the Shift-click selection")
+        viewport.syncForOffscreenCheck(scene)
 
         let unbound = ForwardedButtons()
         let next = viewport.nextResponder
@@ -367,10 +398,9 @@ enum WorkspaceNavigationCheck {
 
         bindings.select(.maya)
         try OffscreenCheck.require(delegatesMiddle([[], .option, .shift, .control]), "Mouse 4 also follows Maya's middle-button modifiers")
-        let sphere = try OffscreenCheck.value(scene.objects.first(where: { $0.kind == .sphere }), "an unselected sphere")
-        func spherePoint() throws -> CGPoint {
-            try OffscreenCheck.value(viewport.project(sphere.position), "project an unselected object for Maya mouse input")
-        }
+        try OffscreenCheck.require(bindings.leftDragAction(modifiers: .shift) == nil &&
+                                   bindings.action(buttonNumber: 0, modifiers: .option) == .orbit,
+                                   "Maya keeps its own Option-left orbit and has no Shift-left pan")
         try await checkEdit("Maya Option-left above the other object", .orbit, title: .orbit) {
             try mouseDrag(0, .option, at: spherePoint())
         }
@@ -443,6 +473,21 @@ enum WorkspaceNavigationCheck {
                                    "left dragging the visible Y handle still moves only the selected object's Y coordinate")
         try menu(.undo, in: window, history: history)
         try OffscreenCheck.require(scene.workspaceObject(balloon.id) == balloon, "undo the left-handle move")
+        viewport.syncForOffscreenCheck(scene)
+        for flags: NSEvent.ModifierFlags in [.option, .shift] {
+            let row = history.cursor
+            try pointer(.leftMouseDown, at: handle, flags: flags, viewport: viewport, window: window)
+            try pointer(.leftMouseDragged, at: end, flags: flags, viewport: viewport, window: window)
+            try pointer(.leftMouseUp, at: end, flags: flags, viewport: viewport, window: window)
+            let dragged = try OffscreenCheck.value(scene.selectedObject, "balloon after a modified handle drag")
+            try OffscreenCheck.require(dragged.id == balloon.id && dragged.position.y != balloon.position.y &&
+                                       dragged.position.x == balloon.position.x && scene.editorCamera == beforeHandle &&
+                                       history.cursor == row + 1,
+                                       "a \(flags == .option ? "Option" : "Shift")-left drag that starts on the Y handle still moves the handle, not the camera")
+            try menu(.undo, in: window, history: history)
+            try OffscreenCheck.require(scene.workspaceObject(balloon.id) == balloon, "undo the modified handle drag")
+            viewport.syncForOffscreenCheck(scene)
+        }
 
         let size = viewport.bounds.size
         let beforeDisabledMenu = history.cursor
@@ -483,7 +528,7 @@ enum WorkspaceNavigationCheck {
             print("Fixed photo \(fixedPhoto.resource.filename): subject pixel \(returned.pixel), composited depth \(returned.depth) scene metres, unchanged after returning to the preview")
             photo.showsPreview = false
         }
-        print("Mouse navigation passed Blender, Maya, custom bindings, Mouse 4, Mouse 5 forwarding and isolated preferences.")
+        print("Mouse navigation passed Blender (incl. Shift/Option-left drags, Shift-click threshold, handle priority), Maya, custom bindings, Mouse 4, Mouse 5 forwarding and isolated preferences.")
         print("Wheel, two-finger phases and momentum, pinch handler, left Y handle and Frame Selected passed at 85mm equivalent.")
     }
 

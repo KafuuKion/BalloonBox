@@ -43,12 +43,26 @@ struct RoundOpenInflation: Sendable {
     /// D sampled on the membrane display rings by normalized meridian length and perimeter fraction.
     private let deflatedRings: [[SIMD3<Double>]]
     private let deflatedPole: SIMD3<Double>
+    /// The drawn nodes at P, Normal and MAX (BX-44). Below Normal the drawing moves straight from P's to Normal's; from
+    /// Normal to MAX the neck (what MAX holds within its tube) moves along the shared neck's blend by length (`profile`,
+    /// each node's `fractions` of the length on Normal and MAX, and what the profile leaves out of each, `residuals`),
+    /// and `weight` is how much of each node does (1 in the neck, easing to 0 above it, where the membrane is drawn).
+    private let neck: (puffed: [SIMD2<Double>], normal: [SIMD2<Double>], max: [SIMD2<Double>], weight: [Double],
+                       profile: CommonNeck.Profile, fractions: [SIMD2<Double>], residuals: [SIMD4<Double>])
+    /// Height of the lip's outer bottom, where the shared neck's heights start.
+    let lipBottom: Double
 
     init(source: RoundOpenSource) throws {
+        let lipBottom = source.shapes[.puffed]!.rings[..<RoundOpenSource.attachmentRing].joined().map(\.z).min()! -
+            Self.wallThickness / 2
+        self.lipBottom = lipBottom
+        // BX-44: every family has the same neck in all four states; Round takes the Donut/Treble one, and its body is a
+        // smooth curve through its rings.
         func meridian(_ endpoint: RoundOpenSource.Endpoint) -> [SIMD2<Double>] {
             let shape = source.shapes[endpoint]!
-            return shape.rings[RoundOpenSource.attachmentRing...].map(RoundOpenSource.meanRadiusAndHeight) +
+            let rings = shape.rings[RoundOpenSource.attachmentRing...].map(RoundOpenSource.meanRadiusAndHeight) +
                 [SIMD2(0, shape.pole.z)]
+            return CommonNeck.splice(rings, at: endpoint, lipBottom: lipBottom).curve
         }
         puffed = meridian(.puffed)
         normal = meridian(.normal)
@@ -61,7 +75,7 @@ struct RoundOpenInflation: Sendable {
         self.membrane = membrane
         self.fit = fit
 
-        corrections = [(fit.normal, normal), (fit.max, max)].map { equilibrium, target in
+        let corrections = [(fit.normal, normal), (fit.max, max)].map { equilibrium, target in
             let nodes = zip(equilibrium.state.r, equilibrium.state.z).map { SIMD2($0, $1) }
             var tangential: [Double] = [], outward: [Double] = []
             for (i, node) in nodes.enumerated() {
@@ -70,32 +84,58 @@ struct RoundOpenInflation: Sendable {
                 tangential.append(simd_dot(offset, t))
                 outward.append(simd_dot(offset, n))
             }
-            return (equilibrium.volume, tangential, outward)
+            return (volume: equilibrium.volume, tangential: tangential, normal: outward)
         }
+        self.corrections = corrections
+        let restNodes = zip(membrane.rest.r, membrane.rest.z).map { SIMD2($0, $1) }
+        let restVolume = membrane.volume(membrane.rest)
+        let neckNormal = Self.corrected(fit.normal, by: corrections, restVolume: restVolume)
+        let neckMax = Self.corrected(fit.max, by: corrections, restVolume: restVolume)
+        // Nodes up to the last one held within the tube, then a band of rest length above.
+        var restLength = [0.0]
+        for i in 1..<restNodes.count { restLength.append(restLength[i - 1] + simd_distance(restNodes[i], restNodes[i - 1])) }
+        let neckEnd = neckMax.lastIndex { $0.y <= lipBottom + CommonNeck.maxTubeTop } ?? 0
+        let neckWeight = restLength.map { s in
+            let x = Swift.min(Swift.max((s - restLength[neckEnd]) / Self.neckBand, 0), 1)
+            return 1 - x * x * (3 - 2 * x)
+        }
+        let neckTop = Swift.max(neckWeight.lastIndex { $0 > 0 } ?? 1, 1)
+        let profile = CommonNeck.Profile.make(normal: Array(neckNormal[...neckTop]), max: Array(neckMax[...neckTop]))
+        let residuals = profile.fractions.indices.map { i -> SIMD4<Double> in
+            let f = profile.fractions[i]
+            let (n, m) = (neckNormal[i] - profile.profile.point(at: f.x, toMax: 0), neckMax[i] - profile.profile.point(at: f.y, toMax: 1))
+            return SIMD4(n.x, n.y, m.x, m.y)
+        }
+        neck = (restNodes, neckNormal, neckMax, neckWeight, profile.profile, profile.fractions, residuals)
 
         let puffedShape = source.shapes[.puffed]!
         lip = Array(puffedShape.rings[..<RoundOpenSource.attachmentRing])
         columns = puffedShape.rings[RoundOpenSource.attachmentRing].map { atan2($0.y, $0.x) }
         let deflated = source.shapes[.deflated]!
-        let deflatedMembrane = Array(deflated.rings[RoundOpenSource.attachmentRing...])
+        let flat = CommonNeck.spliceDeflated(Array(deflated.rings[RoundOpenSource.attachmentRing...]),
+                                             pole: deflated.pole, lipBottom: lipBottom)
         var lengths = [0.0]
-        let pseudo = deflatedMembrane.map(RoundOpenSource.meanRadiusAndHeight) + [SIMD2(0, deflated.pole.z)]
+        let pseudo = flat.rings.map(RoundOpenSource.meanRadiusAndHeight) + [SIMD2(0, flat.pole.z)]
         for k in 1..<pseudo.count { lengths.append(lengths[k - 1] + simd_distance(pseudo[k], pseudo[k - 1])) }
         let total = lengths.last!
+        let fractions = Self.fractions(of: puffedShape)
+        let samples = flat.rings.map { Self.perimeterSamples($0, fractions: fractions) } +
+            [Array(repeating: flat.pole, count: fractions.count)]
         let rings = Self.membraneRingCount
+        // Between D's rings, a smooth curve along each column rather than straight pieces (BX-44, banding).
         deflatedRings = (0..<rings).map { ring in
             let s = Double(ring) / Double(rings) * total
             var k = 0
             while k < pseudo.count - 2 && lengths[k + 1] < s { k += 1 }
             let t = Swift.min(Swift.max((s - lengths[k]) / Swift.max(lengths[k + 1] - lengths[k], 1e-15), 0), 1)
-            let lower = Self.perimeterSamples(deflatedMembrane[k], fractions: Self.fractions(of: puffedShape))
-            if k + 1 >= deflatedMembrane.count {
-                return lower.map { $0 + t * (deflated.pole - $0) }
+            return fractions.indices.map { j in
+                let p1 = samples[k][j], p2 = samples[k + 1][j]
+                let p0 = k > 0 ? samples[k - 1][j] : 2 * p1 - p2
+                let p3 = k + 2 < samples.count ? samples[k + 2][j] : 2 * p2 - p1
+                return CommonNeck.centripetal(p0, p1, p2, p3, at: t)
             }
-            let upper = Self.perimeterSamples(deflatedMembrane[k + 1], fractions: Self.fractions(of: puffedShape))
-            return zip(lower, upper).map { $0 + t * ($1 - $0) }
         }
-        deflatedPole = deflated.pole
+        deflatedPole = flat.pole
 
         let fixedAir = [RoundOpenSource.Endpoint.puffed: membrane.volume(membrane.rest),
                         .normal: fit.normal.volume * (1 + fit.normal.pressure / InflationMembrane.atmosphere),
@@ -241,28 +281,81 @@ struct RoundOpenInflation: Sendable {
         return best
     }
 
-    /// The displayed meridian nodes: the equilibrium plus the display correction for its volume.
+    /// Rest length over which the neck's straight morph hands over to the membrane.
+    static let neckBand = 0.010
+
+    /// The drawn meridian nodes (BX-44). From P to Normal they move straight from P's to Normal's, paced by size (the
+    /// cube root of the volume), as Donut's and Treble's do (BB-D43): the membrane there is barely tense, stretches its
+    /// neck and flattens its bottom, far from both approved shapes. From Normal the equilibrium is drawn plus the display
+    /// correction for its volume, except that up to MAX the neck moves along the shared neck's blend by length, paced by
+    /// size as Donut's and Treble's.
     func displayedNodes(_ equilibrium: InflationMembrane.Equilibrium) -> [SIMD2<Double>] {
-        let nodes = zip(equilibrium.state.r, equilibrium.state.z).map { SIMD2($0, $1) }
         let restVolume = endpointAir[.puffed]!
-        let logV = log(equilibrium.volume)
-        let (first, second) = (corrections[0], corrections[1])
-        var weights: (Double, Double)
-        if equilibrium.volume <= first.volume {
-            weights = (Swift.max(0, (logV - log(restVolume)) / (log(first.volume) - log(restVolume))), 0)
-        } else if equilibrium.volume <= second.volume {
-            let t = (logV - log(first.volume)) / (log(second.volume) - log(first.volume))
-            weights = (1 - t, t)
-        } else {
-            weights = (0, 1)
+        let volume = equilibrium.volume, normalVolume = corrections[0].volume, maxVolume = corrections[1].volume
+        if volume <= normalVolume {
+            let w = Swift.min(Swift.max((cbrt(volume) - cbrt(restVolume)) / (cbrt(normalVolume) - cbrt(restVolume)), 0), 1)
+            return zip(neck.puffed, neck.normal).map { $0 + w * ($1 - $0) }
         }
+        let nodes = Self.corrected(equilibrium, by: corrections, restVolume: restVolume)
+        guard volume < maxVolume else { return nodes }
+        // The neck keeps pace with the membrane drawn above it (as Donut's and Treble's, `ShellOpenNeck`): how far the
+        // band's nodes are from Normal's places toward MAX's.
+        var along = 0.0, scale = 0.0
+        for i in neck.weight.indices where neck.weight[i] > 0 && neck.weight[i] < 1 {
+            let move = neck.max[i] - neck.normal[i]
+            along += simd_dot(nodes[i] - neck.normal[i], move)
+            scale += simd_length_squared(move)
+        }
+        let size = (cbrt(volume) - cbrt(normalVolume)) / (cbrt(maxVolume) - cbrt(normalVolume))
+        let toMax = Swift.min(Swift.max(scale > 0 ? along / scale : size, 0), 1)
+        return nodes.indices.map { i in
+            let w = neck.weight[i]
+            guard w > 0, i < neck.fractions.count else { return nodes[i] }
+            let f = neck.fractions[i], r = neck.residuals[i]
+            let morph = neck.profile.point(at: f.x + toMax * (f.y - f.x), toMax: toMax) +
+                (1 - toMax) * SIMD2(r.x, r.y) + toMax * SIMD2(r.z, r.w)
+            return nodes[i] + w * (morph - nodes[i])
+        }
+    }
+
+    /// How far a volume is toward Normal and toward MAX, by log volume from P.
+    private static func weights(_ volume: Double, corrections: [(volume: Double, tangential: [Double], normal: [Double])],
+                                restVolume: Double) -> (Double, Double) {
+        let logV = log(volume)
+        let (first, second) = (corrections[0].volume, corrections[1].volume)
+        if volume <= first {
+            return (Swift.max(0, (logV - log(restVolume)) / (log(first) - log(restVolume))), 0)
+        } else if volume <= second {
+            let t = (logV - log(first)) / (log(second) - log(first))
+            return (1 - t, t)
+        }
+        return (0, 1)
+    }
+
+    /// The equilibrium's nodes plus the display correction for its volume.
+    private static func corrected(_ equilibrium: InflationMembrane.Equilibrium,
+                                  by corrections: [(volume: Double, tangential: [Double], normal: [Double])],
+                                  restVolume: Double) -> [SIMD2<Double>] {
+        let nodes = zip(equilibrium.state.r, equilibrium.state.z).map { SIMD2($0, $1) }
+        let weights = weights(equilibrium.volume, corrections: corrections, restVolume: restVolume)
+        let (first, second) = (corrections[0], corrections[1])
         return nodes.enumerated().map { i, node in
-            let (t, n) = Self.frame(nodes, at: i)
+            let (t, n) = frame(nodes, at: i)
             let along = weights.0 * first.tangential[i] + weights.1 * second.tangential[i]
             let out = weights.0 * first.normal[i] + weights.1 * second.normal[i]
             var corrected = node + along * t + out * n
             if i == nodes.count - 1 { corrected.x = 0 }
             return corrected
+        }
+    }
+
+    /// The pole height of each endpoint as Round now draws it (BX-44 moved the body above the shared neck).
+    func approvedHeight(_ endpoint: RoundOpenSource.Endpoint) -> Double {
+        switch endpoint {
+        case .deflated: deflatedPole.z
+        case .puffed: puffed.last!.y
+        case .normal: normal.last!.y
+        case .max: max.last!.y
         }
     }
 
