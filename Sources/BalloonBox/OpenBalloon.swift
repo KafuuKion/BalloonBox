@@ -256,6 +256,9 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         /// What the scene asked for: the gas, the balloon's pose and its props' placements, flattened.
         let key: [Double]
         let result: ShellDent.Dent
+        /// Per prop asked for, a free prop's step as a rigid body (BB-D39); nil for the rest, and for every prop when the
+        /// free props were left out (the wall did not hold them).
+        let motions: [ShellDent.Motion?]
         let mesh: PhotoMesh
         let contact: ImportedRigidContact
         /// The solve's wall-clock time with its mesh and contact surface, seconds.
@@ -291,6 +294,9 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     static func membraneDirection(_ v: SIMD3<Double>) -> SIMD3<Double> { [v.x, -v.z, v.y] }
+
+    /// The membrane's frame back to object space, for directions (a proper rotation, so turns too).
+    static func objectDirection(_ v: SIMD3<Double>) -> SIMD3<Double> { [v.x, v.z, -v.y] }
 
     /// A prop placed at `origin` turned by `rotation` in object space, as the dent solve takes it.
     func dentObstacle(box half: SIMD3<Double>, origin: SIMD3<Double>, rotation: simd_quatd) -> ShellDent.Obstacle {
@@ -406,13 +412,14 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         let (base, drawing) = based
         let start = lock.withLock { lastDent }
+        let asked = obstacles.count
         var obstacles = obstacles
         let result: ShellDent.Dent?
         do {
             result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget)
         } catch {
             // A free prop the wall does not hold up is left to the rigid step; the fixed props still press.
-            let fixed = obstacles.filter { $0.load == .zero }
+            let fixed = obstacles.filter(\.isHeld)
             guard fixed.count < obstacles.count else { return .failed(air: air, key: key) }
             obstacles = fixed
             do {
@@ -426,21 +433,24 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             return .clear(air: air, key: key)
         }
         // A fixed prop the time limit left short of its place is not where the scene has it.
-        for (o, shift) in result.shifts.enumerated() where obstacles[o].load == .zero && abs(shift) > 1e-4 {
+        for (o, shift) in result.shifts.enumerated() where obstacles[o].isHeld && abs(shift) > 1e-4 {
             return .failed(air: air, key: key)
         }
+        let motions = obstacles.count == asked ? result.motions : [ShellDent.Motion?](repeating: nil, count: asked)
+        // The drawn wall keeps out of the props where the solve left them: a body where its step took it.
+        let solved = result.obstacles
         lock.withLock { lastDent = result }
         let solveSeconds = Date().timeIntervalSince(began)
         let mouth = mouth
         let mesh: PhotoMesh
         switch (model, drawing) {
         case (.shell(let shell), .shell(let taut)):
-            let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: obstacles) }
+            let local = profiled("mesh") { shell.mesh(taut, dent: result.displacement, outside: solved) }
             var moved = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
             moved.normals = local.normals
             mesh = moved
         case (.round(let round), .round(let undented)):
-            mesh = profiled("mesh") { round.dentedMesh(undented, mouth: mouth, dent: result.displacement, outside: obstacles) }
+            mesh = profiled("mesh") { round.dentedMesh(undented, mouth: mouth, dent: result.displacement, outside: solved) }
         default:
             return .failed(air: air, key: key)
         }
@@ -452,8 +462,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let contact = profiled("contact") {
             contactTopology.surface(nodes: rows, normals: mesh.normals.map { normals in contactTopology.vertices.map { normals[$0] } })
         }
-        return .dent(Dent(air: air, key: key, result: result, mesh: mesh, contact: contact, seconds: Date().timeIntervalSince(began),
-                          solveSeconds: solveSeconds))
+        return .dent(Dent(air: air, key: key, result: result, motions: motions, mesh: mesh, contact: contact,
+                          seconds: Date().timeIntervalSince(began), solveSeconds: solveSeconds))
     }
 
     /// Slack (below P) the membrane has no equilibrium to dent, and the wall is the rigid one of BB-D33: the gas moves on
@@ -462,7 +472,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private func slackOutcome(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
         guard let mesh = undentedMesh(air: air) else { return .failed(air: air, key: key) }
         let nodes = contactTopology.vertices.map { membranePoint(SIMD3<Double>(mesh.positions[$0])) }
-        for obstacle in obstacles where obstacle.load == .zero && nodes.contains(where: obstacle.contains) {
+        for obstacle in obstacles where obstacle.isHeld && nodes.contains(where: obstacle.contains) {
             return .failed(air: air, key: key)
         }
         lock.withLock { lastDent = nil }

@@ -204,6 +204,21 @@ enum PropRigidDynamics {
         var reversed: Self { Self(normal: -normal, depth: depth, point: point) }
     }
 
+    /// A prop's mass, its inertia about its origin along its own axes, and how far its surface reaches from the origin,
+    /// as this step takes them, so a denting wall moves it with the same (BB-D39).
+    static func massProperties(of object: SceneObject) -> (mass: Double, inertia: SIMD3<Double>, reach: Double)? {
+        guard let body = Body(object, isManipulated: false, isCompliant: false), body.inverseMass > 0 else { return nil }
+        let mass = 1 / body.inverseMass
+        let inertia = Point(1 / body.inverseInertia.x, 1 / body.inverseInertia.y, 1 / body.inverseInertia.z)
+        let reach: Double
+        switch body.shape {
+        case .sphere(let radius): reach = radius
+        case .box(let box): reach = simd_length(simd_abs(box.center) + box.half)
+        case .mesh(let mesh): reach = mesh.surfaceVertices.reduce(0) { max($0, simd_length(Point($1))) }
+        }
+        return (mass, inertia, reach)
+    }
+
     static func finitePlacementMesh(for object: SceneObject) -> ImportedRigidContact? {
         switch object.kind {
         case .imported(let model):
@@ -244,12 +259,16 @@ enum PropRigidDynamics {
         return affected
     }
 
+    /// One step of the free props. `heldIDs` are free props a denting wall carries (BB-D39): its solve moves them, and
+    /// here they stand still and push others like a dragged prop.
     static func advance(_ objects: inout [SceneObject], step: Float, manipulatedID: UUID?,
-                        compliantBalloonIDs: Set<UUID> = []) {
-        guard objects.contains(where: { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID })
-        else { return }
+                        compliantBalloonIDs: Set<UUID> = [], heldIDs: Set<UUID> = []) {
+        guard objects.contains(where: {
+            !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.id != manipulatedID && !heldIDs.contains($0.id)
+        }) else { return }
         var bodies = objects.map {
-            Body($0, isManipulated: $0.id == manipulatedID, isCompliant: compliantBalloonIDs.contains($0.id))
+            Body($0, isManipulated: $0.id == manipulatedID || heldIDs.contains($0.id),
+                 isCompliant: compliantBalloonIDs.contains($0.id))
         }
         let movable = bodies.indices.filter { bodies[$0]?.isMovableProp == true }
         guard !movable.isEmpty else { return }
