@@ -62,8 +62,8 @@ struct RoundOpenInflationControls: View {
             RoundOpenInflationReadout(state: state, objectID: objectID, balloon: balloon)
         }
         Text(balloon.dents
-             ? "气嘴固定，卷边不变形。道具压在膜上会把膜压凹，腔体变小、气压升高：固定道具压进膜里或挡在鼓起的膜前，自由道具的重量压在上面；再压下去膜会折叠或整只气球弯倒时（不模拟），或气量在松弛以下时，按刚性墙处理，固定道具挡住充放气。膜不与人物或其他气球碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。"
-             : "气嘴固定。道具按膜的外壁刚性接触：自由道具被托住或推开，固定道具挡住充放气；膜不因接触凹陷，不与人物或其他气球碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。")
+             ? "气嘴固定，卷边不变形。道具压在膜上会把膜压凹，腔体变小、气压升高：固定道具压进膜里或挡在鼓起的膜前，自由道具的重量压在上面；充放气不因道具停下：再压下去膜会折叠或整只气球弯倒时（不模拟）仍显示求得的凹陷；求不出凹陷或气量在松弛以下时，膜不避让道具，可能穿过固定道具，暂停时会提示。膜不与人物或其他气球碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。"
+             : "气嘴固定。道具按膜的外壁刚性接触：自由道具被托住或推开；充放气不因固定道具停下，膜可能穿过它，暂停时会提示；膜不因接触凹陷，不与人物或其他气球碰撞，也不受重力下垂。孔口流量系数0.6、空气密度1.2 kg/m³为假设值。")
             .foregroundStyle(.secondary)
     }
 
@@ -93,8 +93,7 @@ private struct RoundOpenInflationReadout: View {
         row("相对气压", widest: "−88.88 kPa") { _, pose in
             pose.map { "\(RoundOpenInflationControls.number($0.pressure / 1000, digits: 2)) kPa" } ?? "—"
         }
-        row("状态", widest: "被固定道具挡住") { [self] inflation, pose in status(inflation, pose: pose) }
-            .help("被固定道具挡住时，移开道具、解除固定或把目标气量调回去即可继续。")
+        row("状态", widest: "无法求解此气量") { [self] inflation, pose in status(inflation, pose: pose) }
     }
 
     private func row(_ title: String, widest: String,
@@ -114,7 +113,6 @@ private struct RoundOpenInflationReadout: View {
         if inflation.air == inflation.target { return pose?.pressure == 0 ? "松弛静止" : "稳定" }
         let live = !state.isPaused && (state.workspaceObjectIgnoringPose(objectID)?.participatesInPhysics ?? false)
         guard live else { return "等待物理运行" }
-        if state.inflationStoppedIDs.contains(objectID) { return "被固定道具挡住" }
         return inflation.target > inflation.air ? "充气中" : "放气中"
     }
 }

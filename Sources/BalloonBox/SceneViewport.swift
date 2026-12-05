@@ -440,6 +440,9 @@ final class WorkspaceARView: ARView {
     private var boxSelectionDrag: BoxSelectionDrag?
     private let boxSelectionOutline = BoxSelectionOutline(frame: .zero)
     private var rightClickPoint: CGPoint?
+    /// A left press with Control held: the Mac's secondary click, handled as the right button throughout (BX-51, as in
+    /// BalloonSpace 2D): a click opens the surface menu, a drag orbits.
+    private var controlClick = false
     private var rightOrbitStart: (token: UUID?, camera: WorkspaceCamera)?
     private enum ScrollSource { case wheel, phasedScroll, pinch }
     private struct ScrollGesture {
@@ -1784,6 +1787,8 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        controlClick = event.modifierFlags.contains(.control)
+        if controlClick { return rightMouseDown(with: event) }
         if beginMappedMouseDrag(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         if beginLeftNavigationPress(at: point, flags: event.modifierFlags) { return }
@@ -1898,6 +1903,7 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if controlClick { return rightMouseDragged(with: event) }
         if updateMappedMouseDrag(event) || updatePendingLeftNavigation(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         if boxSelectionDrag != nil {
@@ -1950,6 +1956,10 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if controlClick {
+            controlClick = false
+            return rightMouseUp(with: event)
+        }
         let point = convert(event.locationInWindow, from: nil)
         defer { updateHover(at: point, flags: event.modifierFlags) }
         if endMappedMouseDrag(event) { return }

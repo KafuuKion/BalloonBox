@@ -457,22 +457,10 @@ final class SceneState {
         /// The next gas, whose contact surface is being built, and running time not yet turned into gas.
         var pending: Double?
         var elapsed = 0.0
-        /// The fixed props reaching the balloon and its own pose when `crossing` was taken.
-        let obstacles: [RigidPlacement]
-        let placement: MembranePose
-        /// Fixed props the wall at the published gas already crossed then.
-        let crossing: Set<UUID>
-        /// Set while a fixed prop holds the gas: whether it was rising.
-        var stoppedRising: Bool?
-        /// A wall that dents (BB-D36): the request being solved for `pending`, the props the gas holds for, and a
-        /// request that found no dented state, not asked again.
+        /// A wall that dents (BB-D36): the request being solved for `pending`.
         var pendingKey: [Double]?
-        var heldProps: [Double]?
-        var failedKey: [Double]?
-        /// The props `pendingKey` asked for, in its order, as they were then, and the part of it the gas would hold for
-        /// (the props other than bodies, BB-D39).
+        /// The props `pendingKey` asked for, in its order, as they were then (BB-D39).
         var pendingProps: [PendingProp] = []
-        var pendingHold: [Double]?
     }
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
     /// Free props denting walls carry (BB-D39), by prop.
@@ -482,8 +470,6 @@ final class SceneState {
     @ObservationIgnored private var uncarried: [UUID: UUID] = [:]
     /// Free props that met an inflatable balloon's wall in the last frame's rigid step (BB-D39).
     @ObservationIgnored private var metWalls: Set<UUID> = []
-    /// Inflatable balloons whose running gas a fixed prop holds (BB-D33), for the inspector.
-    private(set) var inflationStoppedIDs: Set<UUID> = []
 
     /// Pair results of the last shell check, paused or running. A pair is
     /// reused only when the shell, its tested vertices and the prop all match.
@@ -860,7 +846,6 @@ final class SceneState {
         var changed = false
         let interval = Double(min(delta, 4 * Self.step))
         let hasFreeProp = updated.contains { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.supportsFixing }
-        var stopped: Set<UUID> = []
         var dentShown = false
         // Free props pressing a denting wall this frame, and those pressing it as bodies, with the balloon (BB-D39).
         var free: [UUID: UUID] = [:], bodies: [UUID: UUID] = [:]
@@ -883,9 +868,8 @@ final class SceneState {
                     dentShown = true
                 }
                 if !pressing.isEmpty {
-                    let (air, held, shown, moved) = stepDentedInflation(of: updated[index], balloon, pressing: pressing,
-                                                                        interval: interval, objects: &updated)
-                    if held { stopped.insert(id) }
+                    let (air, shown, moved) = stepDentedInflation(of: updated[index], balloon, pressing: pressing,
+                                                                  interval: interval, objects: &updated)
                     if shown { dentShown = true }
                     if moved { changed = true }
                     if let air, air != inflation.air {
@@ -906,9 +890,7 @@ final class SceneState {
                 changed = true
                 continue
             }
-            let (air, held) = stepInflation(of: updated[index], balloon, fixed: fixed, interval: interval)
-            if held { stopped.insert(id) }
-            if let air, air != inflation.air {
+            if let air = stepInflation(of: updated[index], balloon, interval: interval), air != inflation.air {
                 updated[index].inflation?.air = air
                 changed = true
             }
@@ -928,28 +910,28 @@ final class SceneState {
             objectPoseRevision &+= 1
             schedulePlacementValidation()
         }
-        if inflationStoppedIDs != stopped { inflationStoppedIDs = stopped }
     }
 
     /// Running inflation of a balloon whose wall dents (BB-D36). As `stepInflation`, a new state is published only once
     /// it is solved off the main actor, so the running contact, the drawn wall and a pause check see the same wall; but
     /// the state is the gas together with the dent the props press into the wall at it. A prop that moves re-solves the
-    /// dent at the same gas; the gas holds only when no dented state is found, until a prop moves or the target turns
-    /// back. Returns the gas to publish, whether the gas is held, whether a new dent was shown, and whether props it
+    /// dent at the same gas. The gas never waits on the props (BX-49): every request is shown, the wall without a dent
+    /// where none clear of them was found. Returns the gas to publish, whether a new dent was shown, and whether props it
     /// carries moved (BB-D39: a free prop the wall alone holds up is moved by the solve, and its step is published with
     /// the dent). The frame that shows a dent already asks for the next one (BX-34), so the solver is not left idle until
     /// the next frame.
     private func stepDentedInflation(of object: SceneObject, _ balloon: OpenBalloon, pressing: [(prop: SceneObject, mode: PressMode)],
-                                     interval: Double, objects: inout [SceneObject]) -> (air: Double?, held: Bool, shown: Bool, moved: Bool) {
-        guard let inflation = object.inflation else { return (nil, false, false, false) }
+                                     interval: Double, objects: inout [SceneObject]) -> (air: Double?, shown: Bool, moved: Bool) {
+        guard let inflation = object.inflation else { return (nil, false, false) }
         var pressing = pressing
         let id = object.id
         let frame = MembranePose(object)
-        var step = inflationSteps[id] ?? InflationStep(pending: nil, obstacles: [], placement: frame, crossing: [])
+        var step = inflationSteps[id] ?? InflationStep()
         defer { inflationSteps[id] = step }
         var air = inflation.air
         let target = inflation.target
-        step.elapsed = min(step.elapsed + interval, 8 * Double(Self.step))
+        // The gas keeps its rate however long a solve takes (BX-49): the time it ran goes into the next request.
+        step.elapsed = min(step.elapsed + interval, 2 * OpenBalloon.dentBudget)
         // A gas set meanwhile (while paused, or a target turned back) leaves a request for another gas behind, as in
         // `stepInflation`; it is dropped, not published.
         if let pendingAir = step.pending, pendingAir != air, (pendingAir - air) * (target - air) <= 0 {
@@ -959,25 +941,16 @@ final class SceneState {
         var published: Double?
         var moved = false
         if let key = step.pendingKey, let pendingAir = step.pending {
-            guard let outcome = balloon.dentOutcome(for: key) else { return (nil, step.stoppedRising != nil, false, false) }
+            guard let outcome = balloon.dentOutcome(for: key) else { return (nil, false, false) }
             step.pendingKey = nil
             step.pending = nil
-            if case .failed = outcome {
-                release(on: id)
-                step.failedKey = key
-                if pendingAir != air {
-                    step.stoppedRising = pendingAir > air
-                    step.heldProps = step.pendingHold
-                }
-                return (nil, true, false, false)
-            }
-            step.failedKey = nil
-            balloon.show(outcome)
+            // A balloon that could not be built at that gas shows without a dent there; the gas runs on (BX-49).
+            if case .failed = outcome { balloon.show(.clear(air: pendingAir, key: key)) } else { balloon.show(outcome) }
             // A body the wall gave way under (it would fold, BB-D36) presses it with its weight from now on.
             for (o, request) in step.pendingProps.enumerated() where request.mode == .body {
                 switch outcome {
                 case .dent(let dent) where o < dent.motions.count && dent.motions[o] == nil: uncarried[request.id] = id
-                case .clear(_, _, true): uncarried[request.id] = id
+                case .clear(_, _, true), .failed: uncarried[request.id] = id
                 default: break
                 }
             }
@@ -995,44 +968,25 @@ final class SceneState {
         }
         let shown = published != nil
         let props = dentKey(of: pressing, on: frame)
-        // The gas holds for the props other than bodies; a body goes on moving at the gas shown meanwhile.
-        let hold = dentKey(of: pressing.filter { $0.mode != .body }, on: frame)
-        let carries = pressing.contains { $0.mode == .body }
-        var gasHeld = false
-        if let rising = step.stoppedRising {
-            if air != target && rising == (target > air) && step.heldProps == hold {
-                guard carries else { return (published, true, shown, moved) }
-                gasHeld = true
-            } else {
-                step.stoppedRising = nil
-                step.heldProps = nil
-            }
-        }
         var next = air
-        if !gasHeld, air != target, let pose = balloon.advance(air: air, toward: target, rate: inflation.rate, by: step.elapsed) {
+        if air != target, let pose = balloon.advance(air: air, toward: target, rate: inflation.rate, by: step.elapsed) {
             next = pose.freeAir
         }
-        var key = [next] + props
+        let key = [next] + props
         guard key != balloon.shownDentKey else {
             if next == air { step.elapsed = 0 }
-            return (published, gasHeld, shown, moved)
+            return (published, shown, moved)
         }
-        if key == step.failedKey {
-            guard carries, next != air, [air] + props != balloon.shownDentKey else { return (published, true, shown, moved) }
-            next = air
-            key = [air] + props
-            gasHeld = true
-        }
-        // A body's step is the time since the last request, as the gas's: what the scene ran while that was solved.
-        let duration = max(Double(Self.step), step.elapsed)
+        // A body's step is the time since the last request, as the gas's: what the scene ran while that was solved, up to
+        // 8 frames, so a slow solve does not carry it in one long stride.
+        let duration = min(max(Double(Self.step), step.elapsed), 8 * Double(Self.step))
         step.elapsed = 0
         step.pending = next
         step.pendingKey = key
-        step.pendingHold = hold
         let asked = dentObstacles(pressing, on: balloon, frame: frame, step: duration, balloonID: id)
         step.pendingProps = asked.props
         balloon.requestDent(air: next, obstacles: asked.obstacles, key: key)
-        return (published, gasHeld, shown, moved)
+        return (published, shown, moved)
     }
 
     /// Props that press an inflatable balloon's wall where it dents (BB-D36): fixed props and the one being dragged
@@ -1231,51 +1185,28 @@ final class SceneState {
 
     /// Running inflation of a balloon that props can meet (BB-D33). Its next gas is published only once the contact
     /// surface at it is built off the main actor, so the running contact, the drawn wall and a pause check (BX-23) all
-    /// see the same wall; the time spent waiting goes into the next step, so the rate holds. A step whose wall would
-    /// newly cross a fixed prop is not taken: the gas holds until the prop moves, is freed or the target turns back.
-    /// Returns the gas to publish, if any, and whether a fixed prop holds the gas.
-    private func stepInflation(of object: SceneObject, _ balloon: OpenBalloon,
-                               fixed: [(placement: RigidPlacement, shape: ImportedRigidContact)],
-                               interval: Double) -> (air: Double?, held: Bool) {
-        guard let inflation = object.inflation else { return (nil, false) }
+    /// see the same wall; the time spent waiting goes into the next step, so the rate holds. Props never hold the gas
+    /// (BX-49): a wall that reaches one dents against it from the next frame. Returns the gas to publish, if any.
+    private func stepInflation(of object: SceneObject, _ balloon: OpenBalloon, interval: Double) -> Double? {
+        guard let inflation = object.inflation else { return nil }
         let id = object.id
-        let placement = MembranePose(object)
-        let obstacles = fixed.map(\.placement)
-        var step: InflationStep
-        if let known = inflationSteps[id], known.obstacles == obstacles, known.placement == placement {
-            step = known
-        } else {
-            // What the wall at the published gas already crosses is a placement (BX-23), not the gas's to stop for.
-            let crossing = balloon.contactSurface(air: inflation.air).map {
-                Self.crossings(of: $0, on: placement, with: fixed)
-            } ?? []
-            step = InflationStep(pending: inflationSteps[id]?.pending, obstacles: obstacles, placement: placement,
-                                 crossing: crossing)
-        }
+        var step = inflationSteps[id] ?? InflationStep()
         defer { inflationSteps[id] = step }
         let air = inflation.air, target = inflation.target
-        if let rising = step.stoppedRising {
-            if air != target && rising == (target > air) { return (nil, true) }
-            step.stoppedRising = nil
-        }
         // A step worked out toward an earlier target stands only while it still lies on the way to this one.
         if let pending = step.pending, (pending - air) * (target - air) <= 0 { step.pending = nil }
         guard air != target || step.pending != nil else {
             step.elapsed = 0
-            return (nil, false)
+            return nil
         }
         step.elapsed = min(step.elapsed + interval, 8 * Double(Self.step))
         var published: Double?
         if let pending = step.pending {
-            guard let surface = balloon.builtContactSurface(air: pending) else {
+            guard balloon.builtContactSurface(air: pending) != nil else {
                 balloon.prepareContactSurface(air: pending)
-                return (nil, false)
+                return nil
             }
             step.pending = nil
-            guard Self.crossings(of: surface, on: placement, with: fixed).isSubset(of: step.crossing) else {
-                step.stoppedRising = pending > air
-                return (nil, true)
-            }
             published = pending
         }
         let from = published ?? air
@@ -1286,7 +1217,7 @@ final class SceneState {
                 balloon.prepareContactSurface(air: next.freeAir)
             }
         }
-        return (published, false)
+        return published
     }
 
     /// Fixed props in physics whose box reaches an inflatable balloon's MAX box, with the shapes they are judged on.
@@ -1307,17 +1238,6 @@ final class SceneState {
         let half = balloon.size / 2 + 0.02
         return ImportedRigidContact.Bounds(lower: -half, upper: half).overlaps(root, transformedBy: .init(
             position: frame.local(pose.origin), orientation: frame.rotation.inverse * pose.rotation))
-    }
-
-    /// The props whose shapes the wall crosses (the placement test of imported shells).
-    private static func crossings(of wall: ImportedRigidContact, on frame: MembranePose,
-                                  with props: [(placement: RigidPlacement, shape: ImportedRigidContact)]) -> Set<UUID> {
-        Set(props.compactMap { prop in
-            let pose = prop.placement.pose
-            return wall.hasPlacementPenetration(with: prop.shape, obstacleOrigin: frame.local(pose.origin),
-                                                obstacleRotation: frame.rotation.inverse * pose.rotation)
-                ? prop.placement.objectID : nil
-        })
     }
 
     #if BALLOONBOX_OFFSCREEN

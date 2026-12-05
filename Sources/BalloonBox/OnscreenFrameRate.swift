@@ -436,8 +436,8 @@ enum OnscreenFrameRate {
             state.selection = id
             state.isPaused = false
         }
-        // The fourth pass lets the gas out to Normal, then rests a fixed box on the top and pumps toward MAX: Donut and
-        // Treble dent under it (BB-D36), each new dent solved off the main actor; Round v11 holds the gas at the box.
+        // The fourth pass lets the gas out to Normal, then rests a fixed box on the top and pumps toward MAX: the wall
+        // dents under it (BB-D36), each new dent solved off the main actor, and the gas never waits on it (BX-49).
         let addFixedPropOnTop = { @MainActor () -> Void in
             state.isPaused = true
             state.removeObjectsFromScene(Set(state.objects.map(\.id)).subtracting([id]))
@@ -505,7 +505,6 @@ enum OnscreenFrameRate {
                         "dentsShown": dentTimes.count < 2 ? "\(dentTimes.count)" : String(
                             format: "%d, %.1f per second", dentTimes.count,
                             Double(dentTimes.count - 1) / dentTimes.last!.timeIntervalSince(dentTimes.first!)),
-                        "gasHeldByFixedProp": "\(state.inflationStoppedIDs.contains(id))",
                         "viewportTrailsGasByRefreshes": sorted.isEmpty ? "unsampled" : String(
                             format: "median %.1f, max %.1f over %d samples", sorted[sorted.count / 2], sorted.last!, sorted.count),
                         "paused": "\(state.isPaused)"]
@@ -525,9 +524,7 @@ enum OnscreenFrameRate {
                                            "the gas readouts and position and rotation fields show values: \(texts)")
             }
             let median = lags.sorted().dropFirst(lags.count / 2).first ?? .infinity
-            // Under the fixed box, a wall that cannot dent further holds the gas instead.
-            let held = state.inflationStoppedIDs.contains(id)
-            try OffscreenCheck.require(movesSteadily ? changes > 0 && median <= 3 : changes > 0 || held,
+            try OffscreenCheck.require(movesSteadily ? changes > 0 && median <= 3 : changes > 0,
                                        "\(name): the viewport follows the gas within 3 refreshes (median \(median))")
         }
         state.isPaused = true

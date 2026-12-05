@@ -592,6 +592,10 @@ struct ShellDent: Sendable {
         var motions: [Motion?]
         /// Where the dented wall draws each node, metres, so a solve at another gas can start from it.
         var wall: [SIMD3<Double>]
+        /// The balloon gives way into this dent rather than holding it (it moves the wall farther than `giveRatio`
+        /// allows: the whole balloon bends over on its neck): kept only by a solve that yields (BX-49), as the nearest
+        /// the model comes. A dent that folds the wall through itself is never kept.
+        var gaveWay = false
 
         /// The largest move, metres.
         var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
@@ -652,28 +656,42 @@ struct ShellDent: Sendable {
     /// clear of the contact-free wall: the dent is then zero, with no memory of an earlier one. `budget` bounds the time,
     /// seconds, for this and the retry together; the result is then the last iterate, clear of the props but not
     /// converged. A start that fails (a dent from another gas past Gent's limit here, or one leading the wall to give
-    /// way) is dropped once for the contact-free wall.
+    /// way) is dropped once for the contact-free wall. With `yielding` (BX-49), a dent the balloon gives way into is
+    /// returned, marked `gaveWay`, when neither try finds one it holds, unless it folds the wall through itself: props
+    /// held in place then still have a wall clear of them, the one from the warm start first, as it carries on from the
+    /// dent shown.
     func solve(base: Base, obstacles: [Obstacle], start: Dent? = nil, budget: Double = .infinity,
-               tolerance: Double = 1e-6) throws -> Dent? {
+               tolerance: Double = 1e-6, yielding: Bool = false) throws -> Dent? {
         // The first try and a retry share the time limit.
         let deadline = Date().addingTimeInterval(budget)
+        var yielded: Dent?
         func checked(_ start: Dent?) throws -> Dent? {
             let left = deadline.timeIntervalSinceNow
             guard left > 0 else { throw Failure.noEquilibrium }
-            guard let dent = try solveOnce(base: base, obstacles: obstacles, start: start, budget: left, tolerance: tolerance)
+            guard var dent = try solveOnce(base: base, obstacles: obstacles, start: start, budget: left, tolerance: tolerance)
             else { return nil }
-            guard dent.depth <= Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack else { throw Failure.givesWay }
-            // A wall squeezed flat (a Treble's curl under a box) would fold through itself: no self-contact holds it.
-            guard !folds(dent, base: base) else { throw Failure.givesWay }
+            // A wall squeezed flat (a Treble's curl under a box) would fold through itself: no self-contact holds it, and
+            // such a wall is not shown even when yielding.
+            let folded = folds(dent, base: base)
+            if folded || dent.depth > Self.giveRatio * reach(into: dent, base: base) + Self.giveSlack {
+                dent.gaveWay = true
+                if yielding && yielded == nil && !folded { yielded = dent }
+                throw Failure.givesWay
+            }
             return dent
         }
-        guard start != nil else { return try checked(nil) }
         do {
-            return try checked(start)
-        } catch Failure.slides {
-            throw Failure.slides
+            guard start != nil else { return try checked(nil) }
+            do {
+                return try checked(start)
+            } catch Failure.slides {
+                throw Failure.slides
+            } catch {
+                return try checked(nil)
+            }
         } catch {
-            return try checked(nil)
+            if let yielded { return yielded }
+            throw error
         }
     }
 

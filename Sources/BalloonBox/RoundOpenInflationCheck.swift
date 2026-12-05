@@ -259,34 +259,27 @@ enum RoundOpenInflationCheck {
             lines += try await checkDent(scene: scene, balloon: balloon, id: id, box: box, boxAt: boxAt, wallTop: wallTop,
                                          output: output, failures: &failures)
         } else {
-            // Running, fixed box 2 cm above the top: the gas stops short of it, then goes on once the box is lifted away.
-            // (A target set while paused applies at once, so it is set running.)
+            // Running, fixed box 2 cm above the top: the gas runs on to MAX (BX-49); a wall that then crosses the box is
+            // flagged on pause (BX-23). (A target set while paused applies at once, so it is set running.)
             scene.isPaused = false
             scene.setInflationRate(5e-3, for: id)
-            scene.setInflationTarget(balloon.air(at: .max), for: id)
+            let maxAir = balloon.air(at: .max)
+            scene.setInflationTarget(maxAir, for: id)
             var frames = 0
-            while frames < 600, !scene.inflationStoppedIDs.contains(id) {
+            while frames < 1800, scene.workspaceObject(id)?.inflation?.air != maxAir {
                 scene.advance(by: 1.0 / 120)
                 try await Task.sleep(for: .milliseconds(8))
                 frames += 1
             }
-            let stoppedAir = scene.workspaceObject(id)?.inflation?.air ?? 0
-            let stoppedTop = balloon.contactSurface(air: stoppedAir).map { Float($0.nodes[0].bounds.upper.y) + placed.position.y } ?? 0
-            scene.isPaused = true
-            scene.recheckPlacementWithoutReuse()
-            let stopClear = scene.placementPenetrationIDs.isEmpty
+            let reached = scene.workspaceObject(id)?.inflation?.air ?? 0
+            let reachedTop = balloon.contactSurface(air: reached).map { Float($0.nodes[0].bounds.upper.y) + placed.position.y } ?? 0
+            let crosses = reachedTop > wallTop + 0.02
+            let paused = flagged()
             scene.isPaused = false
             scene.setPosition(boxAt(bottom: wallTop + 0.5), for: box)
-            for _ in 0..<30 {
-                scene.advance(by: 1.0 / 120)
-                try await Task.sleep(for: .milliseconds(8))
-            }
-            let resumed = (scene.workspaceObject(id)?.inflation?.air ?? 0) > stoppedAir && !scene.inflationStoppedIDs.contains(id)
-            lines.append(String(format: "- running at 5 L/s toward MAX: the fixed box 20 mm above the Normal top stopped the gas at %.3f L after %d frames, the wall %.2f mm below the box; pause found no crossing %@; lifted away, the gas went on %@",
-                                stoppedAir * 1000, frames, (wallTop + 0.02 - stoppedTop) * 1000, stopClear ? "yes" : "NO", resumed ? "yes" : "NO"))
-            if frames >= 600 || stoppedAir <= balloon.air(at: .normal) || !stopClear || !resumed || stoppedTop > wallTop + 0.02 {
-                failures.append("a fixed prop did not stop the running gas cleanly")
-            }
+            lines.append(String(format: "- running at 5 L/s toward MAX with the fixed box 20 mm above the Normal top: after %d frames the gas is at %.3f L of %.3f L, the wall %.2f mm into the box; pause flags a crossing %@",
+                                frames, reached * 1000, maxAir * 1000, (reachedTop - wallTop - 0.02) * 1000, paused ? "yes" : "no"))
+            if reached != maxAir || paused != crosses { failures.append("a fixed prop holds the running gas, or its crossing is misjudged") }
         }
 
         // Running with free props: each frame a prop must not cross the wall at the published gas.
@@ -756,21 +749,21 @@ enum RoundOpenInflationCheck {
             pressed = dent
             pressedDepth = depth
             pressures.append(dent.result.pressure)
-            steps.append(String(format: "%.0f mm: dent %.2f mm, %+.0f Pa, %+.1f mL, gap %.3f mm, %d iterations, %.0f ms", depth * 1000,
-                                dent.result.depth * 1000, dent.result.pressure - dent.result.basePressure,
+            steps.append(String(format: "%.0f mm: dent %.2f mm%@, %+.0f Pa, %+.1f mL, gap %.3f mm, %d iterations, %.0f ms", depth * 1000,
+                                dent.result.depth * 1000, dent.result.gaveWay ? " (gives way)" : "",
+                                dent.result.pressure - dent.result.basePressure,
                                 (dent.result.volume - dent.result.baseVolume) * 1e6, dent.result.gap * 1000, dent.result.iterations,
                                 dent.seconds * 1000))
         }
         let pressCosts = costs
-        // Pressed past it, the wall stays as last dented and the box crosses it, as a rigid wall would: the inspector
-        // shows the gas held and a pause flags the crossing (BX-23). Backed to the last depth, it runs on.
+        // Pressed past it, the wall is shown without a dent and the box crosses it (BX-49): a pause flags the crossing
+        // (BX-23). Backed to the last depth, it dents again.
         var refusal = ""
         if let refused {
-            let heldNow = scene.inflationStoppedIDs.contains(id)
             let flagged = crossing()
-            refusal = String(format: "; at %.0f mm the wall takes no further dent: the gas is held %@ and a pause flags the crossing %@",
-                             refused * 1000, heldNow ? "yes" : "NO", flagged ? "yes" : "NO")
-            if !heldNow || !flagged { failures.append("a prop pressed past the dent the wall takes is not flagged") }
+            refusal = String(format: "; at %.0f mm the wall takes no further dent: a pause flags the crossing %@",
+                             refused * 1000, flagged ? "yes" : "NO")
+            if !flagged { failures.append("a prop pressed past the dent the wall takes is not flagged") }
             scene.setPosition(boxAt(wallTop - pressedDepth), for: box)
             scene.isPaused = false
             _ = try await settle()
@@ -780,7 +773,7 @@ enum RoundOpenInflationCheck {
         let drawnTop = (balloon.mesh(air: normal)?.positions.map(\.y).max() ?? .infinity) + open.position.y
         let pressedClear = !crossing()
         let rising = zip(pressures, pressures.dropFirst()).allSatisfy { $0 < $1 }
-        lines.append("- running, the fixed box pressed into the Normal top 2 mm a step with the gas held (BB-D36): " +
+        lines.append("- running, the fixed box pressed into the Normal top 2 mm a step with the gas at Normal (BB-D36): " +
                      steps.joined(separator: "; ") + refusal)
         lines.append(String(format: "- at %.0f mm the dented contact wall's top is %.3f mm and the drawn wall's %.3f mm below the box; pause found no crossing %@; frames until each dent was shown %@; main-actor time per frame %@",
                             pressedDepth * 1000, (boxBottom - contactTop) * 1000, (boxBottom - drawnTop) * 1000, pressedClear ? "yes" : "NO",
@@ -848,15 +841,15 @@ enum RoundOpenInflationCheck {
             let dragProfile = profile()
             let settled = try await settle()
             let dragClear = !crossing()
-            lines.append(String(format: "- dragged down at 10 mm/s from 2 mm above the Normal top to %.0f mm into it with the gas held (BX-34): %d dents shown over %d frames, %.1f per second; each %@; the box ran ahead of the shown wall on %d frames; settled after %d frames, pause found no crossing %@; main-actor time per frame %@",
+            lines.append(String(format: "- dragged down at 10 mm/s from 2 mm above the Normal top to %.0f mm into it with the gas at Normal (BX-34): %d dents shown over %d frames, %.1f per second; each %@; the box ran ahead of the shown wall on %d frames; settled after %d frames, pause found no crossing %@; main-actor time per frame %@",
                                 dragDepth * 1000, dents.count, frames, rate(times), solveSummary(dents), ahead, settled,
                                 dragClear ? "yes" : "NO", costSummary(dragCosts)) + reference(balloon.shown.dent) + dragProfile)
             if dents.count < 2 || settled >= 600 || !dragClear { failures.append("a fixed prop dragged into the wall does not dent it") }
         }
 
-        // Fixed over the top while the gas rises toward MAX: the wall dents under it. Where denting further would have
-        // the balloon give way on its neck (`ShellDent.giveRatio`), the gas holds as for a rigid wall, and goes on once
-        // the box is lifted away.
+        // Fixed over the top while the gas rises toward MAX: the wall dents under it, and the gas reaches MAX (BX-49).
+        // Where denting further would have the balloon give way on its neck (`ShellDent.giveRatio`), the dent is still
+        // shown, flagged as giving way; a wall shown without a dent and crossing the box is flagged on pause (BX-23).
         let rise = Float(maxWall.nodes[0].bounds.upper.y) + open.position.y - wallTop
         let clearance = Swift.min(Float(0.02), rise / 2)
         scene.setPosition(boxAt(wallTop + clearance), for: box)
@@ -868,7 +861,7 @@ enum RoundOpenInflationCheck {
         var revision = balloon.shown.revision
         var solves: [Double] = []
         var risingTimes: [Date] = [], risingDents: [OpenBalloon.Dent] = []
-        while frames < 900, scene.workspaceObject(id)?.inflation?.air != maxAir, !scene.inflationStoppedIDs.contains(id) {
+        while frames < 1800, scene.workspaceObject(id)?.inflation?.air != maxAir {
             let begin = Date()
             scene.advance(by: 1.0 / 120)
             costs.append(Date().timeIntervalSince(begin))
@@ -890,39 +883,43 @@ enum RoundOpenInflationCheck {
             try drawDentSection(undented: undented, dented: dent.mesh, plane: boxAt(0).z - open.position.z,
                                 boxBottom: wallTop + clearance - open.position.y, to: output.appending(path: "dent-rising-section.png"))
         }
-        let held = scene.inflationStoppedIDs.contains(id)
+        let endCrosses = boxCrossesShownWall()
         let risingClear = !crossing()
         let risingCosts = costs
+        // A crossing found by the pause holds physics (BX-23) until the box is moved off it.
         scene.setPosition(boxAt(wallTop + 0.5), for: box)
-        for _ in 0..<30 {
+        scene.isPaused = false
+        // A solve still running for the box where it was is let go when it lands.
+        for _ in 0..<240 where balloon.shown.dent != nil {
             scene.advance(by: 1.0 / 120)
             try await Task.sleep(for: .milliseconds(8))
         }
-        let resumed = (scene.workspaceObject(id)?.inflation?.air ?? 0) > reached && !scene.inflationStoppedIDs.contains(id)
+        let released = balloon.shown.dent == nil
         let push = dent.map { simd_length($0.result.forces.reduce(.zero, +)) } ?? 0
         let undentedTop = (balloon.undentedMesh(air: reached)?.positions.map(\.y).max() ?? 0) + open.position.y
         solves.sort()
-        lines.append(String(format: "- running at 5 L/s toward MAX (its top %.1f mm above Normal's) with the fixed box %.1f mm above the Normal top: after %d frames the gas is at %.3f L of %.3f L, held %@; the undented wall would reach %.1f mm into the box, the wall is dented %.2f mm under it, which takes %.1f N, at gauge %.0f Pa (%+.0f Pa on the undented wall); frames crossing the wall %d; pause found no crossing %@; lifted away, the gas went on %@; %d dents shown, solved in %.0f ms median, %.0f ms worst; main-actor time per frame %@; dent-rising-section.png",
-                            rise * 1000, clearance * 1000, frames, reached * 1000, maxAir * 1000, held ? "yes" : "no",
-                            (undentedTop - wallTop - clearance) * 1000, (dent?.result.depth ?? 0) * 1000, push,
+        lines.append(String(format: "- running at 5 L/s toward MAX (its top %.1f mm above Normal's) with the fixed box %.1f mm above the Normal top: after %d frames the gas is at %.3f L of %.3f L; the undented wall would reach %.1f mm into the box, the wall is dented %.2f mm under it%@, which takes %.1f N, at gauge %.0f Pa (%+.0f Pa on the undented wall); frames crossing the wall %d; pause found no crossing %@; lifted away, the dent let go %@; %d dents shown, solved in %.0f ms median, %.0f ms worst; main-actor time per frame %@; dent-rising-section.png",
+                            rise * 1000, clearance * 1000, frames, reached * 1000, maxAir * 1000,
+                            (undentedTop - wallTop - clearance) * 1000, (dent?.result.depth ?? 0) * 1000,
+                            dent?.result.gaveWay == true ? " (gives way)" : "", push,
                             dent?.result.pressure ?? 0, (dent?.result.pressure ?? 0) - (dent?.result.basePressure ?? 0), crossed,
-                            risingClear ? "yes" : "NO", resumed ? "yes" : "NO", solves.count,
+                            risingClear ? "yes" : "no", released ? "yes" : "NO", solves.count,
                             (solves.isEmpty ? 0 : solves[solves.count / 2]) * 1000, (solves.last ?? 0) * 1000, costSummary(risingCosts)))
-        // Held next to where the balloon gives way, a fresh solve from the undented wall, which drives the box in all at
+        // Next to where the balloon gives way, a fresh solve from the undented wall, which drives the box in all at
         // once, may find the buckled state the pumped wall never reached; a dent from mid-way is then compared instead.
         var risingReference = reference(dent)
         if risingReference.hasSuffix("found no dent"), risingDents.count > 2 {
             let midway = risingDents[risingDents.count / 2]
-            risingReference = String(format: "; the held dent's fresh solve gives way, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
+            risingReference = String(format: "; the last dent's fresh solve gives way, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
         }
         lines.append(String(format: "- pumping into the fixed box (BX-34): %d dents shown, %.1f per second from the first to the last; each %@",
                             risingDents.count, rate(risingTimes), solveSummary(risingDents)) + risingReference + risingProfile)
-        if reached <= normal || crossed > 0 || !risingClear || (dent?.result.depth ?? 0) < 0.01 || (held && !resumed) {
-            failures.append("a fixed prop over the rising wall does not dent it cleanly")
+        if reached != maxAir || risingClear == endCrosses || (dent.map { $0.result.depth < 0.01 } ?? !endCrosses) || !released {
+            failures.append("a fixed prop over the rising wall holds the gas, or does not dent it")
         }
 
         // Emptied past P with the fixed box still over the Normal top, inside the MAX box: below P the membrane has no
-        // equilibrium to dent, and the slack wall, far below the box, goes on to D as the rigid wall does (BB-D33).
+        // equilibrium to dent, and the slack wall, far below the box, goes on to D (BB-D33, BX-49).
         scene.isPaused = true
         let puffed = balloon.air(at: .puffed), deflated = balloon.air(at: .deflated)
         scene.setInflationTarget(1.05 * puffed, for: id)
@@ -936,10 +933,9 @@ enum RoundOpenInflationCheck {
             try await Task.sleep(for: .milliseconds(8))
         }
         let emptied = scene.workspaceObject(id)?.inflation?.air ?? 0
-        let emptyHeld = scene.inflationStoppedIDs.contains(id)
-        lines.append(String(format: "- emptied from just above P (%.3f L) toward D (%.3f L) with the fixed box still over the Normal top: after %d frames the gas is at %.3f L, held %@",
-                            1.05 * puffed * 1000, deflated * 1000, emptyFrames, emptied * 1000, emptyHeld ? "YES" : "no"))
-        if emptied != deflated || emptyHeld { failures.append("a fixed prop clear of the slack wall holds the emptying gas") }
+        lines.append(String(format: "- emptied from just above P (%.3f L) toward D (%.3f L) with the fixed box still over the Normal top: after %d frames the gas is at %.3f L",
+                            1.05 * puffed * 1000, deflated * 1000, emptyFrames, emptied * 1000))
+        if emptied != deflated { failures.append("a fixed prop clear of the slack wall holds the emptying gas") }
         scene.setPosition(boxAt(wallTop + 0.5), for: box)
         return lines
     }

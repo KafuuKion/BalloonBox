@@ -272,7 +272,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         /// The props are clear of the undented wall: nothing to press. `dropped`: the free props were left out, the wall
         /// giving way under them, and nothing else pressed it.
         case clear(air: Double, key: [Double], dropped: Bool = false)
-        /// No dented state was found (Gent's limit, or a prop that cannot be backed out of the wall).
+        /// The balloon at this gas could not be built (no pose or no mesh for it); props never cause it (BX-49).
         case failed(air: Double, key: [Double])
 
         var key: [Double] {
@@ -415,27 +415,33 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let start = lock.withLock { lastDent }
         let asked = obstacles.count
         var obstacles = obstacles
+        // Nothing a prop does stops the gas (BX-49). Props held in place (fixed or dragged) press as far as the wall lets
+        // them: where the balloon gives way instead of holding them (it would buckle on its neck, or fold through itself,
+        // which needs self-contact), that dent is shown rather than none; one the time limit left short of a prop's
+        // place is shown too, and the next solve carries on from it. Only when no state clear of them is found does the
+        // wall show without a dent, crossing them, which a pause then marks (BX-23).
         let result: ShellDent.Dent?
         do {
-            result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget)
+            result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget,
+                                         yielding: obstacles.allSatisfy(\.isHeld))
         } catch {
-            // A free prop the wall does not hold up is left to the rigid step; the fixed props still press.
-            let fixed = obstacles.filter(\.isHeld)
-            guard fixed.count < obstacles.count else { return .failed(air: air, key: key) }
-            obstacles = fixed
+            // A free prop the wall does not hold up is left to the rigid step; the held props still press.
+            let held = obstacles.filter(\.isHeld)
+            guard held.count < obstacles.count, !held.isEmpty else {
+                lock.withLock { lastDent = nil }
+                return .clear(air: air, key: key, dropped: held.count < asked)
+            }
+            obstacles = held
             do {
-                result = fixed.isEmpty ? nil : try dentModel.solve(base: base, obstacles: fixed, start: start, budget: Self.dentBudget)
+                result = try dentModel.solve(base: base, obstacles: held, start: start, budget: Self.dentBudget, yielding: true)
             } catch {
-                return .failed(air: air, key: key)
+                lock.withLock { lastDent = nil }
+                return .clear(air: air, key: key, dropped: true)
             }
         }
         guard let result else {
             lock.withLock { lastDent = nil }
             return .clear(air: air, key: key, dropped: obstacles.count < asked)
-        }
-        // A fixed prop the time limit left short of its place is not where the scene has it.
-        for (o, shift) in result.shifts.enumerated() where obstacles[o].isHeld && abs(shift) > 1e-4 {
-            return .failed(air: air, key: key)
         }
         let motions = obstacles.count == asked ? result.motions : [ShellDent.Motion?](repeating: nil, count: asked)
         // The drawn wall keeps out of the props where the solve left them: a body where its step took it.
@@ -468,20 +474,14 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     }
 
     /// Slack (below P) the membrane has no equilibrium to dent, and the wall is the rigid one of BB-D33: the gas moves on
-    /// unless the wall there reaches into a fixed prop, which then holds it. Without this a balloon emptied with a fixed
-    /// prop over its top (inside the MAX box) stopped at P, though the wall only shrank away from the prop.
+    /// (BX-49), a fixed prop the wall there reaches into crossing it.
     private func slackOutcome(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
-        guard let mesh = undentedMesh(air: air) else { return .failed(air: air, key: key) }
-        let nodes = contactTopology.vertices.map { membranePoint(SIMD3<Double>(mesh.positions[$0])) }
-        for obstacle in obstacles where obstacle.isHeld && nodes.contains(where: obstacle.contains) {
-            return .failed(air: air, key: key)
-        }
         lock.withLock { lastDent = nil }
         return .clear(air: air, key: key)
     }
 
-    /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas waits on it
-    /// (lockstep), so this bounds how long a running inflation can stall.
+    /// A dent solve's time limit, seconds: the result is then the last iterate, clear of the props. The gas is published
+    /// with its dent (lockstep), so this bounds how long a running inflation can wait for one.
     static let dentBudget = 1.0
 
     #if BALLOONBOX_OFFSCREEN
