@@ -38,6 +38,8 @@ struct ShellOpenDisplay: Sendable {
     private let smoothing: (vertices: [Int32], weights: [Double])
     /// The same region laid out for the smoothing steps.
     private let smoothingPlan: SmoothingPlan
+    /// Normal and MAX as drawn at the plan's slots: the ends of the straight way the smoothing measures from.
+    private let smoothingEnds: SmoothingEnds
     /// P as drawn, the start of both the straight segment and the slack one.
     private let slackPuffed: [SIMD3<Double>]
     private let slackDeflated: [SIMD3<Double>]
@@ -95,8 +97,10 @@ struct ShellOpenDisplay: Sendable {
                 }
             }
             let open = Self.opened(fine, triangles: stencil.triangles, fixed: stencil.boundary, neighbours: fineNeighbours, onto: surface)
-            targets[endpoint] = Self.relaxed(open, reference: stencil.apply(physics[endpoint]!), neighbours: fineNeighbours,
-                                             triangles: stencil.triangles, fixed: stencil.boundary, onto: surface)
+            let relaxed = Self.relaxed(open, reference: stencil.apply(physics[endpoint]!), neighbours: fineNeighbours,
+                                       triangles: stencil.triangles, fixed: stencil.boundary, onto: surface)
+            targets[endpoint] = Self.untangled(relaxed, triangles: stencil.triangles, fixed: stencil.boundary, neighbours: fineNeighbours,
+                                               onto: surface)
         }
         lowerLogVolumes = [Foundation.log(lowerVolumes.puffed), Foundation.log(lowerVolumes.normal)]
         normalDrawn = targets[.normal]!
@@ -184,6 +188,51 @@ struct ShellOpenDisplay: Sendable {
             Self.join(innerRim, innerBead, centre: loopCentre, existing: directed(innerRim, reversed: true).union(directed(innerBead)))
         neck = Self.neck(stencil: stencil, maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets,
                          neighbours: fineNeighbours, centre: loopCentre, bead: bead.positions)
+        smoothingEnds = Self.ends(of: smoothingPlan, weights: smoothing.weights, stencil: stencil, normalDrawn: targets[.normal]!,
+                                  maxPhysics: upper.max.positions, maxOffsets: corrections[1].offsets, centre: loopCentre, bead: bead.positions)
+    }
+
+    /// Rings around MAX's sharp corners (`Pleats.sharpCorners`) over which its correction is smoothed for the way's end.
+    static let crumpleRings = 4
+
+    /// The ends of the straight way the smoothing measures from (`smooth`), at the smoothing plan's slots: Normal as
+    /// drawn, and MAX as drawn with its correction smoothed as between only where MAX bends sharply and `crumpleRings`
+    /// rings around: its eye's slit turns in under a millimetre and the drawn mesh crumples there, which a way to it
+    /// would carry to every gas. (Smoothing MAX's whole correction let the physics' own slit, a ridge running right of
+    /// the eye that the correction cancels, back into the way.) Also how far each slot measures from that way rather
+    /// than from the physics: not at all on the neck, which its own fairing (`ShellOpenNeck`) takes from there, fully a
+    /// band's width beyond the neck's reach. Built the same way from a fit and from a snapshot.
+    private static func ends(of plan: SmoothingPlan, weights: [Double], stencil: SubdivisionStencil, normalDrawn: [SIMD3<Double>],
+                             maxPhysics: [SIMD3<Double>], maxOffsets: [SIMD3<Double>], centre: SIMD3<Double>,
+                             bead: [SIMD3<Float>]) -> SmoothingEnds {
+        guard !plan.slots.isEmpty else { return SmoothingEnds(normal: [], max: [], byWay: []) }
+        let max = stencil.apply(maxPhysics)
+        var slot: [Int32: Int] = [:]
+        for i in 0..<plan.smoothed { slot[plan.slots[i]] = i }
+        var crumpled = [Bool](repeating: false, count: plan.smoothed)
+        for v in Pleats(stencil.triangles).sharpCorners(zip(max, maxOffsets).map { $0 + $1 }) { if let i = slot[v] { crumpled[i] = true } }
+        for _ in 0..<crumpleRings {
+            let front = crumpled
+            for i in 0..<plan.smoothed where front[i] {
+                for k in Int(plan.starts[i])..<Int(plan.starts[i + 1]) where Int(plan.ring[k]) < plan.smoothed { crumpled[Int(plan.ring[k])] = true }
+            }
+        }
+        var offsets = plan.slots.map { maxOffsets[Int($0)] }
+        jacobi(&offsets, plan: plan, factors: weights.indices.map { crumpled[$0] ? 0.5 * weights[$0] : 0 })
+        let origin = SIMD3(centre.x, centre.y, Double(bead.map(\.y).min() ?? 0))
+        let byWay = plan.slots.map { v -> Double in
+            let d = max[Int(v)] + maxOffsets[Int(v)] - origin
+            let t = Swift.min(Swift.max(((d.x * d.x + d.y * d.y).squareRoot() + d.z - ShellOpenNeck.reach) / ShellOpenNeck.band, 0), 1)
+            return t * t * (3 - 2 * t)
+        }
+        return SmoothingEnds(normal: plan.slots.map { normalDrawn[Int($0)] },
+                             max: plan.slots.indices.map { max[Int(plan.slots[$0])] + offsets[$0] }, byWay: byWay)
+    }
+
+    struct SmoothingEnds: Sendable {
+        let normal: [SIMD3<Double>]
+        let max: [SIMD3<Double>]
+        let byWay: [Double]
     }
 
     /// The neck's fairing from the drawn MAX, built the same way from a fit and from a snapshot.
@@ -248,6 +297,8 @@ struct ShellOpenDisplay: Sendable {
         let neighbours = Self.neighbours(stencil.triangles, count: count)
         smoothing = (s.smoothVertices, s.smoothWeights)
         smoothingPlan = SmoothingPlan(vertices: s.smoothVertices, neighbours: neighbours)
+        smoothingEnds = Self.ends(of: smoothingPlan, weights: s.smoothWeights, stencil: stencil, normalDrawn: s.normalDrawn,
+                                  maxPhysics: maxPhysics, maxOffsets: s.correctionOffsets[1], centre: s.loopCentre, bead: s.beadPositions)
         slackPuffed = s.slackPuffed
         corners = Corners(stencil.triangles, count: count)
         restArea = Self.vertexAreas(s.slackPuffed, stencil, corners)
@@ -353,14 +404,14 @@ struct ShellOpenDisplay: Sendable {
         let (a, b) = (corrections[0], corrections[1])
         let w = share(a.logVolume, b.logVolume)
         let (o0, o1) = (a.offsets, b.offsets)
-        var offsets = Self.rows(o0.count) { o0[$0] + w * (o1[$0] - o0[$0]) }
-        profiled("smooth") { smooth(&offsets, strength: Swift.min(1, 8 * w * (1 - w))) }
         // The physics subdivided, plus the correction.
         var surface = stencil.apply(nodes)
+        let physics = smoothingPlan.slots.map { surface[Int($0)] }
         surface.withUnsafeMutableBufferPointer { x in
             let out = Rows(base: x.baseAddress!)
-            Self.inChunks(x.count) { range in for v in range { out.base[v] = out.base[v] + offsets[v] } }
+            Self.inChunks(x.count) { range in for v in range { out.base[v] = out.base[v] + o0[v] + w * (o1[v] - o0[v]) } }
         }
+        profiled("smooth") { smooth(&surface, physics: physics, share: w, strength: Swift.min(1, 8 * w * (1 - w))) }
         if let neck { profiled("neck") { neck.apply(to: &surface, toMax: w) } }
         return surface
     }
@@ -368,18 +419,33 @@ struct ShellOpenDisplay: Sendable {
     static let smoothingRings = 6
     static let smoothingSteps = 40
 
-    /// Smooths the blended correction among neighbours where it would fold the surface: Jacobi steps halfway to the
-    /// neighbours' mean, scaled by each vertex's weight and by `strength`, which is 0 at Normal and at MAX so both
-    /// stay on their approved surfaces.
-    ///
-    /// The steps run on a compact copy of the region and the neighbours around it, which stay put, alternating
-    /// between two buffers; each vertex sums its neighbours in the same order as ever, so the result is the same.
-    private func smooth(_ offsets: inout [SIMD3<Double>], strength: Double) {
+    /// Smooths the drawn surface where it would fold or crease (Treble's eye): its departure from a smooth way between
+    /// Normal and MAX (`SmoothingEnds`), `share` of the way along, takes Jacobi steps halfway to the neighbours' mean,
+    /// scaled by each vertex's weight and by `strength`, which is 0 at Normal and at MAX so both stay on their approved
+    /// surfaces. What departs from that way is the physics (squeezing the eye, and creasing beside it where it moves
+    /// otherwise than at either end) and the blended correction; smoothing that departure, rather than the surface
+    /// itself, leaves the shape's curvature (the eye's tunnel) alone: a base-plus-detail split as in multiresolution
+    /// editing (Kobbelt et al. 1998), with the detail low-passed. (Smoothing the correction alone, as before, left the
+    /// physics' own creases right of the eye.) On the neck the departure is from the `physics` there (the correction
+    /// alone, as before), which its own fairing then takes up; the two blend over a band (`SmoothingEnds.byWay`).
+    private func smooth(_ surface: inout [SIMD3<Double>], physics: [SIMD3<Double>], share w: Double, strength: Double) {
         let plan = smoothingPlan
         guard strength > 0, plan.smoothed > 0 else { return }
-        let half = 0.5 * strength
-        let factors = smoothing.weights.map { half * $0 }
-        var current = plan.slots.map { offsets[Int($0)] }
+        let ends = smoothingEnds
+        let way = plan.slots.indices.map { i in
+            physics[i] + ends.byWay[i] * (ends.normal[i] + w * (ends.max[i] - ends.normal[i]) - physics[i])
+        }
+        var departure = plan.slots.indices.map { surface[Int(plan.slots[$0])] - way[$0] }
+        Self.jacobi(&departure, plan: plan, factors: smoothing.weights.map { 0.5 * strength * $0 })
+        for i in 0..<plan.smoothed { surface[Int(plan.slots[i])] = way[i] + departure[i] }
+    }
+
+    /// `smoothingSteps` Jacobi steps over values at a plan's slots: each smoothed slot moves `factors` of the way to its
+    /// neighbours' mean, the slots around the region staying put. The steps alternate between two buffers; each vertex
+    /// sums its neighbours in the same order as ever, so the result is the same.
+    private static func jacobi(_ values: inout [SIMD3<Double>], plan: SmoothingPlan, factors: [Double]) {
+        guard plan.smoothed > 0 else { return }
+        var current = values
         var next = current
         plan.starts.withUnsafeBufferPointer { starts in
             plan.ring.withUnsafeBufferPointer { ring in
@@ -401,7 +467,7 @@ struct ShellOpenDisplay: Sendable {
                 }
             }
         }
-        for i in 0..<plan.smoothed { offsets[Int(plan.slots[i])] = current[i] }
+        values = current
     }
 
     /// The smoothed region in local slots: its vertices first, in order, then their neighbours outside it; per
@@ -694,6 +760,18 @@ struct ShellOpenDisplay: Sendable {
             return pairs.reduce(0) { $0 + (simd_dot(n[$1.0], n[$1.1]) < 0 ? 1 : 0) }
         }
 
+        /// The pairs facing apart in `x`.
+        func apart(_ x: [SIMD3<Double>]) -> [(Int, Int)] {
+            let n = normals(x)
+            return pairs.filter { simd_dot(n[$0.0], n[$0.1]) < 0 }
+        }
+
+        /// Neighbouring triangles whose normals' cosine is below `cosine` in `x` (or degenerate).
+        func bent(_ x: [SIMD3<Double>], cosine: Double) -> Int {
+            let n = normals(x).map { simd_length_squared($0) > 0 ? simd_normalize($0) : $0 }
+            return pairs.reduce(0) { $0 + (simd_dot(n[$1.0], n[$1.1]) < cosine ? 1 : 0) }
+        }
+
         /// Puts back the corners, from `before`, of every pair that faced alike there and faces apart in `x`, until
         /// none does. Each pass only puts corners back, and a pair with all corners back faces as before, so this ends.
         func undo(_ x: inout [SIMD3<Double>], to before: [SIMD3<Double>]) {
@@ -782,6 +860,40 @@ struct ShellOpenDisplay: Sendable {
         }
         return zip(reference, offset).map { $0 + $1 }
     }
+
+    /// Rings around a fold that relax with it in `untangled`.
+    static let untangleRings = 4
+
+    /// An endpoint as drawn with folds taken out where that keeps it on the surface. MAX's eye is a tunnel whose waist
+    /// is a slit, its ends turning in well under a millimetre, a tenth of a drawn triangle; settling (`opened`) presses
+    /// the drawn mesh onto that turn and crumples it, some 60 pairs of neighbouring triangles facing apart. The folded
+    /// triangles' corners and `untangleRings` rings around them are relaxed tangentially, sliding over the surface with
+    /// a reprojection after each step (`slid`), as isotropic remeshing evens out a mesh on its reference (Botsch &
+    /// Kobbelt 2004); that takes out about a quarter of the pairs. Spanning the turn as a smooth sheet instead (Laplacian
+    /// relaxation, then a reprojection that may not fold) took out most of them but left the sheet 5–8 mm inside the
+    /// approved tunnel, a ragged pinhole and a dark wedge, and was not kept. Kept only if fewer pairs face apart; with
+    /// none (P, Normal, Donut) nothing moves.
+    static func untangled(_ x: [SIMD3<Double>], triangles: [SIMD3<Int32>], fixed: [Bool], neighbours: [[Int32]],
+                          onto surface: TriangleTree) -> [SIMD3<Double>] {
+        let pleats = Pleats(triangles)
+        let folds = pleats.apart(x)
+        guard !folds.isEmpty else { return x }
+        var seeds = [Bool](repeating: false, count: x.count)
+        for (f, g) in folds { for k in 0..<3 { seeds[Int(triangles[f][k])] = true; seeds[Int(triangles[g][k])] = true } }
+        let patch = region(around: seeds, fixed: fixed, neighbours: neighbours, rings: untangleRings)
+        let s = surface.vertices
+        let faces = surface.triangles.map { t -> SIMD3<Double> in
+            let c = simd_cross(s[Int(t.y)] - s[Int(t.x)], s[Int(t.z)] - s[Int(t.x)])
+            return simd_length_squared(c) > 0 ? simd_normalize(c) : .zero
+        }
+        var y = slid(x, patch: patch, neighbours: neighbours, onto: surface, faces: faces)
+        // Where sliding found no face turned as the vertex is (inside the turn), the vertex keeps its place.
+        for v in patch where surface.closest(to: y[v]).distanceSquared > untangleTolerance * untangleTolerance { y[v] = x[v] }
+        return pleats.apart(y).count < folds.count ? y : x
+    }
+
+    /// How far off the surface `untangled` may leave a vertex: the endpoints' drawn walls lie on the approved ones.
+    static let untangleTolerance = 0.1e-3
 
     /// Off-surface tolerance for `opened`: above the registration's own error (about 0.14–0.26 mm at the endpoints).
     static let openingTolerance = 0.4e-3

@@ -183,10 +183,20 @@ enum ShellOpenInflationCheck {
         let tile = 400
         guard let context = CGContext(data: nil, width: tile * shots.count, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: tile * shots.count, height: 2 * tile))
-        var notes: [String] = []
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let eyes = CGContext(data: nil, width: tile * shots.count, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        for c in [context, eyes] {
+            c.setFillColor(CGColor(gray: 1, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: tile * shots.count, height: 2 * tile))
+        }
+        // The outer wall's triangles come first in the mesh, over its first vertices.
+        let stencil = SubdivisionStencil(nodeCount: model.shell.rest.count, triangles: model.shell.triangles, boundary: model.shell.fixed,
+                                         levels: ShellOpenInflation.subdivisionLevels)
+        let pleats = ShellOpenDisplay.Pleats(stencil.triangles)
+        var notes: [String] = [], folds: [String] = []
+        var eye: SIMD2<Double>?
         for (column, shot) in shots.enumerated() {
             guard let pose = model.pose(freeAir: shot.1) else { continue }
             let mesh = model.mesh(pose)
@@ -196,22 +206,47 @@ enum ShellOpenInflationCheck {
             let triangles = stride(from: 0, to: mesh.indices.count, by: 3).map {
                 SIMD3(Int32(mesh.indices[$0]), Int32(mesh.indices[$0 + 1]), Int32(mesh.indices[$0 + 2]))
             }
-            let drawn = rasterise(points, triangles, normals: (mesh.normals ?? []).map { SIMD3<Double>($0) }, frame: frame, size: tile)
+            let normals = (mesh.normals ?? []).map { SIMD3<Double>($0) }
+            let drawn = rasterise(points, triangles, normals: normals, frame: frame, size: tile)
             context.draw(drawn, in: CGRect(x: column * tile, y: tile, width: tile, height: tile))
+            // The eye up close, lit from the upper left so a crease shows: framed on the hole seen through the curl.
+            eye = holeCentre(points, triangles, frame: frame) ?? eye
+            let eyeFrame = (centre: eye ?? frame.centre, half: 0.3 * frame.half)
+            eyes.draw(rasterise(points, triangles, normals: normals, frame: eyeFrame, size: tile, oblique: true),
+                      in: CGRect(x: column * tile, y: tile, width: tile, height: tile))
+            let outer = Array(points.prefix(stencil.vertexCount))
+            var fold = String(format: "%@ %d apart, %d bent past 30°", shot.0, pleats.count(outer), pleats.bent(outer, cosine: cos(.pi / 6)))
             if let endpoint = shot.2 {
                 let wall = ShellWalls.walls(of: source.shapes[endpoint]!, above: ShellOpenInflation.cut)[0]
                 let app = wall.vertices.map { SIMD3($0.x, $0.z, -$0.y) }
                 var faces = wall.triangles
                 if wall.flipped { faces = faces.map { SIMD3($0.x, $0.z, $0.y) } }
                 let normals = ShellOpenFit.vertexNormals(app, faces)
-                let approved = rasterise(app, faces, normals: normals, frame: closeUpFrame(app), size: tile)
+                let approvedFrame = closeUpFrame(app)
+                let approved = rasterise(app, faces, normals: normals, frame: approvedFrame, size: tile)
                 context.draw(approved, in: CGRect(x: column * tile, y: 0, width: tile, height: tile))
+                let approvedEye = holeCentre(app, faces, frame: approvedFrame) ?? approvedFrame.centre
+                eyes.draw(rasterise(app, faces, normals: normals, frame: (approvedEye, 0.3 * approvedFrame.half), size: tile, oblique: true),
+                          in: CGRect(x: column * tile, y: 0, width: tile, height: tile))
+                // How far the drawn outer wall lies from the approved one, back in the handoff's axes.
+                let tree = TriangleTree(vertices: wall.vertices, triangles: wall.triangles)
+                let away = outer.indices.filter { !stencil.boundary[$0] }
+                    .map { tree.closest(to: SIMD3(outer[$0].x, -outer[$0].z, outer[$0].y)).distanceSquared.squareRoot() }.sorted()
+                if !away.isEmpty {
+                    fold += String(format: " (approved wall %d, %d on its own mesh); off it median %.3f, 99%% %.3f, worst %.3f mm",
+                                   ShellOpenDisplay.Pleats(faces).count(app), ShellOpenDisplay.Pleats(faces).bent(app, cosine: cos(.pi / 6)),
+                                   away[away.count / 2] * 1000, away[away.count * 99 / 100] * 1000, away.last! * 1000)
+                }
             }
+            folds.append(fold)
             notes.append(String(format: "%@ %.2f L", shot.0, shot.1 * 1000))
         }
         guard let image = context.makeImage(),
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return [] }
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              let eyeImage = eyes.makeImage(),
+              let eyeData = NSBitmapImageRep(cgImage: eyeImage).representation(using: .png, properties: [:]) else { return [] }
         try data.write(to: output.appending(path: "shell-open-curl.png"))
+        try eyeData.write(to: output.appending(path: "shell-open-eye.png"))
         // Holes through the membrane and through P's approved outer wall, both open at the cut: (2 − χ − loops) / 2.
         func genus(_ triangles: [SIMD3<Int32>]) -> Int {
             var edges = Set<UInt64>(), vertices = Set<Int32>()
@@ -231,7 +266,53 @@ enum ShellOpenInflationCheck {
                         genus(model.shell.triangles), genus(puffedWall.triangles))]
             + notes
         return [notes[0], "- close-ups of the top third along the handoff's Y, drawn over approved (" + notes.dropFirst().joined(separator: ", ") +
-                "): shell-open-curl.png"]
+                "): shell-open-curl.png; the eye a further 3.3 times closer, lit from the upper left: shell-open-eye.png",
+                "- drawn outer wall, neighbouring triangle pairs facing apart and bent past 30°: " + folds.joined(separator: "; ")]
+    }
+
+    /// Where a hole through the mesh shows in `frame`: the middle of the largest patch of background enclosed by the
+    /// drawn mesh (not reached from the frame's edge), in the frame's plane; nil when nothing is enclosed.
+    private static func holeCentre(_ x: [SIMD3<Double>], _ triangles: [SIMD3<Int32>], frame: (centre: SIMD2<Double>, half: Double)) -> SIMD2<Double>? {
+        let size = 256
+        var covered = [Bool](repeating: false, count: size * size)
+        let s = Double(size) / (2 * frame.half)
+        for t in triangles {
+            let p = [x[Int(t.x)], x[Int(t.y)], x[Int(t.z)]].map { SIMD2(($0.x - frame.centre.x) * s + Double(size) / 2, (frame.centre.y - $0.y) * s + Double(size) / 2) }
+            let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x)
+            guard abs(area) > 1e-12 else { continue }
+            let x0 = Swift.max(0, Int(Swift.min(p[0].x, p[1].x, p[2].x).rounded(.down))), x1 = Swift.min(size - 1, Int(Swift.max(p[0].x, p[1].x, p[2].x).rounded(.up)))
+            let y0 = Swift.max(0, Int(Swift.min(p[0].y, p[1].y, p[2].y).rounded(.down))), y1 = Swift.min(size - 1, Int(Swift.max(p[0].y, p[1].y, p[2].y).rounded(.up)))
+            guard x0 <= x1, y0 <= y1 else { continue }
+            for py in y0...y1 {
+                for px in x0...x1 {
+                    let q = SIMD2(Double(px) + 0.5, Double(py) + 0.5)
+                    let wa = ((p[1].x - q.x) * (p[2].y - q.y) - (p[1].y - q.y) * (p[2].x - q.x)) / area
+                    let wb = ((p[2].x - q.x) * (p[0].y - q.y) - (p[2].y - q.y) * (p[0].x - q.x)) / area
+                    if wa >= 0, wb >= 0, 1 - wa - wb >= 0 { covered[py * size + px] = true }
+                }
+            }
+        }
+        // Background patches, each flooded from its first pixel; those touching the edge are outside.
+        var patch = [Int](repeating: -1, count: size * size)
+        var best: (count: Int, sum: SIMD2<Double>) = (0, .zero)
+        for start in 0..<(size * size) where !covered[start] && patch[start] < 0 {
+            var stack = [start], count = 0, sum = SIMD2<Double>.zero, edge = false
+            patch[start] = start
+            while let k = stack.popLast() {
+                let (px, py) = (k % size, k / size)
+                count += 1
+                sum += SIMD2(Double(px) + 0.5, Double(py) + 0.5)
+                if px == 0 || py == 0 || px == size - 1 || py == size - 1 { edge = true }
+                for (nx, ny) in [(px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)] where nx >= 0 && ny >= 0 && nx < size && ny < size {
+                    let j = ny * size + nx
+                    if !covered[j] && patch[j] < 0 { patch[j] = start; stack.append(j) }
+                }
+            }
+            if !edge && count > best.count { best = (count, sum) }
+        }
+        guard best.count > 0 else { return nil }
+        let middle = best.sum / Double(best.count)
+        return SIMD2(frame.centre.x + (middle.x - Double(size) / 2) / s, frame.centre.y - (middle.y - Double(size) / 2) / s)
     }
 
     /// D as drawn against the approved D (BB-D44): vertices and triangle middles more than 0.4 mm off its outer wall,
@@ -251,11 +332,11 @@ enum ShellOpenInflationCheck {
         let worst = x.indices.filter { !stencil.boundary[$0] }.map { surface.closest(to: x[$0]).distanceSquared }.max() ?? 0
         let apart = ShellOpenDisplay.Pleats(stencil.triangles).count(x), approvedApart = ShellOpenDisplay.Pleats(wall.triangles).count(wall.vertices)
         let tile = 500
-        guard let context = CGContext(data: nil, width: 2 * tile, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
+        guard let context = CGContext(data: nil, width: 3 * tile, height: 2 * tile, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
         context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 2 * tile, height: 2 * tile))
+        context.fill(CGRect(x: 0, y: 0, width: 3 * tile, height: 2 * tile))
         let app = { (p: [SIMD3<Double>]) in p.map { SIMD3($0.x, $0.z, -$0.y) } }
         let approved = app(wall.vertices)
         let low = approved.reduce(SIMD3(repeating: Double.infinity)) { simd_min($0, $1) }
@@ -263,17 +344,19 @@ enum ShellOpenInflationCheck {
         let size = high - low
         let whole = (centre: SIMD2((low.x + high.x) / 2, (low.y + high.y) / 2), half: 0.55 * Swift.max(size.x, size.y))
         let waist = (centre: SIMD2(low.x + 0.39 * size.x, low.y + 0.51 * size.y), half: 0.15 * size.y)
+        // The upper right waist, under the curl.
+        let upperWaist = (centre: SIMD2(low.x + 0.86 * size.x, low.y + 0.74 * size.y), half: 0.1 * size.y)
         for (row, (points, faces)) in [(app(x), stencil.triangles), (approved, wall.triangles)].enumerated() {
             let normals = ShellOpenFit.vertexNormals(points, faces)
-            for (column, frame) in [whole, waist].enumerated() {
-                context.draw(rasterise(points, faces, normals: normals, frame: frame, size: tile),
+            for (column, frame) in [whole, waist, upperWaist].enumerated() {
+                context.draw(rasterise(points, faces, normals: normals, frame: frame, size: tile, oblique: column > 0),
                              in: CGRect(x: column * tile, y: (1 - row) * tile, width: tile, height: tile))
             }
         }
         guard let image = context.makeImage(),
               let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return [] }
         try data.write(to: output.appending(path: "shell-open-deflated.png"))
-        return [String(format: "- D drawn on the approved outer wall: %d vertices and %d triangle middles more than 0.4 mm off (worst vertex %.2f mm); %d neighbouring triangle pairs facing apart (the approved wall %d on its own mesh); whole and lower-left waist over approved: shell-open-deflated.png",
+        return [String(format: "- D drawn on the approved outer wall: %d vertices and %d triangle middles more than 0.4 mm off (worst vertex %.2f mm); %d neighbouring triangle pairs facing apart (the approved wall %d on its own mesh); whole, lower-left waist and upper-right waist (the last two lit from the upper left) over approved: shell-open-deflated.png",
                        off.count, middles.count, worst.squareRoot() * 1000, apart, approvedApart)]
     }
 
@@ -288,9 +371,11 @@ enum ShellOpenInflationCheck {
         return (SIMD2((ux.0 + ux.1) / 2, (top + high.y) / 2), half)
     }
 
-    /// A z-buffered view along −Z with the vertex normals interpolated: red facing the camera, blue facing away.
+    /// A z-buffered view along −Z with the vertex normals interpolated: red facing the camera, blue facing away; lit
+    /// from the camera, or with `oblique` from the upper left, which shows shallow creases.
     private static func rasterise(_ x: [SIMD3<Double>], _ triangles: [SIMD3<Int32>], normals: [SIMD3<Double>],
-                                  frame: (centre: SIMD2<Double>, half: Double), size: Int) -> CGImage {
+                                  frame: (centre: SIMD2<Double>, half: Double), size: Int, oblique: Bool = false) -> CGImage {
+        let lamp = simd_normalize(SIMD3<Double>(-0.55, 0.6, 0.58))
         var depth = [Double](repeating: -.infinity, count: size * size)
         var pixels = [UInt8](repeating: 255, count: size * size * 4)
         let s = Double(size) / (2 * frame.half)
@@ -316,7 +401,7 @@ enum ShellOpenInflationCheck {
                     guard z > depth[k] else { continue }
                     depth[k] = z
                     let n = simd_normalize(wa * normals[Int(t.x)] + wb * normals[Int(t.y)] + wc * normals[Int(t.z)])
-                    let light = 0.25 + 0.75 * abs(n.z)
+                    let light = oblique ? 0.15 + 0.85 * Swift.max(0, simd_dot(n.z >= 0 ? n : -n, lamp)) : 0.25 + 0.75 * abs(n.z)
                     let colour: SIMD3<Double> = n.z >= 0 ? SIMD3(0.9, 0.35, 0.35) : SIMD3(0.2, 0.5, 0.9)
                     for channel in 0..<3 { pixels[4 * k + channel] = UInt8(Swift.min(255, colour[channel] * light * 255)) }
                 }
