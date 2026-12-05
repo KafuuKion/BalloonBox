@@ -461,6 +461,8 @@ final class SceneState {
         var pendingKey: [Double]?
         /// The props `pendingKey` asked for, in its order, as they were then (BB-D39).
         var pendingProps: [PendingProp] = []
+        /// Whether `pendingKey` solves on the dent shown for the same inputs (BB-D49).
+        var refining = false
     }
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
     /// Free props denting walls carry (BB-D39), by prop.
@@ -944,8 +946,15 @@ final class SceneState {
             guard let outcome = balloon.dentOutcome(for: key) else { return (nil, false, false) }
             step.pendingKey = nil
             step.pending = nil
+            switch outcome {
+            case .dent: balloon.show(outcome)
+            // A further round that finds no dent leaves the one shown, and the rounds end there (BB-D49).
+            case _ where step.refining && balloon.shown.dent != nil:
+                balloon.keepShownDent(as: Array(key.dropLast()) + [Self.dentRounds])
             // A balloon that could not be built at that gas shows without a dent there; the gas runs on (BX-49).
-            if case .failed = outcome { balloon.show(.clear(air: pendingAir, key: key)) } else { balloon.show(outcome) }
+            case .failed: balloon.show(.clear(air: pendingAir, key: key))
+            case .clear: balloon.show(outcome)
+            }
             // A body the wall gave way under (it would fold, BB-D36) presses it with its weight from now on.
             for (o, request) in step.pendingProps.enumerated() where request.mode == .body {
                 switch outcome {
@@ -972,7 +981,20 @@ final class SceneState {
         if air != target, let pose = balloon.advance(air: air, toward: target, rate: inflation.rate, by: step.elapsed) {
             next = pose.freeAir
         }
-        let key = [next] + props
+        let inputs = [next] + props
+        var key = inputs
+        // A dent shown short of settling (the time limit cut it; a balloon bending over on its neck takes a few, BB-D49),
+        // or one the balloon gave way into (BX-49; it bends over from there), for these same props, all held in place, and
+        // gas is solved on from where it got, up to `dentRounds` more times, the round counted after the inputs. (A carried
+        // prop's request is a step of its motion, and is not repeated.)
+        if let shownKey = balloon.shownDentKey, shownKey.count <= inputs.count + 1, Array(shownKey.prefix(inputs.count)) == inputs {
+            key = shownKey
+            let round = shownKey.count > inputs.count ? shownKey[inputs.count] : 0
+            if round < Self.dentRounds, pressing.allSatisfy({ $0.mode == .held }), let dent = balloon.shown.dent,
+               !dent.result.converged || dent.result.gaveWay {
+                key = inputs + [round + 1]
+            }
+        }
         guard key != balloon.shownDentKey else {
             if next == air { step.elapsed = 0 }
             return (published, shown, moved)
@@ -983,9 +1005,10 @@ final class SceneState {
         step.elapsed = 0
         step.pending = next
         step.pendingKey = key
+        step.refining = key.count > inputs.count
         let asked = dentObstacles(pressing, on: balloon, frame: frame, step: duration, balloonID: id)
         step.pendingProps = asked.props
-        balloon.requestDent(air: next, obstacles: asked.obstacles, key: key)
+        balloon.requestDent(air: next, obstacles: asked.obstacles, floor: balloon.dentFloor(at: frame), key: key)
         return (published, shown, moved)
     }
 
@@ -1016,6 +1039,9 @@ final class SceneState {
 
     /// The fastest a free prop's surface may move, metres per second, for a denting wall's solve to move it (BB-D39).
     private static let carrySpeed = 0.1
+
+    /// How many more times a dent the time limit cut short is solved on with nothing else changed (BB-D49).
+    private static let dentRounds = 12.0
 
     /// Whether nothing but `balloon`'s wall can hold up a free prop over it (BB-D39): its box keeps 5 mm off the floor
     /// and off every other object's box, and no other inflatable balloon reaches it. A stack, or a prop also leaning on

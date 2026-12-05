@@ -826,6 +826,13 @@ enum RoundOpenInflationCheck {
                           (full.volume - full.baseVolume) * 1e6)
         }
 
+        // How a dent holds besides its prop: given way with the neck held, or bent over on its neck (BB-D49).
+        func holding(_ result: ShellDent.Dent) -> String {
+            if result.loose {
+                return String(format: " (bent over on its neck, the floor taking %.1f N)", result.floorPush)
+            }
+            return result.gaveWay ? " (gives way)" : ""
+        }
         // Pressed in 2 mm a step while the gas holds at Normal, up to 10 mm or until the wall takes no further dent
         // (one that would fold it or buckle the balloon, `ShellDent.giveRatio`).
         scene.isPaused = false
@@ -848,7 +855,7 @@ enum RoundOpenInflationCheck {
             pressedDepth = depth
             pressures.append(dent.result.pressure)
             steps.append(String(format: "%.0f mm: dent %.2f mm%@, %+.0f Pa, %+.1f mL, gap %.3f mm, %d iterations, %.0f ms", depth * 1000,
-                                dent.result.depth * 1000, dent.result.gaveWay ? " (gives way)" : "",
+                                dent.result.depth * 1000, holding(dent.result),
                                 dent.result.pressure - dent.result.basePressure,
                                 (dent.result.volume - dent.result.baseVolume) * 1e6, dent.result.gap * 1000, dent.result.iterations,
                                 dent.seconds * 1000))
@@ -904,6 +911,57 @@ enum RoundOpenInflationCheck {
         if balloon.shown.dent != nil || after?.positions.count != before.positions.count || recovery > 1e-6 {
             failures.append("the wall does not come back undented")
         }
+
+        // Pressed deeper with the gas at Normal (BB-D49): past what a dent with the neck held takes, the balloon bends
+        // over on its neck and rests on the floor rather than letting the box through. Each depth from the last one's
+        // dent, until the wall takes no dent there (a pause then flags the crossing, BX-23); every dent shown must be
+        // clear of the box.
+        let floorY = -open.position.y
+        var deepSteps: [String] = [], deepest: (depth: Float, dent: OpenBalloon.Dent)?, deepRefused: Float?, deepCrossed = 0
+        let deepCosts = costs.count
+        scene.isPaused = false
+        for depth in [Float(0.02), 0.04, 0.06, 0.08, 0.1, 0.12, 0.16, 0.2] {
+            scene.setPosition(boxAt(wallTop - depth), for: box)
+            let wait = try await settle()
+            guard wait < 600, let dent = balloon.shown.dent, dent.air == normal else {
+                deepRefused = depth
+                break
+            }
+            deepest = (depth, dent)
+            let crosses = boxCrossesShownWall()
+            if crosses { deepCrossed += 1 }
+            let lowest = (dent.mesh.positions.map(\.y).min() ?? 0) - floorY
+            deepSteps.append(String(format: "%.0f mm: dent %.1f mm%@, the box takes %.1f N, %+.0f Pa, %d iterations%@, lowest drawn point %.1f mm above the floor, %d frames%@",
+                                    depth * 1000, dent.result.depth * 1000, holding(dent.result),
+                                    simd_length(dent.result.forces.reduce(.zero, +)), dent.result.pressure - dent.result.basePressure,
+                                    dent.result.iterations, dent.result.converged ? "" : " (time limit)", lowest * 1000, wait,
+                                    crosses ? ", CROSSES the box" : ""))
+        }
+        var deepEnd = ""
+        if let deepRefused {
+            let flagged = crossing()
+            deepEnd = String(format: "; at %.0f mm the wall takes no dent: a pause flags the crossing %@", deepRefused * 1000,
+                             flagged ? "yes" : "NO")
+            if !flagged { failures.append("a prop pressed past the deepest dent is not flagged") }
+        }
+        if let deepest, let undented = balloon.undentedMesh(air: normal) {
+            // Across the way the balloon leans, through the box's centre.
+            var lean = SIMD2<Float>.zero
+            for (p, q) in zip(deepest.dent.mesh.positions, undented.positions) { lean += SIMD2(p.x - q.x, p.z - q.z) }
+            let across = simd_length(lean) > 1e-6 ? simd_normalize(lean) : SIMD2<Float>(1, 0)
+            try drawDentSection(undented: undented, dented: deepest.dent.mesh, x: boxAt(0).x - open.position.x,
+                                plane: boxAt(0).z - open.position.z, across: across,
+                                boxBottom: wallTop - deepest.depth - open.position.y, floor: floorY,
+                                to: output.appending(path: "dent-deep-section.png"))
+        }
+        if deepCrossed > 0 { failures.append("a deep press shown crosses the box") }
+        lines.append("- pressed deeper with the gas at Normal (BB-D49): " + (deepSteps.isEmpty ? "no deeper dent" : deepSteps.joined(separator: "; "))
+                     + deepEnd + "; main-actor time per frame " + costSummary(Array(costs.dropFirst(deepCosts))) + "; dent-deep-section.png")
+        // A crossing a pause found holds physics (BX-23) until the box is moved off it.
+        scene.isPaused = true
+        scene.setPosition(boxAt(wallTop + 0.5) + [2, 0, 0], for: box)
+        scene.isPaused = false
+        _ = try await settle(clear: true)
 
         // Dragged into the top with the gas held at Normal: the fixed box moves down 10 mm/s from 2 mm above the top to
         // the depth pressed above (at most 8 mm), set every frame as a pointer drag sets it. Each dent is solved for the
@@ -975,11 +1033,23 @@ enum RoundOpenInflationCheck {
             try await Task.sleep(for: .milliseconds(8))
         }
         let risingProfile = profile()
+        // At MAX, a dent the time limit cut short (a balloon bending over on its neck takes several solves) goes on
+        // settling while the scene runs (BB-D49), until one settles or none follows for 2 s.
+        var settling = 0, settlingCrossed = 0, quiet = 0
+        while settling < 1200, quiet < 240, let shown = balloon.shown.dent, !shown.result.converged {
+            let before = balloon.shown.revision
+            scene.advance(by: 1.0 / 120)
+            settling += 1
+            if boxCrossesShownWall() { settlingCrossed += 1 }
+            quiet = balloon.shown.revision == before ? quiet + 1 : 0
+            try await Task.sleep(for: .milliseconds(8))
+        }
         let reached = scene.workspaceObject(id)?.inflation?.air ?? 0
         let dent = balloon.shown.dent.flatMap { $0.air == reached ? $0 : nil }
         if let dent, let undented = balloon.undentedMesh(air: reached) {
             try drawDentSection(undented: undented, dented: dent.mesh, plane: boxAt(0).z - open.position.z,
-                                boxBottom: wallTop + clearance - open.position.y, to: output.appending(path: "dent-rising-section.png"))
+                                boxBottom: wallTop + clearance - open.position.y, floor: -open.position.y,
+                                to: output.appending(path: "dent-rising-section.png"))
         }
         let endCrosses = boxCrossesShownWall()
         let risingClear = !crossing()
@@ -996,11 +1066,13 @@ enum RoundOpenInflationCheck {
         let push = dent.map { simd_length($0.result.forces.reduce(.zero, +)) } ?? 0
         let undentedTop = (balloon.undentedMesh(air: reached)?.positions.map(\.y).max() ?? 0) + open.position.y
         solves.sort()
-        lines.append(String(format: "- running at 5 L/s toward MAX (its top %.1f mm above Normal's) with the fixed box %.1f mm above the Normal top: after %d frames the gas is at %.3f L of %.3f L; the undented wall would reach %.1f mm into the box, the wall is dented %.2f mm under it%@, which takes %.1f N, at gauge %.0f Pa (%+.0f Pa on the undented wall); frames crossing the wall %d; pause found no crossing %@; lifted away, the dent let go %@; %d dents shown, solved in %.0f ms median, %.0f ms worst; main-actor time per frame %@; dent-rising-section.png",
+        lines.append(String(format: "- running at 5 L/s toward MAX (its top %.1f mm above Normal's) with the fixed box %.1f mm above the Normal top: after %d frames the gas is at %.3f L of %.3f L; the undented wall would reach %.1f mm into the box, the wall is dented %.2f mm under it%@, which takes %.1f N, at gauge %.0f Pa (%+.0f Pa on the undented wall)%@; frames crossing the wall %d, then %d frames settling at MAX%@, crossing it on %d; pause found no crossing %@; lifted away, the dent let go %@; %d dents shown, solved in %.0f ms median, %.0f ms worst; main-actor time per frame %@; dent-rising-section.png",
                             rise * 1000, clearance * 1000, frames, reached * 1000, maxAir * 1000,
                             (undentedTop - wallTop - clearance) * 1000, (dent?.result.depth ?? 0) * 1000,
-                            dent?.result.gaveWay == true ? " (gives way)" : "", push,
-                            dent?.result.pressure ?? 0, (dent?.result.pressure ?? 0) - (dent?.result.basePressure ?? 0), crossed,
+                            dent.map { holding($0.result) } ?? "", push,
+                            dent?.result.pressure ?? 0, (dent?.result.pressure ?? 0) - (dent?.result.basePressure ?? 0),
+                            dent.map { $0.result.converged ? "" : " (time limit)" } ?? "", crossed, settling,
+                            dent?.result.converged == true ? " until it settled" : "", settlingCrossed,
                             risingClear ? "yes" : "no", released ? "yes" : "NO", solves.count,
                             (solves.isEmpty ? 0 : solves[solves.count / 2]) * 1000, (solves.last ?? 0) * 1000, costSummary(risingCosts)))
         // Next to where the balloon gives way, a fresh solve from the undented wall, which drives the box in all at
@@ -1039,12 +1111,21 @@ enum RoundOpenInflationCheck {
     }
 
     /// The pressed wall's section through the box's centre, against the contact-free one: grey undented, red dented, the
-    /// box's bottom in blue. Object space, X across, Y up.
-    private static func drawDentSection(undented: PhotoMesh, dented: PhotoMesh, plane z: Float, boxBottom: Float, to url: URL) throws {
-        func slab(_ mesh: PhotoMesh) -> [SIMD2<Float>] { mesh.positions.filter { abs($0.z - z) < 0.0015 }.map { SIMD2($0.x, $0.y) } }
+    /// box's bottom in blue, the floor (when given) in green. Object space, Y up, across along X, or along the horizontal
+    /// unit `across` through (`x`, `z`).
+    private static func drawDentSection(undented: PhotoMesh, dented: PhotoMesh, x: Float = 0, plane z: Float,
+                                        across: SIMD2<Float> = [1, 0], boxBottom: Float, floor: Float? = nil, to url: URL) throws {
+        let side = SIMD2<Float>(-across.y, across.x)
+        func slab(_ mesh: PhotoMesh) -> [SIMD2<Float>] {
+            mesh.positions.compactMap { p in
+                let d = SIMD2(p.x - x, p.z - z)
+                return abs(simd_dot(d, side)) < 0.0015 ? SIMD2(simd_dot(d, across) + x, p.y) : nil
+            }
+        }
         let a = slab(undented), b = slab(dented)
         var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
         for p in a + b { low = simd_min(low, p); high = simd_max(high, p) }
+        if let floor { low.y = Swift.min(low.y, floor) }
         let scale: Float = 2000, pad: Float = 40
         let width = Int((high.x - low.x) * scale + 2 * pad), height = Int((high.y - low.y) * scale + 2 * pad)
         guard width > 0, height > 0, width < 8000, height < 8000,
@@ -1063,6 +1144,12 @@ enum RoundOpenInflationCheck {
         context.move(to: point([low.x, boxBottom]))
         context.addLine(to: point([high.x, boxBottom]))
         context.strokePath()
+        if let floor {
+            context.setStrokeColor(CGColor(red: 0.1, green: 0.6, blue: 0.2, alpha: 1))
+            context.move(to: point([low.x, floor]))
+            context.addLine(to: point([high.x, floor]))
+            context.strokePath()
+        }
         guard let image = context.makeImage(),
               let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
         try data.write(to: url)

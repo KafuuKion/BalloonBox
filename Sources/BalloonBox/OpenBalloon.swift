@@ -74,7 +74,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// shown undented meanwhile, so the next solve still starts with the prop inside. It holds a prop only while that
     /// prop's centre is inside it.
     private var lastWrap: ShellDent.Dent?
-    private var dentRequest: (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], outcome: DentOutcome?)?
+    private var dentRequest: (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?,
+                              outcome: DentOutcome?)?
     private var dentSolving = false
     /// Changes whenever the shown dent does, so a view drawn for an earlier one knows to redraw.
     private var dentRevision = 0
@@ -307,6 +308,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// The membrane's frame back to object space, for directions (a proper rotation, so turns too).
     static func objectDirection(_ v: SIMD3<Double>) -> SIMD3<Double> { [v.x, v.z, -v.y] }
 
+    /// The scene's floor (world height zero, the rigid step's) under this balloon placed at `frame`, in the membrane's
+    /// frame (BB-D49).
+    func dentFloor(at frame: MembranePose) -> ShellDent.Floor {
+        let up = Self.membraneDirection(frame.rotation.inverse.act([0, 1, 0]))
+        return ShellDent.Floor(normal: up, height: simd_dot(up, membranePoint(frame.local([0, 0, 0]))))
+    }
+
     /// A prop placed at `origin` turned by `rotation` in object space, as the dent solve takes it.
     func dentObstacle(box half: SIMD3<Double>, origin: SIMD3<Double>, rotation: simd_quatd) -> ShellDent.Obstacle {
         let axes = simd_double3x3(columns: (Self.membraneDirection(rotation.act([1, 0, 0])), Self.membraneDirection(rotation.act([0, 1, 0])),
@@ -323,13 +331,13 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return ShellDent.Obstacle(.mesh(.init(vertices: placed, triangles: triangles)))
     }
 
-    /// Solves off the main actor the dent at `air` pressed by `obstacles` (membrane frame), starting from the newest dent
-    /// solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and only the
-    /// newest request is solved next. The outcome waits in `dentOutcome(for:)`.
-    func requestDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) {
+    /// Solves off the main actor the dent at `air` pressed by `obstacles` (membrane frame) over `floor`, starting from the
+    /// newest dent solved. Asking again with the same key does nothing; a new key while a solve runs waits for it, and
+    /// only the newest request is solved next. The outcome waits in `dentOutcome(for:)`.
+    func requestDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor? = nil, key: [Double]) {
         let starts = lock.withLock { () -> Bool in
             guard dentModel != nil, dentRequest?.key != key else { return false }
-            dentRequest = (key, air, obstacles, nil)
+            dentRequest = (key, air, obstacles, floor, nil)
             guard !dentSolving else { return false }
             dentSolving = true
             return true
@@ -337,13 +345,15 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         guard starts else { return }
         Task.detached(priority: .userInitiated) { [self] in
             while true {
-                let next = lock.withLock { () -> (key: [Double], air: Double, obstacles: [ShellDent.Obstacle])? in
-                    if let request = dentRequest, request.outcome == nil { return (request.key, request.air, request.obstacles) }
+                let next = lock.withLock { () -> (key: [Double], air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?)? in
+                    if let request = dentRequest, request.outcome == nil {
+                        return (request.key, request.air, request.obstacles, request.floor)
+                    }
                     dentSolving = false
                     return nil
                 }
                 guard let next else { return }
-                let outcome = solveDent(air: next.air, obstacles: next.obstacles, key: next.key)
+                let outcome = solveDent(air: next.air, obstacles: next.obstacles, floor: next.floor, key: next.key)
                 lock.withLock { if dentRequest?.key == next.key { dentRequest?.outcome = outcome } }
             }
         }
@@ -370,6 +380,15 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             case .failed:
                 break
             }
+        }
+    }
+
+    /// Keeps the shown dent, now standing for `key`, and solves on from it (a further round that found none, BB-D49).
+    func keepShownDent(as key: [Double]) {
+        lock.withLock {
+            guard let shownDent else { return }
+            shownKey = key
+            lastDent = shownDent.result
         }
     }
 
@@ -415,7 +434,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         return (base, drawing)
     }
 
-    private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], key: [Double]) -> DentOutcome {
+    private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?, key: [Double]) -> DentOutcome {
         let began = Date()
         guard let dentModel, let pose = profiled("pose", { self.pose(air: air) }) else { return .failed(air: air, key: key) }
         guard let based = profiled("base", { self.dentBase(air: air, pose: pose) }) else {
@@ -440,7 +459,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         let result: ShellDent.Dent?
         do {
-            result = try dentModel.solve(base: base, obstacles: obstacles, start: start, budget: Self.dentBudget,
+            result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: Self.dentBudget,
                                          yielding: obstacles.allSatisfy(\.isHeld))
         } catch {
             if let outcome = draped() { return outcome }
@@ -452,7 +471,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             }
             obstacles = held
             do {
-                result = try dentModel.solve(base: base, obstacles: held, start: start, budget: Self.dentBudget, yielding: true)
+                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: Self.dentBudget,
+                                             yielding: true)
             } catch {
                 lock.withLock { lastDent = nil }
                 return .clear(air: air, key: key, dropped: true)
@@ -582,7 +602,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     /// a thousand times tighter. Call with no solve running.
     func referenceDent(for dent: Dent) -> ShellDent.Dent? {
         guard let dentModel, let pose = pose(air: dent.air), let based = dentBase(air: dent.air, pose: pose) else { return nil }
-        return try? dentModel.solve(base: based.base, obstacles: dent.result.obstacles, budget: 10, tolerance: 1e-9)
+        return try? dentModel.solve(base: based.base, obstacles: dent.result.obstacles, floor: dent.result.floor, budget: 10,
+                                    tolerance: 1e-9, bentOver: dent.result.loose)
     }
     #endif
 
