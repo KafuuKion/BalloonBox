@@ -1086,7 +1086,39 @@ final class VRMPhotoStage {
         var springError: String?
         let unavailable: SceneDocument.Avatar?
         var selectedPoseLimb: VRMLimbPose.Limb?
-        var anchors: [SurfaceAnchor]
+        @ObservationIgnored private var anchorStorage: [SurfaceAnchor]
+        /// Changes when an anchor is added, removed, reattached or switched on or off.
+        private(set) var anchorStructureRevision = 0
+        /// Changes when an anchor's target moves: what a marker drag changes on every event.
+        private(set) var anchorTargetRevision = 0
+
+        /// Reading this observes the targets too. Views that show no target read `anchorsIgnoringTargets`;
+        /// the workspace viewport follows anchors itself.
+        var anchors: [SurfaceAnchor] {
+            get {
+                _ = anchorStructureRevision
+                _ = anchorTargetRevision
+                return anchorStorage
+            }
+            set {
+                let previous = anchorStorage
+                anchorStorage = newValue
+                if previous.map(\.id) != newValue.map(\.id) || previous.map(\.attachment) != newValue.map(\.attachment) ||
+                    previous.map(\.isEnabled) != newValue.map(\.isEnabled) {
+                    anchorStructureRevision &+= 1
+                }
+                if previous.map(\.targetInModel) != newValue.map(\.targetInModel) { anchorTargetRevision &+= 1 }
+            }
+        }
+
+        /// The current anchors, observing which there are but not where their targets are.
+        var anchorsIgnoringTargets: [SurfaceAnchor] {
+            _ = anchorStructureRevision
+            return anchorStorage
+        }
+
+        /// The current anchors, unobserved.
+        var anchorsIgnoringChanges: [SurfaceAnchor] { anchorStorage }
         var penetratingAnchorIDs: Set<UUID>
         var localForce: VRMLocalSpringForce?
         @ObservationIgnored var spring: SpringPlayback?
@@ -1102,7 +1134,7 @@ final class VRMPhotoStage {
             spring = restored.spring
             springError = restored.springError
             unavailable = restored.unavailable
-            anchors = restored.anchors
+            anchorStorage = restored.anchors
             penetratingAnchorIDs = restored.penetratingAnchorIDs
             localForce = restored.localForce
             if let limb = restored.selectedPoseLimb, subject?.avatar.limbJointIndices(limb) != nil {
@@ -1200,7 +1232,7 @@ final class VRMPhotoStage {
             for character in characters.values where character.playbackBaseline != nil { character.playbackBaseline = nil }
         }
     }
-    /// Changes with `revision` except for subject edits (`applyEdit`), which keep each character's
+    /// Changes with `revision` except for subject edits (`applyEdit`) and anchor moves, which keep each character's
     /// spring playback and its local pause. Spring status views read this, so a drag skips them.
     private var springStateRevision = 0
     @ObservationIgnored private var isApplyingSubjectEdit = false
@@ -1276,9 +1308,10 @@ final class VRMPhotoStage {
 
     func springTailChanged(_ edit: SpringTailEdit) -> Bool { characters[edit.actor]?.subject?.poseID != edit.subject.poseID }
 
-    /// In scene coordinates, at the person's scale.
+    /// In scene coordinates, at the person's scale. Observes the person's structure only: the workspace viewport reads
+    /// this while SwiftUI updates it and follows the presented pose itself.
     func displayedSpringSegment(for node: Int, actor id: UUID) throws -> (head: SIMD3<Float>, tail: SIMD3<Float>)? {
-        guard let character = characters[id], let subject = character.subject, let playback = character.spring,
+        guard let character = characters[id], let subject = character.subjectIgnoringPose, let playback = character.spring,
               let segment = try playback.simulation.displayedSegment(for: node, authored: playback.input.worldMatrices) else { return nil }
         return (subject.scenePoint(fromPerson: segment.head), subject.scenePoint(fromPerson: segment.tail))
     }
@@ -1344,6 +1377,10 @@ final class VRMPhotoStage {
     func penetratingAnchorIDs(for id: UUID) -> Set<UUID> { characters[id]?.penetratingAnchorIDs ?? [] }
 
     func anchors(for id: UUID) -> [SurfaceAnchor] { characters[id]?.anchors ?? [] }
+    /// Like `anchors(for:)`, observing which anchors there are but not their targets, which a marker drag moves.
+    func anchorsIgnoringTargets(for id: UUID) -> [SurfaceAnchor] { characters[id]?.anchorsIgnoringTargets ?? [] }
+    /// The current anchors, unobserved: for the workspace viewport, which follows them itself.
+    func anchorsIgnoringChanges(for id: UUID) -> [SurfaceAnchor] { characters[id]?.anchorsIgnoringChanges ?? [] }
 
     func makeSurfaceAnchor(_ attachment: SurfaceAnchor.SurfacePoint, at worldPoint: SIMD3<Float>,
                            for id: UUID) throws -> SurfaceAnchor {
@@ -1380,14 +1417,20 @@ final class VRMPhotoStage {
         guard let character = characters[prepared.id], var subject = character.subject,
               subject.poseID == prepared.startingPoseID else { throw VRMPosePreset.Failure.changedSubject }
         guard character.anchors != prepared.anchors else { return }
+        // A marker drag comes through here on every event. Write observed fields only when they change, and keep
+        // the spring status views: moving anchors keeps the person's spring playback and its local pause.
         character.anchors = prepared.anchors
-        character.penetratingAnchorIDs = prepared.penetratingAnchorIDs
+        if character.penetratingAnchorIDs != prepared.penetratingAnchorIDs {
+            character.penetratingAnchorIDs = prepared.penetratingAnchorIDs
+        }
         character.spring = prepared.playback
         if let displayed = prepared.displayed {
             subject.springPose = displayed
-            character.springError = nil
+            if character.springError != nil { character.springError = nil }
             character.subject = subject
+            isApplyingSubjectEdit = true
             revision = UUID()
+            isApplyingSubjectEdit = false
         }
     }
 

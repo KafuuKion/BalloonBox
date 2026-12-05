@@ -2109,6 +2109,12 @@ private struct ObjectSizeSection: View {
     let state: SceneState
     let object: SceneObject
 
+    private struct FieldID: Hashable {
+        let owner: ObjectEditorOwner
+        /// 0–2 for a box axis or a sphere's diameter, 3 for a uniform scale.
+        let axis: Int
+    }
+
     var body: some View {
         let owner = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: object.id)
         let canResize = state.canResize(object.id)
@@ -2116,20 +2122,12 @@ private struct ObjectSizeSection: View {
             switch state.resizing(of: object) {
             case .box:
                 ForEach(Array(["宽（X，毫米）", "高（Y，毫米）", "深（Z，毫米）"].enumerated()), id: \.offset) { axis, name in
-                    ObjectCoordinateField(name: name, value: object.size[axis] * 1000) { millimetres in
-                        var size = object.size
-                        size[axis] = millimetres / 1000
-                        commit(owner) { state.editSize(size, for: owner.objectID) }
-                    }
+                    field(name, owner: owner, axis: axis)
                 }
             case .sphere:
-                ObjectCoordinateField(name: "直径（毫米）", value: object.size.x * 1000) { millimetres in
-                    commit(owner) { state.editSize(SIMD3(repeating: millimetres / 1000), for: owner.objectID) }
-                }
-            case .uniform(let scale):
-                ObjectCoordinateField(name: "缩放（%）", value: scale * 100) { percent in
-                    commit(owner) { state.editScale(percent / 100, for: owner.objectID) }
-                }
+                field("直径（毫米）", owner: owner, axis: 0)
+            case .uniform:
+                field("缩放（%）", owner: owner, axis: 3)
                 LabeledContent("外形尺寸（毫米）", value: Self.dimensions(object.size))
             case .fixed(let reason):
                 LabeledContent("外形尺寸（毫米）", value: Self.dimensions(object.size))
@@ -2151,9 +2149,39 @@ private struct ObjectSizeSection: View {
         if case .fixed = state.resizing(of: object) { true } else { false }
     }
 
-    private func commit(_ owner: ObjectEditorOwner, _ apply: () -> Void) {
-        guard state.openedDocumentRevision == owner.documentRevision, state.selection == owner.objectID else { return }
-        apply()
+    /// The position and rotation rows' AppKit field. It commits as editing ends, as an NSTextField sends its action, so
+    /// a value typed before a click that selects another object or starts a viewport drag still reaches this object; a
+    /// SwiftUI field hears of the focus change only at the next update, after that click has changed the selection.
+    private func field(_ name: String, owner: ObjectEditorOwner, axis: Int) -> some View {
+        HStack {
+            // The field's own label names the dimension and unit, so VoiceOver reads it once.
+            Text(name)
+                .accessibilityHidden(true)
+            LiveCoordinateField(
+                identity: FieldID(owner: owner, axis: axis),
+                accessibilityLabel: name,
+                value: { [state] in
+                    guard let object = state.workspaceObjectIgnoringPose(owner.objectID) else { return nil }
+                    if case .uniform(let scale) = state.resizing(of: object) { return scale * 100 }
+                    return object.size[min(axis, 2)] * 1000
+                }
+            ) { [state] value in
+                guard state.openedDocumentRevision == owner.documentRevision,
+                      let current = state.workspaceObjectIgnoringPose(owner.objectID) else { return }
+                switch state.resizing(of: current) {
+                case .box:
+                    var size = current.size
+                    size[min(axis, 2)] = value / 1000
+                    state.editSize(size, for: owner.objectID)
+                case .sphere:
+                    state.editSize(SIMD3(repeating: value / 1000), for: owner.objectID)
+                case .uniform:
+                    state.editScale(value / 100, for: owner.objectID)
+                case .fixed:
+                    break
+                }
+            }
+        }
     }
 
     private static func dimensions(_ size: SIMD3<Float>) -> String {

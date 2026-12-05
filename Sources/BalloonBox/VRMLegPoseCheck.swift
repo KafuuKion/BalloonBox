@@ -1,5 +1,7 @@
 #if BALLOONBOX_OFFSCREEN
+import AppKit
 import Foundation
+import SwiftUI
 import simd
 
 @MainActor
@@ -442,6 +444,184 @@ enum VRMLegPoseCheck {
                                    reopened.workspaceObject(b)?.size == size * 2 && reopened.workspaceObject(a)?.size == size,
                                    "reopen restores both people at their sizes")
         print("Person resize passed: one row, 1%–10000% clamp, undo and redo, reopen, look-at, limb chains, \(springs) and photo meshes at 200% match 100% scaled (≤ \(tolerance) m).")
+    }
+
+    /// BX-30: what one viewport drag event costs the main thread in the real workspace (hidden window, physics paused):
+    /// a box against this person, each by its move arrow and its rotation ring, then a hair anchor by its marker; 240
+    /// events about 60 Hz apart. Prints the per-event medians, which depend on load. Asserts only what load cannot
+    /// change: each drag moves what it grabs and is one history row that undo and redo restore, the inspector's fields
+    /// follow a move or turn, and SwiftUI updates the viewport only for the press and changed penetration outlines.
+    static func checkWorkspaceDrag(model: URL) async throws {
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let host = NSHostingController(rootView: BalloonWorkspaceView(documentOpenEvents: WorkspaceDocumentOpenEvents())
+            .frame(minWidth: 850, minHeight: 560))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 780),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        WorkspaceWindowDragArea.configure(window)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = host
+        window.setContentSize(NSSize(width: 1200, height: 780))
+        defer { window.close() }
+        func settle(_ seconds: Double = 0.4) async throws {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                host.view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        var found: WorkspaceARView?
+        for _ in 0..<100 where found?.offscreenSceneState == nil {
+            try await settle(0.05)
+            found = window.contentView.flatMap(OnscreenFrameRate.findViewport)
+        }
+        let viewport = try OffscreenCheck.value(found, "the workspace viewport in a hidden window")
+        let scene = try OffscreenCheck.value(viewport.offscreenSceneState, "the workspace scene")
+        let history = try OffscreenCheck.value(scene.sceneHistory, "the workspace action history")
+        try OffscreenCheck.require(!window.isVisible, "the workspace window stays hidden")
+        scene.isPaused = true
+        // The opening scene's balloon, a box and the person, side by side in front of the camera.
+        let box = try OffscreenCheck.value(scene.edit("添加盒子") { scene.add(.box) }, "add a box")
+        try await scene.importVRM(from: model)
+        let person = try OffscreenCheck.value(scene.vrm.activeID, "place the person")
+        let height = try OffscreenCheck.value(scene.vrm.subject(withID: person)?.avatar.size.y, "read the person's height")
+        scene.edit("摆放") {
+            scene.setPosition([-0.7, 0.3, 0.2], for: box)
+            scene.setPosition([0.5, height / 2, 0], for: person)
+        }
+        scene.setViewCamera(WorkspaceCamera(focus: [0, 0.7, 0], yaw: 0, tilt: 0.1, distance: 4.2))
+        try await settle(1)
+        try OffscreenCheck.require(viewport.offscreenAvatarPoseID != nil, "the viewport shows the person")
+
+        func pointer(_ type: NSEvent.EventType, at point: CGPoint) throws {
+            let event = try OffscreenCheck.value(NSEvent.mouseEvent(with: type, location: viewport.convert(point, to: nil),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1), "create a pointer event")
+            switch type {
+            case .leftMouseDown: viewport.mouseDown(with: event)
+            case .leftMouseDragged: viewport.mouseDragged(with: event)
+            default: viewport.mouseUp(with: event)
+            }
+        }
+        func cpu() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e6 }
+        func summary(_ costs: [Double]) -> String {
+            let sorted = costs.sorted()
+            func at(_ q: Double) -> Double { sorted[min(sorted.count - 1, Int(q * Double(sorted.count)))] }
+            return String(format: "median %.2f ms, p90 %.2f ms, max %.2f ms", at(0.5), at(0.9), sorted.last ?? 0)
+        }
+        let events = 240
+
+        // The main thread with nothing to do, over the same ticks.
+        var idle: [Double] = []
+        for _ in 0..<events {
+            let start = cpu()
+            try await Task.sleep(for: .milliseconds(16))
+            idle.append(cpu() - start)
+        }
+        print("Workspace drag cost (hidden window, physics paused, \(events) events): idle tick \(summary(idle))")
+
+        /// Presses at `start`, drags in a swaying line that ends `amplitude` to the right, and releases. SwiftUI may
+        /// update the viewport once for the press and once for each change of the orange penetration outlines, which
+        /// the viewport takes from SwiftUI; any more means the drag reaches the viewport through SwiftUI.
+        func run(_ name: String, from start: CGPoint, amplitude: CGFloat) async throws -> Int {
+            let updates = viewport.offscreenUpdateCount
+            let texts = LiveCoordinateTextField.shownTextChanges
+            var outlines = scene.penetrationHighlightIDs
+            var outlineChanges = 0
+            try pointer(.leftMouseDown, at: start)
+            var costs: [Double] = []
+            var point = start
+            for index in 1...events {
+                let t = Double(index) / 60
+                point = CGPoint(x: start.x + amplitude * (sin(2 * .pi * t / 2) + t / 6),
+                                y: start.y + amplitude / 4 * sin(2 * .pi * t / 3))
+                let begin = cpu()
+                try pointer(.leftMouseDragged, at: point)
+                try await Task.sleep(for: .milliseconds(16))
+                costs.append(cpu() - begin)
+                if scene.penetrationHighlightIDs != outlines {
+                    outlines = scene.penetrationHighlightIDs
+                    outlineChanges += 1
+                }
+            }
+            let dragUpdates = viewport.offscreenUpdateCount - updates
+            try pointer(.leftMouseUp, at: point)
+            try await settle(0.2)
+            let fieldChanges = LiveCoordinateTextField.shownTextChanges - texts
+            print("  \(name): \(summary(costs)); SwiftUI viewport updates during the drag \(dragUpdates) " +
+                  "(penetration outline changes \(outlineChanges)), inspector field changes \(fieldChanges)")
+            try OffscreenCheck.require(dragUpdates <= 1 + outlineChanges,
+                                       "SwiftUI leaves the viewport alone while the \(name) moves (\(dragUpdates) updates)")
+            return fieldChanges
+        }
+
+        func drag(_ id: UUID, _ name: String, rotation: Bool) async throws {
+            scene.edit("选择对象") { scene.selection = id }
+            scene.chooseTransformTool(rotation ? .rotate : .move)
+            try await settle()
+            let start = try OffscreenCheck.value(viewport.offscreenHandlePoint(rotation: rotation), "find the \(name) handle")
+            let before = try OffscreenCheck.value(scene.workspaceObject(id), "read the \(name)")
+            let rows = history.rows.count
+            let fieldChanges = try await run("\(name) \(rotation ? "rotation ring" : "move arrow")", from: start, amplitude: 60)
+            let after = try OffscreenCheck.value(scene.workspaceObject(id), "read the dragged \(name)")
+            let moved = simd_distance(after.position, before.position) > 0.01 ||
+                abs(simd_dot(after.orientation.vector, before.orientation.vector)) < 0.9999
+            try OffscreenCheck.require(moved && history.rows.count == rows + 1,
+                                       "the \(name) drag moves it in one history row")
+            try OffscreenCheck.require(fieldChanges > 0, "the inspector follows the \(name) drag live")
+            try history.undoNow()
+            try OffscreenCheck.require(scene.workspaceObject(id)?.position == before.position &&
+                                       scene.workspaceObject(id)?.orientation.vector == before.orientation.vector,
+                                       "undo restores the \(name) before the drag")
+            try history.redoNow()
+            try OffscreenCheck.require(scene.workspaceObject(id)?.position == after.position, "redo restores the dragged \(name)")
+        }
+        for rotation in [false, true] {
+            try await drag(box, "box", rotation: rotation)
+            try await drag(person, "person", rotation: rotation)
+        }
+
+        // A hair anchor on the person, dragged by its marker: the first sampled spring surface whose marker a press grabs.
+        scene.edit("选择对象") { scene.selection = person }
+        scene.chooseTransformTool(.move)
+        try await settle()
+        let subject = try OffscreenCheck.value(scene.vrm.subject(withID: person), "read the person")
+        var grab: (anchor: UUID, point: CGPoint)?
+        var attempts = 0
+        search: for (part, object) in try subject.photoObjects().enumerated() {
+            let triangles = object.mesh.indices.count / 3
+            for triangle in stride(from: 0, to: triangles, by: max(1, triangles / 40)) {
+                guard let surface = subject.avatar.anchorSurface(part: part, triangle: triangle, barycentric: [1, 1, 1] / 3),
+                      subject.avatar.springAnchorBinding(surface) != nil,
+                      let position = try subject.surfacePosition(surface), let projected = viewport.project(position),
+                      viewport.bounds.insetBy(dx: 100, dy: 100).contains(projected) else { continue }
+                let rows = history.rows.count
+                try scene.placeVRMSurfaceAnchor(at: surface, for: person)
+                try await settle(0.1)
+                if history.rows.count == rows + 1 {
+                    if let anchor = scene.vrm.anchors(for: person).last, let point = viewport.offscreenVRMAnchorGrabPoint(anchor.id) {
+                        grab = (anchor.id, point)
+                        break search
+                    }
+                    try history.undoNow()
+                }
+                attempts += 1
+                if attempts >= 24 { break search }
+            }
+        }
+        if let grab {
+            let before = scene.vrm.anchors(for: person)
+            let rows = history.rows.count
+            _ = try await run("person hair anchor marker", from: grab.point, amplitude: 20)
+            let after = scene.vrm.anchors(for: person)
+            try OffscreenCheck.require(after != before && history.rows.count == rows + 1, "the anchor drag moves it in one history row")
+            try history.undoNow()
+            try OffscreenCheck.require(scene.vrm.anchors(for: person) == before, "undo restores the anchor before the drag")
+            try history.redoNow()
+            try OffscreenCheck.require(scene.vrm.anchors(for: person) == after, "redo restores the dragged anchor")
+        } else {
+            print("  person hair anchor marker: no grabbable marker after \(attempts) sampled spring surfaces; skipped")
+        }
     }
 
     /// A small VRMC_vrm_animation 1.0 clip: both upper arms raise steadily and the spine leans, so any two

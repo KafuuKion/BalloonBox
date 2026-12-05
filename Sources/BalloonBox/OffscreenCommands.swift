@@ -258,6 +258,7 @@ enum OffscreenCommands {
             try await VRMLegPoseCheck.checkHistory(model: url(2))
             try await VRMLegPoseCheck.checkMotionHistory(model: url(2))
             try await VRMLegPoseCheck.checkResize(model: url(2))
+            try await VRMLegPoseCheck.checkWorkspaceDrag(model: url(2))
         case "--offscreen-vrm-spring-check":
             guard arguments.count == 4 else { usage("--offscreen-vrm-spring-check <spring.vrm> <output-directory>") }
             try await VRMSpringPhotoCheck.run(modelURL: url(2), output: url(3))

@@ -164,7 +164,6 @@ struct SceneViewport: View {
             placementPenetrationIDs: state.penetrationHighlightIDs,
             selection: state.selection,
             surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
-            vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
             localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
             springPosePick: state.selectedVRMSpringPosePick,
             tool: state.transformTool,
@@ -304,7 +303,6 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
     let placementPenetrationIDs: Set<UUID>
     let selection: UUID?
     let surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors?
-    let vrmAnchors: [VRMPhotoStage.SurfaceAnchor]
     let localSpringForce: VRMLocalSpringForce?
     let springPosePick: SceneState.VRMSpringPosePick?
     let tool: TransformTool
@@ -328,7 +326,7 @@ private struct RealityViewportRepresentable: NSViewRepresentable {
         // so a copy taken by the body could be older than the entities already are.
         view.update(state: state, objects: state.workspaceObjectsIgnoringPose, avatars: state.vrm.subjectsIgnoringPose,
                     selection: selection,
-                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, vrmAnchors: vrmAnchors, localSpringForce: localSpringForce,
+                    surfaceAuthoringAnchors: surfaceAuthoringAnchors, localSpringForce: localSpringForce,
                     springPosePick: springPosePick, tool: tool,
                     combinesMoveAndRotate: combinesMoveAndRotate, showsOverlays: showsOverlays, framingRequest: framingRequest,
                     preparedRoundPads: preparedRoundPads,
@@ -390,7 +388,6 @@ final class WorkspaceARView: ARView {
     private var enabledImportedMembranes: Set<UUID> = []
     private var selectedObject: SceneObject?
     private var authoringAnchors: SceneState.SurfaceAuthoringAnchors?
-    private var vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = []
     private var vrmAnchorMarkers: [UUID: ModelEntity] = [:]
     private var localSpringForce: VRMLocalSpringForce?
     private var springPosePick: SceneState.VRMSpringPosePick?
@@ -459,6 +456,10 @@ final class WorkspaceARView: ARView {
     private var scrollEndTask: Task<Void, Never>?
     private static let scrollTail = Duration.milliseconds(200)
     private var surfaceMenuTask: Task<Void, Never>?
+    #if BALLOONBOX_OFFSCREEN
+    /// How often SwiftUI has updated this view (`updateNSView`), for the drag-cost diagnostic.
+    private(set) var offscreenUpdateCount = 0
+    #endif
     private static let pointerDragThreshold: Float = 3
     private static let floorWidth: Float = 16
     fileprivate static let heartPreview = try? HeartPreviewMesh.makeMesh()
@@ -479,7 +480,6 @@ final class WorkspaceARView: ARView {
         avatars: [VRMPhotoSubject] = [],
         selection: UUID?,
         surfaceAuthoringAnchors: SceneState.SurfaceAuthoringAnchors? = nil,
-        vrmAnchors: [VRMPhotoStage.SurfaceAnchor] = [],
         localSpringForce: VRMLocalSpringForce? = nil,
         springPosePick: SceneState.VRMSpringPosePick? = nil,
         tool: TransformTool,
@@ -493,6 +493,9 @@ final class WorkspaceARView: ARView {
         placementPenetrationIDs: Set<UUID> = [],
         onObjectTransformEnded: ((UUID?) -> Void)? = nil
     ) {
+        #if BALLOONBOX_OFFSCREEN
+        offscreenUpdateCount += 1
+        #endif
         if let drag = boxSelectionDrag,
            !navigationEnabled || drag.documentRevision != state.openedDocumentRevision || drag.tool != state.transformTool {
             clearBoxSelection()
@@ -575,15 +578,14 @@ final class WorkspaceARView: ARView {
         updatePlacementOutlines(objects, ids: placementPenetrationIDs.intersection(identifiers))
         selectedObject = objects.first { $0.id == selection }
         authoringAnchors = surfaceAuthoringAnchors
-        self.vrmAnchors = vrmAnchors
         self.localSpringForce = localSpringForce
         self.springPosePick = springPosePick
         if case .springTail(let spring) = pointerAction,
            springPosePick?.actor != spring.edit.actor || springPosePick?.node != spring.edit.node {
             finishDrag()
         }
-        if case .vrmAnchor(let drag) = pointerAction,
-           selection != drag.actor || !vrmAnchors.contains(where: { $0.id == drag.anchor.id }) {
+        if case .vrmAnchor(let drag) = pointerAction, selection != drag.actor ||
+            !state.vrm.anchorsIgnoringChanges(for: drag.actor).contains(where: { $0.id == drag.anchor.id }) {
             finishDrag()
         }
         updateGizmo()
@@ -602,14 +604,17 @@ final class WorkspaceARView: ARView {
         }
     }
 
-    /// Placed objects' and avatars' poses change on every drag event and running step. Apply them here,
-    /// coalesced to one pass per main-actor turn, instead of through SwiftUI and `update`.
+    /// Placed objects' and avatars' poses change on every drag event and running step, a person's anchors on every
+    /// marker drag event. Apply them here, coalesced to one pass per main-actor turn, instead of through SwiftUI and
+    /// `update`. (Observable reads in `updateNSView` count as the representable's dependencies, so `update` reads
+    /// these only through the untracked accessors.)
     private func observeObjectPoses(of state: SceneState) {
         guard poseObservedState !== state else { return }
         poseObservedState = state
         withObservationTracking {
             _ = state.objectPoseRevision
             _ = state.vrm.subjects
+            for id in state.vrm.characterIDs { _ = state.vrm.anchors(for: id) }
         } onChange: { [weak self, weak state] in
             // Called before the change is stored; apply it once the mutation has finished.
             Task { @MainActor [weak self, weak state] in
@@ -1199,7 +1204,9 @@ final class WorkspaceARView: ARView {
         }
         if object.kind == .vrm {
             hideFixedPointMarkers()
-            let actor = state?.vrm.subject(withID: object.id)
+            // `update` runs inside SwiftUI's observation of `updateNSView`: reading the person's pose here would
+            // make every drag event update the representable. The pose reaches here through `applyObjectPoses`.
+            let actor = state?.vrm.subjectIgnoringPose(withID: object.id)
             if let pick = springPosePick, pick.actor == object.id, let part = actor?.avatar.sourcePart(for: pick.surface),
                let point = avatarFrames[object.id]?.markerPoint(at: pick.surface, part: part) {
                 let normal = simd_dot(point.normal, pose.eye - point.position) > 0 ? point.normal : -point.normal
@@ -1251,11 +1258,12 @@ final class WorkspaceARView: ARView {
     }
 
     private func updateVRMAnchorMarkers() {
-        let actor = selectedObject.flatMap { state?.vrm.subject(withID: $0.id) }
+        // Current placement and anchors, untracked, as in `updateSurfaceMarkers`: `observeObjectPoses` follows both.
+        let actor = selectedObject.flatMap { state?.vrm.subjectIgnoringPose(withID: $0.id) }
         let visible = navigationEnabled && bounds.height > 0 && actor.map {
             entities[$0.id]?.isEnabledInHierarchy == true
         } == true
-        let anchors = visible ? vrmAnchors : []
+        let anchors = visible ? actor.flatMap { state?.vrm.anchorsIgnoringChanges(for: $0.id) } ?? [] : []
         let ids = Set(anchors.map(\.id))
         for id in vrmAnchorMarkers.keys.filter({ !ids.contains($0) }) {
             vrmAnchorMarkers.removeValue(forKey: id)?.removeFromParent()
@@ -2103,11 +2111,21 @@ final class WorkspaceARView: ARView {
               // Only chords whose press reaches the handles: none, Shift, or the Blender preset's Option.
               modifiers.isEmpty || modifiers == .shift ||
                 (modifiers == .option && mouseNavigation.leftDragAction(modifiers: flags) != nil),
-              let candidate = handle(at: point, objectHit: nil) else { return nil }
+              let candidate = handle(at: point, objectHit: nil), receivesPointer(at: point) else { return nil }
         let hit = objectHit(at: point)
         guard !touchesMarker(at: point, hit: hit, in: state),
               let picked = hit == nil ? candidate : handle(at: point, objectHit: hit) else { return nil }
         return (object.id, HandleKey(tool: picked.tool, axis: picked.axis))
+    }
+
+    /// Whether a press here would reach this view, by the window's own hit test. The tracking area reports the pointer
+    /// over this view's whole rect, also where a floating panel, the button bar or a viewport control covers it (BX-48),
+    /// and a press there goes to that cover instead.
+    private func receivesPointer(at point: CGPoint) -> Bool {
+        guard let content = window?.contentView else { return false }
+        let location = convert(point, to: nil)
+        guard let hit = content.hitTest(content.superview?.convert(location, from: nil) ?? location) else { return false }
+        return hit === self || hit.isDescendant(of: self)
     }
 
     /// Whether a press here lands on a shown marker that `mouseDown` grabs before the transform handles,
@@ -3178,7 +3196,6 @@ extension WorkspaceARView {
     func syncForOffscreenCheck(_ state: SceneState, navigationEnabled: Bool = true) {
         update(state: state, objects: state.workspaceObjects, avatars: state.vrm.subjects,
                selection: state.selection, surfaceAuthoringAnchors: state.selectedSurfaceAuthoringAnchors,
-               vrmAnchors: state.selection.map { state.vrm.anchors(for: $0) } ?? [],
                localSpringForce: state.selection.flatMap { state.shownVRMSpringForce(for: $0) },
                springPosePick: state.selectedVRMSpringPosePick, tool: .move,
                showsOverlays: !viewPreferences.bool(forKey: SceneViewport.drawingReferencePreference),
@@ -3228,10 +3245,42 @@ extension WorkspaceARView {
 
     var offscreenIsPreparingMembraneViewport: Bool { preparingMembraneViewport != nil }
 
+    /// A point on the selected object's X move arrow or Y rotation ring, in view points.
+    func offscreenHandlePoint(rotation: Bool) -> CGPoint? {
+        guard let object = selectedObject else { return nil }
+        return project(rotation ? object.position + Axis.y.circlePoint(angle: 0.5) * handleRadius * rotationHandleScale
+                                : object.position + Axis.x.direction * handleRadius * 0.7)
+    }
+
+    /// Where a press grabs the selected person's anchor marker, if it is shown and not hidden behind a surface.
+    func offscreenVRMAnchorGrabPoint(_ id: UUID) -> CGPoint? {
+        guard let state, let marker = vrmAnchorMarkers[id], let point = project(marker.position(relativeTo: nil)),
+              vrmAnchorGrab(at: point, in: state)?.anchor.id == id else { return nil }
+        return point
+    }
+
     /// The object whose body a left press at this view point would drag, not one of its handles.
     func offscreenBodyGrab(at point: CGPoint) -> UUID? {
         guard let hit = objectHit(at: point), handle(at: point, objectHit: hit) == nil else { return nil }
         return hit.object.id
+    }
+
+    /// Where the selected object's Y move arrow is, in window coordinates.
+    var offscreenSelectedArrowInWindow: CGPoint? {
+        guard let object = selectedObject, let point = project(object.position + Axis.y.direction * handleRadius) else {
+            return nil
+        }
+        return convert(point, to: nil)
+    }
+
+    /// Moves the pointer to `point` (window coordinates) as the tracking area reports it; whether a handle lights.
+    func offscreenHoverLights(atWindowPoint point: CGPoint) -> Bool {
+        guard let window, let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ) else { return false }
+        mouseMoved(with: event)
+        return highlightedHandle != nil
     }
 
     /// How the last left press was interpreted, for diagnosing a press that started no edit.
