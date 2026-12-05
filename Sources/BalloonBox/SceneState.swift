@@ -476,6 +476,9 @@ final class SceneState {
     @ObservationIgnored private var inflationSteps: [UUID: InflationStep] = [:]
     /// Free props denting walls carry (BB-D39), by prop.
     @ObservationIgnored private var carriedProps: [UUID: CarriedProp] = [:]
+    /// Free props a denting wall gave way under as bodies (BB-D39), with the balloon: each presses that wall with its
+    /// weight (BB-D36) until it leaves it, so the wall is not dented and let go again and again under it.
+    @ObservationIgnored private var uncarried: [UUID: UUID] = [:]
     /// Free props that met an inflatable balloon's wall in the last frame's rigid step (BB-D39).
     @ObservationIgnored private var metWalls: Set<UUID> = []
     /// Inflatable balloons whose running gas a fixed prop holds (BB-D33), for the inspector.
@@ -858,8 +861,8 @@ final class SceneState {
         let hasFreeProp = updated.contains { !$0.fixed && !$0.isBalloon && $0.participatesInPhysics && $0.supportsFixing }
         var stopped: Set<UUID> = []
         var dentShown = false
-        // Free props pressing a denting wall as bodies this frame, with the balloon (BB-D39).
-        var bodies: [UUID: UUID] = [:]
+        // Free props pressing a denting wall this frame, and those pressing it as bodies, with the balloon (BB-D39).
+        var free: [UUID: UUID] = [:], bodies: [UUID: UUID] = [:]
         for index in updated.indices {
             guard let inflation = updated[index].inflation, updated[index].participatesInPhysics,
                   let balloon = updated[index].kind.roundOpenBalloon else { continue }
@@ -868,7 +871,10 @@ final class SceneState {
             // waiting on a solve still running, and the gas moves as with no dent.
             if balloon.dents {
                 let pressing = propsPressing(updated[index], among: updated)
-                for entry in pressing where entry.mode == .body { bodies[entry.prop.id] = id }
+                for entry in pressing where entry.mode != .held {
+                    free[entry.prop.id] = id
+                    if entry.mode == .body { bodies[entry.prop.id] = id }
+                }
                 if pressing.isEmpty, balloon.shown.dent != nil {
                     balloon.show(.clear(air: inflation.air, key: []))
                     inflationSteps[id]?.pending = nil
@@ -908,6 +914,7 @@ final class SceneState {
         }
         // A prop stays carried only while it is where its last step left it and still presses that wall as a body; the
         // rigid step takes over the rest, from the velocity the step gave them.
+        if !uncarried.isEmpty { uncarried = uncarried.filter { free[$0.key] == $0.value } }
         if !carriedProps.isEmpty {
             carriedProps = carriedProps.filter { id, carried in
                 bodies[id] == carried.balloon && updated.first(where: { $0.id == id }).map { stillCarried(carried, $0) } == true
@@ -965,6 +972,14 @@ final class SceneState {
             }
             step.failedKey = nil
             balloon.show(outcome)
+            // A body the wall gave way under (it would fold, BB-D36) presses it with its weight from now on.
+            for (o, request) in step.pendingProps.enumerated() where request.mode == .body {
+                switch outcome {
+                case .dent(let dent) where o < dent.motions.count && dent.motions[o] == nil: uncarried[request.id] = id
+                case .clear(_, _, true): uncarried[request.id] = id
+                default: break
+                }
+            }
             if case .dent(let dent) = outcome {
                 moved = carry(dent, asked: step.pendingProps, on: object, in: &objects)
                 // The next request starts where the step left them.
@@ -1030,7 +1045,8 @@ final class SceneState {
             if prop.fixed || prop.id == manipulatedID { return (prop, .held) }
             guard prop.position.y - prop.collisionRadius > 0.001 else { return nil }
             // A sphere's contact with the wall solves slowly (tenths of a second, BB-D39): it presses with its weight.
-            guard prop.kind != .sphere, Self.heldUpByWallAlone(prop, shape: shape, over: balloon, among: objects) else {
+            guard prop.kind != .sphere, uncarried[prop.id] != balloon.id,
+                  Self.heldUpByWallAlone(prop, shape: shape, over: balloon, among: objects) else {
                 return (prop, .loaded)
             }
             // A prop moving fast is left to the rigid step against the wall shown, pressing with its weight (BB-D36): the

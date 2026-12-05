@@ -269,13 +269,14 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
 
     enum DentOutcome: Sendable {
         case dent(Dent)
-        /// The props are clear of the undented wall: nothing to press.
-        case clear(air: Double, key: [Double])
+        /// The props are clear of the undented wall: nothing to press. `dropped`: the free props were left out, the wall
+        /// giving way under them, and nothing else pressed it.
+        case clear(air: Double, key: [Double], dropped: Bool = false)
         /// No dented state was found (Gent's limit, or a prop that cannot be backed out of the wall).
         case failed(air: Double, key: [Double])
 
         var key: [Double] {
-            switch self { case .dent(let d): d.key; case .clear(_, let key), .failed(_, let key): key }
+            switch self { case .dent(let d): d.key; case .clear(_, let key, _), .failed(_, let key): key }
         }
     }
 
@@ -353,7 +354,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 shownDent = dent
                 shownKey = dent.key
                 dentRevision &+= 1
-            case .clear(_, let key):
+            case .clear(_, let key, _):
                 if shownDent != nil { dentRevision &+= 1 }
                 shownDent = nil
                 shownKey = key
@@ -430,7 +431,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         guard let result else {
             lock.withLock { lastDent = nil }
-            return .clear(air: air, key: key)
+            return .clear(air: air, key: key, dropped: obstacles.count < asked)
         }
         // A fixed prop the time limit left short of its place is not where the scene has it.
         for (o, shift) in result.shifts.enumerated() where obstacles[o].isHeld && abs(shift) > 1e-4 {

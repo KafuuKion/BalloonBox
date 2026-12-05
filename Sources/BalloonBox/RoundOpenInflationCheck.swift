@@ -343,15 +343,20 @@ enum RoundOpenInflationCheck {
                 }
                 revision = shown.revision
             }
-            // The first frame the box stands still in a dent after the wall has carried it.
+            // The frame from which the box stands still in a dent after the wall has carried it.
             var settled: (frame: Int, dent: OpenBalloon.Dent, prop: SceneObject)?
             var frame = 0
             costs.removeAll()
             let dropCrossed = try await run(240, costs: &costs, each: {
                 frame += 1
                 countCarried()
-                if settled == nil, carried > 0, let prop = scene.workspaceObject(box), prop.velocity == .zero,
-                   prop.angularVelocity == .zero, let dent = balloon.shown.dent, dent.air == normal {
+                guard let prop = scene.workspaceObject(box) else { return }
+                let still = prop.velocity == .zero && prop.angularVelocity == .zero
+                // A bounce stops it for a moment at its lowest point; only a stop it does not leave counts.
+                if let s = settled, !still || s.prop.position != prop.position || s.prop.rotationDegrees != prop.rotationDegrees {
+                    settled = nil
+                }
+                if settled == nil, carried > 0, still, let dent = balloon.shown.dent, dent.air == normal {
                     settled = (frame, dent, prop)
                 }
             })
@@ -416,6 +421,13 @@ enum RoundOpenInflationCheck {
                     || -down.rise < 0.5 * -down.wall {
                     failures.append("a free prop resting on the wall does not ride it as the gas changes")
                 }
+            } else if carried > 0, balloon.shown.dent == nil, abs(bottom - wallTop) <= 0.0005 {
+                // The first steps dented the wall, then it gave way under the box (it would fold): from there it holds
+                // the box as the rigid wall does (BB-D36).
+                lines.append(String(format: "- free box (0.343 kg) dropped 5 mm onto the top of the Normal wall, moved by the wall's solve as a body (BB-D39): it dented the wall, which then gave way under it (it would fold or buckle), so from there the wall holds it as the rigid wall does; after %d frames its bottom is %+.4f mm from the undented top, turned %.2f°; %@; frames crossing the wall %d; pause found no crossing %@; main-actor time per frame %@",
+                                    frame, (bottom - wallTop) * 1000, tilt, solveText, dropCrossed, restClear ? "yes" : "NO",
+                                    costSummary(dropCosts)))
+                if dropCrossed > 0 || !restClear { failures.append("a free prop the wall gave way under does not rest on it") }
             } else if carried > 0 {
                 lines.append(String(format: "- free box (0.343 kg) dropped 5 mm onto the top of the Normal wall, moved by the wall's solve as a body (BB-D39): it dented the wall and then tipped off the ridge (after %d frames turned %.0f°, its bottom %.0f mm above the floor); %@; frames crossing the wall %d; pause found no crossing %@; main-actor time per frame %@",
                                     frame, tilt, bottom * 1000, solveText, dropCrossed, restClear ? "yes" : "NO", costSummary(dropCosts)))
