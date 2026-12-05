@@ -861,6 +861,70 @@ struct ImportedRigidContact: Sendable {
         return odd
     }
 
+    /// The rest surface's nearest point to `point` within the squared distance `limit`, with the normal of the face it
+    /// lies on as wound (outward on an inflatable's wall, BB-D33).
+    func nearestFace(to point: Point, limit: Double) -> (point: Point, normal: Point, squared: Double)? {
+        nearest(to: point, limit: limit)
+    }
+
+    /// Each face of the rest surface within `radius` of `point`: its nearest point there and its normal as wound.
+    func faces(near point: Point, radius: Double) -> [(point: Point, normal: Point)] {
+        guard radius > 0, radius.isFinite, !nodes.isEmpty else { return [] }
+        let limit = radius * radius
+        var found: [(point: Point, normal: Point)] = []
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.distanceSquared(to: point) <= limit else { continue }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range where triangles[face].bounds.distanceSquared(to: point) <= limit {
+                    let triangle = self[face]
+                    let nearest = triangle.nearest(to: point)
+                    if simd_length_squared(nearest - point) <= limit { found.append((nearest, triangle.normal)) }
+                }
+            }
+        }
+        return found
+    }
+
+    /// Where the segment from `start` to `end` crosses the rest surface, as fractions of the way along it, in order; a
+    /// crossing through an edge or vertex shared by several faces once.
+    func crossings(from start: Point, to end: Point) -> [Double] {
+        guard !nodes.isEmpty else { return [] }
+        let direction = end - start
+        let padding = Point(repeating: 8 * simd_reduce_max(simd_max(simd_abs(start), simd_abs(end))).ulp)
+        var cuts: [Double] = []
+        var stack = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard node.bounds.crossesSegment(from: start, along: direction, before: 1, padding: padding) else { continue }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range where triangles[face].bounds.crossesSegment(from: start, along: direction, before: 1,
+                                                                                  padding: padding) {
+                    if let t = self[face].intersection(from: start, direction: direction), t > 0, t < 1 { cuts.append(t) }
+                }
+            }
+        }
+        cuts.sort()
+        var merged: [Double] = []
+        for cut in cuts where merged.last.map({ cut - $0 > 16 * max(cut.ulp, $0.ulp) }) ?? true { merged.append(cut) }
+        return merged
+    }
+
+    /// Whether the ray from `point` along `direction` crosses the rest surface an odd number of times.
+    func crossesOddly(from point: Point, along direction: Point) -> Bool {
+        guard !nodes.isEmpty else { return false }
+        var scratch = RayCrossingScratch()
+        return oddCrossings(from: point, direction: direction, in: .rest, placementMaterialOnly: false,
+                            staticFacePadding: nil, scratch: &scratch)
+    }
+
     func sphereContact(at center: Point, radius: Double) -> Contact? {
         guard radius > 0, radius.isFinite else { return nil }
         let inside = encloses(center)

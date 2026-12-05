@@ -107,7 +107,8 @@ enum OffscreenCommands {
 
         // Physics, imported models and membranes.
         case "--offscreen-prop-rigid-interaction-check":
-            try PropRigidInteractionCheck.run()
+            guard arguments.count <= 3 else { usage("--offscreen-prop-rigid-interaction-check [round-v11-handoff.zip|folder]") }
+            try await PropRigidInteractionCheck.run(round: arguments.count == 3 ? url(2) : nil)
         case "--offscreen-round-open-check":
             guard arguments.count == 4 else { usage("--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory>") }
             try await RoundOpenInflationCheck.run(source: url(2), output: url(3))

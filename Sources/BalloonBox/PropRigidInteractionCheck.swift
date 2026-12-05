@@ -6,11 +6,108 @@ import simd
 enum PropRigidInteractionCheck {
     private static let step: Float = 1 / 120
 
-    static func run() throws {
+    /// `round`: the Round v11 handoff, for the props inside its cavity (BB-D48).
+    static func run(round: URL?) async throws {
         try checkFixedPush()
         try checkFreeImpact()
         try checkBoxSupport()
         try checkPhysicsSwitch()
+        if let round {
+            try await checkInsideInflatable(round)
+        } else {
+            print("Props inside an inflatable: skipped, give the Round v11 handoff to run it.")
+        }
+    }
+
+    /// BB-D48: a free 97 mm box (set off the axis) and a 100 mm sphere, each let go at rest in the middle of a Round's
+    /// Normal cavity with the gas held there, fall in the rigid step onto the wall's inner side and rest on it. No frame
+    /// crosses the wall, and each ends inside it (by the winding number, not the step's own test). The step alone: the
+    /// dent solve that carries a prop the wall holds up (BB-D39) is not run.
+    private static func checkInsideInflatable(_ url: URL) async throws {
+        let balloon = try await OpenBalloon.load(from: url)
+        let scene = makeScene()
+        let balloonID = scene.placeOpenBalloon(balloon)
+        let open = try object(balloonID, in: scene)
+        let wall = try OffscreenCheck.value(balloon.contactSurface(air: try OffscreenCheck.value(open.inflation?.air, "gas")),
+                                            "the Normal contact wall")
+        let frame = MembranePose(open)
+        let root = wall.nodes[0].bounds
+        let middle = open.position + (root.lower + root.upper) / 2
+        func winding(at point: SIMD3<Double>) -> Double {
+            var total = 0.0
+            for face in wall.triangles.indices {
+                let t = wall[face]
+                let a = t.a - point, b = t.b - point, c = t.c - point
+                let (la, lb, lc) = (simd_length(a), simd_length(b), simd_length(c))
+                total += 2 * atan2(simd_dot(a, simd_cross(b, c)),
+                                   la * lb * lc + simd_dot(a, b) * lc + simd_dot(b, c) * la + simd_dot(c, a) * lb)
+            }
+            return total / (4 * .pi)
+        }
+        for (primitive, start) in [(SceneState.Primitive.box, middle + [0.03, 0, 0.02]), (.sphere, middle)] {
+            let propID = scene.add(primitive)
+            scene.setSize(primitive == .box ? [0.097, 0.097, 0.097] : [0.1, 0.1, 0.1], for: propID)
+            scene.setPosition(start, for: propID)
+            scene.setFixed(false, for: propID)
+            var objects = [open, try object(propID, in: scene)]
+            let size = objects[1].size
+            let shape = PropRigidDynamics.finitePlacementMesh(for: objects[1])
+            func local() -> (centre: SIMD3<Double>, rotation: simd_quatd) {
+                let pose = MembranePose(objects[1])
+                return (frame.local(pose.origin), frame.rotation.inverse * pose.rotation)
+            }
+            func crosses() -> Bool {
+                let (centre, rotation) = local()
+                guard let shape else { return wall.hasPlacementPenetration(at: centre, sphereRadius: Double(size.x) / 2) }
+                return wall.hasPlacementPenetration(with: shape, obstacleOrigin: centre, obstacleRotation: rotation)
+            }
+            let startsInside = winding(at: local().centre)
+            var crossed = 0
+            var second = objects[1]
+            for tick in 1...360 {
+                PropRigidDynamics.advance(&objects, step: step, manipulatedID: nil)
+                if crosses() { crossed += 1 }
+                if tick == 240 { second = objects[1] }
+            }
+            let prop = objects[1]
+            let (centre, rotation) = local()
+            // How near the prop comes to the wall: the box's edges, every half millimetre, and the wall's vertices to the
+            // box; the sphere's surface.
+            var clearance = Double.infinity
+            if primitive == .box {
+                let half = SIMD3<Double>(size) / 2
+                func corner(_ index: Int) -> SIMD3<Double> {
+                    centre + rotation.act(SIMD3(index & 1 == 0 ? -half.x : half.x, index & 2 == 0 ? -half.y : half.y,
+                                                index & 4 == 0 ? -half.z : half.z))
+                }
+                for first in 0..<8 {
+                    for bit in [1, 2, 4] where first & bit == 0 {
+                        for sample in 0...194 {
+                            let point = corner(first) + Double(sample) / 194 * (corner(first | bit) - corner(first))
+                            if let hit = wall.nearestFace(to: point, limit: 1) { clearance = min(clearance, sqrt(hit.squared)) }
+                        }
+                    }
+                }
+                for index in wall.vertexIndices(near: centre, radius: simd_length(half) + 0.001) {
+                    let inBox = rotation.inverse.act(SIMD3<Double>(wall.surfaceVertices[index]) - centre)
+                    clearance = min(clearance, simd_length(inBox - simd_clamp(inBox, -half, half)))
+                }
+            } else {
+                clearance = (wall.nearestFace(to: centre, limit: 1).map { sqrt($0.squared) } ?? 1) - Double(size.x) / 2
+            }
+            let endsInside = winding(at: centre)
+            let fell = start.y - prop.position.y
+            let drift = simd_distance(prop.position, second.position)
+            let speed = simd_length(prop.velocity), spin = simd_length(prop.angularVelocity)
+            print(String(format: "Inside the Round's Normal wall, a free %@ let go at rest fell %.1f mm and after 3 s rests %.4f mm from the wall's inner side (winding number %.3f at the start, %.3f at the end), moving %.4f mm in the last second at %.5f m/s, %.5f rad/s; frames crossing the wall %d.",
+                         primitive == .box ? "97 mm box" : "100 mm sphere", fell * 1000, clearance * 1000, startsInside,
+                         endsInside, drift * 1000, speed, spin, crossed))
+            try OffscreenCheck.require(startsInside > 0.5 && endsInside > 0.5 && crossed == 0,
+                                       "a free prop inside an inflatable's wall stays inside it without crossing it")
+            try OffscreenCheck.require(fell > 0.05 && clearance < 0.0005 && drift < 0.0001 && speed < 0.001 && spin < 0.01,
+                                       "a free prop inside an inflatable's wall falls onto its inner side and rests there")
+            scene.removeObjectsFromScene([propID])
+        }
     }
 
     private static func checkFixedPush() throws {
