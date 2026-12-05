@@ -3,40 +3,12 @@ import Observation
 import QuartzCore
 import SwiftUI
 
-struct ObjectCoordinateField<Value: BinaryFloatingPoint>: View {
-    let name: String
-    let value: Value
-    let onCommit: (Value) -> Void
-    @Environment(\.locale) private var locale
-    @FocusState private var isFocused: Bool
-    @State private var draft = ObjectCoordinateDraft<Value>()
-
-    var body: some View {
-        TextField(name, text: Binding(
-            get: { draft.display(value, focused: isFocused, locale: locale) },
-            set: {
-                if isFocused { draft.replace($0, current: value, locale: locale) }
-            }
-        ))
-        .monospacedDigit()
-        .focused($isFocused)
-        .onSubmit(commit)
-        .onExitCommand {
-            if isFocused { draft = ObjectCoordinateDraft() }
-        }
-        .onChange(of: isFocused) { _, focused in
-            if !focused { commit() }
-        }
-    }
-
-    private func commit() {
-        if let edited = draft.finish(current: value, locale: locale) { onCommit(edited) }
-    }
-}
-
 // The visible rounded summary is never a coordinate edit.
 struct ObjectCoordinateDraft<Value: BinaryFloatingPoint> {
     private var input: String?
+
+    /// Whether text was typed that is not yet committed or discarded.
+    var hasInput: Bool { input != nil }
 
     func display(_ value: Value, focused: Bool, locale: Locale) -> String {
         if let input { return input }
@@ -66,8 +38,9 @@ struct ObjectCoordinateDraft<Value: BinaryFloatingPoint> {
 
 /// A coordinate that a drag or a running step changes on every frame. The field reads the live
 /// value itself, as the viewport applies poses, so a moving object re-evaluates no SwiftUI view and
-/// re-measures no layout. Display, parsing and commits follow `ObjectCoordinateField`: the rounded
-/// summary while idle, full precision while focused, Return or leaving the field commits, Esc reverts.
+/// re-measures no layout. The rounded summary shows while idle, full precision while focused; Return or leaving the
+/// field commits, as editing ends, so a value typed before a click that changes the selection still reaches its owner;
+/// Esc reverts.
 struct LiveCoordinateField: NSViewRepresentable {
     /// What the field shows. A new identity discards a draft and observes the new value.
     let identity: AnyHashable
@@ -179,6 +152,10 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         refresh.stop()
     }
 
+    /// Whether the field holds typed text it has not committed. Without it, undo and redo go to the project, as in an
+    /// inspector: after Return the field stays focused, and the next ⌘Z takes back the value just committed.
+    var holdsTypedValue: Bool { draft.hasInput }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         refresh.windowWillChange()
@@ -240,7 +217,7 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
-        // Esc discards the typed value and keeps the field focused, like `ObjectCoordinateField`.
+        // Esc discards the typed value and keeps the field focused.
         draft = ObjectCoordinateDraft()
         showFocused()
         return true
