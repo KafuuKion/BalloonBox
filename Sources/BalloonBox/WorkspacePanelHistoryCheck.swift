@@ -16,8 +16,7 @@ enum WorkspacePanelHistoryCheck {
         }
         let viewport = pane(FocusView())
         let controller = WorkspacePanelController(scene: pane(), viewport: viewport, inspector: pane(),
-                                                  autosaveName: "BalloonBox.Check.\(UUID())")
-        controller.splitView.autosaveName = nil
+                                                  legacyAutosaveName: nil)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 780),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.contentViewController = controller
@@ -36,7 +35,8 @@ enum WorkspacePanelHistoryCheck {
         try OffscreenCheck.require(window.makeFirstResponder(viewport.view) && window.firstResponder === viewport.view,
                                    "focus the actual viewport pane in the hidden window")
         func shortcutAction() throws {
-            let action = #selector(NSSplitViewController.toggleSidebar(_:))
+            // The menu bar's sidebar command reaches the floating panels through the responder chain.
+            let action = #selector(WorkspacePanelController.toggleSidebar(_:))
             try OffscreenCheck.require(window.firstResponder?.tryToPerform(action, with: nil) == true,
                                        "route the native sidebar action from the focused pane")
         }
@@ -91,14 +91,13 @@ enum WorkspacePanelHistoryCheck {
                 result.view = NSView()
                 return result
             }
-            let result = WorkspacePanelController(scene: pane(), viewport: pane(), inspector: pane(), autosaveName: nil)
+            let result = WorkspacePanelController(scene: pane(), viewport: pane(), inspector: pane(), legacyAutosaveName: nil)
             actions.controller = result
             resize(result, to: width)
             return result
         }
         func resize(_ controller: WorkspacePanelController, to width: CGFloat) {
             controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 780)
-            controller.splitView.adjustSubviews()
             controller.view.layoutSubtreeIfNeeded()
         }
 
@@ -122,10 +121,10 @@ enum WorkspacePanelHistoryCheck {
         let reopened = WorkspaceLayoutPresets(preferences: preferences)
         let second = WorkspacePanelActions(presets: reopened)
         let secondController = controller(for: second, width: 850)
-        let narrowInspector = secondController.splitViewItems[2].viewController.view.frame.width
+        let narrowInspector = secondController.displayedWidth(of: .inspector)
         resize(secondController, to: 1200)
-        let wideScene = secondController.splitViewItems[0].viewController.view.frame.width
-        let wideInspector = secondController.splitViewItems[2].viewController.view.frame.width
+        let wideScene = secondController.scenePanel.glassFrame.width
+        let wideInspector = secondController.inspectorPanel.glassFrame.width
         try OffscreenCheck.require(reopened.presets == library.presets && second.layout == wide &&
                                    narrowInspector < 350 && abs(wideScene - 260) < 2 && abs(wideInspector - 350) < 2 &&
                                    secondController.view.window == nil && firstController.view.window == nil,
