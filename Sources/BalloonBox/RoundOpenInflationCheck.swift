@@ -1025,6 +1025,10 @@ enum RoundOpenInflationCheck {
         var revision = balloon.shown.revision
         var solves: [Double] = []
         var risingTimes: [Date] = [], risingDents: [OpenBalloon.Dent] = []
+        // Every gas published is a new wall shown, dented or not (BX-49); `held` times those from the first dent to the
+        // first gas after it that is not a dent the wall holds (one it gives way into, or the wall shown undented).
+        var published: [Date] = [], held: [Date] = [], heldUntil: Double?
+        var lastAir = scene.workspaceObject(id)?.inflation?.air
         while frames < 1800, scene.workspaceObject(id)?.inflation?.air != maxAir {
             let begin = Date()
             scene.advance(by: 1.0 / 120)
@@ -1038,6 +1042,17 @@ enum RoundOpenInflationCheck {
                 risingDents.append(dent)
             }
             revision = shown.revision
+            if let air = scene.workspaceObject(id)?.inflation?.air, air != lastAir {
+                published.append(Date())
+                lastAir = air
+                if heldUntil == nil {
+                    if let dent = shown.dent, dent.air == air, !dent.result.gaveWay {
+                        held.append(Date())
+                    } else if !held.isEmpty {
+                        heldUntil = air
+                    }
+                }
+            }
             try await Task.sleep(for: .milliseconds(8))
         }
         let risingProfile = profile()
@@ -1090,8 +1105,10 @@ enum RoundOpenInflationCheck {
             let midway = risingDents[risingDents.count / 2]
             risingReference = String(format: "; the last dent's fresh solve gives way, so at %.3f L, mid-way", midway.air * 1000) + reference(midway)
         }
-        lines.append(String(format: "- pumping into the fixed box (BX-34): %d dents shown, %.1f per second from the first to the last; each %@",
-                            risingDents.count, rate(risingTimes), solveSummary(risingDents)) + risingReference + risingProfile)
+        let heldEnd = heldUntil.map { String(format: " until %.3f L", $0 * 1000) } ?? " to the end"
+        lines.append(String(format: "- pumping into the fixed box (BX-34): %d dents shown, %.1f per second from the first to the last; each %@; walls shown (a gas published, dented or not) %d, %.1f per second; dents the wall holds %d, %.1f per second%@",
+                            risingDents.count, rate(risingTimes), solveSummary(risingDents), published.count, rate(published),
+                            held.count, rate(held), heldEnd) + risingReference + risingProfile)
         if reached != maxAir || risingClear == endCrosses || (dent.map { $0.result.depth < 0.01 } ?? !endCrosses) || !released {
             failures.append("a fixed prop over the rising wall holds the gas, or does not dent it")
         }

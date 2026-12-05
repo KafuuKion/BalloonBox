@@ -1477,6 +1477,9 @@ private final class Topology: @unchecked Sendable {
     let isActive: [Bool]
     let pattern: Pattern
     let factorizer: Factorizer
+    /// The damping the last climb past a refused one ended at (BB-D50), where the next looks first; only how many
+    /// factorizations a climb takes depends on it. Used with the factorizer, one solve at a time.
+    var climbed = 0.0
     /// Per active triangle and node pair n·3+m with both in the region and kₙ > kₘ, kₙ's place among kₘ's upper
     /// neighbours.
     let places: [Int32]
@@ -2620,27 +2623,50 @@ private struct DentContext {
                 }
                 return step
             }
-            // The first step takes the least damping on the ladder (0, then 1e-8 up tenfold) whose matrix is taken, as
-            // climbing it from 0 does, but after 0 looks where the last solve's first step ended (`guess`), as interior-
-            // point solvers start their inertia correction from the last one (IPOPT); pumped on, the next ends there too
-            // (BB-D37). Refused one rung below `guess`, every lower rung is refused too, so `guess` is next; taken there,
-            // the rungs below it are tried down until one is refused.
-            var known: (damping: Double, step: [Double])?
-            if iterations == 1, guess > 0 {
-                var rungs = [0.0]
-                while rungs.last! < guess { rungs.append(raised(rungs.last!)) }
-                let top = rungs.count - 1
-                if let undamped = tried(0) {
-                    known = (0, undamped)
-                } else if top > 1, let below = tried(rungs[top - 1]) {
-                    known = (rungs[top - 1], below)
-                    var rung = top - 2
-                    while rung > 0, let lower = tried(rungs[rung]) {
-                        known = (rungs[rung], lower)
-                        rung -= 1
-                    }
+            // Past a refused damping the step takes the next taken one up the climb from it (`raised` over and over, below
+            // 1e9), the rung climbing it one at a time would end at. Refusal being monotone in damping, that rung is
+            // found by an unbounded search instead (Bentley and Yao 1976), in a few factorizations rather than one a
+            // rung: the rung below `hint` first (refused, so is every rung below), then galloping up from `hint`, or
+            // else no damping and bisection below it. `refused` is the highest rung known refused, -1 if none.
+            func climb(from d: Double, hint: Double, refused known: Int) -> (damping: Double, step: [Double])? {
+                var rungs = [d]
+                while raised(rungs[rungs.count - 1]) < 1e9 { rungs.append(raised(rungs[rungs.count - 1])) }
+                var refused = known, taken = rungs.count, steps: [Int: [Double]] = [:]
+                func probe(_ i: Int) {
+                    if let step = tried(rungs[i]) { steps[i] = step; taken = Swift.min(taken, i) } else { refused = Swift.max(refused, i) }
                 }
-                damping = known?.damping ?? rungs[top]
+                let h = Swift.max(hint > 0 ? rungs.firstIndex { $0 >= hint } ?? rungs.count - 1 : 0, refused + 1)
+                if h - 1 > refused { probe(h - 1) }
+                if taken == rungs.count {
+                    // Up from the hint 1, 2, 4… rungs at a time, the top rung last.
+                    var i = h, gap = 1
+                    while taken == rungs.count && refused < rungs.count - 1 {
+                        probe(Swift.min(i, rungs.count - 1))
+                        i += gap
+                        gap *= 2
+                    }
+                } else if refused < 0 && taken > 0 {
+                    probe(0)
+                }
+                while taken < rungs.count && taken - refused > 1 { probe((refused + taken) / 2) }
+                guard taken < rungs.count else { return nil }
+                topology.climbed = rungs[taken]
+                return (rungs[taken], steps[taken]!)
+            }
+            // The first step takes the least damping on the ladder (0, then 1e-8 up tenfold) whose matrix is taken, as
+            // climbing it from 0 does, but looks first where the last solve's first step ended (`guess`), as interior-
+            // point solvers start their inertia correction from the last one (IPOPT); pumped on, the next ends there too
+            // (BB-D37). With no guess no damping is tried first, then where the last climb ended.
+            var known: (damping: Double, step: [Double])?
+            if iterations == 1 {
+                if guess > 0 {
+                    known = climb(from: 0, hint: guess, refused: -1)
+                } else if let undamped = tried(0) {
+                    known = (0, undamped)
+                } else {
+                    known = climb(from: 0, hint: topology.climbed, refused: 0)
+                }
+                damping = known?.damping ?? 1e9
             }
             var accepted = false
             while damping < 1e9 {
@@ -2649,9 +2675,12 @@ private struct DentContext {
                     step = known.step
                 } else if let taken = tried(damping) {
                     step = taken
-                } else {
-                    damping = raised(damping)
+                } else if let next = climb(from: damping, hint: topology.climbed, refused: 0) {
+                    known = next
+                    damping = next.damping
                     continue
+                } else {
+                    break
                 }
                 known = nil
                 let slope = dot(step, current)
