@@ -917,10 +917,48 @@ struct ImportedRigidContact: Sendable {
                 }
             }
         }
-        cuts.sort()
+        return Self.merged(cuts)
+    }
+
+    /// `crossings(from:to:)` looked for among `faces` alone: the same when they hold every face whose bounds the segment
+    /// crosses, as a face's bounds lie within those of each node above it, so the segment crosses those too.
+    func crossings(from start: Point, to end: Point, among faces: ArraySlice<Int>) -> [Double] {
+        let direction = end - start
+        let padding = Point(repeating: 8 * simd_reduce_max(simd_max(simd_abs(start), simd_abs(end))).ulp)
+        var cuts: [Double] = []
+        for face in faces where triangles[face].bounds.crossesSegment(from: start, along: direction, before: 1, padding: padding) {
+            if let t = self[face].intersection(from: start, direction: direction), t > 0, t < 1 { cuts.append(t) }
+        }
+        return Self.merged(cuts)
+    }
+
+    /// Cuts in order, one of those closer than rounding.
+    private static func merged(_ cuts: [Double]) -> [Double] {
+        guard cuts.count > 1 else { return cuts }
+        let cuts = cuts.sorted()
         var merged: [Double] = []
         for cut in cuts where merged.last.map({ cut - $0 > 16 * max(cut.ulp, $0.ulp) }) ?? true { merged.append(cut) }
         return merged
+    }
+
+    /// Appends each face of the rest surface whose bounds meet the box from `lower` to `upper`; `stack` is scratch.
+    func appendFaces(meeting lower: Point, _ upper: Point, to faces: inout [Int], stack: inout [Int]) {
+        guard !nodes.isEmpty else { return }
+        func meets(_ bounds: Bounds) -> Bool {
+            simd_reduce_max(Point(bounds.lower) - upper) <= 0 && simd_reduce_max(lower - Point(bounds.upper)) <= 0
+        }
+        stack.removeAll(keepingCapacity: true)
+        stack.append(0)
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard meets(node.bounds) else { continue }
+            if let children = node.children {
+                stack.append(children.x)
+                stack.append(children.y)
+            } else {
+                for face in node.range where meets(triangles[face].bounds) { faces.append(face) }
+            }
+        }
     }
 
     /// Whether the ray from `point` along `direction` crosses the rest surface an odd number of times.
