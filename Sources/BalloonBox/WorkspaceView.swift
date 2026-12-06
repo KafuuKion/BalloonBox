@@ -650,6 +650,8 @@ struct BalloonWorkspaceView: View {
     /// False when the user cancels the panel. `incoming` is a project about to replace this one, which the save must not overwrite.
     private func saveCurrentProject(choosingFile: Bool,
                                     protecting incoming: SceneDocumentPanels.ProjectFile? = nil) async throws -> Bool {
+        // ⌘S while a field still holds a typed value saves that value, as the field shows it (BX-21).
+        LiveCoordinateTextField.commitPendingEdits()
         let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         var chosen = choosingFile ? nil : inPlaceProjectSave(for: document)
         if chosen == nil { chosen = await chooseProjectSave(for: document) }
@@ -682,6 +684,7 @@ struct BalloonWorkspaceView: View {
     /// Compared with the last open or save, or with the starting scene of a window that has never had a file.
     /// A playing motion is not a change; pausing it on another frame or scrubbing is.
     private func hasUnsavedProjectChanges() -> Bool {
+        LiveCoordinateTextField.commitPendingEdits()
         state.sceneHistory?.finishGesture()
         let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout,
                                                      holdingPlayback: true)
@@ -779,6 +782,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func prepareProjectReload() async throws -> Bool {
+        LiveCoordinateTextField.commitPendingEdits()
         let current = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         // A saved copy keeps the frame on screen; whether anything changed ignores a playing motion.
         let edited = try state.projectSession.savedDocument != state.makeProjectDocument(
