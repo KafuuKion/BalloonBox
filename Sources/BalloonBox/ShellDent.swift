@@ -1326,11 +1326,32 @@ extension ShellDent {
             hi[1][0] -= 1 / jj
             hi[0][1] -= 1 / jj
             hi[2][2] += 2 / jj
+            // The Hessian is the constitutive part ∂C/∂x · (w2·∇I1∇I1ᵀ + w1·∂²I1/∂C²) · ∂C/∂xᵀ, positive semidefinite (w1
+            // and w2 are positive, and 1/J is convex in C), plus the initial-stress part w1·(S ⊗ I) over the triangle's
+            // two directions, S = 2(I − C⁻¹/J). Under compression (a fold squeezed flat, a triangle crushed against a
+            // prop) S has a negative principal stress whose curvature can outweigh the membrane's a millionfold, and the
+            // damping it calls for (BB-D37) stalls the whole wall. So S's negative principal stresses are dropped, as
+            // tension-field membranes drop compression, which makes each triangle's Hessian positive semidefinite as
+            // projected Newton makes each element's (Teran et al. 2005, as IPC does): the gradient stays exact, and a
+            // triangle in tension is unchanged.
+            var s11 = 2 * di.x, s22 = 2 * di.y, s12 = di.z
+            if !(s11 + s22 >= 0 && s11 * s22 - s12 * s12 >= 0) {
+                let mean = (s11 + s22) / 2, radius = ((s11 - s22) * (s11 - s22) / 4 + s12 * s12).squareRoot()
+                let top = mean + radius
+                // The eigenvector of the larger eigenvalue, from the better-conditioned row.
+                let e = s11 >= s22 ? SIMD2(top - s22, s12) : SIMD2(s12, top - s11)
+                if top <= 0 || simd_length(e) == 0 {
+                    (s11, s22, s12) = (0, 0, 0)
+                } else {
+                    let u = simd_normalize(e)
+                    (s11, s22, s12) = (top * u.x * u.x, top * u.y * u.y, top * u.x * u.y)
+                }
+            }
             for n in 0..<3 {
                 let dn = pick(n, d0, d1, d2), gn = pick(n, g0, g1, g2)
                 for m in 0..<3 {
                     let dm = pick(m, d0, d1, d2), gm = pick(m, g0, g1, g2)
-                    let sw = di.x * 2 * a[n] * a[m] + di.y * 2 * b[n] * b[m] + di.z * (a[n] * b[m] + b[n] * a[m])
+                    let sw = s11 * a[n] * a[m] + s22 * b[n] * b[m] + s12 * (a[n] * b[m] + b[n] * a[m])
                     let outer = simd_double3x3(columns: (gn * gm.x, gn * gm.y, gn * gm.z))
                     hessian[3 * n + m] = w2 * outer + w1 * (dn * hi * dm.transpose + sw * matrix_identity_double3x3)
                 }
@@ -1445,12 +1466,17 @@ private final class Factorizer: @unchecked Sendable {
     private var numeric: SparseOpaqueFactorization_Double?
     private let lock = NSLock()
 
-    init(pattern: Pattern) {
-        n = pattern.unknownCount
-        starts = .allocate(capacity: pattern.columnStarts.count)
-        starts.initialize(from: pattern.columnStarts, count: pattern.columnStarts.count)
-        rows = .allocate(capacity: pattern.rowIndices.count)
-        rows.initialize(from: pattern.rowIndices, count: pattern.rowIndices.count)
+    convenience init(pattern: Pattern) {
+        self.init(unknowns: pattern.unknownCount, columnStarts: pattern.columnStarts, rowIndices: pattern.rowIndices)
+    }
+
+    /// Over a lower-triangular pattern, each column's rows ascending.
+    init(unknowns: Int, columnStarts: [Int], rowIndices: [Int32]) {
+        n = unknowns
+        starts = .allocate(capacity: columnStarts.count)
+        starts.initialize(from: columnStarts, count: columnStarts.count)
+        rows = .allocate(capacity: rowIndices.count)
+        rows.initialize(from: rowIndices, count: rowIndices.count)
         let options = SparseSymbolicFactorOptions(control: SparseDefaultControl, orderMethod: SparseOrderMetis, order: nil,
                                                   ignoreRowsAndColumns: nil, malloc: { malloc($0) }, free: { free($0) },
                                                   reportError: nil)
@@ -1515,6 +1541,105 @@ private final class Factorizer: @unchecked Sendable {
     }
 }
 
+/// A region's pattern widened by the wall's contact with itself (BX-53). A self pair joins a node and a triangle, or two
+/// edges, that the mesh does not couple, and its whole Gauss–Newton block needs entries between them, as IPC assembles a
+/// contact pair's Hessian over all its nodes (Li et al. 2020). The couplings are those of the pairs in reach when it was
+/// made; as IPC implementations analyse the pattern again when the contact set changes, it is made anew, with its
+/// symbolic factorization, only when a system has a coupling it lacks (`Topology.contactPattern`).
+private final class ContactPattern: @unchecked Sendable {
+    /// Each coupling's lower local node in the upper 32 bits and its higher in the lower 32, ascending.
+    let couplings: [UInt64]
+    /// Per slot of the region's pattern, its slot here.
+    private let meshSlots: [Int32]
+    /// Per coupling and column of its lower node, the slot of the higher node's first row.
+    private let extraSlots: [Int32]
+    private let count: Int
+    let factorizer: Factorizer
+
+    init(mesh: Pattern, couplings: [UInt64]) {
+        self.couplings = couplings
+        let nodes = mesh.upper.count
+        var extra = [[Int32]](repeating: [], count: nodes)
+        for (e, key) in couplings.enumerated() { extra[Int(key >> 32)].append(Int32(e)) }
+        var starts = [0], rows: [Int32] = []
+        rows.reserveCapacity(mesh.rowIndices.count + 9 * couplings.count)
+        var meshSlots = [Int32](repeating: -1, count: mesh.rowIndices.count)
+        var extraSlots = [Int32](repeating: -1, count: 3 * couplings.count)
+        // Each node column as the region's (its own block, its higher neighbours, the props' rows), with the higher nodes
+        // of its couplings merged in among the neighbours, so the rows stay ascending.
+        for k in 0..<nodes {
+            let up = mesh.upper[k], ex = extra[k]
+            for c in 0..<3 {
+                var slot = mesh.columnStarts[3 * k + c]
+                for r in c..<3 {
+                    meshSlots[slot] = Int32(rows.count)
+                    rows.append(Int32(3 * k + r))
+                    slot += 1
+                }
+                var i = 0, j = 0
+                while i < up.count || j < ex.count {
+                    let a = i < up.count ? up[i] : .max
+                    let b = j < ex.count ? Int32(truncatingIfNeeded: couplings[Int(ex[j])] & 0xFFFF_FFFF) : .max
+                    if a < b {
+                        for r in 0..<3 {
+                            meshSlots[slot] = Int32(rows.count)
+                            rows.append(3 * a + Int32(r))
+                            slot += 1
+                        }
+                        i += 1
+                    } else {
+                        extraSlots[3 * Int(ex[j]) + c] = Int32(rows.count)
+                        for r in 0..<3 { rows.append(3 * b + Int32(r)) }
+                        j += 1
+                    }
+                }
+                for m in 0..<mesh.shiftRows {
+                    meshSlots[slot] = Int32(rows.count)
+                    rows.append(Int32(mesh.nodeUnknowns + m))
+                    slot += 1
+                }
+                starts.append(rows.count)
+            }
+        }
+        for column in mesh.nodeUnknowns..<mesh.unknownCount {
+            for slot in mesh.columnStarts[column]..<mesh.columnStarts[column + 1] {
+                meshSlots[slot] = Int32(rows.count)
+                rows.append(mesh.rowIndices[slot])
+            }
+            starts.append(rows.count)
+        }
+        self.meshSlots = meshSlots
+        self.extraSlots = extraSlots
+        count = rows.count
+        factorizer = profiled("symbolic") { Factorizer(unknowns: mesh.unknownCount, columnStarts: starts, rowIndices: rows) }
+    }
+
+    /// The place of `key` among the couplings, nil if absent.
+    func index(_ key: UInt64) -> Int? {
+        var low = 0, high = couplings.count
+        while low < high {
+            let middle = (low + high) / 2
+            if couplings[middle] < key { low = middle + 1 } else { high = middle }
+        }
+        return low < couplings.count && couplings[low] == key ? low : nil
+    }
+
+    /// The values over this pattern: the region's `mesh` values and the `blocks` (the higher node's rows, the lower's
+    /// columns), whose couplings this pattern has.
+    func values(mesh: [Double], blocks: [UInt64: simd_double3x3]) -> [Double] {
+        var merged = [Double](repeating: 0, count: count)
+        for (slot, value) in mesh.enumerated() { merged[Int(meshSlots[slot])] = value }
+        for (key, block) in blocks {
+            guard let e = index(key) else { continue }
+            for c in 0..<3 {
+                let first = Int(extraSlots[3 * e + c])
+                for r in 0..<3 { merged[first + r] = block[c][r] }
+            }
+        }
+        return merged
+    }
+}
+
 /// What solves over one region share at every gas: the region, its pattern and symbolic factorization, the triangles
 /// it moves, their Hessian slots and colours. Only the mesh's connectivity enters, so a new gas reuses them.
 private final class Topology: @unchecked Sendable {
@@ -1533,6 +1658,18 @@ private final class Topology: @unchecked Sendable {
     let places: [Int32]
     /// The active triangles (as indices into `active`) by colour: no two of one colour share a node.
     let colours: [[Int32]]
+    /// The pattern last widened by the wall's contact with itself, kept while the contact stays within it.
+    private var contact: ContactPattern?
+    private let contactLock = NSLock()
+
+    /// A pattern with every one of `couplings` (ascending): the last one while it has them all, else one made for these.
+    func contactPattern(covering couplings: [UInt64]) -> ContactPattern {
+        if let kept = contactLock.withLock({ contact }), couplings.allSatisfy({ kept.index($0) != nil }) { return kept }
+        let made = ContactPattern(mesh: pattern, couplings: couplings)
+        countProfiled("contact patterns", 1)
+        contactLock.withLock { contact = made }
+        return made
+    }
 
     init(model: ShellDent, region: [Int], blocks: [Int]) {
         let shell = model.shell
@@ -1723,6 +1860,10 @@ private struct DentContext {
         var forces: [SIMD3<Double>]
         /// The floor's push on the wall along its normal, newtons (BB-D49).
         var floorPush = 0.0
+        /// With the Hessian, the blocks of the wall's contact with itself between nodes the region's pattern does not
+        /// couple (`ContactPattern`): keyed by the lower local node (upper 32 bits) and the higher, the higher's rows
+        /// and the lower's columns.
+        var blocks: [UInt64: simd_double3x3] = [:]
     }
 
     /// A barrier pair: up to three membrane nodes, ∂d over each node's drawn position, and its obstacle.
@@ -2584,21 +2725,38 @@ private struct DentContext {
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * n[r] * n[c] } }
             }
         }
-        // The wall against itself (BX-53), the same barrier. Its pairs join nodes the pattern does not couple, so each
-        // node takes only its own block of the Gauss–Newton term (dropping a positive semidefinite rank-one term's
-        // off-diagonal blocks keeps it so): the gradient is exact and the step a little shorter than Newton's.
+        // The wall against itself (BX-53), the same barrier. Its Hessian is the Gauss–Newton term κ·b″·∇d∇dᵀ (positive
+        // semidefinite) over all the pair's nodes, as IPC assembles it: so Newton sees that two sheets pressed together
+        // move together. Between nodes the mesh couples it goes into the region's pattern, between the others into
+        // `blocks`, which widen it (`ContactPattern`).
         guard let selves = selfPairs(y, limit: ShellDent.reach) else { return nil }
         for pair in selves {
             let (b, b1, b2) = ShellDent.barrier(pair.distance)
             system.energy += weight * b
+            var k = SIMD4<Int32>(repeating: -1)
             for n in 0..<4 {
-                let k = Int(local[Int(pair.nodes[n])])
-                guard k >= 0 else { continue }
+                k[n] = local[Int(pair.nodes[n])]
+                guard k[n] >= 0 else { continue }
                 let g = pair.gradient(n)
-                for r in 0..<3 { system.gradient[3 * k + r] += weight * b1 * g[r] }
-                guard wantHessian else { continue }
-                let h = weight * b2
-                for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * g[r] * g[c] } }
+                for r in 0..<3 { system.gradient[3 * Int(k[n]) + r] += weight * b1 * g[r] }
+            }
+            guard wantHessian else { continue }
+            let h = weight * b2
+            for n in 0..<4 where k[n] >= 0 {
+                let gn = pair.gradient(n), kn = Int(k[n])
+                for m in 0..<4 where k[m] >= 0 && k[m] <= k[n] {
+                    let gm = pair.gradient(m), km = Int(k[m])
+                    if km == kn {
+                        for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * kn + c] + r - c] += h * gn[r] * gm[c] } }
+                    } else if model.adjacent(pair.nodes[n], pair.nodes[m]) {
+                        for c in 0..<3 {
+                            for r in 0..<3 { system.hessian[pattern.slot(3 * kn + r, 3 * km + c)] += h * gn[r] * gm[c] }
+                        }
+                    } else {
+                        system.blocks[UInt64(km) << 32 | UInt64(kn), default: simd_double3x3()]
+                            += h * simd_double3x3(columns: (gn * gm.x, gn * gm.y, gn * gm.z))
+                    }
+                }
             }
         }
         return constrained(system)
@@ -2681,6 +2839,8 @@ private struct DentContext {
                 system.volumeHessian[Int(slot)] = 0
             }
             for slot in prepared.unitSlots { system.hessian[Int(slot)] = 1 }
+            let held = prepared.held
+            system.blocks = system.blocks.filter { key, _ in !held[Int(key >> 32)] && !held[Int(key & 0xFFFF_FFFF)] }
         }
         return system
     }
@@ -2915,13 +3075,22 @@ private struct DentContext {
                 diagonalCount += 1
             }
             let diagonal = diagonalSum / Double(Swift.max(diagonalCount, 1))
+            let blocks = system.blocks
+            let widened = blocks.isEmpty ? nil : profiled("contact pattern") { topology.contactPattern(covering: blocks.keys.sorted()) }
             // The step at damping `d`, nil where the damped matrix with the gas's term is not positive definite (then a
             // descent direction is not certain). Damping adds to every diagonal, so a matrix refused at `d` is refused at
             // any less, and one taken at `d` at any more.
             func tried(_ d: Double) -> [Double]? {
                 var regularized = matrix
                 if d > 0 { for slot in pattern.diagonal { regularized[slot] += d * diagonal } }
-                guard let step = profiled("factor", { factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha) }),
+                let rhs = current.map { -$0 }
+                guard let step = profiled("factor", {
+                          if let widened {
+                              return widened.factorizer.solve(widened.values(mesh: regularized, blocks: blocks), rhs: rhs,
+                                                              u: system.volumeGradient, alpha: alpha)
+                          }
+                          return factorizer.solve(regularized, rhs: rhs, u: system.volumeGradient, alpha: alpha)
+                      }),
                       step.allSatisfy(\.isFinite), dot(step, current) < 0 else {
                     countProfiled("retries", 1)
                     return nil
@@ -3090,7 +3259,8 @@ private struct DentContext {
 
 #if DENT_PROFILE
 extension ShellDent {
-    /// Finite-difference check of the assembled Hessian (debug only).
+    /// Finite-difference check of the assembled Hessian (debug only). A compressed triangle's Hessian is projected
+    /// (`elastic`), so a wall with one differs there by design.
     func debugCheck(base: Base, obstacles: [Obstacle], contact: Bool) {
         var context = DentContext(model: self, base: base, obstacles: obstacles)
         context.kappa = 1e6
@@ -3103,7 +3273,7 @@ extension ShellDent {
         guard let system = context.assemble(state, hessian: true, contact: contact) else { return print("assemble failed") }
         let n = context.pattern.unknownCount
         let v = (0..<n).map { _ in Double.random(in: -1...1, using: &generator) }
-        func multiply(_ values: [Double]) -> [Double] {
+        func multiply(_ values: [Double], blocks: [UInt64: simd_double3x3] = [:]) -> [Double] {
             var out = [Double](repeating: 0, count: n)
             let p = context.pattern
             for column in 0..<n {
@@ -3113,9 +3283,18 @@ extension ShellDent {
                     if row != column { out[column] += values[slot] * v[row] }
                 }
             }
+            for (key, block) in blocks {
+                let low = 3 * Int(key >> 32), high = 3 * Int(key & 0xFFFF_FFFF)
+                for c in 0..<3 {
+                    for r in 0..<3 {
+                        out[high + r] += block[c][r] * v[low + c]
+                        out[low + c] += block[c][r] * v[high + r]
+                    }
+                }
+            }
             return out
         }
-        let hv = multiply(system.hessian), vv = multiply(system.volumeHessian)
+        let hv = multiply(system.hessian, blocks: system.blocks), vv = multiply(system.volumeHessian)
         let h = 1e-7
         func moved(_ sign: Double) -> DentContext.State {
             var s = state
