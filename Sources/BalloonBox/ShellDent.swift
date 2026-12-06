@@ -2710,7 +2710,10 @@ private struct DentContext {
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * g[r] * g[c] } }
                 if !held[k] { nodes[n] = Int32(k) }
             }
-            if wantHessian { system.selfTerms.append(SelfTerm(nodes: nodes, g: pair.g, weight: weight * b2)) }
+            // Only a term joining two free nodes adds blocks off the mesh's own (its own blocks are summed above).
+            if wantHessian && (0..<4).filter({ nodes[$0] >= 0 }).count >= 2 {
+                system.selfTerms.append(SelfTerm(nodes: nodes, g: pair.g, weight: weight * b2))
+            }
         }
         return constrained(system)
     }
@@ -3043,11 +3046,15 @@ private struct DentContext {
             // The step at damping `d`, nil where the damped matrix with the gas's term is not positive definite (then a
             // descent direction is not certain). Damping adds to every diagonal, so a matrix refused at `d` is refused at
             // any less, and one taken at `d` at any more.
+            // Whether the last step solved with the wall's whole contact with itself: where the coupled pattern's analysis
+            // fails, the mesh's own keeps only each node's block and creeps, so its short steps do not end the solve.
+            var whole = true
             func tried(_ d: Double) -> [Double]? {
                 var regularized = matrix
                 if d > 0 { for slot in pattern.diagonal { regularized[slot] += d * diagonal } }
                 // The wall's contact with itself couples nodes the mesh does not join (BB-D66).
                 let coupling = profiled("couple") { topology.coupling(for: system.selfTerms) }
+                whole = coupling != nil || system.selfTerms.isEmpty
                 guard let step = profiled("factor", {
                     if let coupling {
                         return coupling.factorizer.solve(coupling.values(regularized, adding: system.selfTerms), rhs: current.map { -$0 },
@@ -3138,7 +3145,7 @@ private struct DentContext {
                 // the solve. The residual's test alone can stay unmet there: where the wall is pressed on itself the
                 // Hessian leaves out the barrier's curvature and filters the squeezed membrane, and its last digits creep
                 // while nothing moves.
-                if damping == 0 && largest < ShellDent.settle {
+                if damping == 0 && whole && largest < ShellDent.settle {
                     settled = true
                     break
                 }
