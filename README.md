@@ -1,6 +1,6 @@
 # BalloonBox
 
-面向Apple Silicon Mac的原生3D工作区。0.1提供场景层级、3D视口和检查器，可布置气球、预设碰撞物体和导入的USDZ物体。
+面向Apple Silicon Mac的原生3D工作区。提供场景层级、3D视口和检查器，可布置气球、预设碰撞物体和导入的USDZ物体、VRM人物，并做物理模拟与摄影合成。当前为2026-12-06里程碑，各项验收范围见开发进展。
 
 上手请看[使用教程](Docs/Tutorial.md)，测试与验收方法见[测试指引](Docs/Testing-Guide.md)。
 
@@ -196,10 +196,10 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 3. 用中键拖动或双指滑动环绕场景，按住Shift再平移，滚轮或捏合缩放。解除气球固定，确认暂停期间保留布置，继续后气球受重力和碰撞影响。重新固定后仍可移动气球。
 4. 暂停时导入双平台USDZ，确认层级、视口点选和检查器一致，并可布置和旋转。将自由气球放在一块平台正上方后继续物理，观察代理接触。
 
-场景的Y轴向上，位置单位为米，旋转输入单位为度。0.1使用模型包围盒中心作为枢轴。Heart P3使用轻量几何和预览材质，碰撞采用几何代理。当前开发状态和验收证据见[开发进展](Docs/Progress.md)。
+场景的Y轴向上，位置单位为米，旋转输入单位为度。当前使用模型包围盒中心作为枢轴。Heart P3使用轻量几何和预览材质，碰撞采用几何代理。当前开发状态和验收证据见[开发进展](Docs/Progress.md)。
 
 ## 需求文档
 
-- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01–42），B区记录阶段判断和技术方案。2026-12-03 起以仓库内文件为准；[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)停在 v0.25。
+- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01–58），B区记录阶段判断和技术方案。2026-12-03 起以仓库内文件为准；[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)停在 v0.25。
 - [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)停在 v0.25，之后的变更只记在仓库。
 - [待决事项](Docs/Pending-Decisions.md)集中列出需要用户决定、或只能在设备上验收的项。
