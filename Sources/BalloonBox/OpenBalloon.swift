@@ -483,11 +483,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         switch (model, pose.state) {
         case (.shell(let shell), .shell(let p)):
             guard let physics = shell.positions(p), let taut = profiled("taut", { shell.taut(p) }) else { return nil }
-            // A Donut's dent shows unturned, as a Round's (BB-D63): turned, its neck spread into a flat brim under a box
-            // and the body twisted. A Treble's turns, its eye being a slit in the physics and open as drawn.
-            base = profiled("frames") {
-                dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir, turned: shell.family == .treble)
-            }
+            base = profiled("base") { dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir) }
             drawing = .shell(taut)
         case (.round(let round), .round(let p)):
             guard let physics = round.dentPhysics(p), let mesh = undentedMesh(air: air) else { return nil }
@@ -495,10 +491,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             // The turned membrane's polygon rings hold a little less than the axisymmetric surface; its gas is the
             // amount that gives the same pressure in it, so the dented pressure continues the one shown undented.
             let gas = dentModel.shell.volume(physics) * (1 + p.pressure / InflationShell.atmosphere)
-            // The physics' move shows unturned (BB-D63): the turned membrane and the drawn wall are the same surface of
-            // revolution within 20 mm (BB-D62) but for the neck, which the drawing reshapes, and there one-ring frames
-            // turned the neck's move outward and down into a flat flange on the floor below a pinched waist.
-            base = profiled("frames") { dentModel.base(physics: physics, drawn: drawn, freeAir: gas, turned: false) }
+            base = profiled("base") { dentModel.base(physics: physics, drawn: drawn, freeAir: gas) }
             drawing = .round(mesh)
         default:
             return nil

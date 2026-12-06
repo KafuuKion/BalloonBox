@@ -15,9 +15,10 @@ import simd
 /// The contact geometry is the drawn wall, not the physics: between P and Normal the display draws a straight blend
 /// of the approved shapes, and from Normal on it adds corrections to the physics, so a prop meets the surface the person
 /// sees. Node `i` is drawn at `drawn[i]` and moves by `displacement[i]`; the physics moves by the same displacement
-/// turned from the drawn one-ring's frame into the physics' (each node's best rotation between the two, as deformation
-/// transfer and as-rigid-as-possible fitting take it). The interpolated table pose is not an exact equilibrium, so its
-/// leftover force is cancelled as a constant load: with no prop within reach the dent is exactly zero.
+/// (BB-D63, BB-D65). Turned into each node's one-ring frame instead (BB-D36), a move where the drawing reshapes the
+/// physics showed as another shape under a box: a flat flange at the neck, a crease band, a jam at a Treble's eye. The
+/// interpolated table pose is not an exact equilibrium, so its leftover force is cancelled as a constant load: with no
+/// prop within reach the dent is exactly zero.
 ///
 /// Only the rolled lip is held (BX-53): every other node, the neck's too, is solved, so the whole wall takes up the volume
 /// the dent pushes out at its own stiffness, the neck swells as the gas moves into it, and the pressure rise needs no
@@ -559,92 +560,18 @@ struct ShellDent: Sendable {
         /// Where the display draws each node at this gas without contact: the drawn outer wall's node rows.
         let drawn: [SIMD3<Double>]
         let freeAir: Double
-        /// Per node, the rotation taking its one-ring on the physics into its one-ring as drawn: a physics move `m`
-        /// shows as `frames[i] * m` (deformation transfer, Sumner and Popović 2004, reduced to a rotation per node).
-        let frames: [simd_double3x3]
         /// Each node's distance from the mouth, metres: a bent-over start leans the wall in over `leanFade` of it.
         let fromMouth: [Double]
         /// What solves at this base reuse.
         let cache = DentCache()
     }
 
-    static let frameBreak = Double.pi / 4
-    static let frameSpread = Double.pi / 12
-    static let frameReach = 6
-    static let frameRings = 3
-    static let framePasses = 3
-
-    /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth. Not
-    /// `turned`, every frame is the identity: a physics move shows as it is (a Round or a Donut, BB-D63).
-    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double, turned: Bool = true) -> Base {
-        let n = physics.count, chunk = 256
-        var frames = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
+    /// The base at a table pose, with each node's distance from the mouth. A physics move shows on the drawn wall as it
+    /// is, at every node (BB-D63, BB-D65).
+    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double) -> Base {
         let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
         let fromMouth = drawn.map { p in mouth.reduce(Double.infinity) { Swift.min($0, simd_distance($1, p)) } }
-        guard turned else { return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, fromMouth: fromMouth) }
-        frames.withUnsafeMutableBufferPointer { buffer in
-            let out = UncheckedSendableBuffer(buffer)
-            DispatchQueue.concurrentPerform(iterations: (n + chunk - 1) / chunk) { part in
-                for i in (part * chunk)..<Swift.min(n, (part + 1) * chunk) {
-                    out.buffer[i] = DentContext.frame(i, model: self, physics: physics, drawn: drawn)
-                }
-            }
-        }
-        // Where the drawn wall is not the physics' turned but reshaped (Treble's eye, a slit in the physics and open
-        // as drawn), neighbouring one-ring frames turn apart, and a move the physics makes as one (the curl swaying under
-        // a prop) would fold the drawn wall. Around every node whose frame is more than `frameBreak` from a neighbour's,
-        // `frameReach` rings, the frames are refitted over wider neighbourhoods (`frameRings` more rings each pass) until
-        // no two neighbours there are more than `frameSpread` apart. Where no frames break (Donut, Round) nothing changes.
-        func apart(_ i: Int, _ limit: Double) -> Bool {
-            neighbours[i].contains { j in
-                let t = frames[i].transpose * frames[Int(j)]
-                return t[0][0] + t[1][1] + t[2][2] < 1 + 2 * Foundation.cos(limit)
-            }
-        }
-        var near = [Bool](repeating: false, count: n)
-        var front = (0..<n).filter { apart($0, Self.frameBreak) }
-        for i in front { near[i] = true }
-        for _ in 0..<Self.frameReach {
-            front = front.flatMap { neighbours[$0].map(Int.init) }.filter { !near[$0] }
-            for i in front { near[i] = true }
-        }
-        for pass in 1...Self.framePasses {
-            let turned = (0..<n).filter { near[$0] && apart($0, Self.frameSpread) }
-            guard !turned.isEmpty else { break }
-            // A wider frame reads only the two shapes, so they are worked out in parallel (a Treble's eye refits hundreds
-            // at every gas, BB-D37), each over its rings gathered in ascending order as before, so they come out the same.
-            let rings = Self.frameRings * pass, share = 4
-            var wider = [simd_double3x3](repeating: matrix_identity_double3x3, count: turned.count)
-            wider.withUnsafeMutableBufferPointer { buffer in
-                let out = UncheckedSendableBuffer(buffer)
-                DispatchQueue.concurrentPerform(iterations: (turned.count + share - 1) / share) { part in
-                    var mark = [Int](repeating: -1, count: n)
-                    var seen: [Int32] = [], ring: [Int32] = [], next: [Int32] = []
-                    for k in (part * share)..<Swift.min(turned.count, (part + 1) * share) {
-                        let i = turned[k]
-                        mark[i] = k
-                        seen.removeAll(keepingCapacity: true)
-                        ring.removeAll(keepingCapacity: true)
-                        ring.append(Int32(i))
-                        for _ in 0..<rings {
-                            next.removeAll(keepingCapacity: true)
-                            for r in ring {
-                                for j in neighbours[Int(r)] where mark[Int(j)] != k {
-                                    mark[Int(j)] = k
-                                    next.append(j)
-                                }
-                            }
-                            seen += next
-                            swap(&ring, &next)
-                        }
-                        seen.sort()
-                        out.buffer[k] = DentContext.frame(i, model: self, physics: physics, drawn: drawn, ring: seen)
-                    }
-                }
-            }
-            for (k, i) in turned.enumerated() { frames[i] = wider[k] }
-        }
-        return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, fromMouth: fromMouth)
+        return Base(physics: physics, drawn: drawn, freeAir: freeAir, fromMouth: fromMouth)
     }
 
     struct Dent: Sendable {
@@ -1622,7 +1549,6 @@ private final class Topology: @unchecked Sendable {
 private final class Prepared: @unchecked Sendable {
     let topology: Topology
     let farVolume: Double
-    let turn: [simd_double3x3]
     let nodeArea: Double
     /// Per local node, whether the neck holds it here: a held node keeps its row in the factorization, as an identity
     /// row with no gradient (constrained degrees of freedom kept in the system, as finite-element codes keep them), so a
@@ -1644,7 +1570,6 @@ private final class Prepared: @unchecked Sendable {
             far += simd_dot(base.physics[Int(tri.x)], simd_cross(base.physics[Int(tri.y)], base.physics[Int(tri.z)])) / 6
         }
         farVolume = far
-        turn = topology.region.map { base.frames[$0] }
         let held = topology.region.map { !free[$0] }
         self.held = held
         freeCount = held.reduce(0) { $0 + ($1 ? 0 : 1) }
@@ -1803,7 +1728,6 @@ private struct DentContext {
     var local: [Int32] { prepared.topology.local }
     var active: [Int32] { prepared.topology.active }
     var pattern: Pattern { prepared.topology.pattern }
-    var turn: [simd_double3x3] { prepared.turn }
     var nodeUnknowns: Int { prepared.topology.pattern.nodeUnknowns }
 
     /// Per obstacle, a body moved over the step (BB-D39); its six unknowns are its centre's move and its turn.
@@ -1959,41 +1883,6 @@ private struct DentContext {
         return result
     }
 
-    /// The rotation taking node `i`'s one-ring on the physics into its one-ring as drawn: the rotation nearest the
-    /// cross-covariance (Higham's polar iteration), the normals counted too so a flat ring still has one.
-    static func frame(_ i: Int, model: ShellDent, physics x: [SIMD3<Double>], drawn c: [SIMD3<Double>],
-                      ring: [Int32]? = nil) -> simd_double3x3 {
-        let triangles = model.shell.triangles
-        let ring = ring ?? model.neighbours[i]
-        var nx = SIMD3<Double>.zero, nc = SIMD3<Double>.zero
-        for t in model.nodeTriangles[i] {
-            let tri = triangles[Int(t)]
-            nx += simd_cross(x[Int(tri.y)] - x[Int(tri.x)], x[Int(tri.z)] - x[Int(tri.x)])
-            nc += simd_cross(c[Int(tri.y)] - c[Int(tri.x)], c[Int(tri.z)] - c[Int(tri.x)])
-        }
-        guard simd_length(nx) > 0, simd_length(nc) > 0 else { return matrix_identity_double3x3 }
-        var a = simd_double3x3()
-        var spread = 0.0
-        for j in ring {
-            let e = x[Int(j)] - x[i], f = c[Int(j)] - c[i]
-            a += simd_double3x3(columns: (f * e.x, f * e.y, f * e.z))
-            spread += simd_length_squared(e)
-        }
-        let ux = simd_normalize(nx), uc = simd_normalize(nc)
-        let w = spread / Double(Swift.max(ring.count, 1))
-        a += simd_double3x3(columns: (uc * (ux.x * w), uc * (ux.y * w), uc * (ux.z * w)))
-        guard a.determinant > 0 else { return matrix_identity_double3x3 }
-        let size = (simd_length_squared(a[0]) + simd_length_squared(a[1]) + simd_length_squared(a[2])).squareRoot()
-        var r = a * (3.0.squareRoot() / size)
-        for _ in 0..<40 {
-            let next = 0.5 * (r + r.inverse.transpose)
-            let change = simd_length(next[0] - r[0]) + simd_length(next[1] - r[1]) + simd_length(next[2] - r[2])
-            r = next
-            if change < 1e-13 { break }
-        }
-        return r
-    }
-
     var zero: State {
         State(dent: [SIMD3<Double>](repeating: .zero, count: region.count), shifts: [Double](repeating: 0, count: pattern.shiftRows))
     }
@@ -2002,7 +1891,7 @@ private struct DentContext {
         var x = base.physics, y = base.drawn
         for (k, i) in region.enumerated() {
             y[i] += s.dent[k]
-            x[i] += turn[k].transpose * s.dent[k]
+            x[i] += s.dent[k]
         }
         return (x, y)
     }
@@ -2469,7 +2358,7 @@ private struct DentContext {
     /// Active triangle `a`'s elastic energy and volume, and its share of their gradients and second derivatives over
     /// the region's unknowns. A NaN energy marks a flipped triangle.
     private static func triangle(_ a: Int, model: ShellDent, triangle t: Int, x: [SIMD3<Double>], local: [Int32],
-                                 turn: [simd_double3x3], places: [Int32], starts: [Int],
+                                 places: [Int32], starts: [Int],
                                  blocks: UnsafeMutablePointer<simd_double3x3>?, energy: UncheckedSendableBuffer<Double>,
                                  volume: UncheckedSendableBuffer<Double>, gradient: UncheckedSendableBuffer<Double>,
                                  volumeGradient: UncheckedSendableBuffer<Double>, hessian: UncheckedSendableBuffer<Double>,
@@ -2485,7 +2374,7 @@ private struct DentContext {
         let v0 = simd_cross(p1, p2) / 6, v1 = simd_cross(p2, p0) / 6, v2 = simd_cross(p0, p1) / 6
         let k = SIMD3<Int>(Int(local[Int(tri.x)]), Int(local[Int(tri.y)]), Int(local[Int(tri.z)]))
         for n in 0..<3 where k[n] >= 0 {
-            let gt = turn[k[n]] * pick(n, g0, g1, g2), vt = turn[k[n]] * pick(n, v0, v1, v2)
+            let gt = pick(n, g0, g1, g2), vt = pick(n, v0, v1, v2)
             for r in 0..<3 {
                 gradient.buffer[3 * k[n] + r] += gt[r]
                 volumeGradient.buffer[3 * k[n] + r] += vt[r]
@@ -2494,14 +2383,14 @@ private struct DentContext {
         guard let blocks else { return }
         for n in 0..<3 where k[n] >= 0 {
             for m in 0..<3 where k[m] >= 0 && k[n] >= k[m] {
-                let h = turn[k[n]] * blocks[3 * n + m] * turn[k[m]].transpose
+                let h = blocks[3 * n + m]
                 // ∂²V/∂xₙ∂xₙ₊₁ = −[xₙ₊₂]ₓ / 6, and its transpose the other way round.
                 var hv = simd_double3x3()
                 if m == (n + 1) % 3 || n == (m + 1) % 3 {
                     let forward = m == (n + 1) % 3
                     let o = pick(forward ? (n + 2) % 3 : (m + 2) % 3, p0, p1, p2)
                     let skew = simd_double3x3(columns: ([0, o.z, -o.y], [-o.z, 0, o.x], [o.y, -o.x, 0]))
-                    hv = turn[k[n]] * (skew * (forward ? -1.0 / 6 : 1.0 / 6)) * turn[k[m]].transpose
+                    hv = skew * (forward ? -1.0 / 6 : 1.0 / 6)
                 }
                 if k[n] == k[m] {
                     for c in 0..<3 {
@@ -2538,7 +2427,7 @@ private struct DentContext {
                             volumeHessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
                             gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count))
         // Triangles of one colour share no node, so each colour's run in parallel without two writing one entry.
-        let places = topology.places, turn = turn, local = local, active = active, model = model, filtered = filtered
+        let places = topology.places, local = local, active = active, model = model, filtered = filtered
         var energies = [Double](repeating: 0, count: active.count), volumes = [Double](repeating: 0, count: active.count)
         system.gradient.withUnsafeMutableBufferPointer { gradient in
         system.volumeGradient.withUnsafeMutableBufferPointer { volumeGradient in
@@ -2555,7 +2444,7 @@ private struct DentContext {
                     withUnsafeTemporaryAllocation(of: simd_double3x3.self, capacity: 9) { blocks in
                         for index in colour[(part * chunk)..<Swift.min(colour.count, (part + 1) * chunk)] {
                             let a = Int(index)
-                            Self.triangle(a, model: model, triangle: Int(active[a]), x: x, local: local, turn: turn, places: places,
+                            Self.triangle(a, model: model, triangle: Int(active[a]), x: x, local: local, places: places,
                                           starts: starts, blocks: wantHessian ? blocks.baseAddress! : nil, energy: e, volume: v,
                                           gradient: g, volumeGradient: vg, hessian: h, volumeHessian: vh, filtered: filtered)
                         }
