@@ -87,7 +87,7 @@ struct OpticsRecord {
     float4 albedo;      // surface albedo, surface share
     float4 absorption;  // per metre, refractive index
     float4 params;      // film thickness (< 0: walls), light lobe (< 0: none), roughness alpha, custom
-    float4 extra;       // absorbs between walls, has absorption
+    float4 extra;       // absorbs between walls, has absorption, reference wall thickness (BX-56)
 };
 
 struct EmitterRecord {
@@ -454,9 +454,19 @@ inline float filmCosine(Dielectric d) {
     return d.hasTransmitted ? max(1e-3f, -dot(d.transmitted, d.normal)) : 1.0f;
 }
 
-inline float3 scatterPass(device const OpticsRecord& op) {
-    float share = op.albedo.w;
+inline float3 scatterPass(device const OpticsRecord& op, float share) {
     return (1 - share) + share * 0.5f * op.albedo.xyz;
+}
+
+// The scattering share of a real wall from the thickness its corners carry in the normals' fourth lane (BX-56),
+// as `PhotoMembraneOptics.surfaceShare(thickness:)`: what passes unscattered falls as exp(-σh).
+inline float wallShare(device const ObjectRecord& o, device const SurfaceRecord& sf, device const OpticsRecord& op,
+                       Tri t, float3 w) {
+    float share = op.albedo.w;
+    if (!hasNormals(o, sf) || !(share > 0) || !(share < 1) || !(op.extra.z > 0)) return share;
+    float h = o.normals[t.idx.x].w * w.x + o.normals[t.idx.y].w * w.y + o.normals[t.idx.z].w * w.z;
+    if (!(h > 0)) return share;
+    return 1 - pow(1 - share, h / op.extra.z);
 }
 
 inline float3 hNormal(device const ObjectRecord& o, device const SurfaceRecord& sf, Tri t, float3 w, float3 opposing) {
@@ -578,7 +588,8 @@ void membraneCrossing(thread const Scene& s, thread MembraneState& state, float3
     float film = op.params.x;
     if (film >= 0) {
         float path = film / filmCosine(d);
-        state.transmission *= (1 - slabReflectance(d.reflectance)) * pathTransmission(path, op.absorption.xyz) * scatterPass(op);
+        state.transmission *= (1 - slabReflectance(d.reflectance)) * pathTransmission(path, op.absorption.xyz) *
+            scatterPass(op, op.albedo.w);
         return;
     }
     float pass = 1 - d.reflectance;
@@ -596,7 +607,7 @@ void membraneCrossing(thread const Scene& s, thread MembraneState& state, float3
         float entryLength = distance - state.distance[slot];
         state.transmission *= state.pass[slot] * pass;
         if (op.extra.x != 0) state.transmission *= pathTransmission(entryLength, op.absorption.xyz);
-        if (op.params.w != 0) state.transmission *= scatterPass(op);
+        if (op.params.w != 0) state.transmission *= scatterPass(op, wallShare(o, sf, op, t, w));
         state.count -= 1;
         state.owner[slot] = state.owner[state.count];
         state.distance[slot] = state.distance[state.count];
@@ -1490,7 +1501,7 @@ inline int segment(instance_acceleration_structure accel, thread const Scene& s,
             if (entering) path.wallAbsorption = op.absorption.xyz;
         }
         if (entering && share > 0) {
-            float surfaceWeight = path.weight * share;
+            float surfaceWeight = path.weight * wallShare(o, sf, op, tri, w);
             float4 diffuse = float4(surfaceLight(accel, s, op.albedo.xyz, scatter.normal, point, 0.68f, 0.32f), 1);
             lightChange += float4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base);
             path.weight -= surfaceWeight;

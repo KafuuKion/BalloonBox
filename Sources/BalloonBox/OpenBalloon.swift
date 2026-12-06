@@ -200,6 +200,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         let mouth = mouth
         var mesh = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
         mesh.normals = local.normals
+        mesh.wallThickness = local.wallThickness
         // Once contact is in use, a mesh built for a new gas brings that gas's contact surface with it.
         let contact = lock.withLock({ contactWanted }) ? profiled("undented contact") { contactTopology.surface(of: mesh) } : nil
         lock.withLock {
@@ -592,6 +593,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             let mouth = mouth
             var moved = PhotoMesh(positions: local.positions.map { $0 + mouth }, indices: local.indices)
             moved.normals = local.normals
+            moved.wallThickness = local.wallThickness
             return moved
         case (.round(let round), .round(let undented)):
             return round.dentedMesh(undented, mouth: mouth, dent: displacement, outside: outside)

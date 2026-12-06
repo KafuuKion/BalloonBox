@@ -124,6 +124,8 @@ struct PhotoMesh: Equatable, Sendable {
     var texcoords: [Int: [SIMD2<Float>]] = [:]
     var vertexColors: [SIMD4<Float>]? = nil
     var reversesWinding = false
+    /// Per vertex, the thickness of the real latex wall it bounds, metres (BX-56). Nil where it is not known.
+    var wallThickness: [Float]? = nil
 
     static let unitBox = PhotoMesh(
         positions: [

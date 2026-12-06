@@ -182,7 +182,7 @@ private struct PhotoMaterialEditor: View {
         }
         ColorPicker("表面颜色", selection: color(\.surfaceColor), supportsOpacity: false)
         slider("不透明度", value: $draft.opacity, in: 0...1)
-            .help("未被镜面反射的光在每层膜表面散射的份额。0 为完全透明，1 只显示表面颜色。")
+            .help("未被镜面反射的光在每层膜表面散射的份额。0 为完全透明，1 只显示表面颜色。充放气气球按膜的真实壁厚：此值对应正常充气的壁厚，充得越大、膜越薄越透，放气后壁厚、几乎不透。")
         ColorPicker("吸收颜色（每毫米）", selection: color(\.absorptionColor), supportsOpacity: false)
             .help("白光在材质内走过 1 毫米后保留的颜色。")
         LabeledContent("吸收强度") {

@@ -483,6 +483,7 @@ struct RoundOpenInflation: Sendable {
         let wallSize = ringCount * n + 1
         var positions = [SIMD3<Float>](repeating: .zero, count: 2 * wallSize)
         var vertexNormals = [SIMD3<Float>](repeating: .zero, count: 2 * wallSize)
+        var walls = [Float](repeating: 0, count: 2 * wallSize)
         func app(_ v: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(Float(v.x), Float(v.z), Float(-v.y)) }
         for (w, wall) in [1.0, -1.0].enumerated() {
             for k in 0..<ringCount {
@@ -492,10 +493,12 @@ struct RoundOpenInflation: Sendable {
                     let normal = sign * normals[k * n + j]
                     positions[w * wallSize + k * n + j] = app(ring[j] + wall * h / 2 * normal)
                     vertexNormals[w * wallSize + k * n + j] = app(wall * normal)
+                    walls[w * wallSize + k * n + j] = Float(h)
                 }
             }
             positions[w * wallSize + ringCount * n] = app(surface.pole + wall * membraneThickness.last! / 2 * poleNormal)
             vertexNormals[w * wallSize + ringCount * n] = app(wall * poleNormal)
+            walls[w * wallSize + ringCount * n] = Float(membraneThickness.last!)
         }
         func index(_ wall: Int, _ k: Int, _ j: Int) -> UInt32 {
             UInt32(wall * wallSize + (k == ringCount ? ringCount * n : k * n + (j + n) % n))
@@ -532,7 +535,7 @@ struct RoundOpenInflation: Sendable {
             precondition(at == count)
             written = at
         }
-        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals)
+        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls)
     }
 
     // MARK: Fitting

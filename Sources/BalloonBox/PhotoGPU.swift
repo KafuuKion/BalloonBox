@@ -437,7 +437,11 @@ extension PhotoGPU {
         var normals: [SIMD4<Float>]?
         if usesNormals {
             let source = mesh.normals ?? (smooth ? mesh.creaseAwareSmoothNormals() : nil)
-            normals = source.map { values in values.map { SIMD4(object.orientation.act($0 / object.size), 0) } }
+            // The fourth lane carries the real wall's thickness, metres (BX-56); zero where it is not known.
+            let walls = mesh.wallThickness.flatMap { $0.count == mesh.positions.count ? $0 : nil }
+            normals = source.map { values in
+                values.indices.map { SIMD4(object.orientation.act(values[$0] / object.size), walls?[$0] ?? 0) }
+            }
         }
         return WorldGeometry(positions: positions, normals: normals, bounds: bounds)
     }
@@ -626,7 +630,8 @@ extension PhotoGPU {
                     absorption: float4(resolved.absorptionPerMetre, Float(resolved.ior)),
                     params: SIMD4(Float(resolved.filmThickness ?? -1), resolved.lightLobe.map(Float.init) ?? -1,
                                   Float(resolved.roughnessAlpha), resolved.isCustom ? 1 : 0),
-                    extra: SIMD4(resolved.absorbsBetweenWalls ? 1 : 0, resolved.absorptionPerMetre != .zero ? 1 : 0, 0, 0)))
+                    extra: SIMD4(resolved.absorbsBetweenWalls ? 1 : 0, resolved.absorptionPerMetre != .zero ? 1 : 0,
+                                 Float(PhotoMembraneOptics.referenceWallThickness), 0)))
             } else if let material = object.material {
                 surface.kind = 1
                 surface.material = UInt32(materials.count)

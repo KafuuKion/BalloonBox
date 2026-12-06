@@ -348,9 +348,20 @@ private struct PhotoRayScene: Sendable {
         let reversesWinding: Bool
         let normals: [Point]?
         var roundNormalHRoles: Data? = nil
+        /// Per vertex, the real wall's thickness in metres (BX-56).
+        var wallThickness: [Float]? = nil
 
         func hRole(for face: Int) -> RoundNormalH.Role? {
             roundNormalHRoles.flatMap { RoundNormalH.role(in: $0, at: face) }
+        }
+
+        /// The scattering share where `weights` falls on `triangle`, from the wall thickness at its corners.
+        fileprivate func surfaceShare(_ optics: PhotoMembraneOptics, _ triangle: RayTriangle, _ weights: Point) -> Double {
+            guard let walls = wallThickness else { return optics.surfaceShare }
+            let v = triangle.indices
+            let thickness = Double(walls[Int(v.x)]) * weights.x + Double(walls[Int(v.y)]) * weights.y +
+                Double(walls[Int(v.z)]) * weights.z
+            return optics.surfaceShare(thickness: thickness)
         }
     }
 
@@ -424,7 +435,8 @@ private struct PhotoRayScene: Sendable {
             }
             surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, optics: optics,
-                                    reversesWinding: object.mesh.reversesWinding, normals: normals, roundNormalHRoles: hRoles))
+                                    reversesWinding: object.mesh.reversesWinding, normals: normals, roundNormalHRoles: hRoles,
+                                    wallThickness: optics == nil ? nil : object.mesh.wallThickness))
             let opaqueRoll: Int?
             if let optics, !object.opaqueFaceRanges.isEmpty {
                 opaqueRoll = surfaces.count
@@ -917,7 +929,7 @@ private struct PhotoRayTracer: Sendable {
                 let path = film / Self.filmCosine(interface)
                 transmission *= (1 - Self.slabReflectance(interface.reflectance)) *
                     PhotoMembraneOptics.pathTransmission(distance: path, absorption: optics.absorptionPerMetre) *
-                    Self.scatterPass(optics)
+                    Self.scatterPass(optics, share: optics.surfaceShare)
                 membraneDistance += path
                 if firstMembrane == nil { firstMembrane = owner }
                 continue
@@ -933,7 +945,9 @@ private struct PhotoRayTracer: Sendable {
                     transmission *= PhotoMembraneOptics.pathTransmission(distance: length, absorption: optics.absorptionPerMetre)
                 }
                 // The unmodified presets keep their recorded shadows. Edited materials scatter at the surface too.
-                if optics.isCustom { transmission *= Self.scatterPass(optics) }
+                if optics.isCustom {
+                    transmission *= Self.scatterPass(optics, share: surface.surfaceShare(optics, triangle, hit.intersection.barycentric))
+                }
                 membraneDistance += length
                 if firstMembrane == nil { firstMembrane = owner }
             }
@@ -950,8 +964,8 @@ private struct PhotoRayTracer: Sendable {
     }
 
     /// Light kept on the straight path past a scattering surface layer. Half of the scattered share continues forward.
-    private static func scatterPass(_ optics: PhotoMembraneOptics) -> Point {
-        (1 - optics.surfaceShare) + optics.surfaceShare * 0.5 * optics.surfaceAlbedo
+    private static func scatterPass(_ optics: PhotoMembraneOptics, share: Double) -> Point {
+        (1 - share) + share * 0.5 * optics.surfaceAlbedo
     }
 
     /// A deterministic GGX microfacet reflection about the shading normal. Each camera sample draws a different facet.
@@ -1485,7 +1499,7 @@ private struct PhotoRayTracer: Sendable {
                     }
                     if entering && optics.surfaceShare > 0 {
                         // Only the energy that did not reflect specularly can scatter at the surface or enter the wall.
-                        let surfaceWeight = path.weight * optics.surfaceShare
+                        let surfaceWeight = path.weight * surface.surfaceShare(optics, triangle, hit.intersection.barycentric)
                         let diffuse = surfaceLight(optics.surfaceAlbedo, facing: scatter.normal, at: point)
                         lightChange += SIMD4(surfaceWeight * path.filter, surfaceWeight) * (diffuse - base)
                         path.weight -= surfaceWeight

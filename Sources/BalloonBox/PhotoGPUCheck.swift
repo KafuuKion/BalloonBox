@@ -204,6 +204,8 @@ enum PhotoGPUCheck {
     private struct OpenBalloonReport: Encodable {
         var family = ""
         var latexCubicCentimetres: [String: Double] = [:]
+        /// Area-weighted median wall thickness, µm (BX-56).
+        var wallMicrons: [String: Double] = [:]
         var previewOpaqueRays = 0
         var pink: [String: WallPass] = [:]
         var customStart: [String: WallPass] = [:]
@@ -264,6 +266,19 @@ enum PhotoGPUCheck {
                 volume += simd_dot(p[Int(mesh.indices[i])], simd_cross(p[Int(mesh.indices[i + 1])], p[Int(mesh.indices[i + 2])])) / 6
             }
             report.latexCubicCentimetres[endpoint.rawValue] = volume * 1e6
+            let walls = try OffscreenCheck.value(mesh.wallThickness, "the \(endpoint.rawValue) mesh's wall thickness")
+            try OffscreenCheck.require(walls.count == mesh.positions.count && walls.allSatisfy { $0 > 0 },
+                                       "every vertex of the \(endpoint.rawValue) walls knows its thickness")
+            // Area-weighted, as the camera sees the wall: the densely meshed neck would dominate a vertex median.
+            var faces: [(thickness: Double, area: Double)] = []
+            for i in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+                let a = Int(mesh.indices[i]), b = Int(mesh.indices[i + 1]), c = Int(mesh.indices[i + 2])
+                faces.append((Double(walls[a] + walls[b] + walls[c]) / 3, simd_length(simd_cross(p[b] - p[a], p[c] - p[a])) / 2))
+            }
+            faces.sort { $0.thickness < $1.thickness }
+            let half = faces.reduce(0) { $0 + $1.area } / 2
+            var covered = 0.0
+            report.wallMicrons[endpoint.rawValue] = (faces.first { covered += $0.area; return covered >= half }?.thickness ?? .nan) * 1e6
             try OffscreenCheck.require(volume > 0, "the \(endpoint.rawValue) walls enclose positive latex")
         }
 
@@ -343,8 +358,14 @@ enum PhotoGPUCheck {
                                        max.greenOverRed > normal.greenOverRed && max.blueOverRed > normal.blueOverRed,
                                        "the walls pass more light at MAX than at Normal")
         }
+        // BX-56: the pink preset's share follows the wall's thickness, so slack P latex (tens of times Normal's) hides
+        // what is behind it.
+        let puffed = try OffscreenCheck.value(report.pink["puffed"], "the P pass")
+        let pinkNormal = try OffscreenCheck.value(report.pink["normal"], "the Normal pass")
+        try OffscreenCheck.require(puffed.rays * 20 < pinkNormal.rays, "slack P walls let almost no light through")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
         try encoder.encode(report).write(to: output.appendingPathComponent("open-\(family).json"), options: .atomic)
         func line(_ pass: WallPass?) -> String {
             guard let pass else { return "-" }
@@ -352,6 +373,7 @@ enum PhotoGPUCheck {
                           pass.greenOverRed, pass.blueOverRed, pass.pixelRGB[0], pass.pixelRGB[1], pass.pixelRGB[2])
         }
         print("open \(family): latex \(report.latexCubicCentimetres.map { "\($0.key) \(String(format: "%.3f", $0.value)) cm³" }.sorted()), " +
+              "wall median \(report.wallMicrons.map { "\($0.key) \(String(format: "%.2f", $0.value)) µm" }.sorted()), " +
               "preview opaque rays \(report.previewOpaqueRays), project \(report.projectBytes) bytes")
         for endpoint in ["puffed", "normal", "max"] { print("  pink \(endpoint): \(line(report.pink[endpoint]))") }
         for endpoint in ["normal", "max"] { print("  custom start \(endpoint): \(line(report.customStart[endpoint]))") }

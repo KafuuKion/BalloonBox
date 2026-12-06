@@ -165,6 +165,8 @@ extension RoundOpenInflation {
         }
         var mesh = PhotoMesh(positions: positions, indices: undented.indices, normals: normals)
         mesh.reversesWinding = undented.reversesWinding
+        // The dent's own stretch is a few per cent at most; the wall keeps the undented thickness.
+        mesh.wallThickness = undented.wallThickness
         return mesh
     }
 }

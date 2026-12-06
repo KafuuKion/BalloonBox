@@ -569,11 +569,15 @@ struct ShellOpenDisplay: Sendable {
         let count = surface.count
         var positions = [SIMD3<Float>](repeating: .zero, count: vertexCount)
         var vertexNormals = [SIMD3<Float>](repeating: .zero, count: vertexCount)
+        // The rolled lip keeps at least P's wall.
+        var walls = [Float](repeating: Float(restThickness), count: vertexCount)
         for v in 0..<count {
             positions[v] = Self.app(surface[v])
             vertexNormals[v] = Self.app(normals[v])
             positions[count + v] = Self.app(surface[v] - thickness[v] * normals[v])
             vertexNormals[count + v] = -vertexNormals[v]
+            walls[v] = Float(thickness[v])
+            walls[count + v] = walls[v]
         }
         for (k, p) in bead.positions.enumerated() {
             positions[2 * count + k] = p
@@ -594,7 +598,7 @@ struct ShellOpenDisplay: Sendable {
         }
         indices += bead.indices
         indices += joins
-        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals)
+        return PhotoMesh(positions: positions, indices: indices, normals: vertexNormals, wallThickness: walls)
     }
 
     // MARK: Helpers

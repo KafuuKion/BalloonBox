@@ -171,6 +171,18 @@ struct PhotoMembraneOptics: Equatable, Sendable {
         }
     }
 
+    /// Wall thickness at which `surfaceShare` holds, metres: Round v11's wall at 正常, the area-weighted median
+    /// that `--offscreen-photo-gpu-check` reports (BX-56).
+    static let referenceWallThickness = 7.44e-6
+
+    /// The scattering share of a real wall `thickness` thick (BX-56). The share leaves the straight path as in a
+    /// scattering volume, so what passes unscattered falls as exp(−σh): stretched, thinner latex shows more of what
+    /// is behind it, and slack latex hardly any. Without a thickness the share stays as set.
+    func surfaceShare(thickness: Double?) -> Double {
+        guard let thickness, thickness > 0, surfaceShare > 0, surfaceShare < 1 else { return surfaceShare }
+        return 1 - pow(1 - surfaceShare, thickness / Self.referenceWallThickness)
+    }
+
     var isCustom: Bool { preset == nil }
     /// Geometric walls carry absorption between paired crossings.
     var absorbsBetweenWalls: Bool { filmThickness == nil && absorptionPerMetre != .zero }
