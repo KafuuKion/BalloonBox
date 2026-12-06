@@ -29,7 +29,8 @@ struct PhotoDepthCalibration: Sendable {
     /// so the focal length in pixels times this size is the 35 mm equivalent focal length.
     var pixelSize: Double { hypot(36, 24) / hypot(Double(width), Double(height)) }
 
-    fileprivate func write(to metadata: CGMutableImageMetadata) throws {
+    /// Whether every calibration tag went in; on false the metadata may hold some of them.
+    fileprivate func write(to metadata: CGMutableImageMetadata) -> Bool {
         func number(_ value: Double) -> CFString { String(value) as CFString }
         func scalar(_ name: String, _ value: CFString) -> Bool {
             CGImageMetadataSetValueWithPath(metadata, nil, "depthData:\(name)" as CFString, value)
@@ -43,7 +44,7 @@ struct PhotoDepthCalibration: Sendable {
         }
         // Column-major, as AVCameraCalibrationData's matrices. The depth is registered to the colour camera
         // itself, and the frame is a pinhole render, so the extrinsic is the identity and distortion is zero.
-        let written = sequence("IntrinsicMatrix", [focal.x, 0, 0, 0, focal.y, 0, center.x, center.y, 1]) &&
+        return sequence("IntrinsicMatrix", [focal.x, 0, 0, 0, focal.y, 0, center.x, center.y, 1]) &&
             scalar("IntrinsicMatrixReferenceWidth", String(width) as CFString) &&
             scalar("IntrinsicMatrixReferenceHeight", String(height) as CFString) &&
             sequence("ExtrinsicMatrix", [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]) &&
@@ -52,10 +53,9 @@ struct PhotoDepthCalibration: Sendable {
             sequence("InverseLensDistortionCoefficients", .init(repeating: 0, count: 8)) &&
             scalar("LensDistortionCenterOffsetX", number(center.x)) &&
             scalar("LensDistortionCenterOffsetY", number(center.y))
-        guard written else { throw PhotoCheckError("无法写入最终场景深度的相机标定。") }
     }
 
-    fileprivate func matches(_ calibration: AVCameraCalibrationData?) -> Bool {
+    func matches(_ calibration: AVCameraCalibrationData?) -> Bool {
         guard let calibration else { return false }
         let matrix = calibration.intrinsicMatrix
         let reference = calibration.intrinsicMatrixReferenceDimensions
@@ -72,7 +72,9 @@ extension PhotoFrameDepth {
     fileprivate static let depthNamespace = "http://ns.apple.com/depthData/1.0/"
 
     /// Write inverse camera-Z. Unknown samples enter the native disparity encoder as zero.
-    func exportDisparity(calibration: PhotoDepthCalibration?) throws -> AVDepthData {
+    /// The camera calibration is metadata only: it goes along when it can be written and AVDepthData reads it back,
+    /// otherwise the disparity leaves without it, as before BX-16. Also returns the calibration the disparity carries.
+    func exportDisparity(calibration: PhotoDepthCalibration?) throws -> (depth: AVDepthData, calibration: PhotoDepthCalibration?) {
         let bytesPerRow = ((width * MemoryLayout<Float16>.stride + 63) / 64) * 64
         var data = Data(count: bytesPerRow * height)
         try data.withUnsafeMutableBytes { storage in
@@ -96,22 +98,33 @@ extension PhotoFrameDepth {
             kCGImagePropertyHeight as String: height,
             kCGImagePropertyBytesPerRow as String: bytesPerRow,
         ]
-        let metadata = CGImageMetadataCreateMutable()
         let accuracy = isRelative ? "relative" : "absolute"
-        guard CGImageMetadataRegisterNamespaceForPrefix(metadata, Self.depthNamespace as CFString,
-                                                        "depthData" as CFString, nil),
-              CGImageMetadataSetValueWithPath(metadata, nil, "depthData:Accuracy" as CFString, accuracy as CFString) else {
-            throw PhotoCheckError("无法标记最终场景深度的精度类型。")
+        // Fresh each time, so a calibration written only in part never reaches the export.
+        func metadata(with calibration: PhotoDepthCalibration?) -> CGImageMetadata? {
+            let metadata = CGImageMetadataCreateMutable()
+            guard CGImageMetadataRegisterNamespaceForPrefix(metadata, Self.depthNamespace as CFString,
+                                                            "depthData" as CFString, nil),
+                  CGImageMetadataSetValueWithPath(metadata, nil, "depthData:Accuracy" as CFString, accuracy as CFString),
+                  calibration?.write(to: metadata) ?? true else { return nil }
+            return metadata
         }
-        try calibration?.write(to: metadata)
-        return try AVDepthData(fromDictionaryRepresentation: [
-            kCGImageAuxiliaryDataInfoMetadata as String: metadata,
-            kCGImageAuxiliaryDataInfoData as String: data,
-            kCGImageAuxiliaryDataInfoDataDescription as String: description,
-        ])
+        func depthData(_ metadata: CGImageMetadata) throws -> AVDepthData {
+            try AVDepthData(fromDictionaryRepresentation: [
+                kCGImageAuxiliaryDataInfoMetadata as String: metadata,
+                kCGImageAuxiliaryDataInfoData as String: data,
+                kCGImageAuxiliaryDataInfoDataDescription as String: description,
+            ])
+        }
+        if let calibration, let calibrated = metadata(with: calibration),
+           let depth = try? depthData(calibrated), calibration.matches(depth.cameraCalibrationData) {
+            return (depth, calibration)
+        }
+        guard let plain = metadata(with: nil) else { throw PhotoCheckError("无法标记最终场景深度的精度类型。") }
+        return (try depthData(plain), nil)
     }
 
     /// The encoder can successfully produce an HEIC while omitting an unsupported auxiliary map.
+    /// `calibration` is the one the exported disparity carries (`exportDisparity`'s result); nil checks none.
     func verifyHEICDisparity(in encoded: Data, calibration: PhotoDepthCalibration?) throws {
         guard let source = CGImageSourceCreateWithData(encoded as CFData, nil) else {
             throw PhotoCheckError("无法核对已编码的HEIC。")

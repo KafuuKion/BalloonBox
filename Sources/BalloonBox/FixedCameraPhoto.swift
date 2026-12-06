@@ -76,6 +76,9 @@ struct ScreenDepth: Sendable {
         intrinsics = nil
     }
 
+    /// The same samples without the camera calibration.
+    fileprivate var uncalibrated: Self { Self(width: width, height: height, values: values, accuracy: accuracy) }
+
     fileprivate func croppedFromOriginal(width originalWidth: Int, height originalHeight: Int, pixels: CGRect) -> Self? {
         // BalloonBox's saved depth used the original color's pixel grid. An external
         // attachment with different dimensions cannot establish the original sample positions.
@@ -729,7 +732,10 @@ struct FixedCameraPhoto: Sendable {
             let depth: ScreenDepth?
             switch registration {
             case .asStored:
-                depth = Self.decodeDepth(data, orientation: orientation)
+                // A BalloonBox composite's camera comes from its own projection record, which keeps the screen
+                // orientation; the calibration its disparity carries since BX-16 is for other readers.
+                let decoded = Self.decodeDepth(data, orientation: orientation)
+                depth = composition != nil ? decoded?.uncalibrated : decoded
             case .originalCrop(let width, let height, let pixels):
                 depth = Self.decodeDepth(data, orientation: orientation)?
                     .croppedFromOriginal(width: width, height: height, pixels: pixels)

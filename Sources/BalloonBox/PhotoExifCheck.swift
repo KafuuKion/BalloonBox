@@ -68,6 +68,39 @@ enum PhotoExifCheck {
         }
         try PhotoHDRCheck.readExport(url: heic, masterHasHighlights: frame.image.calculatedContentHeadroom > 1.05)
         let depth = try depthMap(heic)
+        // BX-16: the disparity carries the frame's camera calibration. Without a projection the export still works,
+        // carries none, and its disparity is the same format and bit for bit the same values.
+        let calibration = try OffscreenCheck.value(PhotoDepthCalibration(frame.projectionIntrinsics, width: frame.image.width,
+                                                                         height: frame.image.height), "frame camera calibration")
+        let calibrated = try depthData(heic)
+        try OffscreenCheck.require(calibration.matches(calibrated.cameraCalibrationData),
+                                   "AVDepthData reads the frame's camera calibration back from \(heic.lastPathComponent)")
+        if phase == "first" {
+            let plainURL = output.appendingPathComponent("no-projection.heic")
+            try PhotoOutput.hdrHEICData(frame.image, depth: frame.depth).write(to: plainURL)
+            let plain = try depthData(plainURL)
+            let plainMap = try depthMap(plainURL)
+            try OffscreenCheck.require(plain.cameraCalibrationData == nil && plain.depthDataType == calibrated.depthDataType &&
+                                       plain.depthDataAccuracy == calibrated.depthDataAccuracy &&
+                                       plainMap.values.map(\.bitPattern) == depth.values.map(\.bitPattern),
+                                       "an export without a projection carries no calibration and the same disparity")
+            // The JPEG and adaptive HEIC exports carry it too; each export's own read-back checks it once written.
+            let jpeg = output.appendingPathComponent("first.jpg"), adaptive = output.appendingPathComponent("first-adaptive.heic")
+            try snapshot.writeJPEG(to: jpeg, includeCaptureMetadata: include, quality: 0.9)
+            try snapshot.writeAdaptiveHEIC(to: adaptive, includeCaptureMetadata: include)
+            for url in [jpeg, adaptive] {
+                let read = try depthData(url).cameraCalibrationData
+                try OffscreenCheck.require(calibration.matches(read),
+                                           "AVDepthData reads the frame's camera calibration back from \(url.lastPathComponent)")
+            }
+            // Reopened, the composite's camera still comes from its own projection record, as before BX-16.
+            let reopened = PhotoBackground()
+            try await reopened.load(from: heic, camera: camera)
+            try OffscreenCheck.require(reopened.photo?.depth != nil && reopened.photo?.depth?.intrinsics == nil &&
+                                       reopened.registeredCameraIntrinsics != nil &&
+                                       reopened.cameraAngleSourceLabel(for: camera) == "成品画面与深度的投影",
+                                       "a reopened composite places its camera by its own projection record")
+        }
         if phase != "first" {
             let initial = try depthMap(output.appendingPathComponent("first.heic"))
             try OffscreenCheck.require(initial.width == depth.width && initial.height == depth.height &&
@@ -94,7 +127,8 @@ enum PhotoExifCheck {
                                        "actual export panel checkbox updates the app preference")
         }
         try OffscreenCheck.require(defaults.synchronize(), "persist disposable app preferences")
-        print("EXIF \(phase): include=\(include), HDR and \(depth.width)x\(depth.height) depth verified; PNG and HEIC upright \(frame.image.width)x\(frame.image.height); PID \(ProcessInfo.processInfo.processIdentifier)")
+        print("EXIF \(phase): include=\(include), HDR and \(depth.width)x\(depth.height) depth verified; PNG and HEIC upright \(frame.image.width)x\(frame.image.height); " +
+              "calibration f \(calibration.focal.x),\(calibration.focal.y) c \(calibration.center.x),\(calibration.center.y) read back; PID \(ProcessInfo.processInfo.processIdentifier)")
     }
 
     private static func properties(_ url: URL) throws -> [String: Any] {
@@ -114,12 +148,16 @@ enum PhotoExifCheck {
     }
 
     private static func depthMap(_ url: URL) throws -> ScreenDepth {
+        let map = try ScreenDepth(depthData(url))
+        try OffscreenCheck.require(map.values.contains { $0.isFinite && $0 > 0 }, "read actual native depth samples")
+        return map
+    }
+
+    private static func depthData(_ url: URL) throws -> AVDepthData {
         let source = try OffscreenCheck.value(CGImageSourceCreateWithURL(url as CFURL, nil), "open HEIC depth")
         for kind in [kCGImageAuxiliaryDataTypeDisparity, kCGImageAuxiliaryDataTypeDepth] {
             if let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), kind) as? [AnyHashable: Any] {
-                let map = try ScreenDepth(AVDepthData(fromDictionaryRepresentation: info))
-                try OffscreenCheck.require(map.values.contains { $0.isFinite && $0 > 0 }, "read actual native depth samples")
-                return map
+                return try AVDepthData(fromDictionaryRepresentation: info)
             }
         }
         throw PhotoCheckError("无法从EXIF验收HEIC读取深度。")

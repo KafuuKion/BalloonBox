@@ -95,10 +95,12 @@ enum PhotoOutput {
             options[.hdrImage] = hdr
             options[.hdrGainMapAsRGB] = true
         }
-        let calibration = PhotoDepthCalibration(projection, width: master.width, height: master.height)
+        var calibration: PhotoDepthCalibration? = nil
         if let depth {
-            options[.avDepthData] = try exportDisparity(depth, matching: master, calibration: calibration,
-                                                        usesBackgroundDepthRaster: usesBackgroundDepthRaster)
+            let exported = try exportDisparity(depth, matching: master, projection: projection,
+                                               usesBackgroundDepthRaster: usesBackgroundDepthRaster)
+            options[.avDepthData] = exported.depth
+            calibration = exported.calibration
         }
         let representation = switch format {
         case .jpeg: context.jpegRepresentation(of: image, colorSpace: displayP3, options: options)
@@ -137,10 +139,12 @@ enum PhotoOutput {
         if let exif { image = image.settingProperties(exif.imageProperties) }
         var options: [CIImageRepresentationOption: Any] = [compressionQuality: quality]
         let backgroundDepthRaster = usesBackgroundDepthRaster ? depth.map { SIMD2($0.width, $0.height) } : nil
-        let calibration = PhotoDepthCalibration(projection, width: master.width, height: master.height)
+        var calibration: PhotoDepthCalibration? = nil
         if let depth {
-            options[.avDepthData] = try exportDisparity(depth, matching: master, calibration: calibration,
-                                                        usesBackgroundDepthRaster: usesBackgroundDepthRaster)
+            let exported = try exportDisparity(depth, matching: master, projection: projection,
+                                               usesBackgroundDepthRaster: usesBackgroundDepthRaster)
+            options[.avDepthData] = exported.depth
+            calibration = exported.calibration
         }
         let encoded = try context.heif10Representation(of: image, colorSpace: pq, options: options)
         let metadata = try PhotoCompositionMetadata.make(projection: projection, width: master.width, height: master.height,
@@ -150,10 +154,11 @@ enum PhotoOutput {
         return result
     }
 
-    /// The disparity carries the frame's camera calibration when its projection is known (BX-16).
-    private static func exportDisparity(_ depth: PhotoFrameDepth, matching master: CGImage,
-                                        calibration: PhotoDepthCalibration?,
-                                        usesBackgroundDepthRaster: Bool = false) throws -> AVDepthData {
+    /// The disparity carries the frame's camera calibration when its projection is known and the calibration can be
+    /// written (BX-16); the calibration it carries comes back with it, for the read-back to check.
+    private static func exportDisparity(_ depth: PhotoFrameDepth, matching master: CGImage, projection: PhotoIntrinsics?,
+                                        usesBackgroundDepthRaster: Bool = false)
+        throws -> (depth: AVDepthData, calibration: PhotoDepthCalibration?) {
         let (count, overflow) = depth.width.multipliedReportingOverflow(by: depth.height)
         let matches = usesBackgroundDepthRaster
             ? FixedCameraPhoto.isRegisteredDepthRaster(width: depth.width, height: depth.height, color: master)
@@ -161,6 +166,6 @@ enum PhotoOutput {
         guard matches, !overflow, depth.metres.count == count else {
             throw PhotoCheckError("最终场景深度和摄影画幅不一致。")
         }
-        return try depth.exportDisparity(calibration: calibration)
+        return try depth.exportDisparity(calibration: PhotoDepthCalibration(projection, width: master.width, height: master.height))
     }
 }
