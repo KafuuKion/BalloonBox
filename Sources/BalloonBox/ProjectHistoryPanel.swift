@@ -8,7 +8,7 @@ struct ProjectHistoryButton: View {
     var body: some View {
         Button("操作历史", systemImage: "clock.arrow.circlepath") {
             // A typed field value becomes its row now, not a late commit after a jump that drops the redo rows (BX-21).
-            LiveCoordinateTextField.commitPendingEdits()
+            EditsInProgress.commit()
             history.finishGesture()
             isPresented = true
         }

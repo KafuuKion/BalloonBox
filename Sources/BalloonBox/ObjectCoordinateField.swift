@@ -166,16 +166,6 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         showFocused()
     }
 
-    /// Commits the value typed into whichever coordinate field is being edited, in any window or popover.
-    @MainActor
-    static func commitPendingEdits() {
-        for window in NSApp?.windows ?? [] {
-            guard let responder = window.firstResponder else { continue }
-            let field = ((responder as? NSTextView)?.delegate as? LiveCoordinateTextField) ?? (responder as? LiveCoordinateTextField)
-            field?.commitTypedValue()
-        }
-    }
-
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         refresh.windowWillChange()
@@ -241,6 +231,30 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
         draft = ObjectCoordinateDraft()
         showFocused()
         return true
+    }
+}
+
+/// Edits typed but not yet committed, which a save, close, project switch or history jump commits first, as a document
+/// asks its editors to commit before saving (NSEditor `commitEditing`, BX-21). A focused coordinate field is found
+/// through the first responder; another editor, such as an in-place rename, registers while it is open.
+@MainActor
+enum EditsInProgress {
+    private static var commits: [AnyHashable: @MainActor () -> Void] = [:]
+
+    /// `commit` ends the edit with what was typed, as acting elsewhere would; it replaces any earlier one of `owner`.
+    static func register(_ owner: AnyHashable, commit: @escaping @MainActor () -> Void) { commits[owner] = commit }
+
+    static func end(_ owner: AnyHashable) { commits[owner] = nil }
+
+    /// Commits the edits in progress in every window and popover.
+    static func commit() {
+        for window in NSApp?.windows ?? [] {
+            guard let responder = window.firstResponder else { continue }
+            let field = ((responder as? NSTextView)?.delegate as? LiveCoordinateTextField) ?? (responder as? LiveCoordinateTextField)
+            field?.commitTypedValue()
+        }
+        // Each commit ends its own registration.
+        for commit in Array(commits.values) { commit() }
     }
 }
 

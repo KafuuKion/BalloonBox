@@ -1415,7 +1415,17 @@ private struct PhotoLightingControls: View {
         .frame(width: 320)
         .onChange(of: photography.photoLighting) { previous, lighting in
             guard let lighting else { return }
-            var lightWithNewDirection = previous
+            // The list's on/off switches and the added lights are not part of this draft, and 应用 takes them as they
+            // are: switching a light, or adding, editing or removing one, keeps the key and fill edits in progress (BX-21).
+            var keyAndFillBefore = previous
+            keyAndFillBefore?.lights = lighting.lights
+            keyAndFillBefore?.keyEnabled = lighting.keyEnabled
+            keyAndFillBefore?.fillEnabled = lighting.fillEnabled
+            draft.lights = lighting.lights
+            draft.keyEnabled = lighting.keyEnabled
+            draft.fillEnabled = lighting.fillEnabled
+            guard keyAndFillBefore != lighting else { return }
+            var lightWithNewDirection = keyAndFillBefore
             lightWithNewDirection?.groundDirection = lighting.groundDirection
             if lightWithNewDirection == lighting {
                 // A pending manual horizontal move must still override ground calibration on Apply.

@@ -265,10 +265,16 @@ struct BalloonWorkspaceView: View {
                     Task { await relinkMotion(group.file, for: group.people[0].id) }
                 }
             }
-            if let avatarID = vrm.activeID {
-                Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                    state.sceneHistory?.removeSceneObject(avatarID)
+            // Like Edit > Delete, it acts on the selection and names it; the last person picked may not be the one in
+            // view when several share the scene (BX-21).
+            if vrm.activeID != nil {
+                let selectedPerson = state.listSelectionIDs.count == 1
+                    ? state.selection.flatMap { vrm.subjectIgnoringPose(withID: $0) } : nil
+                Button(selectedPerson.map { "移除人物「\($0.name)」" } ?? "移除VRM人物",
+                       systemImage: "person.crop.circle.badge.minus") {
+                    if let id = selectedPerson?.id { state.sceneHistory?.removeSceneObject(id) }
                 }
+                .disabled(selectedPerson == nil)
             }
         } label: {
             Label("摄影", systemImage: "camera")
@@ -650,8 +656,8 @@ struct BalloonWorkspaceView: View {
     /// False when the user cancels the panel. `incoming` is a project about to replace this one, which the save must not overwrite.
     private func saveCurrentProject(choosingFile: Bool,
                                     protecting incoming: SceneDocumentPanels.ProjectFile? = nil) async throws -> Bool {
-        // ⌘S while a field still holds a typed value saves that value, as the field shows it (BX-21).
-        LiveCoordinateTextField.commitPendingEdits()
+        // ⌘S while a field or a rename still holds typed text saves it, as the window shows it (BX-21).
+        EditsInProgress.commit()
         let document = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         var chosen = choosingFile ? nil : inPlaceProjectSave(for: document)
         if chosen == nil { chosen = await chooseProjectSave(for: document) }
@@ -684,7 +690,7 @@ struct BalloonWorkspaceView: View {
     /// Compared with the last open or save, or with the starting scene of a window that has never had a file.
     /// A playing motion is not a change; pausing it on another frame or scrubbing is.
     private func hasUnsavedProjectChanges() -> Bool {
-        LiveCoordinateTextField.commitPendingEdits()
+        EditsInProgress.commit()
         state.sceneHistory?.finishGesture()
         let current = try? state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout,
                                                      holdingPlayback: true)
@@ -782,7 +788,7 @@ struct BalloonWorkspaceView: View {
     }
 
     private func prepareProjectReload() async throws -> Bool {
-        LiveCoordinateTextField.commitPendingEdits()
+        EditsInProgress.commit()
         let current = try state.makeProjectDocument(photography: photography, panelLayout: panelActions.layout)
         // A saved copy keeps the frame on screen; whether anything changed ignores a playing motion.
         let edited = try state.projectSession.savedDocument != state.makeProjectDocument(
@@ -841,6 +847,8 @@ struct BalloonWorkspaceView: View {
                                  embedPhoto: project.originalPhoto != nil, compressed: project.isCompressed)
             session.rememberEmbeddedOriginal(project.originalPhoto, of: document.photography)
         }
+        // With action history on, opening asks nothing first; ⌘Z then returns to the project with the typed edit (BX-21).
+        EditsInProgress.commit()
         let applied = try await state.asyncEdit(action) {
             try await state.open(document, prepareWorkspaceAvatars: !opensPhotoPreview, projectURL: openedFile.url,
                                  savedPreview: project.preview)
@@ -865,14 +873,17 @@ struct BalloonWorkspaceView: View {
         startFileBatch(history: history) {
             var files: [WorkspaceDroppedFile] = []
             var failures: [String] = []
+            var unsupported: [WorkspaceDroppedFile.Unsupported] = []
             for load in loads {
                 for await result in load {
                     switch result {
                     case .success(let file): files.append(file)
+                    case .failure(let error as WorkspaceDroppedFile.Unsupported): unsupported.append(error)
                     case .failure(let error): failures.append(error.localizedDescription)
                     }
                 }
             }
+            if !unsupported.isEmpty { failures.append(WorkspaceDroppedFile.Unsupported.report(unsupported)) }
             return (files, failures)
         }
         return true
@@ -1417,22 +1428,31 @@ private struct SceneObjectList: View {
         renaming == ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
     }
 
+    /// This window's rename among the edits a save or close commits first.
+    private struct RenameEdit: Hashable { let scene: ObjectIdentifier }
+    private var renameEdit: RenameEdit { RenameEdit(scene: ObjectIdentifier(state)) }
+
     private func beginRename(_ id: UUID) {
         guard let object = state.workspaceObjectIgnoringPose(id) else { return }
         renameDraft = object.name
         renaming = ObjectEditorOwner(documentRevision: state.openedDocumentRevision, objectID: id)
+        // ⌘S, ⌘W, ⌘Q or a history jump keeps the typed name: menu commands leave the field focused, and the Finder
+        // likewise commits a rename when you act elsewhere (BX-21).
+        EditsInProgress.register(renameEdit) { commitRename() }
     }
 
     /// Return or leaving the field keeps the name, as in the Finder; an empty name keeps the old one.
     private func commitRename() {
         guard let target = renaming else { return }
         renaming = nil
+        EditsInProgress.end(renameEdit)
         guard state.openedDocumentRevision == target.documentRevision else { return }
         state.renameObject(target.objectID, to: renameDraft)
     }
 
     private func cancelRename() {
         renaming = nil
+        EditsInProgress.end(renameEdit)
     }
 
     /// The floating panel's header holds the title and the add menu; the panel is as tall as header and rows until
@@ -1623,6 +1643,8 @@ private struct SceneObjectList: View {
             if let target = renaming, state.listSelectionIDs != [target.objectID] { commitRename() }
         }
         .onChange(of: state.openedDocumentRevision) { cancelRename() }
+        // The panel stays while the window is open; a closing window has already committed or discarded the name.
+        .onDisappear { EditsInProgress.end(renameEdit) }
         .onDeleteCommand {
             guard listFocus.isFocused else { return }
             WorkspaceSceneSelectionCommand.remove(in: NSApp.keyWindow, event: NSApp.currentEvent, scene: state)

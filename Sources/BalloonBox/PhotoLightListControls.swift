@@ -248,7 +248,19 @@ struct PhotoLightEditor: View {
                 .disabled(draft == applied || !draft.isValid)
             }
         }
-        .onChange(of: applied) { _, value in draft = value }
+        .onChange(of: applied) { previous, value in draft = Self.rebased(draft, from: previous, to: value) }
+    }
+
+    /// The list's on/off switch is not part of this draft: switching the light keeps the edits in progress and 应用 keeps
+    /// the switch, as an inspector keeps a pending edit when another control changes the same object (BX-21). Undo, redo
+    /// and 应用 show the light as it now is.
+    private static func rebased(_ draft: PhotoLight, from previous: PhotoLight, to applied: PhotoLight) -> PhotoLight {
+        var switched = previous
+        switched.isEnabled = applied.isEnabled
+        guard switched == applied else { return applied }
+        var kept = draft
+        kept.isEnabled = applied.isEnabled
+        return kept
     }
 
     private func angle(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
