@@ -532,6 +532,9 @@ struct ShellDent: Sendable {
     /// A body whose step moves no point of it more than this, metres, is at rest: the scene keeps it where it is. A
     /// settled prop's steps scatter a few micrometres with the solve's tolerance.
     static let rest = 1e-5
+    /// An undamped Newton step moving no point of the wall or of a prop farther than this, metres, ends a solve as
+    /// converged (`DentContext.run`): a tenth of `rest`.
+    static let settle = 1e-6
 
     static func skew(_ v: SIMD3<Double>) -> simd_double3x3 {
         simd_double3x3(columns: ([0, v.z, -v.y], [-v.z, 0, v.x], [v.y, -v.x, 0]))
@@ -3088,7 +3091,7 @@ private struct DentContext {
                 }
                 damping = known?.damping ?? 1e9
             }
-            var accepted = false
+            var accepted = false, settled = false
             while damping < 1e9 {
                 let step: [Double]
                 if let known, known.damping == damping {
@@ -3115,6 +3118,14 @@ private struct DentContext {
                 for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 {
                     // A slide's length, or how far a body's step moves any point of it.
                     largest = Swift.max(largest, bodies[o] == nil ? abs(move.shifts[unknown - nodeUnknowns]) : travel(o, move))
+                }
+                // IPC's termination (Li et al. 2020): Newton's own step, undamped, moving nothing as far as `settle` ends
+                // the solve. The residual's test alone can stay unmet there: where the wall is pressed on itself the
+                // Hessian leaves out the barrier's curvature and filters the squeezed membrane, and its last digits creep
+                // while nothing moves.
+                if damping == 0 && largest < ShellDent.settle {
+                    settled = true
+                    break
                 }
                 // No node moves more than 5 mm in a step, and no contact pair closes by more than four fifths. The cap
                 // comes first: a free prop's slide meets no stiffness until it touches, so its full step can be metres,
@@ -3154,6 +3165,10 @@ private struct DentContext {
                 }
                 countProfiled("retries", 1)
                 damping = raised(damping)
+            }
+            if settled {
+                done = true
+                break
             }
             if !accepted { break }
             // A loaded prop the wall does not hold up slides away along its load.
