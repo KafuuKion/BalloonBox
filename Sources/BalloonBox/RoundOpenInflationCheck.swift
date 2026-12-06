@@ -945,8 +945,8 @@ enum RoundOpenInflationCheck {
 
     /// BX-50 with an imported mesh prop (a closed USDZ given to the check, such as a torus): fitted in the Normal cavity
     /// where the box stood, held there, then free. Each time the gas is let out to D, where the wall must wrap it, and
-    /// pumped back to Normal, where it must have let go; free, it first falls onto the wall's inner side. No frame's
-    /// shown wall may cross it, no pause may find a crossing, and it stays inside.
+    /// pumped back to Normal, where it must have let go; free, it first falls onto the wall's inner side, and the project
+    /// is saved and reopened at D. No frame's shown wall may cross it, no pause may find a crossing, and it stays inside.
     private static func checkInsideMesh(scene: SceneState, balloon: OpenBalloon, id: UUID, model url: URL,
                                         failures: inout [String]) async throws -> [String] {
         var lines: [String] = []
@@ -972,8 +972,9 @@ enum RoundOpenInflationCheck {
         let place = SIMD3<Float>(frame.world(best.point))
         scene.setPosition(place, for: prop)
         let size = scene.workspaceObject(prop)?.size ?? .zero
-        func crosses() -> Bool {
-            guard let open = scene.workspaceObject(id), let air = open.inflation?.air, let object = scene.workspaceObject(prop),
+        func crosses(in other: SceneState? = nil) -> Bool {
+            let current = other ?? scene
+            guard let open = current.workspaceObject(id), let air = open.inflation?.air, let object = current.workspaceObject(prop),
                   let shown = open.kind.roundOpenBalloon?.contactSurface(air: air),
                   let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return true }
             let pose = MembranePose(object), frame = MembranePose(open)
@@ -1041,8 +1042,39 @@ enum RoundOpenInflationCheck {
               try await run(to: normal, "fixed, pumped back to Normal", wraps: false) else { return lines }
         scene.setFixed(false, for: prop)
         guard try await run(to: nil, "free at Normal, 240 frames to fall onto the wall", frames: 240),
-              try await run(to: deflated, "free, let out to D", wraps: true),
-              try await run(to: normal, "free, pumped back to Normal", letsGo: true) else { return lines }
+              try await run(to: deflated, "free, let out to D", wraps: true) else { return lines }
+
+        // Saved and reopened while the wall wraps the mesh, as for the box: the reopened scene shows the saved wall round
+        // the mesh, nothing is flagged, and it runs on toward P from there.
+        let data = try scene.makeDocument(includingCheckpoint: true).encodedJSON()
+        let reopened = SceneState()
+        try await reopened.open(try JSONDecoder().decode(SceneDocument.self, from: data))
+        let reopenedCrosses = crosses(in: reopened), reopenedFlagged = !reopened.placementPenetrationIDs.isEmpty
+        let reopenedWraps = reopened.workspaceObject(id)?.kind.roundOpenBalloon?.shownDentWraps() ?? false
+        func insideReopened() -> Bool {
+            guard let object = reopened.workspaceObject(prop), let open = reopened.workspaceObject(id) else { return false }
+            return PropRigidDynamics.isInside(object, inflatable: open)
+        }
+        let reopenedInside = insideReopened()
+        reopened.isPaused = false
+        reopened.setInflationTarget(balloon.air(at: .puffed), for: id)
+        var reopenedCrossed = 0
+        for _ in 0..<240 {
+            reopened.advance(by: 1.0 / 120)
+            if crosses(in: reopened) { reopenedCrossed += 1 }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let reopenedAir = reopened.workspaceObject(id)?.inflation?.air ?? 0
+        let stillInside = insideReopened()
+        lines.append(String(format: "- inside, mesh, free, saved at D (%d bytes) and reopened: the shown wall crosses it %@, a pause flags it %@, the wall wraps it %@, the mesh inside %@; run on toward P for 240 frames, to %.3f L: frames crossing %d, still inside %@",
+                            data.count, reopenedCrosses ? "YES" : "no", reopenedFlagged ? "YES" : "no", reopenedWraps ? "yes" : "NO",
+                            reopenedInside ? "yes" : "NO", reopenedAir * 1000, reopenedCrossed, stillInside ? "yes" : "NO"))
+        if reopenedCrosses || reopenedFlagged || !reopenedWraps || !reopenedInside || reopenedCrossed > 0 || !stillInside
+            || reopened.isPaused {
+            failures.append("BX-50: a project saved with the wall around the mesh does not reopen and run as saved")
+        }
+
+        guard try await run(to: normal, "free, pumped back to Normal", letsGo: true) else { return lines }
         let sorted = drapes.sorted()
         if !sorted.isEmpty {
             lines.append(String(format: "- inside, mesh: %d drapes shown, each with its solve tried first %.0f ms median, %.0f ms longest",
