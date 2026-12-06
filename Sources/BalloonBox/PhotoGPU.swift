@@ -100,7 +100,7 @@ final class PhotoGPU: @unchecked Sendable {
         if let cached = textures.withLock({ $0[key].flatMap { $0.image === image ? $0.texture : nil } }) { return cached }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: image.width,
                                                                   height: image.height, mipmapped: false)
-        descriptor.usage = .shaderRead
+        descriptor.usage = [.shaderRead, .pixelFormatView]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw PhotoGPUError("无法创建VRM纹理") }
         let bytes = image.straightRGBABytes()
@@ -191,7 +191,7 @@ extension PhotoGPU {
         for object in objects {
             guard let material = object.material else { continue }
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 log("CPU: texture coordinate set \(texture.texCoord) is beyond the GPU's four sets")
                 return nil
@@ -213,6 +213,7 @@ struct GPUObjectRecord {
     var texcoord3: UInt64 = 0
     var colors: UInt64 = 0
     var faceRoles: UInt64 = 0
+    var tangents: UInt64 = 0
     var surface: UInt32 = 0
     var opaqueSurface: UInt32 = 0
     var faceCount: UInt32 = 0
@@ -246,6 +247,9 @@ struct GPUMaterialRecord {
     var rimParams = SIMD4<Float>(0, 0, 0.5, 0)
     var matcapFactor: SIMD4<Float> = .one
     var rimTextures = SIMD4<Int32>(repeating: -1)
+    /// Normal map (`PhotoMaterial.mappedNormal`): data texture slot and coordinate set; its scale.
+    var normalTextures = SIMD4<Int32>(-1, 0, 0, 0)
+    var normalMap: SIMD4<Float> = .zero
 
     /// Fills the MatCap and rim fields and returns the rim flag bit (1 << 7), or 0 without a rim.
     mutating func setRim(of material: PhotoMaterial, slot: (PhotoTexture?) throws -> Int32) rethrows -> UInt32 {
@@ -341,6 +345,7 @@ final class PhotoGPUGeometry: @unchecked Sendable {
     fileprivate let texcoords: [MTLBuffer?]
     fileprivate let colors: MTLBuffer?
     fileprivate let faceRoles: MTLBuffer?
+    fileprivate let tangents: MTLBuffer?
     fileprivate let structure: MTLAccelerationStructure
     fileprivate let faceCount: Int
     fileprivate let refits: Int
@@ -348,7 +353,7 @@ final class PhotoGPUGeometry: @unchecked Sendable {
 
     fileprivate init(object: PhotoObject, requested: PhotoObjectMaterial?, positions: MTLBuffer, indices: MTLBuffer,
                      normals: MTLBuffer?, texcoords: [MTLBuffer?], colors: MTLBuffer?, faceRoles: MTLBuffer?,
-                     structure: MTLAccelerationStructure, faceCount: Int, refits: Int, bounds: RayBounds) {
+                     tangents: MTLBuffer?, structure: MTLAccelerationStructure, faceCount: Int, refits: Int, bounds: RayBounds) {
         self.object = object
         self.requested = requested
         self.positions = positions
@@ -357,6 +362,7 @@ final class PhotoGPUGeometry: @unchecked Sendable {
         self.texcoords = texcoords
         self.colors = colors
         self.faceRoles = faceRoles
+        self.tangents = tangents
         self.structure = structure
         self.faceCount = faceCount
         self.refits = refits
@@ -364,7 +370,7 @@ final class PhotoGPUGeometry: @unchecked Sendable {
     }
 
     fileprivate var resources: [MTLResource] {
-        [positions, indices, structure] + [normals, colors, faceRoles].compactMap { $0 } + texcoords.compactMap { $0 }
+        [positions, indices, structure] + [normals, colors, faceRoles, tangents].compactMap { $0 } + texcoords.compactMap { $0 }
     }
 }
 
@@ -420,6 +426,7 @@ extension PhotoGPU {
     private struct WorldGeometry {
         var positions: [SIMD4<Float>]
         var normals: [SIMD4<Float>]?
+        var tangents: [SIMD4<Float>]?
         var bounds: RayBounds
     }
 
@@ -464,7 +471,8 @@ extension PhotoGPU {
                 values.indices.map { SIMD4(object.orientation.act(values[$0] / object.size), walls?[$0] ?? 0) }
             }
         }
-        return WorldGeometry(positions: positions, normals: normals, bounds: bounds)
+        return WorldGeometry(positions: positions, normals: normals, tangents: usesNormals ? object.worldTangents() : nil,
+                             bounds: bounds)
     }
 
     private func primitiveDescriptor(positions: MTLBuffer, indices: MTLBuffer, faces: Int) -> MTLPrimitiveAccelerationStructureDescriptor {
@@ -515,12 +523,16 @@ extension PhotoGPU {
             return index
         }
 
-        func slot(_ texture: PhotoTexture?) throws -> Int32 {
+        /// A data texture (a normal map) is read through a view without the sRGB decode.
+        func slot(_ texture: PhotoTexture?, data: Bool = false) throws -> Int32 {
             guard let texture else { return -1 }
             let sampler = Self.samplerIndex(texture)
-            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)"
+            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")"
             if let index = textureSlots[key] { return index }
-            let resource = try self.texture(for: texture.image)
+            let decoded = try self.texture(for: texture.image)
+            guard let resource = data ? decoded.makeTextureView(pixelFormat: .rgba8Unorm) : decoded else {
+                throw PhotoGPUError("无法创建VRM法线纹理")
+            }
             let index = Int32(textureEntries.count)
             textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: samplers[sampler].gpuResourceID))
             textureResources.append(resource)
@@ -563,6 +575,7 @@ extension PhotoGPU {
                 let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true)
                 let positions = try makeBuffer(world.positions)
                 let normals = try world.normals.map { try makeBuffer($0) }
+                let tangents = try world.tangents.map { try makeBuffer($0) }
                 let descriptor = primitiveDescriptor(positions: positions, indices: saved.indices, faces: faces)
                 let sizes = device.accelerationStructureSizes(descriptor: descriptor)
                 guard let structure = device.makeAccelerationStructure(size: sizes.accelerationStructureSize) else {
@@ -573,7 +586,7 @@ extension PhotoGPU {
                 scratchSize += Self.aligned(max(sizes.refitScratchBufferSize, 1))
                 geometry = PhotoGPUGeometry(object: object, requested: requested, positions: positions, indices: saved.indices,
                                             normals: normals, texcoords: saved.texcoords, colors: saved.colors,
-                                            faceRoles: saved.faceRoles, structure: structure, faceCount: faces,
+                                            faceRoles: saved.faceRoles, tangents: tangents, structure: structure, faceCount: faces,
                                             refits: saved.refits + 1, bounds: world.bounds)
             } else {
                 let world = Self.world(object, normals: usesNormals, smooth: resolved?.isCustom == true)
@@ -590,6 +603,7 @@ extension PhotoGPU {
                 let positions = try makeBuffer(world.positions)
                 let indexBuffer = try makeBuffer(indices)
                 let normals = try world.normals.map { try makeBuffer($0) }
+                let tangents = try world.tangents.map { try makeBuffer($0) }
                 var texcoords: [MTLBuffer?] = [nil, nil, nil, nil]
                 var colors: MTLBuffer?
                 if object.material != nil {
@@ -623,7 +637,8 @@ extension PhotoGPU {
                 scratchSize += Self.aligned(max(sizes.buildScratchBufferSize, 1))
                 geometry = PhotoGPUGeometry(object: object, requested: requested, positions: positions, indices: indexBuffer,
                                             normals: normals, texcoords: texcoords, colors: colors, faceRoles: faceRoles,
-                                            structure: structure, faceCount: faces, refits: 0, bounds: world.bounds)
+                                            tangents: tangents, structure: structure, faceCount: faces, refits: 0,
+                                            bounds: world.bounds)
             }
             next[key] = geometry
             geometries.append(geometry)
@@ -683,7 +698,11 @@ extension PhotoGPU {
                                         try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
                 record.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
                                     UInt32(material.emission?.texture?.texCoord ?? 0), 0)
-                flags |= try record.setRim(of: material, slot: slot)
+                flags |= try record.setRim(of: material) { try slot($0) }
+                if let map = material.normalMap, geometry.tangents != nil {
+                    record.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
+                    record.normalMap = SIMD4(map.scale, 0, 0, 0)
+                }
                 record.modes.x = flags
                 switch material.alphaMode {
                 case .opaque: record.modes.y = 0
@@ -706,7 +725,7 @@ extension PhotoGPU {
                 texcoord0: geometry.texcoords[0]?.gpuAddress ?? 0, texcoord1: geometry.texcoords[1]?.gpuAddress ?? 0,
                 texcoord2: geometry.texcoords[2]?.gpuAddress ?? 0, texcoord3: geometry.texcoords[3]?.gpuAddress ?? 0,
                 colors: geometry.colors?.gpuAddress ?? 0, faceRoles: geometry.faceRoles?.gpuAddress ?? 0,
-                surface: mainSurface, opaqueSurface: opaqueSurface, faceCount: UInt32(faces),
+                tangents: geometry.tangents?.gpuAddress ?? 0, surface: mainSurface, opaqueSurface: opaqueSurface, faceCount: UInt32(faces),
                 vertexCount: UInt32(object.mesh.positions.count)))
         }
 
