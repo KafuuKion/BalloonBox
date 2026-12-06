@@ -186,7 +186,8 @@ final class PhotoGPUPreview: @unchecked Sendable {
                 PhotoGPU.log("preview CPU: depth-writing material that does not blend")
                 return nil
             }
-            for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture].compactMap({ $0 })
+            for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
+                            material.toon?.rim?.texture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 PhotoGPU.log("preview CPU: texture coordinate set \(texture.texCoord)")
                 return nil
@@ -731,6 +732,7 @@ extension PhotoGPUPreview {
                                    try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
                 m.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
                                UInt32(material.emission?.texture?.texCoord ?? 0), 0)
+                bits |= try m.setRim(of: material, slot: slot)
                 m.modes.x = bits
                 m.modes.y = switch material.alphaMode {
                 case .opaque: 0

@@ -269,18 +269,14 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
             rgb += emission;
         }
     }
-    if (m.textures.w >= 0) {
+    if (m.textures.w >= 0 || (flags & MAT_RIM) != 0) {
         float2 relative = (in.position.xy - f.center.xy) / f.lens.zw;
         float4 t = f.toCamera;
         float2 offset = float2(t.x * relative.x + t.z * relative.y, t.y * relative.x + t.w * relative.y);
         float3 towardsEye = float3(-offset.x, offset.y, -1);
-        float3 horizontal = float3(-towardsEye.z, 0, towardsEye.x);
-        if (dot(horizontal, horizontal) > 0) {
-            float3 right = normalize(horizontal);
-            float3 upward = cross(right, normalize(towardsEye));
-            float2 uv = float2(dot(right, normal), -dot(upward, normal)) * 0.5f + 0.5f;
-            rgb += sampleTexture(s, m.textures.w, uv).xyz;
-        }
+        // The rim lighting mix uses the light this pass multiplies into the surface colour.
+        float3 light = ((flags & MAT_RIM) != 0 && shaded) ? previewLit(f, emitters, float3(1), normal, in.view) : float3(1);
+        rgb += mtoonRim(s, m, o, idx, w, normal, towardsEye, light);
     }
     linearSRGB = float4(rgb, sampled.w);
     return true;

@@ -683,10 +683,13 @@ private func rasterizePhotoObjects(
                 } else {
                     linearRGB = SIMD3<Float>(lit) + material.emittedRadiance(at: attributes)
                 }
-                if let matcap = material.toon?.matcap {
+                if let toon = material.toon, toon.matcap != nil || toon.rim != nil {
                     let offset = frame.cameraOffset(for: sample)
                     let towardsEye = SIMD3(-offset.x, offset.y, -1)
-                    linearRGB += matcap.radiance(normal: normal, towardsEye: towardsEye)
+                    // The rim lighting mix uses the light this pass multiplies into the surface colour.
+                    let light = toon.rim == nil ? SIMD3<Float>(repeating: 1)
+                        : SIMD3<Float>(shading?.linearColor(.one, facing: normal, at: viewPoint) ?? .one)
+                    linearRGB += material.rimRadiance(at: attributes, normal: normal, towardsEye: towardsEye, light: light)
                 }
                 let linearSRGB = SIMD4(linearRGB, sampled.w)
                 switch material.alphaMode {

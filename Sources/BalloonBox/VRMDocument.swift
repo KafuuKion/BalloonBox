@@ -613,11 +613,23 @@ private struct VRMSource: Decodable {
                 let outlineWidthMultiplyTexture: TextureReference?
                 let outlineColorFactor: [Float]?
                 let outlineLightingMixFactor: Float?
+                let matcapFactor: [Float]?
+                let matcapTexture: TextureReference?
+                let parametricRimColorFactor: [Float]?
+                let parametricRimFresnelPowerFactor: Float?
+                let parametricRimLiftFactor: Float?
+                let rimMultiplyTexture: TextureReference?
+                let rimLightingMixFactor: Float?
+                let transparentWithZWrite: Bool?
+                let renderQueueOffsetNumber: Int?
 
                 private enum CodingKeys: String, CodingKey {
                     case shadeColorFactor, shadeMultiplyTexture, shadingShiftFactor, shadingToonyFactor
                     case outlineWidthMode, outlineWidthFactor, outlineWidthMultiplyTexture, outlineColorFactor
                     case outlineLightingMixFactor
+                    case matcapFactor, matcapTexture, parametricRimColorFactor, parametricRimFresnelPowerFactor
+                    case parametricRimLiftFactor, rimMultiplyTexture, rimLightingMixFactor
+                    case transparentWithZWrite, renderQueueOffsetNumber
                 }
 
                 init(from decoder: Decoder) throws {
@@ -632,9 +644,42 @@ private struct VRMSource: Decodable {
                     outlineWidthMultiplyTexture = try? c.decode(TextureReference.self, forKey: .outlineWidthMultiplyTexture)
                     outlineColorFactor = try? c.decode([Float].self, forKey: .outlineColorFactor)
                     outlineLightingMixFactor = try? c.decode(Float.self, forKey: .outlineLightingMixFactor)
+                    // So do a malformed MatCap, rim or depth-write order.
+                    matcapFactor = try? c.decode([Float].self, forKey: .matcapFactor)
+                    matcapTexture = try? c.decode(TextureReference.self, forKey: .matcapTexture)
+                    parametricRimColorFactor = try? c.decode([Float].self, forKey: .parametricRimColorFactor)
+                    parametricRimFresnelPowerFactor = try? c.decode(Float.self, forKey: .parametricRimFresnelPowerFactor)
+                    parametricRimLiftFactor = try? c.decode(Float.self, forKey: .parametricRimLiftFactor)
+                    rimMultiplyTexture = try? c.decode(TextureReference.self, forKey: .rimMultiplyTexture)
+                    rimLightingMixFactor = try? c.decode(Float.self, forKey: .rimLightingMixFactor)
+                    transparentWithZWrite = try? c.decode(Bool.self, forKey: .transparentWithZWrite)
+                    renderQueueOffsetNumber = try? c.decode(Int.self, forKey: .renderQueueOffsetNumber)
                 }
             }
+            struct EmissiveStrength: Decodable { let emissiveStrength: Float? }
+            struct EmissiveMultiplier: Decodable { let emissiveMultiplier: Float? }
             let VRMC_materials_mtoon: Toon?
+            let KHR_materials_emissive_strength: EmissiveStrength?
+            /// Archived, superseded by KHR_materials_emissive_strength; still found in VRM 1.0 files from early exporters.
+            let VRMC_materials_hdr_emissiveMultiplier: EmissiveMultiplier?
+
+            private enum CodingKeys: String, CodingKey {
+                case VRMC_materials_mtoon, KHR_materials_emissive_strength, VRMC_materials_hdr_emissiveMultiplier
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                VRMC_materials_mtoon = try c.decodeIfPresent(Toon.self, forKey: .VRMC_materials_mtoon)
+                KHR_materials_emissive_strength = try? c.decode(EmissiveStrength.self, forKey: .KHR_materials_emissive_strength)
+                VRMC_materials_hdr_emissiveMultiplier = try? c.decode(EmissiveMultiplier.self,
+                                                                       forKey: .VRMC_materials_hdr_emissiveMultiplier)
+            }
+
+            /// The factor applied to `emissiveFactor`, which glTF otherwise limits to 1.
+            var emissiveScale: Float {
+                let scale = KHR_materials_emissive_strength?.emissiveStrength ?? VRMC_materials_hdr_emissiveMultiplier?.emissiveMultiplier ?? 1
+                return scale.isFinite && scale >= 0 ? scale : 1
+            }
         }
         let pbrMetallicRoughness: PBR?
         let emissiveFactor: [Float]?
@@ -1230,15 +1275,23 @@ private struct VRMGeometryReader {
                   (-1...1).contains(shift), (0...1).contains(toony) else {
                 throw VRMDecodeError.malformed("MToon明暗颜色或参数")
             }
-            return try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
-                                          shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
+            var toon = try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
+                                              shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
+            toon.matcap = modernMatCap(properties)
+            toon.rim = modernRim(properties, hasMatcap: toon.matcap != nil)
+            if mode == .blend, properties.transparentWithZWrite == true {
+                // MToon 1.0 draws these after MASK, from Unity queue 2501 plus an offset of 0 to 9.
+                toon.writesTransparentDepth = true
+                toon.transparentRenderQueue = 2501 + min(9, max(0, properties.renderQueueOffsetNumber ?? 0))
+            }
+            return toon
         }
         let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture, alphaMode: mode)
         var emission: PhotoMaterial.Emission?
         let isStaticGLTF = source.extensions?.VRMC_vrm == nil && source.extensions?.VRM == nil
         if modernToon != nil || isStaticGLTF, let color = definition.emissiveFactor, color.count == 3,
            color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
-            emission = .init(factor: SIMD3(color[0], color[1], color[2]),
+            emission = .init(factor: SIMD3(color[0], color[1], color[2]) * (definition.extensions?.emissiveScale ?? 1),
                              texture: try texture(definition.emissiveTexture))
         } else if modernToon == nil, let legacy = legacyMToon(at: index) {
             emission = legacyEmission(legacy)
@@ -1313,6 +1366,43 @@ private struct VRMGeometryReader {
         return .init(width: width, widthTexture: mask, widthChannel: 0, color: linear, lightingMix: min(1, max(0, mix)))
     }
 
+    /// VRM 1.0 `matcapTexture` times `matcapFactor`. A black factor adds nothing.
+    private mutating func modernMatCap(_ properties: VRMSource.Material.Extensions.Toon) -> PhotoMaterial.MatCap? {
+        let factor = properties.matcapFactor ?? [1, 1, 1]
+        guard factor.count == 3, factor.allSatisfy({ $0.isFinite && $0 >= 0 }), factor.contains(where: { $0 > 0 }),
+              let map = properties.matcapTexture.flatMap({ try? texture($0) }) else { return nil }
+        return .init(texture: map, factor: SIMD3(factor[0], factor[1], factor[2]), uvScale: 0.495)
+    }
+
+    /// VRM 1.0 parametric rim. Its mask and lighting mix also apply to the MatCap, so a MatCap alone keeps it.
+    private mutating func modernRim(_ properties: VRMSource.Material.Extensions.Toon, hasMatcap: Bool) -> PhotoMaterial.Rim? {
+        let color = properties.parametricRimColorFactor ?? [0, 0, 0]
+        let power = properties.parametricRimFresnelPowerFactor ?? 5
+        let lift = properties.parametricRimLiftFactor ?? 0
+        let mix = properties.rimLightingMixFactor ?? 1
+        guard color.count == 3, color.allSatisfy({ $0.isFinite && $0 >= 0 }), power.isFinite, lift.isFinite, mix.isFinite,
+              hasMatcap || color.contains(where: { $0 > 0 }) else { return nil }
+        let mask = properties.rimMultiplyTexture.flatMap { try? texture($0) }
+        return .init(color: SIMD3(color[0], color[1], color[2]), fresnelPower: power, lift: lift, texture: mask,
+                     lightingMix: min(1, max(0, mix)), includesMatcap: true)
+    }
+
+    /// MToon 0.x `_RimColor` (sRGB, as UniVRM migrates it), `_RimTexture`, `_RimFresnelPower`, `_RimLift` and
+    /// `_RimLightingMix`. The 0.x shader adds `_SphereAdd` outside the rim, unmasked and unlit.
+    private mutating func legacyRim(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Rim? {
+        let color = properties.vectorProperties?["_RimColor"] ?? [0, 0, 0, 1]
+        let floats = properties.floatProperties ?? [:]
+        let power = floats["_RimFresnelPower"] ?? 1
+        let lift = floats["_RimLift"] ?? 0
+        let mix = floats["_RimLightingMix"] ?? 0
+        guard color.count >= 3, color.prefix(3).allSatisfy({ $0.isFinite && $0 >= 0 }), color.prefix(3).contains(where: { $0 > 0 }),
+              power.isFinite, lift.isFinite, mix.isFinite else { return nil }
+        let linear = SIMD3((0..<3).map { Float(PhotoLighting.linear(Double(color[$0]))) })
+        let mask = properties.textureProperties?["_RimTexture"].flatMap { try? texture(.init(index: $0, texCoord: 0)) }
+        return .init(color: linear, fresnelPower: power, lift: lift, texture: mask, lightingMix: min(1, max(0, mix)),
+                     includesMatcap: false)
+    }
+
     /// MToon 0.x emission, used as VRM 1.0 uses emissiveFactor and emissiveTexture.
     private mutating func legacyEmission(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Emission? {
         // UniVRM reads the HDR _EmissionColor as linear when it migrates 0.x MToon to 1.0 emissiveFactor.
@@ -1345,7 +1435,8 @@ private struct VRMGeometryReader {
             && properties.floatProperties?["_ZWrite"] == 1
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
                                   shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
-                                  matcap: sphereTexture.map { .init(texture: $0) }, writesTransparentDepth: writesDepth,
+                                  matcap: sphereTexture.map { .init(texture: $0) }, rim: legacyRim(properties),
+                                  writesTransparentDepth: writesDepth,
                                   transparentRenderQueue: properties.renderQueue.flatMap { $0 >= 0 ? $0 : nil })
     }
 

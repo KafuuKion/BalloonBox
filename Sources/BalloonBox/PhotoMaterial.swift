@@ -268,12 +268,17 @@ struct PhotoMaterial: Equatable, Sendable {
         var shift: Float = 0
         var toony: Float = 0.9
         var matcap: MatCap? = nil
+        var rim: Rim? = nil
         var writesTransparentDepth = false
         var transparentRenderQueue: Int? = nil
     }
 
     struct MatCap: Equatable, Sendable {
         let texture: PhotoTexture
+        /// Linear RGB multiplier: VRM 1.0 `matcapFactor`, white for MToon 0.x `_SphereAdd`.
+        var factor: SIMD3<Float> = .one
+        /// 0.5 maps the view-space normal disc to the whole texture (MToon 0.x); VRM 1.0 uses 0.495.
+        var uvScale: Float = 0.5
 
         func radiance(normal: SIMD3<Double>, towardsEye: SIMD3<Double>) -> SIMD3<Float> {
             // In camera space +Y is camera up and +Z points into the scene.
@@ -282,10 +287,24 @@ struct PhotoMaterial: Equatable, Sendable {
             let right = simd_normalize(horizontal)
             let up = simd_cross(right, simd_normalize(towardsEye))
             // Legacy MToon samples with the origin at the bottom. Embedded images start at the top.
-            let uv = SIMD2(Float(simd_dot(right, normal)), -Float(simd_dot(up, normal))) * 0.5 + 0.5
+            let uv = SIMD2(Float(simd_dot(right, normal)), -Float(simd_dot(up, normal))) * uvScale + 0.5
             let texel = texture.sample(uv)
-            return SIMD3(texel.x, texel.y, texel.z)
+            return SIMD3(texel.x, texel.y, texel.z) * factor
         }
+    }
+
+    /// MToon parametric rim lighting with its mask and lighting mix.
+    struct Rim: Equatable, Sendable {
+        /// Linear RGB.
+        var color: SIMD3<Float> = .zero
+        var fresnelPower: Float = 5
+        var lift: Float = 0
+        /// sRGB mask multiplied into the rim, read with its own texture coordinates.
+        var texture: PhotoTexture? = nil
+        /// 0 adds the rim as it is, 1 multiplies it by the light the renderer applies to the surface colour.
+        var lightingMix: Float = 1
+        /// VRM 1.0 adds the MatCap into the rim before the mask and lighting mix. MToon 0.x adds it on its own.
+        var includesMatcap = true
     }
 
     struct Attributes {
@@ -390,6 +409,27 @@ struct PhotoMaterial: Equatable, Sendable {
         guard let uv = attributes.uv(texture.texCoord) else { return .zero }
         let pixel = texture.sample(uv)
         return emission.factor * SIMD3(pixel.x, pixel.y, pixel.z)
+    }
+
+    /// MToon's MatCap and rim lighting, added after lighting and emission. `normal` and `towardsEye` are in camera
+    /// space; `light` is the factor the renderer applied to the lit surface colour (white where it applies none).
+    func rimRadiance(at attributes: Attributes, normal: SIMD3<Double>, towardsEye: SIMD3<Double>,
+                     light: SIMD3<Float>) -> SIMD3<Float> {
+        guard let toon else { return .zero }
+        let matcap = toon.matcap?.radiance(normal: normal, towardsEye: towardsEye) ?? .zero
+        guard let rim = toon.rim else { return matcap }
+        var term = rim.includesMatcap ? matcap : .zero
+        if rim.color != .zero, simd_length_squared(towardsEye) > 0 {
+            let facing = Float(simd_dot(normal, simd_normalize(towardsEye)))
+            term += rim.color * pow(min(1, max(0, 1 - facing + rim.lift)), max(rim.fresnelPower, 0.00001))
+        }
+        if let texture = rim.texture {
+            guard let uv = attributes.uv(texture.texCoord) else { return rim.includesMatcap ? .zero : matcap }
+            let mask = texture.sample(uv)
+            term *= SIMD3(mask.x, mask.y, mask.z)
+        }
+        term *= simd_mix(SIMD3<Float>(repeating: 1), light, SIMD3<Float>(repeating: rim.lightingMix))
+        return rim.includesMatcap ? term : term + matcap
     }
 
     private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {
