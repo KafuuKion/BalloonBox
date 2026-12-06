@@ -244,4 +244,11 @@ final class WorkspaceMouseNavigation {
         guard let modifiers = Modifiers(eventFlags: modifiers) else { return nil }
         return leftDragAction(for: Chord(button: .left, modifiers: modifiers))
     }
+
+    /// Blender preset only (BX-51, as in BalloonSpace 2D): Option-left held on an inflatable balloon inflates it,
+    /// Shift-Option-left deflates it. Elsewhere Option-left keeps its zoom drag; Maya and custom presets keep navigating.
+    func leftPressInflates(modifiers: NSEvent.ModifierFlags) -> Bool {
+        guard preset == .blender, let modifiers = Modifiers(eventFlags: modifiers) else { return false }
+        return modifiers == .option || modifiers == [.option, .shift]
+    }
 }

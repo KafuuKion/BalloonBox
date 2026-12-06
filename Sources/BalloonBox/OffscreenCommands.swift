@@ -68,8 +68,17 @@ enum OffscreenCommands {
             try await WorkspacePanelController.checkWithoutWindow(snapshotURL: arguments.count == 3 ? url(2) : nil)
             try await WorkspacePanelHistoryCheck.run()
         case "--offscreen-workspace-navigation-check":
-            guard arguments.count <= 3 else { usage("--offscreen-workspace-navigation-check [depth-photo]") }
-            try await WorkspaceNavigationCheck.run(photoURL: arguments.count == 3 ? url(2) : nil)
+            // `--open-balloon` adds the Option-left inflation hold on a real Round v11 OPEN balloon (BX-51).
+            var rest = Array(arguments.dropFirst(2))
+            var openBalloon: URL?
+            if let flag = rest.firstIndex(of: "--open-balloon"), flag + 1 < rest.count {
+                openBalloon = URL(fileURLWithPath: rest[flag + 1])
+                rest.removeSubrange(flag...(flag + 1))
+            }
+            guard rest.count <= 1, !rest.contains("--open-balloon") else {
+                usage("--offscreen-workspace-navigation-check [depth-photo] [--open-balloon <round-v11-handoff.zip>]")
+            }
+            try await WorkspaceNavigationCheck.run(photoURL: rest.first.map { URL(fileURLWithPath: $0) }, openBalloonURL: openBalloon)
         case "--offscreen-action-history-check":
             guard arguments.count <= 4 else { usage("--offscreen-action-history-check [model.usdz] [depth-photo]") }
             let photo = arguments.count == 4 ? url(3) : nil

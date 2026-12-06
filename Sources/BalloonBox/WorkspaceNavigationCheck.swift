@@ -10,7 +10,7 @@ enum WorkspaceNavigationCheck {
     private static let up = (code: UInt16(126), characters: "\u{F700}")
     private static let plus = (code: UInt16(24), characters: "+")
 
-    static func run(photoURL: URL?) async throws {
+    static func run(photoURL: URL?, openBalloonURL: URL? = nil) async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw HeartPreviewMesh.LoadError.metalUnavailable }
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
         let state = SceneState()
@@ -134,6 +134,133 @@ enum WorkspaceNavigationCheck {
         try await checkBlenderNavigation(viewport: viewport, window: window, scene: state, photo: photo, history: history, suite: suite)
         try checkWorkspaceKeys(viewport: viewport, window: window, field: field, scene: state, history: history, suite: suite)
         print("Workspace input: pan and zoom, one undo for key repeat, native field editing isolation, independent camera application")
+        if let openBalloonURL { try await checkInflationHold(openBalloonURL) }
+    }
+
+    /// BX-51, as in BalloonSpace 2D: in the Blender preset, Option-left held on a running inflatable balloon pumps it and
+    /// Shift-Option empties it; Shift mid-hold turns it round; release keeps the gas reached, all as one history row.
+    /// Option-left from empty space still zooms, Maya's Option-left still orbits, and paused nothing is pumped.
+    private static func checkInflationHold(_ url: URL) async throws {
+        let balloon = try await OpenBalloon.load(from: url)
+        let scene = SceneState()
+        scene.isPaused = true
+        scene.installActionHistory(photography: PhotoBackground(), panels: WorkspacePanelActions())
+        let history = try OffscreenCheck.value(scene.sceneHistory, "action history for the inflation hold")
+        let id = scene.placeOpenBalloon(balloon)
+        let placed = try OffscreenCheck.value(scene.workspaceObject(id), "placed inflatable balloon")
+        let normal = try OffscreenCheck.value(placed.inflation, "placed balloon's gas")
+        // Aim at the middle of the drawn Normal wall, which the viewport's picking box follows.
+        let mesh = try OffscreenCheck.value(balloon.mesh(air: normal.air), "Normal wall mesh")
+        let lower = mesh.positions.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1) }
+        let upper = mesh.positions.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1) }
+        let middle = placed.position + (lower + upper) / 2
+        var camera = scene.editorCamera
+        camera.focus = middle
+        camera.distance = simd_reduce_max(upper - lower) * 4
+        camera.observationPivot = nil
+        scene.setViewCamera(camera)
+        let frame = NSRect(x: 0, y: 0, width: 620, height: 600)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let viewport = WorkspaceARView(frame: frame)
+        let suiteName = "BalloonBox.Offscreen.Inflate.\(UUID().uuidString)"
+        let suite = try OffscreenCheck.value(UserDefaults(suiteName: suiteName), "isolated navigation preferences")
+        defer { suite.removePersistentDomain(forName: suiteName) }
+        viewport.mouseNavigation = WorkspaceMouseNavigation(defaults: suite)
+        window.contentView = viewport
+        viewport.syncForOffscreenCheck(scene)
+        viewport.layoutSubtreeIfNeeded()
+        try OffscreenCheck.require(window.makeFirstResponder(viewport) && !history.canUndo, "focus a fresh viewport")
+        let onBalloon = try OffscreenCheck.value(viewport.project(middle), "project the inflatable balloon")
+        let maximum = balloon.air(at: .max), empty = balloon.air(at: .deflated)
+        func gas() -> SceneObject.Inflation? { scene.workspaceObject(id)?.inflation }
+        func run(_ seconds: Double) { for _ in 0..<Int(seconds * 60) { scene.advance(by: 1.0 / 60) } }
+        func press(_ flags: NSEvent.ModifierFlags, at point: CGPoint) throws {
+            try pointer(.leftMouseDown, at: point, flags: flags, viewport: viewport, window: window)
+        }
+        func release(_ flags: NSEvent.ModifierFlags, at point: CGPoint) throws {
+            try pointer(.leftMouseUp, at: point, flags: flags, viewport: viewport, window: window)
+        }
+        func modifiers(_ flags: NSEvent.ModifierFlags) throws {
+            let event = try OffscreenCheck.value(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56), "create native Shift change")
+            viewport.flagsChanged(with: event)
+        }
+
+        scene.isPaused = false
+        let row = history.cursor
+        try press(.option, at: onBalloon)
+        try OffscreenCheck.require(gas()?.target == maximum, "Option-left on the balloon heads its gas for MAX")
+        run(0.5)
+        let pumped = try OffscreenCheck.value(gas(), "pumped gas")
+        try OffscreenCheck.require(pumped.air > normal.air, "holding the button pumps gas in")
+        try modifiers([.option, .shift])
+        try OffscreenCheck.require(gas()?.target == empty, "pressing Shift mid-hold turns to emptying")
+        // Moving the pointer while held neither zooms nor stops the hold.
+        try pointer(.leftMouseDragged, at: CGPoint(x: onBalloon.x + 40, y: onBalloon.y + 40), flags: [.option, .shift],
+                    viewport: viewport, window: window)
+        run(0.25)
+        let emptied = try OffscreenCheck.value(gas(), "emptied gas")
+        try OffscreenCheck.require(emptied.air < pumped.air && emptied.target == empty && scene.editorCamera == camera,
+                                   "the held balloon lets gas out, and the camera stays put")
+        try modifiers(.option)
+        try OffscreenCheck.require(gas()?.target == maximum, "releasing Shift mid-hold pumps again")
+        try release(.option, at: onBalloon)
+        let released = try OffscreenCheck.value(gas(), "released gas")
+        try OffscreenCheck.require(released.target == released.air && history.cursor == row + 1 &&
+                                   history.rows.last?.title == "充气", "release stops at the gas reached, as one 充气 row")
+        run(0.25)
+        try OffscreenCheck.require(gas()?.air == released.air, "nothing moves the gas after release")
+        try menu(.undo, in: window, history: history)
+        try OffscreenCheck.require(gas() == normal, "one undo restores the gas from before the hold")
+
+        try press([.option, .shift], at: onBalloon)
+        run(0.25)
+        try release([.option, .shift], at: onBalloon)
+        let deflated = try OffscreenCheck.value(gas(), "deflated gas")
+        try OffscreenCheck.require(deflated.air < normal.air && deflated.target == deflated.air &&
+                                   history.rows.last?.title == "放气", "Shift-Option-left held lets gas out as one 放气 row")
+        try menu(.undo, in: window, history: history)
+
+        // Undo while the button is still down ends the hold; the late release does nothing.
+        try press(.option, at: onBalloon)
+        run(0.25)
+        try menu(.undo, in: window, history: history)
+        try release(.option, at: onBalloon)
+        run(0.25)
+        try OffscreenCheck.require(gas() == normal && !history.canUndo, "Undo mid-hold takes back the whole hold")
+
+        scene.isPaused = true
+        try press(.option, at: onBalloon)
+        try release(.option, at: onBalloon)
+        try OffscreenCheck.require(gas() == normal && !history.canUndo, "paused, an Option-click on the balloon changes nothing")
+
+        // Started on empty space, an Option drag zooms even when it ends over the balloon.
+        let up: CGFloat = viewport.isFlipped ? -1 : 1
+        let away = CGPoint(x: onBalloon.x - 30, y: onBalloon.y - 90 * up)
+        let beforeZoom = scene.editorCamera
+        try press(.option, at: away)
+        try pointer(.leftMouseDragged, at: CGPoint(x: away.x, y: away.y + 45 * up), flags: .option, viewport: viewport, window: window)
+        try pointer(.leftMouseDragged, at: onBalloon, flags: .option, viewport: viewport, window: window)
+        try release(.option, at: onBalloon)
+        try OffscreenCheck.require(scene.editorCamera.distance < beforeZoom.distance && gas() == normal &&
+                                   history.rows.last?.title == WorkspaceCameraAction.zoom.rawValue,
+                                   "Option-left from empty space zooms across the balloon and leaves its gas alone")
+        try menu(.undo, in: window, history: history)
+        viewport.syncForOffscreenCheck(scene)
+
+        scene.isPaused = false
+        viewport.mouseNavigation.select(.maya)
+        let beforeOrbit = scene.editorCamera
+        let side = CGPoint(x: onBalloon.x + 30, y: onBalloon.y)
+        try press(.option, at: onBalloon)
+        try pointer(.leftMouseDragged, at: side, flags: .option, viewport: viewport, window: window)
+        try release(.option, at: side)
+        try OffscreenCheck.require(scene.editorCamera.yaw != beforeOrbit.yaw && gas()?.target == normal.target,
+                                   "Maya's Option-left on the balloon still orbits without pumping")
+        scene.isPaused = true
+        let litres = RoundOpenInflationControls.litres
+        print("Option-left inflation hold (BX-51): \(litres(normal.air)) pumped to \(litres(pumped.air)), Shift turned it down to \(litres(emptied.air)), one row; Shift-Option empties; Undo mid-hold, paused click, empty-space zoom and Maya orbit pass.")
     }
 
     private static func checkWorkspaceKeys(viewport: WorkspaceARView, window: NSWindow, field: NSTextField,

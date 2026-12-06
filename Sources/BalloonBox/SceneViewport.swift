@@ -417,6 +417,15 @@ final class WorkspaceARView: ARView {
     private var navigationDrag: (point: CGPoint, hasMoved: Bool)?
     /// A Blender Shift/Option-left press waiting for the drag threshold before it navigates.
     private var pendingLeftNavigation: (point: CGPoint, action: WorkspaceMouseNavigation.Action, flags: NSEvent.ModifierFlags)?
+    /// A Blender Option-left press held on an inflatable balloon (BX-51): one history row until the button goes up.
+    private struct InflationHold {
+        let objectID: UUID
+        let token: UUID?
+        let documentRevision: UUID
+        let before: SceneObject.Inflation
+        var deflates: Bool
+    }
+    private var inflationHold: InflationHold?
     // A release or drag can arrive after Undo, focus loss, or another physical button's down.
     private var capturedNavigationButtons = Set<Int>()
     private var mouseStart: CGPoint?
@@ -500,6 +509,13 @@ final class WorkspaceARView: ARView {
         if let drag = boxSelectionDrag,
            !navigationEnabled || drag.documentRevision != state.openedDocumentRevision || drag.tool != state.transformTool {
             clearBoxSelection()
+        }
+        if let hold = inflationHold,
+           hold.documentRevision != state.openedDocumentRevision || state.workspaceObject(hold.objectID)?.inflation == nil {
+            // Closing the history row edits observed state, so leave the view update first.
+            DispatchQueue.main.async { [weak self] in
+                if self?.inflationHold?.objectID == hold.objectID { self?.endInflationHold() }
+            }
         }
         let revision = cameraRevision ?? state.viewCameraRevision
         if self.state !== state || self.cameraRevision != revision {
@@ -1798,6 +1814,8 @@ final class WorkspaceARView: ARView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A release lost to another window must not keep pumping.
+        endInflationHold()
         controlClick = event.modifierFlags.contains(.control)
         if controlClick { return rightMouseDown(with: event) }
         if beginMappedMouseDrag(event) { return }
@@ -1807,19 +1825,27 @@ final class WorkspaceARView: ARView {
     }
 
     /// Blender preset's Shift- and Option-left drags (BX-45). Overlay controls under the pointer keep the
-    /// press; otherwise navigation waits for the drag threshold so a Shift-click still selects.
+    /// press; otherwise navigation waits for the drag threshold so a Shift-click still selects. An Option or
+    /// Shift-Option press on an inflatable balloon holds its inflation instead (BX-51).
     private func beginLeftNavigationPress(at point: CGPoint, flags: NSEvent.ModifierFlags) -> Bool {
-        guard navigationEnabled, let action = mouseNavigation.leftDragAction(modifiers: flags),
+        let action = mouseNavigation.leftDragAction(modifiers: flags)
+        let inflates = mouseNavigation.leftPressInflates(modifiers: flags)
+        guard navigationEnabled, action != nil || inflates,
               // Box selection keeps Shift for adding to the box.
               !(action == .pan && boxSelectionEnabled), let state else { return false }
         if state.sceneHistory?.isBusy != true {
             let hit = objectHit(at: point)
-            if touchesMarker(at: point, hit: hit, in: state) || handle(at: point, objectHit: hit) != nil {
+            if action != nil, touchesMarker(at: point, hit: hit, in: state) || handle(at: point, objectHit: hit) != nil {
                 // Option has no meaning on a handle; Shift keeps its rotate-and-move meaning.
                 beginPointer(at: point, flags: flags.subtracting(.option))
                 return true
             }
+            if inflates, let object = hit?.object, beginInflationHold(on: object, deflates: flags.contains(.shift), in: state) {
+                return true
+            }
         }
+        // Shift-Option elsewhere stays an unbound chord.
+        guard let action else { return false }
         finishInteractions()
         focusForMouseNavigation()
         pendingLeftNavigation = (point, action, flags)
@@ -1842,6 +1868,49 @@ final class WorkspaceARView: ARView {
             _ = updateMappedMouseDrag(event)
         }
         return true
+    }
+
+    /// Starts pumping (or emptying) a running inflatable balloon while the button stays down, as BalloonSpace 2D does.
+    /// Paused, or out of physics, its gas cannot move, so the press keeps the Option zoom drag.
+    private func beginInflationHold(on object: SceneObject, deflates: Bool, in state: SceneState) -> Bool {
+        guard let inflation = object.inflation, object.kind.roundOpenBalloon != nil,
+              object.participatesInPhysics, !state.isPaused else { return false }
+        finishInteractions()
+        let token = state.sceneHistory?.begin(deflates ? "放气" : "充气", onInterrupt: { [weak self] in self?.endInflationHold() })
+        guard canEdit(with: token) else { return false }
+        window?.makeFirstResponder(self)
+        inflationHold = InflationHold(objectID: object.id, token: token, documentRevision: state.openedDocumentRevision,
+                                      before: inflation, deflates: deflates)
+        steerInflationHold(deflates: deflates)
+        return true
+    }
+
+    /// Points the held balloon at MAX or at empty; Shift pressed or released mid-hold turns it round.
+    private func steerInflationHold(deflates: Bool) {
+        guard var hold = inflationHold else { return }
+        guard let state, canEdit(with: hold.token), state.openedDocumentRevision == hold.documentRevision,
+              let object = state.workspaceObject(hold.objectID), let balloon = object.kind.roundOpenBalloon,
+              let air = object.inflation?.air else {
+            endInflationHold()
+            return
+        }
+        hold.deflates = deflates
+        inflationHold = hold
+        // Physics paused mid-hold: stop where the gas is rather than jumping there as a paused target would.
+        let live = object.participatesInPhysics && !state.isPaused
+        let target = live ? balloon.air(at: deflates ? .deflated : .max) : air
+        if object.inflation?.target != target { state.setInflationTarget(target, for: hold.objectID) }
+    }
+
+    /// Release, focus loss, Undo or another action: the balloon keeps the gas it has now.
+    private func endInflationHold() {
+        guard let hold = inflationHold else { return }
+        inflationHold = nil
+        guard let state, canEdit(with: hold.token) else { return }
+        if state.openedDocumentRevision == hold.documentRevision, let air = state.workspaceObject(hold.objectID)?.inflation?.air {
+            state.setInflationTarget(air, for: hold.objectID)
+        }
+        state.sceneHistory?.end(hold.token, changed: state.workspaceObject(hold.objectID)?.inflation != hold.before)
     }
 
     private func beginPointer(at point: CGPoint, flags: NSEvent.ModifierFlags) {
@@ -1915,6 +1984,7 @@ final class WorkspaceARView: ARView {
 
     override func mouseDragged(with event: NSEvent) {
         if controlClick { return rightMouseDragged(with: event) }
+        if inflationHold != nil { return steerInflationHold(deflates: event.modifierFlags.contains(.shift)) }
         if updateMappedMouseDrag(event) || updatePendingLeftNavigation(event) { return }
         let point = convert(event.locationInWindow, from: nil)
         if boxSelectionDrag != nil {
@@ -1973,6 +2043,7 @@ final class WorkspaceARView: ARView {
         }
         let point = convert(event.locationInWindow, from: nil)
         defer { updateHover(at: point, flags: event.modifierFlags) }
+        if inflationHold != nil { return endInflationHold() }
         if endMappedMouseDrag(event) { return }
         if let press = pendingLeftNavigation {
             pendingLeftNavigation = nil
@@ -2109,7 +2180,7 @@ final class WorkspaceARView: ARView {
     private func hoverTarget(at point: CGPoint, flags: NSEvent.ModifierFlags) -> (objectID: UUID, key: HandleKey)? {
         let modifiers = flags.intersection([.shift, .control, .option, .command])
         guard navigationEnabled, showsOverlays, gizmo.isEnabled, !boxSelectionEnabled, boxSelectionDrag == nil,
-              pointerAction == nil, pendingLeftNavigation == nil, navigationStart == nil, rightOrbitStart == nil,
+              pointerAction == nil, pendingLeftNavigation == nil, inflationHold == nil, navigationStart == nil, rightOrbitStart == nil,
               bounds.contains(point), let state, let object = selectedObject,
               // Only chords whose press reaches the handles: none, Shift, or the Blender preset's Option.
               modifiers.isEmpty || modifiers == .shift ||
@@ -2213,6 +2284,7 @@ final class WorkspaceARView: ARView {
 
     private func finishInteractions() {
         pendingLeftNavigation = nil
+        endInflationHold()
         clearHover()
         clearBoxSelection()
         finishNavigation()
@@ -2265,7 +2337,7 @@ final class WorkspaceARView: ARView {
     override func rightMouseDown(with event: NSEvent) {
         if beginMappedMouseDrag(event) { return }
         // The standard context-click and orbit path leaves an active left drag in charge.
-        guard boxSelectionDrag == nil, pointerStart == nil || pointerAction?.objectID == nil else { return }
+        guard boxSelectionDrag == nil, inflationHold == nil, pointerStart == nil || pointerAction?.objectID == nil else { return }
         finishInteractions()
         guard navigationEnabled else { return }
         focusForMouseNavigation()
@@ -2728,6 +2800,7 @@ final class WorkspaceARView: ARView {
 
     override func flagsChanged(with event: NSEvent) {
         if event.modifierFlags.contains(.command) { finishNavigation() }
+        if inflationHold != nil { steerInflationHold(deflates: event.modifierFlags.contains(.shift)) }
         // Holding Command or Control changes what a press would grab.
         if pointerAction == nil, let window {
             updateHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
@@ -2763,7 +2836,7 @@ final class WorkspaceARView: ARView {
         capturedNavigationButtons.insert(button)
         // An auxiliary navigation button must not take over an active left-button edit.
         if button != WorkspaceMouseNavigation.Button.left.rawValue,
-           boxSelectionDrag != nil || (pointerStart != nil && pointerAction?.objectID != nil) {
+           boxSelectionDrag != nil || inflationHold != nil || (pointerStart != nil && pointerAction?.objectID != nil) {
             return true
         }
         finishInteractions()

@@ -26,7 +26,7 @@ struct WorkspaceNavigationSettings: View {
 
     static func viewportHelp(for navigation: WorkspaceMouseNavigation) -> String {
         let mapping = navigation.active
-        let leftDrags = navigation.preset == .blender ? "Shift+左键拖动平移，Option+左键拖动缩放。" : ""
+        let leftDrags = navigation.preset == .blender ? "Shift+左键拖动平移，Option+左键拖动缩放；Option+左键按住运行中的充放气气球充气，Shift+Option放气。" : ""
         return "\(mapping[.orbit].displayName)拖动环绕，\(mapping[.pan].displayName)拖动平移。\(leftDrags)" +
             "触控板双指滑动环绕，Shift+双指滑动平移，滚轮或捏合缩放。"
     }
@@ -87,7 +87,7 @@ struct WorkspaceNavigationSettings: View {
                     .disabled(draftError != nil || draft == navigation.custom)
                 }
                 Text(navigation.preset == .blender
-                     ? "第四鼠标键（Mouse4）与中键使用相同绑定。也可用Shift+左键拖动平移、Option+左键拖动缩放（触控板按下拖动同样有效）；在物体上按下后拖动同样移动镜头，在变换轴上按下仍拖动轴。"
+                     ? "第四鼠标键（Mouse4）与中键使用相同绑定。也可用Shift+左键拖动平移、Option+左键拖动缩放（触控板按下拖动同样有效）；在物体上按下后拖动同样移动镜头，在变换轴上按下仍拖动轴。物理运行时，Option+左键按住充放气气球是充气、加Shift是放气（同BalloonSpace 2D），按住期间按下或松开Shift换向，松开停在当前气量。"
                      : "第四鼠标键（Mouse4）与中键使用相同绑定。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
