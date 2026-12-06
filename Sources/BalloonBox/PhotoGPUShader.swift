@@ -962,13 +962,13 @@ struct Sampled {
     float4 color;
 };
 
-/// `PhotoMaterial.mappedNormal`: the glTF tangent-space normal map (OpenGL convention) bends a smooth unit normal.
-inline float3 mappedNormal(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
-                           float3 w, float3 normal) {
-    if (m.normalTextures.x < 0 || o.tangents == nullptr) return normal;
+/// `PhotoMaterial.mappedNormal` with the interpolated tangent `along` given in the space of `normal` (handedness in
+/// w): the glTF tangent-space normal map (OpenGL convention) bends a smooth unit normal.
+inline float3 mappedNormalAlong(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
+                                float3 w, float3 normal, float4 along) {
+    if (m.normalTextures.x < 0) return normal;
     float2 uv;
     if (!uvAt(o, uint(m.normalTextures.y), idx, w, uv)) return normal;
-    float4 along = o.tangents[idx.x] * w.x + o.tangents[idx.y] * w.y + o.tangents[idx.z] * w.z;
     float3 orthogonal = along.xyz - dot(along.xyz, normal) * normal;
     float len = length(orthogonal);
     if (!(len > 0) || !isfinite(len)) return normal;
@@ -979,6 +979,14 @@ inline float3 mappedNormal(thread const Scene& s, device const MaterialRecord& m
         normal * (stored.z * 2 - 1);
     float mappedLength = length(mapped);
     return mappedLength > 0 && isfinite(mappedLength) ? mapped / mappedLength : normal;
+}
+
+/// `PhotoMaterial.mappedNormal` with the object's tangents, in the space of `normal` (world, in the photoreal pass).
+inline float3 mappedNormal(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
+                           float3 w, float3 normal) {
+    if (m.normalTextures.x < 0 || o.tangents == nullptr) return normal;
+    float4 along = o.tangents[idx.x] * w.x + o.tangents[idx.y] * w.y + o.tangents[idx.z] * w.z;
+    return mappedNormalAlong(s, m, o, idx, w, normal, along);
 }
 
 /// `PhotoMaterial.rimRadiance`: MToon MatCap and rim in view space. `light` is what this pass multiplied into the

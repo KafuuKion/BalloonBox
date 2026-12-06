@@ -111,6 +111,17 @@ inline float3 previewViewNormal(constant PreviewFrame& f, constant PreviewDraw& 
     return toViewBasis(f, rotateQ(d.orientation, local / d.size.xyz));
 }
 
+/// A mesh tangent (handedness in w) in view space, unit as `PhotoObject.worldTangents` makes it. The camera basis may be
+/// left-handed: the frame keeps its bitangent only with w multiplied by the basis's determinant sign, as
+/// `rasterizePhotoObjects` does.
+inline float4 previewViewTangent(constant PreviewFrame& f, constant PreviewDraw& d, float4 local) {
+    float3 turned = rotateQ(d.orientation, local.xyz * d.size.xyz);
+    float len = length(turned);
+    if (!(len > 0) || !isfinite(len)) return float4(0);
+    float handedness = dot(cross(f.right.xyz, f.up.xyz), f.forward.xyz) < 0 ? -1.0f : 1.0f;
+    return float4(toViewBasis(f, turned / len), local.w * handedness);
+}
+
 vertex PreviewVertexOut previewVertex(uint vid [[vertex_id]],
                                       constant PreviewFrame& f [[buffer(0)]],
                                       constant PreviewDraw& d [[buffer(1)]],
@@ -218,9 +229,17 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
                               w.z * previewViewNormal(f, d, o.normals[idx.z].xyz);
         if (dot(interpolated, interpolated) > 0) {
             interpolated = normalize(interpolated);
-            if (dot(interpolated, in.faceNormal) < 0) interpolated = -interpolated;
-            if ((flags & MAT_DOUBLE_SIDED) != 0 && dot(interpolated, in.facing) < 0) interpolated = -interpolated;
-            localNormal = interpolated;
+            // As `rasterizeMaterial`: the smooth normal picks the side, then the normal map bends it.
+            float side = 1;
+            if (dot(interpolated, in.faceNormal) < 0) side = -side;
+            if ((flags & MAT_DOUBLE_SIDED) != 0 && dot(side * interpolated, in.facing) < 0) side = -side;
+            if (m.normalTextures.x >= 0 && o.tangents != nullptr) {
+                interpolated = mappedNormalAlong(s, m, o, idx, w, interpolated,
+                                                 w.x * previewViewTangent(f, d, o.tangents[idx.x]) +
+                                                 w.y * previewViewTangent(f, d, o.tangents[idx.y]) +
+                                                 w.z * previewViewTangent(f, d, o.tangents[idx.z]));
+            }
+            localNormal = side * interpolated;
         }
     }
     bool hull = (flags & MAT_OUTLINE_HULL) != 0;
