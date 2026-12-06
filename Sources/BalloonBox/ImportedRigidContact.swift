@@ -338,7 +338,9 @@ struct ImportedRigidContact: Sendable {
     func vertexIndices(near point: Point, radius: Double) -> [Int] {
         guard radius.isFinite, radius > 0, !nodes.isEmpty else { return [] }
         let squaredRadius = radius * radius
-        var indices: Set<Int> = []
+        // Each vertex is marked when first found, and the marks are read in order (no hashing or sorting).
+        var found = [Bool](repeating: false, count: vertices.count)
+        var count = 0
         var stack = [0]
         while let index = stack.popLast() {
             let node = nodes[index]
@@ -350,13 +352,17 @@ struct ImportedRigidContact: Sendable {
                 for face in node.range where triangles[face].bounds.distanceSquared(to: point) < squaredRadius {
                     let corners = triangles[face].corners
                     for vertex in [corners.x, corners.y, corners.z]
-                    where simd_length_squared(Point(vertices[vertex]) - point) < squaredRadius {
-                        indices.insert(vertex)
+                    where !found[vertex] && simd_length_squared(Point(vertices[vertex]) - point) < squaredRadius {
+                        found[vertex] = true
+                        count += 1
                     }
                 }
             }
         }
-        return indices.sorted()
+        var indices: [Int] = []
+        indices.reserveCapacity(count)
+        for (vertex, isFound) in found.enumerated() where isFound { indices.append(vertex) }
+        return indices
     }
 
     private mutating func classifyPlacementTopology() {

@@ -206,6 +206,10 @@ enum PropRigidDynamics {
         static let margin = 5e-4
         let position: Point
         let rotation: simd_quatd
+        /// The wall's pose when listed: a wall moved since (an open balloon not fixed in place, pushed by another prop in
+        /// the same pass) is listed again.
+        let wallPosition: Point
+        let wallRotation: simd_quatd
         /// The farthest a vertex lies from the prop's origin, metres.
         let radius: Double
         /// The vertices of the prop's faces near the wall, by index, each with its distance to the wall (infinity beyond
@@ -213,6 +217,10 @@ enum PropRigidDynamics {
         let vertices: [(index: Int, distance: Double, past: Bool)]
         /// Their edges, as places in `vertices`, with their lengths.
         let edges: [(a: Int, b: Int, length: Double)]
+        /// The wall's vertices within the prop's reach and the margin of its centre, by index, in order, each with whether
+        /// it was within the prop and, if not, how far it was from the prop's surface (infinity beyond the margin): one
+        /// farther from it than it has since moved in the prop's frame has not changed sides, so a later pass leaves it be.
+        let wallVertices: [(index: Int, inside: Bool, distance: Double)]
     }
 
     private struct Contact {
@@ -600,10 +608,21 @@ enum PropRigidDynamics {
             guard !mesh.nodes.isEmpty else { return }
             func wallPoint(_ v: SIMD3<Float>) -> Point { local(prop.position + prop.rotation.act(Point(v))) }
             let vertices = mesh.surfaceVertices
+            let root = mesh.nodes[0].bounds
+            let skew = Point(1, 0.3713906763541037, 0.6180339887498949)
+            let sheetVertices = sheet.surfaceVertices
+            let centre = local(prop.position + prop.rotation.act(prop.bounds.center))
+            // A wall vertex in the prop's frame, and whether it lies within the mesh.
+            func propPoint(_ v: SIMD3<Float>) -> Point { prop.rotation.inverse.act(wall.position + wall.rotation.act(Point(v)) - prop.position) }
+            func within(_ inProp: Point) -> Bool {
+                simd_reduce_max(Point(root.lower) - inProp) < 0 && simd_reduce_max(inProp - Point(root.upper)) < 0
+                    && mesh.crossesOddly(from: inProp, along: skew)
+            }
             let travel = (simd_length(prop.velocity) + simd_length(prop.angularVelocity) * reach) * step
             let band = 2 * travel + 4 * skin + 1e-4
             var moved = cache.map { last in
-                simd_distance(prop.position, last.position) + (prop.rotation * last.rotation.inverse).angle * last.radius
+                last.wallPosition != wall.position || last.wallRotation != wall.rotation ? .infinity
+                    : simd_distance(prop.position, last.position) + (prop.rotation * last.rotation.inverse).angle * last.radius
             } ?? .infinity
             // A list made now has already met its vertices near the wall; one kept from an earlier pass meets them again.
             let listing = moved > InsideMeshCache.margin
@@ -624,31 +643,47 @@ enum PropRigidDynamics {
                         faces.append(contentsOf: node.range)
                     }
                 }
-                var half: [Int: Double] = [:], lengths: [SIMD2<Int>: Double] = [:]
+                // Half of each vertex's longest edge on these faces (negative for a vertex on none), and the edges by
+                // their ends, lower first.
+                var half = [Double](repeating: -1, count: vertices.count)
+                var ends: [UInt64] = []
+                ends.reserveCapacity(3 * faces.count)
                 for face in faces {
                     let corners = mesh.triangles[face].corners
                     for (a, b) in [(corners.x, corners.y), (corners.y, corners.z), (corners.z, corners.x)] {
                         let length = simd_distance(Point(vertices[a]), Point(vertices[b]))
-                        lengths[SIMD2(min(a, b), max(a, b))] = length
-                        half[a] = max(half[a] ?? 0, length / 2)
-                        half[b] = max(half[b] ?? 0, length / 2)
+                        half[a] = max(half[a], length / 2)
+                        half[b] = max(half[b], length / 2)
+                        ends.append(UInt64(min(a, b)) << 32 | UInt64(max(a, b)))
                     }
                 }
-                // Each vertex's distance as far as half its longest edge, which its edges are judged by.
-                let order = half.keys.sorted()
-                let slot = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+                // Each vertex's distance as far as half its longest edge, which its edges are judged by, in index order.
+                let order = half.indices.filter { half[$0] >= 0 }
+                var slot = [Int](repeating: -1, count: vertices.count)
+                for (k, v) in order.enumerated() { slot[v] = k }
                 let measured = order.map { v -> (index: Int, distance: Double, past: Bool) in
-                    let found = measure(wallPoint(vertices[v]), within: max(band, half[v, default: 0] + InsideMeshCache.margin))
+                    let found = measure(wallPoint(vertices[v]), within: max(band, half[v] + InsideMeshCache.margin))
                     return (v, found.distance, found.past)
                 }
-                let edges = lengths.keys.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
-                    .compactMap { edge -> (a: Int, b: Int, length: Double)? in
-                        guard let a = slot[edge.x], let b = slot[edge.y], let length = lengths[edge] else { return nil }
-                        return (a, b, length)
-                    }
+                ends.sort()
+                var edges: [(a: Int, b: Int, length: Double)] = []
+                for (k, key) in ends.enumerated() where k == 0 || key != ends[k - 1] {
+                    let x = Int(key >> 32), y = Int(key & 0xffff_ffff)
+                    edges.append((slot[x], slot[y], simd_distance(Point(vertices[x]), Point(vertices[y]))))
+                }
+                // The wall's vertices the prop can reach before it is listed again, with their side and distance.
+                let margin = InsideMeshCache.margin
+                let near = sheet.vertexIndices(near: centre, radius: reach + margin).map { index -> (Int, Bool, Double) in
+                    let inProp = propPoint(sheetVertices[index])
+                    guard root.distanceSquared(to: inProp) <= margin * margin else { return (index, false, .infinity) }
+                    guard !within(inProp) else { return (index, true, 0) }
+                    let distance = mesh.nearestFace(to: inProp, limit: margin * margin).map { sqrt($0.squared) } ?? .infinity
+                    return (index, false, distance)
+                }
                 cache = InsideMeshCache(position: prop.position, rotation: prop.rotation,
+                                        wallPosition: wall.position, wallRotation: wall.rotation,
                                         radius: vertices.reduce(0) { max($0, simd_length(Point($1))) },
-                                        vertices: measured, edges: edges)
+                                        vertices: measured, edges: edges, wallVertices: near)
                 moved = 0
             }
             guard let listed = cache else { return }
@@ -660,10 +695,13 @@ enum PropRigidDynamics {
                 }
             }
             // An edge that passes the wall on the way between its vertices: from the middle of each stretch past it, as
-            // for a box. One crossing the wall has a point on the wall, so one of its vertices lies within half its
-            // length of it.
-            for (a, b, length) in listed.edges
-            where Swift.min(listed.vertices[a].distance, listed.vertices[b].distance) - moved <= length / 2 {
+            // for a box. One crossing the wall has a point on the wall, and the distance to the wall changes by no more
+            // than the way along the edge, so its vertices' distances add up to at most its length; each has moved at
+            // most `moved` since, and one listed as beyond lay farther than half the edge and the margin.
+            func atLeast(_ k: Int, _ length: Double) -> Double {
+                listed.vertices[k].distance.isFinite ? listed.vertices[k].distance : length / 2 + InsideMeshCache.margin
+            }
+            for (a, b, length) in listed.edges where atLeast(a, length) + atLeast(b, length) <= length + 2 * moved {
                 let p = wallPoint(vertices[listed.vertices[a].index]), q = wallPoint(vertices[listed.vertices[b].index])
                 var beyond = side[a], from = 0.0
                 for cut in sheet.crossings(from: p, to: q) {
@@ -673,17 +711,19 @@ enum PropRigidDynamics {
                 }
             }
             // The wall's vertices within the mesh: the mesh leaves each by moving against the wall's outward normal
-            // there, as far as the first crossing of its surface that way.
-            let root = mesh.nodes[0].bounds
-            let skew = Point(1, 0.3713906763541037, 0.6180339887498949)
-            let sheetVertices = sheet.surfaceVertices
-            let centre = local(prop.position + prop.rotation.act(prop.bounds.center))
-            for index in sheet.vertexIndices(near: centre, radius: reach) {
+            // there, as far as the first crossing of its surface that way. A listed vertex lies within the prop's reach
+            // and the margin of its centre, so in the prop's frame it has moved at most `drift` since; while that is
+            // within the margin, any vertex within the mesh now is among those listed (in the same order), and only the
+            // ones within it then or nearer its surface than `drift` can be. A list made now already knows which are.
+            let drift = listing ? 0 : simd_distance(prop.position, listed.position)
+                + (prop.rotation * listed.rotation.inverse).angle * (simd_length(prop.bounds.center) + reach + InsideMeshCache.margin)
+            let candidates: [Int] = listing ? listed.wallVertices.compactMap { $0.inside ? $0.index : nil }
+                : drift <= InsideMeshCache.margin ? listed.wallVertices.compactMap { $0.inside || $0.distance <= drift ? $0.index : nil }
+                : sheet.vertexIndices(near: centre, radius: reach)
+            for index in candidates {
                 let vertex = Point(sheetVertices[index])
-                let inProp = prop.rotation.inverse.act(wall.position + wall.rotation.act(vertex) - prop.position)
-                guard simd_reduce_max(Point(root.lower) - inProp) < 0, simd_reduce_max(inProp - Point(root.upper)) < 0,
-                      mesh.crossesOddly(from: inProp, along: skew),
-                      let face = sheet.nearestFace(to: vertex, limit: 1e-12) else { continue }
+                let inProp = propPoint(sheetVertices[index])
+                guard listing || within(inProp), let face = sheet.nearestFace(to: vertex, limit: 1e-12) else { continue }
                 let along = prop.rotation.inverse.act(wall.rotation.act(face.normal))
                 let span = 2 * reach
                 guard let cut = mesh.crossings(from: inProp, to: inProp + along * span).first else { continue }
