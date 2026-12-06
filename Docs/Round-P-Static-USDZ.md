@@ -15,4 +15,4 @@
 
 ## 复跑
 
-将已校验的派生件放在临时目录，从仓库根目录执行。`usdcat`展开件和编译产物也留在临时目录。
+将已校验的派生件放在临时目录，用系统`/usr/bin/usdcat --flatten`与`/usr/bin/usdchecker --strict --arkit`复核，展开件留在临时目录。应用导入用诊断版的`--offscreen-imported-balloon-check <Round_P_Open_Static.usdz> <含网格哈希的收据.json> <输出目录>`（2026-12-06 全量回归通过，见开发进展）。（2026-12-07 清理：原有命令块编译`Scripts/check_usdz_model.swift`探针，已于 2026-12-02 随历史探针退役，`8c14755`删去命令块时留下了这句引语。）

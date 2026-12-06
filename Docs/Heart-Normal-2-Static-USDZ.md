@@ -16,10 +16,10 @@
 
 ## 无窗口复跑
 
-把签名应用、外部USDZ和同源回放收据`receipt.json`的路径传给产品入口。PNG与回执留在系统临时目录。
+把诊断版、外部USDZ和同源回放收据`receipt.json`的路径传给检查入口。PNG与回执留在系统临时目录。发行版不含检查命令，诊断版由`BBOX_OFFSCREEN=1 bash Scripts/build_app.sh`生成（2026-12-07 清理：原写发行版`BalloonBox.app`，`77130dd`起检查只编进诊断版）。
 
 ```sh
-app="/path/to/BalloonBox.app"
+app="/path/to/BalloonBox-Offscreen.app"
 source_dir="/path/to/heart-replay"
 out="$(mktemp -d "${TMPDIR:-/tmp}/balloonbox-heart-normal.XXXXXXXX")"
 "$app/Contents/MacOS/BalloonBox" --offscreen-imported-balloon-check \

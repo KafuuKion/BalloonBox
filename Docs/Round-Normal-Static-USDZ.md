@@ -8,7 +8,7 @@
 - 摄影读取完整的396,290个顶点、396,290个法线和792,576个三角面，三角索引均有效。当前场景生成一个组件包围盒代理。
 - 验收覆盖静态导入与几何回读。正式光学材质、膜物理及可见桌面操作待单独验收。
 
-验收JSON、临时检查源码及签名构建保留在`/tmp/BalloonBox-Round-Normal-59ea7ac.A4t0yla4`对应回执目录和应用临时目录。原USDZ仍在`bb-hour197.Eq5IFIG4/roundn`，可按哈希重新核对。
+验收JSON、临时检查源码及签名构建保留在`/tmp/BalloonBox-Round-Normal-59ea7ac.A4t0yla4`对应回执目录和应用临时目录。原USDZ仍在`bb-hour197.Eq5IFIG4/roundn`，可按哈希重新核对。（2026-12-07 清理注：以上是 2026-11-26 在 Apple M5 上的临时路径，本机（M1 Pro）没有，只作出处；SHA-256 与`RoundNormalH.carrierSHA256`一致。）
 
 ## 可选 H 卷边基色候选
 
