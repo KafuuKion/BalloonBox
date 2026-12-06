@@ -873,14 +873,17 @@ struct BalloonWorkspaceView: View {
         startFileBatch(history: history) {
             var files: [WorkspaceDroppedFile] = []
             var failures: [String] = []
+            var unsupported: [WorkspaceDroppedFile.Unsupported] = []
             for load in loads {
                 for await result in load {
                     switch result {
                     case .success(let file): files.append(file)
+                    case .failure(let error as WorkspaceDroppedFile.Unsupported): unsupported.append(error)
                     case .failure(let error): failures.append(error.localizedDescription)
                     }
                 }
             }
+            if !unsupported.isEmpty { failures.append(WorkspaceDroppedFile.Unsupported.report(unsupported)) }
             return (files, failures)
         }
         return true

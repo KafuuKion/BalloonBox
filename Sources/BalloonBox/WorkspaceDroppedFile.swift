@@ -38,9 +38,38 @@ struct WorkspaceDroppedFile {
             // The same types the photo background panel offers.
             kind = .photo
         } else {
-            throw PhotoCheckError("「\(url.lastPathComponent)」的文件类型不受支持。")
+            let isFolder = url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            throw Unsupported(name: url.lastPathComponent, isPackage: isFolder || name.hasSuffix(".zip"))
         }
         self.url = url
+    }
+
+    /// A file a drop cannot take. A batch reports them together, so a drop of a whole folder's contents gives one short
+    /// paragraph, and a folder or .zip points to where an inflatable balloon's handoff package is imported (BX-21).
+    struct Unsupported: LocalizedError {
+        let name: String
+        let isPackage: Bool
+
+        var errorDescription: String? { Self.report([self]) }
+
+        static func report(_ files: [Unsupported]) -> String {
+            let packages = files.filter(\.isPackage).map(\.name)
+            let others = files.filter { !$0.isPackage }.map(\.name)
+            var paragraphs: [String] = []
+            if !packages.isEmpty {
+                paragraphs.append(listed(packages) + "是文件夹或压缩包，不能直接拖入。充放气气球的交接包（Round v11、Donut、Treble）"
+                                  + "请点按场景面板的「+」，选「导入充放气气球（Round v11、Donut、Treble）…」。")
+            }
+            if !others.isEmpty {
+                paragraphs.append(listed(others) + "的文件类型不受支持。可以拖入项目、姿势、3D物体（USDZ、glTF、GLB）、VRM人物、VRMA动作和照片。")
+            }
+            return paragraphs.joined(separator: "\n\n")
+        }
+
+        private static func listed(_ names: [String]) -> String {
+            let shown = names.prefix(5).map { "「\($0)」" }.joined()
+            return names.count > 5 ? shown + "等 \(names.count) 项" : shown
+        }
     }
 
     func resolvedKind() async throws -> Kind {
