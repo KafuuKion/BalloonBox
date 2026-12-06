@@ -1443,6 +1443,8 @@ private final class Factorizer: @unchecked Sendable {
     }
 
     var analysed: Bool { symbolic.status == SparseStatusOK }
+    /// Entries of the factor the analysis found.
+    var fill: Int { symbolic.factorSize_Double }
 
     private static func structure(_ n: Int, _ starts: UnsafeMutablePointer<Int>, _ rows: UnsafeMutablePointer<Int32>)
         -> SparseMatrixStructure {
@@ -1513,8 +1515,7 @@ struct SelfTerm {
 }
 
 /// A topology's pattern with node pairs the mesh does not join coupled in (`links`, local numbers, larger first, as
-/// `UInt64(k) << 32 | m`), for the wall's contact with itself (BB-D66): ordered as the topology's own pattern, so only
-/// the cheap part of the analysis is redone (a new ordering cost about a factorization each time, BB-D57).
+/// `UInt64(k) << 32 | m`), for the wall's contact with itself (BB-D66), in elimination `order` (nil: found afresh).
 private final class Coupling: @unchecked Sendable {
     let pattern: Pattern
     /// Per slot of the topology's pattern, its slot here.
@@ -1522,7 +1523,7 @@ private final class Coupling: @unchecked Sendable {
     let links: Set<UInt64>
     let factorizer: Factorizer
 
-    init(topology: Topology, neighbours: [[Int32]], blocks: [Int], links: Set<UInt64>) {
+    init(topology: Topology, neighbours: [[Int32]], blocks: [Int], links: Set<UInt64>, order: [Int32]?) {
         let region = topology.region
         var joined = neighbours
         for link in links {
@@ -1544,7 +1545,7 @@ private final class Coupling: @unchecked Sendable {
             }
         }
         self.map = map
-        factorizer = Factorizer(pattern: pattern, order: topology.factorizer.order)
+        factorizer = Factorizer(pattern: pattern, order: order)
     }
 
     /// `values` over the topology's pattern carried here, with each self-contact term's blocks between its nodes added.
@@ -1591,6 +1592,8 @@ private final class Topology: @unchecked Sendable {
     private let neighbours: [[Int32]]
     private let couplingLock = NSLock()
     private var coupling: Coupling?
+    /// The factor's fill under the last order found afresh (the mesh pattern's at first).
+    private var orderedFill = 0
 
     init(model: ShellDent, region: [Int], blocks: [Int]) {
         let shell = model.shell
@@ -1610,6 +1613,7 @@ private final class Topology: @unchecked Sendable {
         let pattern = Pattern(region: region, local: local, neighbours: model.neighbours, blocks: blocks)
         self.pattern = pattern
         factorizer = Factorizer(pattern: pattern)
+        orderedFill = factorizer.fill
         var places = [Int32](repeating: -1, count: 9 * active.count)
         for (a, t) in active.enumerated() {
             let tri = shell.triangles[Int(t)]
@@ -1639,6 +1643,11 @@ private final class Topology: @unchecked Sendable {
     /// A pattern joining every two nodes of each of `terms` (BB-D66): the last one made while it does, else one made anew
     /// with the last one's links too while they are not many more (the wall's contact with itself moves little from step
     /// to step, so it is seldom analysed again). Nil without terms, or when the analysis fails.
+    ///
+    /// A new pattern keeps the last one's elimination order (at first the mesh pattern's), so only the cheap part of the
+    /// analysis is redone; a fresh ordering costs about a factorization (BB-D57). Where the kept order fills the factor
+    /// more than a fifth past what the last fresh ordering gave (a fold pressed together couples nodes far apart in it,
+    /// up to 1.8 times the mesh's fill), the pattern is ordered afresh, as the contact set moves on.
     func coupling(for terms: [SelfTerm]) -> Coupling? {
         guard !terms.isEmpty else { return nil }
         couplingLock.lock()
@@ -1660,8 +1669,14 @@ private final class Topology: @unchecked Sendable {
         if let coupling, links(missingFrom: coupling).isEmpty { return coupling }
         let needed = links(missingFrom: nil)
         let kept = coupling.map { $0.links.union(needed) } ?? needed
-        let made = profiled("couple") {
-            Coupling(topology: self, neighbours: neighbours, blocks: blocks, links: kept.count > 2 * needed.count + 64 ? needed : kept)
+        let links = kept.count > 2 * needed.count + 64 ? needed : kept
+        var made = profiled("couple") {
+            Coupling(topology: self, neighbours: neighbours, blocks: blocks, links: links, order: coupling?.factorizer.order ?? factorizer.order)
+        }
+        if made.factorizer.analysed, Double(made.factorizer.fill) > 1.2 * Double(orderedFill) {
+            let fresh = profiled("order") { Coupling(topology: self, neighbours: neighbours, blocks: blocks, links: links, order: nil) }
+            if fresh.factorizer.analysed, fresh.factorizer.fill < made.factorizer.fill { made = fresh }
+            orderedFill = made.factorizer.fill
         }
         coupling = made.factorizer.analysed ? made : nil
         countProfiled("couplings", 1)
