@@ -40,6 +40,7 @@ struct RoundOpenInflationControls: View {
             })
             WorkspaceHistorySlider(scene: state, value: target, range: 0...Double(Self.endpoints.count - 1),
                                    title: "目标气量", action: "调整充气量")
+                .accessibilityValue(Self.litres(inflation.target))
                 .help("排空、松弛、正常、最大四个刻度是交接包中视觉已通过的四个状态，中间按气量对数均匀分布。运行物理时以下方速率充放气；暂停或退出物理时直接变为目标气量。")
             HStack {
                 ForEach(Self.endpoints, id: \.0) { endpoint, title in

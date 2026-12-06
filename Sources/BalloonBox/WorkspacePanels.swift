@@ -328,6 +328,10 @@ fileprivate final class WorkspacePanelEdgeHandle: NSView {
         controller.map { Int($0.displayedWidth(of: side).rounded()) }
     }
 
+    override func accessibilityValueDescription() -> String? {
+        controller.map { "\(Int($0.displayedWidth(of: side).rounded()))点" }
+    }
+
     override func accessibilityPerformIncrement() -> Bool {
         controller?.userActions?.adjustWidth(of: side, by: 20)
         return true
