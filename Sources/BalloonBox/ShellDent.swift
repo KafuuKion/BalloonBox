@@ -187,13 +187,15 @@ struct ShellDent: Sendable {
             }
         }
 
-        /// Triangles of a closed prop surface, with a grid for nearest-point queries.
+        /// Triangles of a closed prop surface, with a grid for the features near a box and a bounding volume hierarchy
+        /// for nearest points, containment and crossings (BX-50).
         struct Mesh: Sendable {
             let vertices: [SIMD3<Double>]
             let triangles: [SIMD3<Int32>]
             let edges: [SIMD2<Int32>]
             let lower: SIMD3<Double>
             let upper: SIMD3<Double>
+            let proximity: MeshProximity
             private let cell: Double
             private let counts: SIMD3<Int32>
             private let buckets: [[Int32]]
@@ -201,6 +203,7 @@ struct ShellDent: Sendable {
             init(vertices: [SIMD3<Double>], triangles: [SIMD3<Int32>]) {
                 self.vertices = vertices
                 self.triangles = triangles
+                proximity = MeshProximity(vertices: vertices, triangles: triangles)
                 var unique = Set<SIMD2<Int32>>()
                 for t in triangles { for k in 0..<3 { unique.insert(SIMD2(Swift.min(t[k], t[(k + 1) % 3]), Swift.max(t[k], t[(k + 1) % 3]))) } }
                 edges = unique.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
@@ -242,26 +245,11 @@ struct ShellDent: Sendable {
             }
 
             func nearest(to p: SIMD3<Double>, limit: Double) -> (distance: Double, point: SIMD3<Double>)? {
-                var best: (distance: Double, point: SIMD3<Double>)?
-                for t in triangles(near: p - limit, p + limit) {
-                    let tri = triangles[Int(t)]
-                    let q = closestOnTriangle(p, vertices[Int(tri.x)], vertices[Int(tri.y)], vertices[Int(tri.z)]).point
-                    let d = simd_distance(p, q)
-                    if d < (best?.distance ?? limit) { best = (d, q) }
-                }
-                return best
+                proximity.nearest(to: p, limit: limit)
             }
 
             /// Inside by the parity of crossings along a skewed ray.
-            func encloses(_ p: SIMD3<Double>) -> Bool {
-                guard simd_reduce_max(p - upper) < 0, simd_reduce_max(lower - p) < 0 else { return false }
-                let far = p + simd_normalize(SIMD3<Double>(0.5772, 0.6181, 0.5329)) * (simd_length(upper - lower) * 2 + 1)
-                var odd = false
-                for t in triangles where segmentCrossesTriangle(p, far, vertices[Int(t.x)], vertices[Int(t.y)], vertices[Int(t.z)]) {
-                    odd.toggle()
-                }
-                return odd
-            }
+            func encloses(_ p: SIMD3<Double>) -> Bool { proximity.encloses(p) }
         }
 
         /// The box from `low` to `high` carried by `map`, boxed again: the eight corners' bounds.
@@ -294,6 +282,14 @@ struct ShellDent: Sendable {
             case .mesh(let mesh):
                 return Self.box(mesh.lower, mesh.upper, place.apply)
             }
+        }
+
+        /// The point of the prop that tests of its side of the wall ask about: its bounds' centre, or for a mesh a point
+        /// inside it (a ring's centre lies in its hole, where a wall draped on it may dip between its sides; BX-50).
+        var probe: SIMD3<Double> {
+            if case .mesh(let mesh) = shape { return mesh.proximity.interior }
+            let b = bounds
+            return (b.lower + b.upper) / 2
         }
 
         /// The prop given anew where `place` takes it, held there (BB-D39: a body's place after its step).
@@ -787,8 +783,8 @@ struct ShellDent: Sendable {
     func enclosed(_ obstacles: [Obstacle], by wall: [SIMD3<Double>], placed: [Placement]? = nil) -> [Bool] {
         guard wall.count == shell.rest.count else { return obstacles.map { _ in false } }
         return obstacles.indices.map { o in
-            let b = (placed.map { obstacles[o].placed($0[o]) } ?? obstacles[o]).bounds
-            return DentContext.winding(of: (b.lower + b.upper) / 2, wall: wall, triangles: shell.triangles) > 0.5
+            let probe = (placed.map { obstacles[o].placed($0[o]) } ?? obstacles[o]).probe
+            return DentContext.winding(of: probe, wall: wall, triangles: shell.triangles) > 0.5
         }
     }
 
@@ -838,15 +834,15 @@ struct ShellDent: Sendable {
     /// shown, clear of the props, each node moves a tenth of the way toward where the wall is drawn, `drawn`, at most
     /// `wrapStep` a round; every edge is then brought back within the longer of its length at the start and as drawn,
     /// edge after edge (Gauss–Seidel), and the nodes of an edge still more than `wrapStretch` past that stay where they
-    /// stood (strain limiting). A node a round takes into a box or sphere goes back out through the face nearest to where
-    /// it stood before (the one it entered), and stays off it by its triangles' reach and `wrapClearance`: a point of a
-    /// triangle lies within its longest edge over √3 of a corner (the equilateral's centre is farthest), so a box's edges
-    /// and corners do not poke through between the nodes while the edges keep within what is allowed; a triangle still
+    /// stood (strain limiting). A node a round takes into a prop goes back out through the face nearest to where it stood
+    /// before (the one it entered), and stays off it by its triangles' reach and `wrapClearance`: a point of a triangle
+    /// lies within its longest edge over √3 of a corner (the equilateral's centre is farthest), so a box's or a mesh's
+    /// edges and corners do not poke through between the nodes while the edges keep within what is allowed; a triangle still
     /// across a prop at the end has its nodes held farther off. This drapes the membrane on the props as real-time engines
     /// drape cloth on colliders (position-based dynamics, Müller et al. 2007): limp latex has no shape of its own but the
     /// drawn one, so it lies on a prop inside it as the gas goes, and lets go as the gas comes back. The neck's held nodes
-    /// stay as drawn; a mesh prop does not hold the wall. Nil when no node is held off its drawn place, or when no wall
-    /// clear of the props is found (a prop already across the wall).
+    /// stay as drawn; a mesh prop holds the wall as a box does, by its hierarchy (`MeshProximity`). Nil when no node is
+    /// held off its drawn place, or when no wall clear of the props is found (a prop already across the wall).
     func wrap(drawn x: [SIMD3<Double>], from start: [SIMD3<Double>], obstacles: [Obstacle]) -> [SIMD3<Double>]? {
         let n = x.count
         guard start.count == n, n == shell.rest.count, !obstacles.isEmpty else { return nil }
@@ -859,8 +855,7 @@ struct ShellDent: Sendable {
             Swift.max(simd_distance(start[Int(e.x)], start[Int(e.y)]), simd_distance(x[Int(e.x)], x[Int(e.y)]))
         }
         let held = shell.fixed
-        let solid = obstacles.filter { if case .mesh = $0.shape { return false } else { return true } }
-        guard !solid.isEmpty else { return nil }
+        let solid = obstacles
         // Each node's clearance from its triangles' longest edge as allowed.
         var reaches = [Double](repeating: 0, count: n)
         for t in shell.triangles {
@@ -969,14 +964,18 @@ struct ShellDent: Sendable {
         return offset > Self.wrapClearance / 10 ? y : nil
     }
 
-    /// The nodes of the triangles of wall `y` that cross a box or sphere: a box's edge through one, or one's edge through
-    /// a box's face; any part of one inside a sphere.
+    /// The nodes of the triangles of wall `y` that cross a prop: a box's or mesh's edge through one, or one's edge
+    /// through a box's or mesh's face; any part of one inside a sphere.
     private func crossingNodes(_ y: [SIMD3<Double>], obstacles: [Obstacle]) -> Set<Int> {
         var nodes = Set<Int>()
         for obstacle in obstacles {
             let b = obstacle.bounds
-            let features = obstacle.features(offset: .zero, near: b.lower, b.upper)
-            let faces = obstacle.faces(offset: .zero, near: b.lower, b.upper)
+            var features: (points: [SIMD3<Double>], edges: [(SIMD3<Double>, SIMD3<Double>)]) = ([], [])
+            var faces: [(SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)] = []
+            if case .box = obstacle.shape {
+                features = obstacle.features(offset: .zero, near: b.lower, b.upper)
+                faces = obstacle.faces(offset: .zero, near: b.lower, b.upper)
+            }
             for t in shell.triangles {
                 let p = y[Int(t.x)], q = y[Int(t.y)], r = y[Int(t.z)]
                 let low = simd_min(p, simd_min(q, r)), high = simd_max(p, simd_max(q, r))
@@ -988,8 +987,8 @@ struct ShellDent: Sendable {
                 case .box:
                     hit = features.edges.contains { Self.segmentCrossesTriangle($0.0, $0.1, p, q, r) }
                         || [(p, q), (q, r), (r, p)].contains { u, v in faces.contains { Self.segmentCrossesTriangle(u, v, $0.0, $0.1, $0.2) } }
-                case .mesh:
-                    hit = false
+                case .mesh(let mesh):
+                    hit = mesh.proximity.crosses(p, q, r)
                 }
                 if hit {
                     nodes.insert(Int(t.x))
@@ -2862,7 +2861,7 @@ private struct DentContext {
         return state
     }
 
-    /// The volume of the props whose centres the wall at `s` encloses (winding number over its triangles above one
+    /// The volume of the props whose probes the wall at `s` encloses (winding number over its triangles above one
     /// half; the mouth's small opening barely counts), metres³.
     func insideVolume(at s: State) -> Double {
         let (_, y) = positions(s)
@@ -2870,9 +2869,7 @@ private struct DentContext {
         var total = 0.0
         for (o, obstacle) in obstacles.enumerated() {
             let placed = obstacle.placed(places[o])
-            let b = placed.bounds
-            let centre = (b.lower + b.upper) / 2
-            guard Self.winding(of: centre, wall: y, triangles: model.shell.triangles) > 0.5 else { continue }
+            guard Self.winding(of: placed.probe, wall: y, triangles: model.shell.triangles) > 0.5 else { continue }
             total += placed.volume
         }
         return total
