@@ -578,10 +578,14 @@ struct ShellDent: Sendable {
     static let frameRings = 3
     static let framePasses = 3
 
-    /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth.
-    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double) -> Base {
+    /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth. Not
+    /// `turned`, every frame is the identity: a physics move shows as it is (a Round, BB-D63).
+    func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double, turned: Bool = true) -> Base {
         let n = physics.count, chunk = 256
         var frames = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
+        let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
+        let fromMouth = drawn.map { p in mouth.reduce(Double.infinity) { Swift.min($0, simd_distance($1, p)) } }
+        guard turned else { return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, fromMouth: fromMouth) }
         frames.withUnsafeMutableBufferPointer { buffer in
             let out = UncheckedSendableBuffer(buffer)
             DispatchQueue.concurrentPerform(iterations: (n + chunk - 1) / chunk) { part in
@@ -644,8 +648,6 @@ struct ShellDent: Sendable {
             }
             for (k, i) in turned.enumerated() { frames[i] = wider[k] }
         }
-        let mouth = drawn.indices.filter { shell.fixed[$0] }.map { drawn[$0] }
-        let fromMouth = drawn.map { p in mouth.reduce(Double.infinity) { Swift.min($0, simd_distance($1, p)) } }
         return Base(physics: physics, drawn: drawn, freeAir: freeAir, frames: frames, fromMouth: fromMouth)
     }
 

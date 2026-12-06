@@ -491,7 +491,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             // The turned membrane's polygon rings hold a little less than the axisymmetric surface; its gas is the
             // amount that gives the same pressure in it, so the dented pressure continues the one shown undented.
             let gas = dentModel.shell.volume(physics) * (1 + p.pressure / InflationShell.atmosphere)
-            base = profiled("frames") { dentModel.base(physics: physics, drawn: drawn, freeAir: gas) }
+            // The physics' move shows unturned (BB-D63): the turned membrane and the drawn wall are the same surface of
+            // revolution within 20 mm (BB-D62) but for the neck, which the drawing reshapes, and there one-ring frames
+            // turned the neck's move outward and down into a flat flange on the floor below a pinched waist.
+            base = profiled("frames") { dentModel.base(physics: physics, drawn: drawn, freeAir: gas, turned: false) }
             drawing = .round(mesh)
         default:
             return nil
