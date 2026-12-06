@@ -468,14 +468,16 @@ enum RoundOpenInflationCheck {
             }
             if let slope {
                 let angle = atan2(slope.normal.x, slope.normal.y)
-                // 1 mm off the wall's farthest reach along the face's normal.
+                // 1 mm off the wall's farthest reach along the box's own face normal: the box turns about z only, so a
+                // face leaning in z would put one edge of the 0.7 m box's face into the wall.
+                let facing = simd_normalize(SIMD3(slope.normal.x, slope.normal.y, 0))
                 var support = -Double.infinity
                 for f in normalWall.triangles.indices {
                     let u = normalWall[f]
-                    support = max(support, simd_dot(u.a, slope.normal), simd_dot(u.b, slope.normal), simd_dot(u.c, slope.normal))
+                    support = max(support, simd_dot(u.a, facing), simd_dot(u.b, facing), simd_dot(u.c, facing))
                 }
-                let lift = support - simd_dot(slope.point, slope.normal) + 0.001 + 0.35
-                let centre = SIMD3<Float>(slope.point + slope.normal * lift) + placed.position
+                let lift = support - simd_dot(slope.point, facing) + 0.001 + 0.35
+                let centre = SIMD3<Float>(slope.point + facing * lift) + placed.position
                 scene.isPaused = true
                 scene.setRotation([0, 0, -Float(angle * 180 / .pi)], for: box)
                 scene.setPosition(centre, for: box)
