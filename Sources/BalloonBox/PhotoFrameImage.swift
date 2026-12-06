@@ -51,18 +51,25 @@ final class PhotoFrameImage: @unchecked Sendable {
         return frame
     }
 
-    /// A frame to present, from the renderer's pixels. They are copied into a shared Metal buffer.
+    /// A frame to present, from the renderer's pixels. They are copied into a shared Metal buffer while their
+    /// headroom is measured, in row bands run concurrently.
     static func display(_ image: LinearPhotoImage) throws -> PhotoFrameImage {
         let (width, height) = (image.width, image.height)
-        let buffer = image.withUnsafeStorage { stored -> MTLBuffer? in
-            guard let base = stored.baseAddress else { return nil }
-            return device?.makeBuffer(bytes: base, length: stored.count * 8, options: .storageModeShared)
-        }
-        guard let buffer else {
+        let count = width * height
+        guard count > 0, let device, let buffer = device.makeBuffer(length: count * 8, options: .storageModeShared) else {
             let headroom = image.withUnsafeStorage { Self.headroom(of: $0, width: width, height: height) }
             return PhotoFrameImage(width: width, height: height, pixels: nil, headroom: headroom) { try image.cgImage() }
         }
-        return display(buffer: buffer, width: width, height: height)
+        let target = buffer.contents()
+        let headroom = image.withUnsafeStorage { stored -> Float in
+            precondition(stored.count == count)
+            let source = UnsafeRawPointer(stored.baseAddress!)
+            return fillMeasuring(width: width, height: height, pixel: { widened(stored[$0]) }) { rows in
+                let start = rows.lowerBound * width * 8
+                (target + start).copyMemory(from: source + start, byteCount: rows.count * width * 8)
+            }
+        }
+        return presented(buffer: buffer, width: width, height: height, headroom: headroom)
     }
 
     /// A frame to present from a shared buffer that already holds its stored pixels, such as the GPU preview's
@@ -71,7 +78,11 @@ final class PhotoFrameImage: @unchecked Sendable {
         let count = width * height
         precondition(buffer.length >= count * 8)
         let stored = UnsafeBufferPointer(start: buffer.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count)
-        let headroom = Self.headroom(of: stored, width: width, height: height)
+        return presented(buffer: buffer, width: width, height: height, headroom: Self.headroom(of: stored, width: width, height: height))
+    }
+
+    private static func presented(buffer: MTLBuffer, width: Int, height: Int, headroom: Float) -> PhotoFrameImage {
+        let count = width * height
         let held = UncheckedSendable(buffer)
         return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom) {
             // The same image `LinearPhotoImage.cgImage()` makes from these pixels.
@@ -100,13 +111,12 @@ final class PhotoFrameImage: @unchecked Sendable {
                                          count: count)
         let target = UncheckedSendableBuffer(UnsafeMutableBufferPointer(
             start: buffer.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count))
-        let bands = max(1, min(32, count / 65536))
-        DispatchQueue.concurrentPerform(iterations: bands) { band in
-            for index in (band * count / bands)..<((band + 1) * count / bands) {
+        let headroom = fillMeasuring(width: width, height: height, pixel: { source[$0] }) { rows in
+            for index in (rows.lowerBound * width)..<(rows.upperBound * width) {
                 target.buffer[index] = LinearPhotoImage.stored(source[index])
             }
         }
-        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: Self.headroom(of: source, width: width, height: height)) { linear }
+        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom) { linear }
     }
 
     /// The HDR master, tagged with its headroom: what saves, exports and checks read.
@@ -169,29 +179,77 @@ final class PhotoFrameImage: @unchecked Sendable {
     )
 
     static func headroom(of stored: UnsafeBufferPointer<SIMD4<Float16>>, width: Int, height: Int) -> Float {
-        // Component by component, as `LinearPhotoImage`'s subscript: the generic SIMD conversion is about six times slower.
-        headroom(width: width, height: height) {
-            let value = stored[$0]
-            return SIMD4<Float>(Float(value.x), Float(value.y), Float(value.z), Float(value.w))
-        }
+        headroom(width: width, height: height) { widened(stored[$0]) }
     }
 
     static func headroom(of pixels: UnsafeBufferPointer<SIMD4<Float>>, width: Int, height: Int) -> Float {
         headroom(width: width, height: height) { pixels[$0] }
     }
 
-    /// As CG's `calculatedContentHeadroom`, measured from its results: CG reads the image at most 256 samples a side,
-    /// one bilinear tap at the centre of each f×f cell (f the smallest power of two that fits, so a tap averages the
-    /// 2×2 premultiplied pixels around the centre, edges clamped), unpremultiplies, and takes the largest BT.2020
-    /// component over all taps, at least 0.
+    /// Component by component, as `LinearPhotoImage`'s subscript: the generic SIMD conversion is about six times slower.
+    @inline(__always)
+    private static func widened(_ value: SIMD4<Float16>) -> SIMD4<Float> {
+        SIMD4<Float>(Float(value.x), Float(value.y), Float(value.z), Float(value.w))
+    }
+
     private static func headroom(width: Int, height: Int, pixel: (Int) -> SIMD4<Float>) -> Float {
         guard width > 0, height > 0 else { return 0 }
+        let grid = HeadroomTaps(width: width, height: height)
+        return grid.largest(rows: 0..<grid.rows, pixel: pixel)
+    }
+
+    /// Calls `fill` once for each band of pixel rows, the bands run concurrently, and measures the headroom of
+    /// `pixel` alongside. Each band takes the largest measure of its own tap rows and the frame the largest of those,
+    /// so the headroom is the same value as measured serially.
+    private static func fillMeasuring(width: Int, height: Int, pixel: (Int) -> SIMD4<Float>,
+                                      fill: (Range<Int>) -> Void) -> Float {
+        guard width > 0, height > 0 else { return 0 }
+        let grid = HeadroomTaps(width: width, height: height)
+        let bands = max(1, min(32, width * height / 65536, height, grid.rows))
+        var largest = [Float](repeating: 0, count: bands)
+        largest.withUnsafeMutableBufferPointer { results in
+            let results = UncheckedSendableBuffer(results)
+            withoutActuallyEscaping(pixel) { pixel in
+                withoutActuallyEscaping(fill) { fill in
+                    let shared = UncheckedSendable((pixel: pixel, fill: fill))
+                    DispatchQueue.concurrentPerform(iterations: bands) { band in
+                        shared.value.fill((band * height / bands)..<((band + 1) * height / bands))
+                        results.buffer[band] = grid.largest(rows: (band * grid.rows / bands)..<((band + 1) * grid.rows / bands),
+                                                            pixel: shared.value.pixel)
+                    }
+                }
+            }
+        }
+        return largest.max() ?? 0
+    }
+}
+
+/// As CG's `calculatedContentHeadroom`, measured from its results: CG reads the image at most 256 samples a side,
+/// one bilinear tap at the centre of each f×f cell (f the smallest power of two that fits, so a tap averages the
+/// 2×2 premultiplied pixels around the centre, edges clamped), unpremultiplies, and takes the largest BT.2020
+/// component over all taps, at least 0.
+private struct HeadroomTaps {
+    let width: Int
+    let height: Int
+    let factor: Int
+    let columns: Int
+    let rows: Int
+
+    init(width: Int, height: Int) {
         var factor = 1
         while (width + factor - 1) / factor > 256 || (height + factor - 1) / factor > 256 { factor *= 2 }
-        let columns = (width + factor - 1) / factor, rows = (height + factor - 1) / factor
-        let (r0, r1, r2) = toBT2020
+        self.width = width
+        self.height = height
+        self.factor = factor
+        columns = (width + factor - 1) / factor
+        rows = (height + factor - 1) / factor
+    }
+
+    /// The largest BT.2020 component over the taps of these tap rows, at least 0.
+    func largest(rows taps: Range<Int>, pixel: (Int) -> SIMD4<Float>) -> Float {
+        let (r0, r1, r2) = PhotoFrameImage.toBT2020
         var best: Float = 0
-        for row in 0..<rows {
+        for row in taps {
             let y0 = factor == 1 ? row : min(row * factor + factor / 2 - 1, height - 1)
             let y1 = factor == 1 ? row : min(y0 + 1, height - 1)
             for column in 0..<columns {
