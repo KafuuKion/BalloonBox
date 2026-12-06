@@ -6,6 +6,13 @@
 - 本文的状态说法都注明出处：Progress 的行号或条目名、需求 B 区的 BB-D 行，或源码位置。行号以写作时为准，之后会移动，按条目名搜索即可。
 - 本文与 Progress 或 B 区冲突时，以那两处为准。把出入记进 Progress，不要改本文了事。
 
+**未合入的分支（已推送到 origin，开工前先看）**：2026-12-06 晚收口时留下四个分支，都未经验证、未合入。完整说明见 Progress「接续方式」。
+- 本文相关的两个：
+  - `claude/present-bands-wip`（BX-41，3.7 节）
+  - `claude/depth-calibration-wip`（BX-16，3.8 节）
+- 物理相关的两个：`claude/floor-keep-wip`、`claude/side-carry-wip`，见物理指引。
+- 合入方式：合到当前工作分支，构建，跑该项的最小核对。观感或手感要实测才知好坏的，用 `BBOX_*` 环境变量（现有例子 `BBOX_OCCLUSION_EDGE`）或设置项做开关合入，默认取证据支持的一边，并在待决事项里请用户验收；不要因为不确定就删掉。
+
 ## 0. 开工前五分钟
 
 1. 跑 `git status` 和 `git log --oneline -5`，确认在 `claude/audit-and-dev` 或从它分出的分支上，且工作树干净。worktree 可能停在旧基点。今晚 VoiceOver 子任务的基点就是 12-02 的 `c023d25`，落后 458 个提交，见第 6 节。先把它对齐到工作分支的最新提交。
@@ -307,7 +314,7 @@
   - 「BX-41 第四阶段」（BB-D28，Progress 第 293–298 行）：面板已改为 `CAMetalLayer` 直接呈现。HDR 由系统映射，SDR 曲线在着色器里算，主线程每帧 0.47–0.89 ms。
   - 「未对齐深度上的镜头」（Progress 第 444–447 行）：这条路径已上 GPU；第 387 行的表格也已把它划掉。
   - 所以第 24 行很可能是旧说法（见第 6 节）。
-- 写本文时，今晚没有任何分支提交 BX-41 的改动（`git log --all --grep=BX-41` 最新的一条是 12-04 的 `2798a9a`）。22:40 主会话停下了做 BX-41 的子任务，它未完成的改动存为本地分支 `claude/present-bands-wip`（`0f50284`）：成片像素按行带并发拷进 Metal 缓冲，同时量内容余量。没编译过，见 Progress「停在构建之前的三项」。
+- 写本文时，今晚没有任何分支提交 BX-41 的改动（`git log --all --grep=BX-41` 最新的一条是 12-04 的 `2798a9a`）。22:40 主会话停下了做 BX-41 的子任务，它未完成的改动存为分支 `claude/present-bands-wip`（`0f50284`）：成片像素按行带并发拷进 Metal 缓冲，同时量内容余量。没编译过，见 Progress「停在构建之前的三项」。
 - 按 Progress 原文，确实还在 CPU 上的：
   - 选区时的照片本身，以及没有 Metal 设备时的帧，仍走 CGImage（第 294 行）。
   - 保存、导出、PSD 或项目预览图第一次读取时，生成带余量标记的母版和 Core Image SDR 图（第 295 行）。
@@ -327,7 +334,7 @@
 
 **现状**：
 - 里程碑第 26 行：导出的视差不带相机标定。
-- 今晚的 `5389e57`「Carry the frame's camera calibration in exported depth (BX-16)」在本地分支 `claude/depth-calibration-wip` 上，**还没合入** `claude/audit-and-dev`，也没编译过。Progress「停在构建之前的三项」有记录。
+- 今晚的 `5389e57`「Carry the frame's camera calibration in exported depth (BX-16)」在分支 `claude/depth-calibration-wip` 上，**还没合入** `claude/audit-and-dev`，也没编译过。Progress「停在构建之前的三项」有记录。
 - 主会话读代码时有个疑点：标定写入失败会抛错，整次导出随之失败，而原来不带标定也能导出。合入前考虑改为写不进就不带标定，回读核对相应放宽。
 - 改动范围：`PhotoDepthHEIC.swift` 新增 81 行，`PhotoOutput.swift` 也有改动。
 - 提交说明中的做法：在 Apple depthData XMP 里写入内参矩阵及其参考尺寸（按存储的彩色像素）、单位外参、全画幅等效像素尺寸和零畸变，`AVDepthData.cameraCalibrationData` 能读回；导出后的回读也核对标定。
