@@ -483,7 +483,11 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         switch (model, pose.state) {
         case (.shell(let shell), .shell(let p)):
             guard let physics = shell.positions(p), let taut = profiled("taut", { shell.taut(p) }) else { return nil }
-            base = profiled("frames") { dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir) }
+            // A Donut's dent shows unturned, as a Round's (BB-D63): turned, its neck spread into a flat brim under a box
+            // and the body twisted. A Treble's turns, its eye being a slit in the physics and open as drawn.
+            base = profiled("frames") {
+                dentModel.base(physics: physics, drawn: taut.drawnNodes, freeAir: p.freeAir, turned: shell.family == .treble)
+            }
             drawing = .shell(taut)
         case (.round(let round), .round(let p)):
             guard let physics = round.dentPhysics(p), let mesh = undentedMesh(air: air) else { return nil }

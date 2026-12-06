@@ -579,7 +579,7 @@ struct ShellDent: Sendable {
     static let framePasses = 3
 
     /// The base at a table pose, with each node's frame (worked out in parallel) and distance from the mouth. Not
-    /// `turned`, every frame is the identity: a physics move shows as it is (a Round, BB-D63).
+    /// `turned`, every frame is the identity: a physics move shows as it is (a Round or a Donut, BB-D63).
     func base(physics: [SIMD3<Double>], drawn: [SIMD3<Double>], freeAir: Double, turned: Bool = true) -> Base {
         let n = physics.count, chunk = 256
         var frames = [simd_double3x3](repeating: matrix_identity_double3x3, count: n)
