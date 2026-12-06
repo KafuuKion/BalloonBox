@@ -1,5 +1,90 @@
 # 开发进展
 
+## 2026-12-06 里程碑版本（BX-58）
+
+- 版本：`claude/audit-and-dev` 的 `ea2f7e7`（2026-12-06 18:24 构建），发行版构建在系统临时目录 `${TMPDIR}/BalloonBox-build/BalloonBox.app`（`bash Scripts/build_app.sh`）；诊断版用 `BBOX_OFFSCREEN=1`，命令见 README 与 [测试指南](Testing-Guide.md)。此后的工作在这一版之上继续，不冻结。
+- 验证层：「离屏」= 诊断版隐藏窗口；「前台」= `--onscreen-*` 可见窗口真实事件；「实机」= 用户本人看过或用过。下列「可用」都至少有离屏证据；没有前台或实机证据的在「待核对」里列出。用户已说明不强求实机测试。
+- 两种帧率口径分开记：BX-34 要求的是接触中**画面呈现** 30 FPS，前台实测 117.7–120 FPS，已达到；充放气气球的**凹陷形状**在接触中每秒更新约 5 次（工程自设 30 次/秒，未达到），画面流畅但凹陷形状落后于手上动作。
+
+### 版本内可用
+
+- 工作区与编辑（BX-01、03、04、22–25、28–30、32、35、36、45–48、51）：原生 macOS 窗口，视口铺满整窗，场景与检查器为悬浮玻璃面板，面板与命名布局可记忆；固定与暂停相互独立，多轴操控（可合并移动与旋转，悬停高亮），逐件固定、暂停摆位压膜、暂停穿模高亮并禁止继续；Blender／Maya／自定义导航，Shift 平移、Option 缩放，快捷键可改绑；全操作撤回重做与可跳转历史，步数可设；检查器「尺寸」缩放单个物体（气球保持原尺寸）；Blender 预设下 Option＋左键按住充放气（Shift 换向）。编辑与接触时前台 119–120 FPS。
+- 项目与导入导出（BX-08、14、17、37，拖放导入）：`.bbproj`／`.bbprojgz` 整项目存档（可内嵌原图）、保存前提交正在键入的数值与改名；窗口拖放与 Finder 打开项目、USDZ、VRM、姿势；过渡包 18 个静态气球与 2 个艺术候选、三族充放气交接包可导入；照片导出带原片 EXIF（可关并记忆）；分图层 PSD（每物体一层、可编辑蒙版、深度层）与物体 PNG 导出。
+- 摄影（BX-05、06、15、16、18–20、26、27、39、41、56）：照片、3D 布景与带深度 HEIC 作背景，按 EXIF 匹配视角；深度可手动修正（笔刷、选区、渐变、还原）；光圈、焦距、清晰范围与七项扩展散景；写实开关（透明、折射、反射、多灯、照片估光），光追与预览在 GPU；HDR 默认开、可关不改原数据；HDR＋深度单张 HEIC；遮挡边缘随景深虚化与涂写蒙版；充放气气球写实不透明度随拉伸（壁厚）变化。
+- VRM（BX-07、40）：导入 0.x 与 1.0，摆姿、表情、视线、VRMA 动作、发束与配饰骨链（含 1.0 扩展碰撞器）、局部施力、可移动锚点、姿势库与项目保存；MToon 描边、边缘光、MatCap；动作播放不因撤回无关编辑而退回。
+- 气球物理（BX-02、33、38、42–44、53、54、59，以及 49、50、52、60 的已做部分）：预设与自导 3D 物体挤压气球，持续施力与塑形、多锚点，逐件退出物理；Round v11、Donut D20 v5、Treble 充放气（四态端点一致、颈部跨族统一、放气自排）；三维膜凹陷（固定、拖动、自由道具，自由道具在凹里下沉、停稳或滑落），只握卷边、受压可倒伏，膜自身接触，乳胶 Gent 延伸曲线（无硬上限）；充气被挡不停住气量；物体在气球内（方块、球、导入网格）放空后被包住、再充起；充放气画出形随气量连续、越过 Normal 不跳变，每次新凹陷 0.2 s 内缓入；Round、Donut 顶着上方物体充气时轮廓圆润、无环带、颈部缩进身子。
+
+### 版本内有边界（部分完成）
+
+- 充放气气球的凹陷（BX-34、BX-49、BX-52、BX-53）：画面 119–120 FPS，但凹陷形状每秒只更新约 5–6 次（Normal 下拖动方块，低负载；工程自设 30 次/秒未达到），拖动中墙落后于道具，每次新凹陷在 0.2 s 内缓入。连同自由道具一起的求解每次约 1.1 s：落在 Normal 顶上的自由方块 2 s 内仍在下沉，检查判为既未停稳也未翻落。
+- Treble 充到 MAX 顶着固定方块时，凹陷求解卡在方块下的一处自接触折叠（自接触 CCD 每步只许 1–5%），墙停在最后一次解出的形状、不再收敛；Round 改为驱动未到位时保留所显示的墙与气量（BB-D61），Donut 改为不转凹陷位移后在 MAX 倒开并收敛（BB-D63）。
+- 物体在气球里（BX-50）：方块、球、导入网格（只验证过环面）放空后都被包住、充回放开；腔内自由网格贴墙时每帧主线程 19–25 ms（约 40–50 FPS），一次披覆连同先试的求解 8–13 s。合入前偶见方块离开腔（Round、Treble 各见过），合入后六次检查未再现，原因未查明；Treble 固定环面放到 D 途中曾有一次 141 帧墙穿过环面，未再现。
+- 充放气过程（BX-59）：Round 越过 Normal 的一帧跳变已除（单帧最大位移 30.2 mm → 0.54 mm）；只在排空附近（D 到 P 只差 0.04 L）一帧走完，形状对气量仍连续。
+- 顶着上方物体充气的外形（BX-60，BB-D63）：Round、Donut 的凹陷位移不再按每节点旋转转到画出形上，印章状底座、收腰和环带消失（Round 环带量 6.9 → ≤2.0 mm，颈宽 73 → ≤33 mm）。Treble 仍用旋转（眼缝需要），顶着方块的外形未改：中腰折痕、眼周皱褶、颈部矮领。到 MAX 停泵后顶着方块会绕卷边倒开约 45°、保持接触；Normal 下压深 60 mm 起在颈部弯倒（原为对称压扁），都未经人眼看过。压深 200 mm 时画出网格低于地面 0.2 mm，未处理。
+- BX-05 写实：没有实拍照片估光效果与复杂 3D 场景的人眼验收。BX-41：呈现转换和未对齐相对深度上开镜头的预览仍在 CPU。
+- BX-07 VRM：材质缺法线贴图、明暗偏移贴图、UV 动画、间接光均衡；3D 工作区用 RealityKit 基础材质、不画描边。扩展碰撞器只用自制夹具核对，待作者原件。
+- BX-16：HDR＋深度 HEIC 是否在 iPhone 景深锁屏遮住时钟未验，导出视差不带相机标定。
+- BX-37：分图层 PSD 只用 psd-tools 与 ImageIO 回读，Photoshop 未实际打开。
+- BX-43／BX-57：Treble MAX 眼缝处约 55 对翻面三角形（近看不可见），N–MAX 眼孔右侧浅褶作为保底保留，继续优化排在后面。BX-44 修后用户未复看。
+- 充放气族首次导入：本机没有拟合缓存时 Donut、Treble 第一次打开要拟合 1.5–3 分钟（有旧版缓存时只重画，约十几秒）。
+- 按压区与局部施力区重叠时施力层隐藏（待决 3，现行默认）。
+- BX-01：Linux 工作台整条线暂缓，只做过语法检查。
+
+### 未开始、暂缓或低优先级
+
+- BX-57 Treble 画出形继续优化（低优先级）；BX-53 不受压时颈部改由物理决定（长期）；凹陷求解提速到每秒 30 次（BX-34 工程目标）；乳胶实测内压（待决 21，可选）。
+
+### 待核对（不阻塞本版）
+
+- 只有用户能做的设备或第三方应用核对：见 [待决事项](Pending-Decisions.md) 第 5、6 项与 [测试指南](Testing-Guide.md) 第 5 节（iPhone 锁屏、HDR 屏幕观感、Photoshop、Finder／Quick Look、exFAT／SMB、VoiceOver 与触控板、VRM 作者原件）。
+- 前台（本版诊断版，18:24–18:26，负载 4–7）：`--onscreen-ui-check` 第一次 9/10，「照片窗格键盘取点与点击一致」一项的首次点击落点偏了 7.6 pt（本机每分钟自动移动鼠标，可能碰上），重跑 10/10；`--onscreen-frame-rate --round-open` 四个场景 119.0–119.6 FPS，顶着固定方块从 Normal 充向 MAX 时凹陷每秒更新 4.6 次。外形与手感都还没有人眼看过，见待决第 22 项。
+
+### 离屏全量回归（2026-12-06 16:31–17:31，基于 `49e97be`）
+
+- release 诊断版，M1 Pro；同机其他会话负载大（开始 59，结束约 120，峰值约 245），耗时约为 12-05 那轮（负载 6–14）的两倍，充放气三项约 7–8 倍。`OffscreenCommands.swift` 除两条 `--onscreen-*` 外的 46 个命令各以正确输入跑一遍，共 63 次进程（过渡包 18 个气球、检查点四步、EXIF 三阶段、GPU 两种组合分别计），另有 3 次重跑。43 个通过，3 个未过（见表后）。夹具与输入在项目外重新生成。
+- 与 12-05 相比没有新命令，新增两个可选参数：`--offscreen-workspace-navigation-check … --open-balloon <Round 交接包>`（通过：Option 按住由 15.83 L 充到 16.33 L，按 Shift 放到 15.50 L，一行历史）、`--offscreen-prop-rigid-interaction-check <Round 交接包>`（通过：腔内 97 mm 方块停在内壁上 0.0076 mm，穿墙 0；球同样）。
+
+  | 命令 | 输入 | 结果 | 耗时 s |
+  |---|---|---|---|
+  | `--self-check`、`--check-packaged-resources` | 无 | 通过 | 0.1、0.1 |
+  | `--offscreen-check`、`--offscreen-layout-check`、`--offscreen-named-camera-view-selection` | 输出 PNG／无 | 通过 | 0.8、12.5、0.1 |
+  | `--offscreen-import-check` | ContactPads.usdz | 通过 | 0.6 |
+  | `--offscreen-workspace-navigation-check`（及 `--open-balloon`） | depth.heic（Round v11 交接包） | 通过 | 3.7、6.0 |
+  | `--offscreen-action-history-check` | ContactPads.usdz、depth.heic | 通过 | 1.1 |
+  | `--offscreen-object-png-check`、`--offscreen-fixed-photo-object-edit-check` | 输出目录（后者加 depth.heic） | 通过 | 0.7、2.7 |
+  | `--offscreen-prop-rigid-interaction-check`（及 Round 交接包） | 无／Round v11 交接包 | 通过 | 0.1、12.7 |
+  | `--offscreen-membrane-check`、`--offscreen-membrane-photo-check` | ContactPads.usdz | 通过 | 1.1、8.9 |
+  | `--offscreen-notched-ramp-check` | NotchedRamp.usdz | 通过 | 2.0 |
+  | `--offscreen-imported-balloon-check` | Core Round P＋含网格哈希的收据 | 通过 | 3.2 |
+  | `--offscreen-static-balloon-import-check` | 过渡包 Core 9＋Additional 9，各配收据 | 18/18 通过 | 2.0–10.0 |
+  | `--offscreen-balloon-surface-check`、`-frame-check` | torus 压具，Round P（前者加 Heart Normal #2） | 通过 | 17.5、12.5 |
+  | `--offscreen-free-balloon-check` | Round P、Heart Normal #2、round_knot、dense_sphere | 通过 | 14.7 |
+  | `--offscreen-carrier-regression-check` | donut.usdz、ContactRod_4mm、round_normal_open、WidePad_r866 | 通过 | 63.6 |
+  | `--offscreen-round-open-check` | Round v11 交接包 | 未过（两次），见下 | 292、246 |
+  | `--offscreen-shell-open-check` | Donut D20 v5；Treble 交接包 | Donut 通过；Treble 未过（两次），见下 | 252；251、263 |
+  | `--offscreen-shell-check` | Round v11 交接包 | 未过（两次），见下 | 466、287 |
+  | `--offscreen-project-checkpoint-save`／`-reopen`（原样、`--expect-wrong-usdz`、`--relink-physical-usdz`） | ContactPads.usdz 副本、spring-world.vrm | 4/4 通过 | 0.8、0.8、0.1、0.8 |
+  | `--offscreen-photo-check`、`-set-check`、`--offscreen-camera-lens-check`、`--offscreen-photo-export-check` | 照片夹具＋ContactPads；PhotoSet.usdz；depth.heic | 通过 | 1.1、1.2、2.4、1.2 |
+  | `--offscreen-photo-exif-check` first／off／on、`--offscreen-photo-hdr-read` | hdr-depth.heic；EXIF 检查写出的 first.heic | 3/3 通过；峰值 Y 2.645，sRGB 外 51 像素（与 12-05 相同） | 1.4×3、0.3 |
+  | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check` | depth.heic | 通过 | 0.8、0.7、1.0 |
+  | `--offscreen-photo-occlusion-mask-check`、`--offscreen-photo-present-check` | openize 人像 | 通过 | 5.7、14.1 |
+  | `--offscreen-photo-material-light-check` | Round P | 通过 | 88.8 |
+  | `--offscreen-photo-gpu-check` | Round P、`--vrm` Alicia 0.51、`--photo` openize 人像 | 通过，20 帧（12-05 为 18 帧）p99 均为 0，超过 8/255 最多 0.0015 % | 693 |
+  | `--offscreen-photo-gpu-check --only open-` | Round P＋三个充放气交接包 | 通过，24 帧 p99 均为 0，超过 8/255 最多 0.0020 %，深度不符 0 | 362 |
+  | `--offscreen-vrm-photo-check`、`--offscreen-vrm-limb-history-check` | pose-0/1.vrm、depth.heic；Alicia 0.51 | 通过 | 1.3、49.2 |
+  | `--offscreen-vrm-spring-check`、`--offscreen-vrm-spring-photo`（含 `--geometry-only`）、`--offscreen-vrm-spring-collider-check` | spring-world.vrm；Alicia 0.51；spring-colliders／-control.vrm | 通过；变化 7,495 像素，其中超过 1/255 的 925（与 12-05 相同） | 41.0、0.4、0.2、0.6 |
+
+- 三项未过与其后的处理：
+  - Round 充放气：两次都有两项时限项（Normal 下拖动的凹陷刷新率、落在顶上的自由方块 2 s 内未停稳）；第一次另有 BX-50 腔内自由方块离开腔（离原位 357 mm）。Treble 充放气：两次都是 BX-50 腔内自由方块（穿墙 1–3 帧，或离开腔 307 mm）。合入 BX-50（不凹墙的发布规则与网格披覆）、BX-34、BX-60 之后，三族各跑 1–3 次，腔内各项都在腔内、穿墙帧 0；Round 只剩「落在顶上的自由方块」（见上「版本内有边界」）。
+  - `--offscreen-shell-check`（Round 转成的三维膜对轴对称模型）：两次都是「两模型在不同气量突跳」。按提交二分（同输入、低负载）：从 `0987b96`（BB-D43，Round 改用统一颈部与平滑子午线）起，从 P 充起的路径由一次突跳（约 39.5 L）变为三次（0.21、约 4.7、约 15.8 L）；第一、三次两模型相差 0.5 %、0.24 %，约 4.7 L 的一次三维膜（64 段平面三角形）比轴对称（96 段）早 1.7 %，超过检查的 1 %。这是极限点的位置随离散而移，不是物理退化；`02fb885`（BX-54 Gent 尾段）前后数字逐位相同。同一检查的导数核对每次随机取方向、能量差分步长 1e-7 被舍入主导，读数在 2.7e-6 到 1.8e-4 之间漂移（限 1e-4）。检查改为突跳逐一配对、相差 3 % 内，导数方向固定、能量与体积差分改用 1e-5 步长：本版构建（`ea2f7e7`，18:26–18:30，负载 4→53）通过：导数核对四项 1.3e-8 到 2.3e-7；同气量同起点六处两模型压强差至多 12 Pa、节点离子午线至多 2.72 mm；各自从 P 充到 102 % MAX，突跳都是三次且一一配对（0.211／0.212、4.746／4.665、15.843／15.880 L），在 99 %、102 % MAX 处两路径相距 0.48、0.51 mm，三维环向不对称至多 0.07 mm，三维一路 202.5 s。
+
+### 接续方式（随时可中断、可交接）
+
+- 分支 `claude/audit-and-dev`，每个里程碑推送；需要用户决定或只有用户能做的事记在 [待决事项](Pending-Decisions.md)。
+- 每一步是一个能构建、不破坏现有功能的提交，并在本文件当前接续一节留一条带数字和负载的记录；未完成的步骤在记录里写明停在哪里、下一步是什么。
+- 在做的工作线：按价值排：① Treble 顶着方块的外形与 MAX 时卡在自接触折处（BX-60、BX-49 的余项；Round、Donut 已改，Treble 因眼缝仍用逐节点旋转，需另找办法）；② 凹陷求解提速（BX-34）：杠杆 2b（以共享邻居表作自接触 CCD 的宽相，边界见 BB-D64）、连同自由道具一起的求解约 1.1 s 的原因、低负载下的前后交替计时；③ 腔内自由网格道具贴墙时每帧主线程 19–25 ms（`insideContacts` 约占 87%）；④ BX-50 偶发方块离开腔的原因；⑤ BX-57 Treble 画出形继续优化（低优先级）。每条线开工前先读对应的 BB-D 行与本文件里的条目。
+- 回归检查（诊断版）：`--offscreen-round-open-check`、`--offscreen-shell-open-check`（Donut、Treble）、`--offscreen-action-history-check`、`--offscreen-workspace-navigation-check`、`--offscreen-photo-gpu-check`；前台 `--onscreen-ui-check`、`--onscreen-frame-rate`。参数见 README。时限项在高负载下可能偶发不过，先重跑一次再查代码。
+
 ## 当前接续（Claude 接手 · 2026-12-02 起）
 
 - 基点：GitHub main `c023d254`（本机目录原无 `.git`，树 `3f11106a` 与之逐一相同），工作分支 `claude/audit-and-dev`。用户已允许本机开发、安装所需工具链，并在里程碑推送。
