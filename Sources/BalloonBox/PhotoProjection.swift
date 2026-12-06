@@ -653,6 +653,7 @@ private func rasterizePhotoObjects(
     func rasterizeMaterial(_ object: PhotoObject, owner: Int32, material: PhotoMaterial, surfaceIndex: Int, triangle: SIMD3<UInt32>,
                            vertices: (a: MaterialVertex, b: MaterialVertex, c: MaterialVertex),
                            sourceNormals: (a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>)?,
+                           sourceTangents: (a: SIMD4<Double>, b: SIMD4<Double>, c: SIMD4<Double>)?,
                            faceNormal: SIMD3<Double>,
                            facingNormal: SIMD3<Double>, doubleSided: Bool,
                            transparentDepth: inout [Int: Float],
@@ -698,6 +699,7 @@ private func rasterizePhotoObjects(
                                      vertices.b.barycentric * (screenWeights.y * reciprocalZ.y) +
                                      vertices.c.barycentric * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
                 let weights = SIMD3<Float>(Float(vertexWeights.x), Float(vertexWeights.y), Float(vertexWeights.z))
+                let attributes = PhotoMaterial.Attributes(mesh: object.mesh, indices: triangle, weights: weights)
                 let localNormal: SIMD3<Double>
                 if let sourceNormals {
                     var interpolated = SIMD3<Double>(repeating: Double(weights.x)) * sourceNormals.a +
@@ -705,9 +707,19 @@ private func rasterizePhotoObjects(
                         SIMD3<Double>(repeating: Double(weights.z)) * sourceNormals.c
                     if simd_length_squared(interpolated) > 0 {
                         interpolated = simd_normalize(interpolated)
-                        if simd_dot(interpolated, faceNormal) < 0 { interpolated = -interpolated }
-                        if doubleSided && simd_dot(interpolated, facingNormal) < 0 { interpolated = -interpolated }
-                        localNormal = interpolated
+                        // The side is chosen by the smooth normal. A normal map then bends it; glTF negates the whole
+                        // tangent frame on a back face, which negates the mapped normal with it, as the photoreal
+                        // renderer does (`materialSample`).
+                        var side = 1.0
+                        if simd_dot(interpolated, faceNormal) < 0 { side = -side }
+                        if doubleSided && simd_dot(side * interpolated, facingNormal) < 0 { side = -side }
+                        if let sourceTangents {
+                            let along = Double(weights.x) * sourceTangents.a + Double(weights.y) * sourceTangents.b +
+                                Double(weights.z) * sourceTangents.c
+                            interpolated = material.mappedNormal(interpolated, tangent: along, attributes: attributes)
+                                ?? interpolated
+                        }
+                        localNormal = side * interpolated
                     } else {
                         localNormal = facingNormal
                     }
@@ -718,7 +730,6 @@ private func rasterizePhotoObjects(
                 let normal = material.isOutlineHull ? -simd_normalize(localNormal) : simd_normalize(localNormal)
                 let illumination = Float(simd_dot(normal, light))
                 let brightness: Float = shading == nil ? 0.58 + 0.42 * max(0, illumination) : 1
-                let attributes = PhotoMaterial.Attributes(mesh: object.mesh, indices: triangle, weights: weights)
                 guard let sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness),
                       sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
                 let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
@@ -800,6 +811,14 @@ private func rasterizePhotoObjects(
                 frame.viewPoint(SIMD3<Double>(object.orientation.act(normal / object.size)))
             }
         }
+        // Normal-map tangents in the view space of `sourceNormals`. The camera basis may be left-handed: a frame turned
+        // into it keeps its bitangent only with the handedness in w multiplied by the basis's determinant sign.
+        let sourceTangents: [SIMD4<Double>]? = sourceNormals == nil ? nil : object.worldTangents().map { tangents in
+            let handedness = simd_dot(simd_cross(frame.right, frame.up), frame.forward) < 0 ? -1.0 : 1.0
+            return tangents.map { tangent in
+                SIMD4(frame.viewPoint(SIMD3<Double>(SIMD3<Float>(tangent.x, tangent.y, tangent.z))), Double(tangent.w) * handedness)
+            }
+        }
 
         let swatch = SIMD3<Double>(Double(object.color.x), Double(object.color.y), Double(object.color.z)) / 255
         let albedo = SIMD3(PhotoLighting.linear(swatch.x), PhotoLighting.linear(swatch.y), PhotoLighting.linear(swatch.z))
@@ -860,6 +879,9 @@ private func rasterizePhotoObjects(
                                           vertices: (a: clipped[0], b: clipped[part], c: clipped[part + 1]),
                                           sourceNormals: sourceNormals.map {
                                               (a: $0[first], b: $0[second], c: $0[third])
+                                          },
+                                          sourceTangents: sourceTangents.flatMap {
+                                              $0.count == positions.count ? (a: $0[first], b: $0[second], c: $0[third]) : nil
                                           },
                                           faceNormal: geometricNormal, facingNormal: facing,
                                           doubleSided: material.doubleSided, transparentDepth: &transparentDepth,

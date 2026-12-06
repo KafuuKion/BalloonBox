@@ -44,19 +44,24 @@ final class PhotoGPUPreview: @unchecked Sendable {
         let normals: MTLBuffer?
         let texcoords: [MTLBuffer?]
         let colors: MTLBuffer?
+        /// Mesh-space tangents for a normal map (`PhotoMesh.shadingTangents`), and the texture coordinate set they follow.
+        let tangents: MTLBuffer?
+        let tangentSet: Int?
         let faceCount: Int
         /// Local bounds of the vertices, for the frame's conservative projected region.
         let lower: SIMD3<Float>
         let upper: SIMD3<Float>
 
         init(mesh: PhotoMesh, positions: MTLBuffer, indices: MTLBuffer, normals: MTLBuffer?, texcoords: [MTLBuffer?],
-             colors: MTLBuffer?, faceCount: Int) {
+             colors: MTLBuffer?, tangents: MTLBuffer?, tangentSet: Int?, faceCount: Int) {
             self.mesh = mesh
             self.positions = positions
             self.indices = indices
             self.normals = normals
             self.texcoords = texcoords
             self.colors = colors
+            self.tangents = tangents
+            self.tangentSet = tangentSet
             self.faceCount = faceCount
             var lower = SIMD3<Float>(repeating: .infinity), upper = SIMD3<Float>(repeating: -.infinity)
             for point in mesh.positions {
@@ -67,7 +72,9 @@ final class PhotoGPUPreview: @unchecked Sendable {
             self.upper = upper
         }
 
-        var resources: [MTLResource] { [positions, indices] + [normals, colors].compactMap { $0 } + texcoords.compactMap { $0 } }
+        var resources: [MTLResource] {
+            [positions, indices] + [normals, colors, tangents].compactMap { $0 } + texcoords.compactMap { $0 }
+        }
     }
 
     private struct PlateEntry: @unchecked Sendable {
@@ -187,7 +194,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
                 return nil
             }
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 PhotoGPU.log("preview CPU: texture coordinate set \(texture.texCoord)")
                 return nil
@@ -421,7 +428,11 @@ extension PhotoGPUPreview {
 
     private func geometry(for object: PhotoObject, key: GeometryKey, previous: [GeometryKey: RasterGeometry]) throws -> RasterGeometry {
         let mesh = object.mesh
-        if let saved = previous[key], saved.mesh == mesh { return saved }
+        // Tangents only for a normal-mapped material with normals, as `PhotoObject.worldTangents` gives them.
+        let tangentSet = object.material.flatMap { material in
+            material.isOutlineHull || mesh.normals == nil ? nil : material.normalMap?.texture.texCoord
+        }
+        if let saved = previous[key], saved.mesh == mesh, saved.tangentSet == tangentSet { return saved }
         let vertexCount = mesh.positions.count
         let faces = mesh.indices.count / 3
         let positions = try gpu.makeBuffer(mesh.positions)
@@ -440,8 +451,11 @@ extension PhotoGPUPreview {
             }
             if let vertexColors = mesh.vertexColors, vertexColors.count == vertexCount { colors = try gpu.makeBuffer(vertexColors) }
         }
+        let tangents = try tangentSet.flatMap { set in
+            try mesh.shadingTangents(texCoord: set).flatMap { $0.count == vertexCount ? try gpu.makeBuffer($0) : nil }
+        }
         return RasterGeometry(mesh: mesh, positions: positions, indices: indices, normals: normals, texcoords: texcoords,
-                              colors: colors, faceCount: faces)
+                              colors: colors, tangents: tangents, tangentSet: tangentSet, faceCount: faces)
     }
 
     private struct Draw {
@@ -675,12 +689,16 @@ extension PhotoGPUPreview {
         var textureEntries: [GPUTextureEntry] = []
         var textureSlots: [String: Int32] = [:]
         var textureResources: [MTLResource] = []
-        func slot(_ texture: PhotoTexture?) throws -> Int32 {
+        /// `data` reads the texture unconverted, as a normal map's values are (`PhotoTexture.sampleData`).
+        func slot(_ texture: PhotoTexture?, data: Bool = false) throws -> Int32 {
             guard let texture else { return -1 }
             let sampler = PhotoGPU.samplerIndex(texture)
-            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)"
+            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")"
             if let index = textureSlots[key] { return index }
-            let resource = try gpu.texture(for: texture.image)
+            let decoded = try gpu.texture(for: texture.image)
+            guard let resource = data ? decoded.makeTextureView(pixelFormat: .rgba8Unorm) : decoded else {
+                throw PhotoGPUError("无法创建VRM法线纹理")
+            }
             let index = Int32(textureEntries.count)
             textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: gpu.samplers[sampler].gpuResourceID))
             textureResources.append(resource)
@@ -732,7 +750,11 @@ extension PhotoGPUPreview {
                                    try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
                 m.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
                                UInt32(material.emission?.texture?.texCoord ?? 0), 0)
-                bits |= try m.setRim(of: material, slot: slot)
+                bits |= try m.setRim(of: material) { try slot($0) }
+                if let map = material.normalMap, geometry.tangents != nil {
+                    m.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
+                    m.normalMap = SIMD4(map.scale, 0, 0, 0)
+                }
                 m.modes.x = bits
                 m.modes.y = switch material.alphaMode {
                 case .opaque: 0
@@ -747,7 +769,8 @@ extension PhotoGPUPreview {
                 normals: geometry.normals?.gpuAddress ?? 0,
                 texcoord0: geometry.texcoords[0]?.gpuAddress ?? 0, texcoord1: geometry.texcoords[1]?.gpuAddress ?? 0,
                 texcoord2: geometry.texcoords[2]?.gpuAddress ?? 0, texcoord3: geometry.texcoords[3]?.gpuAddress ?? 0,
-                colors: geometry.colors?.gpuAddress ?? 0, faceRoles: 0, surface: 0, opaqueSurface: 0,
+                colors: geometry.colors?.gpuAddress ?? 0, faceRoles: 0, tangents: geometry.tangents?.gpuAddress ?? 0,
+                surface: 0, opaqueSurface: 0,
                 faceCount: UInt32(geometry.faceCount), vertexCount: UInt32(object.mesh.positions.count)))
             var draw = Draw(record: record, geometry: geometry, objectID: object.objectID, surfaceIndex: surfaceIndex)
             if let owners = layerOwners, let id = object.objectID, let owner = owners[id] { draw.owner = owner }
