@@ -170,7 +170,7 @@ enum RoundOpenInflationCheck {
         if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
             failures.append("the viewport balloon does not grow with its gas")
         }
-        let contact = try await checkContact(balloon: balloon, output: output, failures: &failures)
+        let contact = try await checkContact(balloon: balloon, output: output, source: url, failures: &failures)
         return ["", String(format: "- loaded as the app loads it (model, contact and dent membranes) in %.2f s", loadTime),
                 String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
                            gas.rate * 1000, normal * 1000, gas.air * 1000, data.count),
@@ -185,7 +185,7 @@ enum RoundOpenInflationCheck {
     /// wall that dents (BB-D36), presses a dent into it (`checkDent`); a free box dropped on the wall rests on it (in the
     /// dent its weight presses, for a wall that dents), one beside it is pushed out as the gas rises, and neither is flagged
     /// when paused.
-    static func checkContact(balloon: OpenBalloon, output: URL, failures: inout [String]) async throws -> [String] {
+    static func checkContact(balloon: OpenBalloon, output: URL, source: URL? = nil, failures: inout [String]) async throws -> [String] {
         var lines = ["", "Contact (BB-D33):"]
         // The contact wall against every drawn vertex more than 2 cm from the mouth (both walls; the rolled lip is left out).
         for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
@@ -625,7 +625,10 @@ enum RoundOpenInflationCheck {
         }
         lines.append("- main-actor time of a running 1/120 s frame while inflating: with the box pushed " + costSummary(pushCosts) +
                      "; with no prop " + costSummary(bareCosts))
-        if balloon.dents { lines += try await checkInside(scene: scene, balloon: balloon, id: id, box: box, failures: &failures) }
+        if balloon.dents {
+            lines += try await checkInside(scene: scene, balloon: balloon, id: id, box: box, output: output, source: source,
+                                           failures: &failures)
+        }
         return lines
     }
 
@@ -633,7 +636,7 @@ enum RoundOpenInflationCheck {
     /// let out to D, where the wall wraps the box, pumped back to Normal, let out to P and pumped half-way back; then the
     /// box is freed, and the gas let out to D and pumped back to Normal once more. The gas must reach each target, no
     /// frame's shown wall may cross the box, and no pause may find a crossing.
-    private static func checkInside(scene: SceneState, balloon: OpenBalloon, id: UUID, box: UUID,
+    private static func checkInside(scene: SceneState, balloon: OpenBalloon, id: UUID, box: UUID, output: URL, source: URL?,
                                     failures: inout [String]) async throws -> [String] {
         var lines: [String] = []
         let normal = balloon.air(at: .normal), puffed = balloon.air(at: .puffed), deflated = balloon.air(at: .deflated)
@@ -645,20 +648,7 @@ enum RoundOpenInflationCheck {
             return lines
         }
         let frame = MembranePose(open)
-        // The point of the cavity farthest from the wall, among points set in from its faces (which face out): one no
-        // nearer any other part of the wall than to its own face is inside. (The wall is a sheet open at the mouth, so
-        // it reports distances, not containment.)
-        var best = (point: SIMD3<Double>.zero, clearance: 0.0)
-        for face in stride(from: 0, to: wall.triangles.count, by: 7) {
-            let t = wall[face]
-            let outward = simd_normalize(simd_cross(t.b - t.a, t.c - t.a))
-            for depth in [0.02, 0.04, 0.06, 0.09, 0.12] {
-                let p = (t.a + t.b + t.c) / 3 - depth * outward
-                guard let hit = wall.sphereContact(at: p, radius: 0.2) else { continue }
-                let distance = 0.2 - hit.depth
-                if distance >= 0.8 * depth, distance > best.clearance { best = (p, distance) }
-            }
-        }
+        let best = cavity(of: wall)
         guard best.clearance > 0.01 else {
             failures.append("BX-50: no room inside the Normal wall for a box")
             return lines
@@ -821,6 +811,38 @@ enum RoundOpenInflationCheck {
             if crossing || flagged || !state.wraps || !state.inside || crossed > 0 || !after.inside || reopened.isPaused {
                 failures.append("BX-50: a project saved with the wall around the box does not reopen and run as saved")
             }
+
+            // The same file opened with the balloon's package missing (its bookmark leads to a file since deleted), saved
+            // again while missing, and relinked to the package: the relinked balloon shows the saved wall round the box,
+            // as when the package is found on opening, and runs on from it.
+            if let source {
+                let missing = try documentMissingPackage(data, objectID: id, scratch: output)
+                let waiting = SceneState()
+                try await waiting.open(missing)
+                let unavailable = waiting.unavailableResources.map(\.id) == [id] && waiting.workspaceObject(id) == nil
+                let resaved = try waiting.makeDocument(includingCheckpoint: true).checkpoint?.openWalls
+                let kept = resaved != nil && resaved == missing.checkpoint?.openWalls
+                try await waiting.relinkResource(id: id, to: source)
+                let crossing = crosses(inner, in: waiting), flagged = !waiting.placementPenetrationIDs.isEmpty
+                let state = held(in: waiting)
+                waiting.isPaused = false
+                waiting.setInflationTarget(puffed, for: id)
+                var crossed = 0
+                for _ in 0..<240 {
+                    waiting.advance(by: 1.0 / 120)
+                    if crosses(inner, in: waiting) { crossed += 1 }
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                let air = waiting.workspaceObject(id)?.inflation?.air ?? 0
+                let after = held(in: waiting)
+                lines.append(String(format: "- inside, free, the same file opened with the balloon's package missing: listed as missing %@, a resave keeps the wall %@; relinked to the package: the shown wall crosses the box %@, a pause flags it %@, the wall wraps it %@, the box inside %@; run on toward P for 240 frames, to %.3f L: frames crossing %d, still inside %@",
+                                    unavailable ? "yes" : "NO", kept ? "yes" : "NO", crossing ? "YES" : "no", flagged ? "YES" : "no",
+                                    state.wraps ? "yes" : "NO", state.inside ? "yes" : "NO", air * 1000, crossed, after.inside ? "yes" : "NO"))
+                if !unavailable || !kept || crossing || flagged || !state.wraps || !state.inside || crossed > 0 || !after.inside
+                    || waiting.isPaused {
+                    failures.append("BX-50: a project saved with the wall around the box, opened with the package missing and relinked, does not show the saved wall")
+                }
+            }
         }
 
         // Pumped back to Normal as an undoable action, then undone to the wrapped wall and redone: each restored state
@@ -885,6 +907,50 @@ enum RoundOpenInflationCheck {
             }
         }
         return lines
+    }
+
+    /// The point of the cavity farthest from `wall` (the balloon's frame), among points set in from its faces (which
+    /// face out): one no nearer any other part of the wall than to its own face is inside. (The wall is a sheet open at
+    /// the mouth, so it reports distances, not containment.)
+    private static func cavity(of wall: ImportedRigidContact) -> (point: SIMD3<Double>, clearance: Double) {
+        var best = (point: SIMD3<Double>.zero, clearance: 0.0)
+        for face in stride(from: 0, to: wall.triangles.count, by: 7) {
+            let t = wall[face]
+            let outward = simd_normalize(simd_cross(t.b - t.a, t.c - t.a))
+            for depth in [0.02, 0.04, 0.06, 0.09, 0.12] {
+                let p = (t.a + t.b + t.c) / 3 - depth * outward
+                guard let hit = wall.sphereContact(at: p, radius: 0.2) else { continue }
+                let distance = 0.2 - hit.depth
+                if distance >= 0.8 * depth, distance > best.clearance { best = (p, distance) }
+            }
+        }
+        return best
+    }
+
+    /// The saved project `data` with the package of object `objectID` missing, as when the file is moved to another Mac:
+    /// its bookmark leads to a file of the same name, since deleted, under `scratch`; its name and fingerprint stay.
+    private static func documentMissingPackage(_ data: Data, objectID: UUID, scratch: URL) throws -> SceneDocument {
+        func bookmark(_ resource: Any?) -> String? { (resource as? [String: Any])?["bookmark"] as? String }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let objects = json["objects"] as? [[String: Any]],
+              let resource = objects.first(where: { ($0["id"] as? String) == objectID.uuidString })?["resource"] as? [String: Any],
+              let filename = resource["filename"] as? String, let original = bookmark(resource)
+        else { throw PhotoCheckError("the saved project has no package for the balloon") }
+        let folder = scratch.appendingPathComponent("missing-package", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(filename)
+        try Data().write(to: file)
+        let stale = try SceneDocument.Resource.capture(file, sha256: resource["sha256"] as? String)
+        try FileManager.default.removeItem(at: file)
+        guard let replacement = bookmark(try JSONSerialization.jsonObject(with: JSONEncoder().encode(stale))) else {
+            throw PhotoCheckError("no bookmark for the missing package")
+        }
+        // Only the bookmark's text changes, so every other value reads back exactly (the encoder escapes slashes).
+        func escaped(_ text: String) -> String { text.replacingOccurrences(of: "/", with: "\\/") }
+        let text = String(decoding: data, as: UTF8.self)
+        guard text.contains(escaped(original)) else { throw PhotoCheckError("the saved bookmark was not found") }
+        let moved = text.replacingOccurrences(of: escaped(original), with: escaped(replacement))
+        return try JSONDecoder().decode(SceneDocument.self, from: Data(moved.utf8))
     }
 
     /// Main-actor times of running frames, sorted or not.
