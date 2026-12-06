@@ -82,11 +82,14 @@ enum PhotoPresentCheck {
             // The renderer's output step: before BB-D28 every frame made a CGImage, its HDR tag and the SDR image;
             // now its pixels go into a shared buffer with their headroom.
             let output = try await Task.detached(priority: .userInitiated) { () throws -> WorkerOutput in
-                try WorkerOutput(display)
+                try WorkerOutput(display, serialFirst: step % 2 == 0)
             }.value
+            try OffscreenCheck.require(output.sameHandOff, "the banded hand-off gives the serial hand-off's pixels and headroom")
             if measured {
                 record("workerOldMs", output.oldSeconds * 1000)
                 record("workerNewMs", output.newSeconds * 1000)
+                record("workerHandOffBandedMs", output.handOffSeconds * 1000)
+                record("workerHandOffSerialMs", output.serialHandOffSeconds * 1000)
                 headrooms.append(Double(display.headroom))
                 headroomErrors.append(abs(Double(display.headroom) - Double(output.cgHeadroom)) / max(1e-6, Double(output.cgHeadroom)))
                 oldWorkerFrames.append(output.oldSeconds * 1000)
@@ -206,11 +209,18 @@ enum PhotoPresentCheck {
         let sdr: CGImage
         let oldSeconds: Double
         let newSeconds: Double
+        /// The hand-off alone (`PhotoFrameImage.display`): the pixels copied and the headroom measured in row bands
+        /// run concurrently; and as before, one copy into a new buffer, then the headroom measured serially.
+        let handOffSeconds: Double
+        let serialHandOffSeconds: Double
+        /// Both hand-offs give the same pixels and bit for bit the same headroom.
+        let sameHandOff: Bool
         /// CG's own headroom of the untagged pixels, which the master is tagged with above 1.
         let cgHeadroom: Float
 
-        init(_ display: PhotoFrameImage) throws {
+        init(_ display: PhotoFrameImage, serialFirst: Bool) throws {
             let pixels = try OffscreenCheck.value(display.pixels, "frame pixels")
+            let device = try OffscreenCheck.value(PhotoFrameImage.device, "Metal device")
             let count = display.width * display.height
             let image = LinearPhotoImage(width: display.width, height: display.height, copying: UnsafeBufferPointer(
                 start: pixels.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count))
@@ -219,11 +229,29 @@ enum PhotoPresentCheck {
             master = try PhotoOutput.presentationImage(linear, hdrEnabled: true)
             sdr = try PhotoOutput.presentationImage(master, hdrEnabled: false)
             let old = CACurrentMediaTime()
+            // Alternate which hand-off runs first, so neither always finds the source warm.
+            var serial: (seconds: Double, buffer: MTLBuffer?, headroom: Float) = (0, nil, 0)
+            func runSerial() {
+                let serialStarted = CACurrentMediaTime()
+                let buffer = image.withUnsafeStorage { device.makeBuffer(bytes: $0.baseAddress!, length: count * 8, options: .storageModeShared) }
+                let headroom = image.withUnsafeStorage { PhotoFrameImage.headroom(of: $0, width: display.width, height: display.height) }
+                serial = (CACurrentMediaTime() - serialStarted, buffer, headroom)
+            }
+            if serialFirst { runSerial() }
+            let newStarted = CACurrentMediaTime()
             let fresh = try PhotoFrameImage.display(image)
-            if let device = PhotoFrameImage.device { _ = PhotoSDRToneCurve.table(headroom: fresh.headroom, device: device) }
+            let handedOff = CACurrentMediaTime()
+            _ = PhotoSDRToneCurve.table(headroom: fresh.headroom, device: device)
             let new = CACurrentMediaTime()
+            if !serialFirst { runSerial() }
             oldSeconds = old - started
-            newSeconds = new - old
+            newSeconds = new - newStarted
+            handOffSeconds = handedOff - newStarted
+            serialHandOffSeconds = serial.seconds
+            let serialBuffer = try OffscreenCheck.value(serial.buffer, "serial hand-off buffer")
+            let freshPixels = try OffscreenCheck.value(fresh.pixels, "hand-off buffer")
+            sameHandOff = serial.headroom.bitPattern == fresh.headroom.bitPattern &&
+                memcmp(serialBuffer.contents(), freshPixels.contents(), count * 8) == 0
             cgHeadroom = linear.calculatedContentHeadroom
         }
     }
