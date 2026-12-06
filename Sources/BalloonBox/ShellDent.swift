@@ -2236,6 +2236,18 @@ private struct DentContext {
     /// that can come within reach anywhere on the step, so the line search's tries along it take them as candidates
     /// (`SelfCandidates.keep`), as IPC reuses its CCD broad phase, instead of building a list for each.
     private func selfSafeFraction(_ y: [SIMD3<Double>], _ moved: [SIMD3<Double>], within bound: Double) -> Double {
+        // A step too short for any pair to close by four fifths of its gap within the bound is safe as a whole (IPC's
+        // displacement bound): a pair closes by at most the two largest moves together, and none is nearer than the
+        // nearest pair `selfPairs` found within reach at `y` (BX-34); one it did not find is as far as the reach.
+        if let gap = selfCandidates.knownGap(y) {
+            var first = 0.0, second = 0.0, finite = true
+            for m in moved {
+                let length = simd_length(m)
+                guard length.isFinite else { finite = false; break }
+                if length > first { second = first; first = length } else if length > second { second = length }
+            }
+            if finite, 0.8 * gap >= (first + second) * bound * (1 + 1e-9) { return bound }
+        }
         let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn, reach = ShellDent.reach, model = model
         var longest = 0.0, largest = 0.0
         for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
