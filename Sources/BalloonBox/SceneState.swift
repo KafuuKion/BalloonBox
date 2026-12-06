@@ -1015,16 +1015,19 @@ final class SceneState {
             case _ where step.refining && balloon.shown.dent != nil:
                 balloon.keepShownDent(as: Array(key.dropLast()) + [Self.dentRounds])
             // No dent: the wall shows undented at that gas, as is a balloon that could not be built there, and the gas
-            // runs on (BX-49). The free props inside it stand clear of it as of a dent (BB-D52): the rigid step moved them
-            // while it was solved, and one it took across the undented wall goes back to where it was asked for; with
-            // nowhere clear for one, the wall shown before stays, and the next request asks for the props where they are.
+            // runs on (BX-49). The free props inside it stand clear of it as of a dent (BB-D52). The rigid step moved them
+            // while it was solved: one clear of the undented wall stays where it is, one it took across goes back to where
+            // it was asked for. A wall letting go of a prop sunk in its weight's dent may cross it there too: the prop is
+            // lifted out, as far as the solve counts it clear (`ShellDent.settleReach`), and falls back in the rigid step.
+            // With nowhere clear for one, the wall shown before stays, and the next request asks for the props where they are.
             case .failed, .clear:
                 let before = balloon.shownWall
                 if case .failed = outcome { balloon.show(.clear(air: pendingAir, key: key)) } else { balloon.show(outcome) }
                 guard step.pendingProps.contains(where: { $0.mode == .inside || $0.mode == .wrapped }),
                       let surface = balloon.contactSurface(air: pendingAir) else { break }
-                guard let places = placesInside(on: surface, draped: false, asked: step.pendingProps, frame: frame, in: objects,
-                                                slide: { _ in .zero }) else {
+                let lifts = [0, 0.002, 0.005, 0.01, 0.02, ShellDent.settleReach].map { SIMD3<Double>(0, $0, 0) }
+                guard let places = placesInside(on: surface, draped: false, keepsClear: true, asked: step.pendingProps,
+                                                frame: frame, in: objects, tries: { _ in lifts }) else {
                     balloon.restore(before)
                     break publishing
                 }
@@ -1313,16 +1316,18 @@ final class SceneState {
                               in objects: [SceneObject]) -> [(index: Int, pose: MembranePose)]? {
         placesInside(on: dent.contact, draped: dent.draped, asked: asked, frame: frame, in: objects) { o in
             guard !dent.draped, dent.result.obstacles.count == asked.count, o < dent.result.shifts.count,
-                  dent.result.obstacles[o].load != .zero else { return .zero }
+                  dent.result.obstacles[o].load != .zero else { return [.zero] }
             let along = simd_normalize(dent.result.obstacles[o].load) * dent.result.shifts[o]
-            return frame.rotation.act(OpenBalloon.objectDirection(along))
+            return [frame.rotation.act(OpenBalloon.objectDirection(along))]
         }
     }
 
-    /// The same for the wall `contact`, a drape or not: `slide` gives how far the solve moved the asked prop at each
-    /// place in `asked` (scene frame).
-    private func placesInside(on contact: ImportedRigidContact, draped: Bool, asked: [PendingProp], frame: MembranePose,
-                              in objects: [SceneObject], slide: (Int) -> SIMD3<Double>) -> [(index: Int, pose: MembranePose)]? {
+    /// The same for the wall `contact`, a drape or not: `tries` gives where, from where it was asked for, to try each
+    /// asked prop in turn (scene frame, by its place in `asked`) before where it is now; `keepsClear`, a prop clear of
+    /// the wall where it is now stays there.
+    private func placesInside(on contact: ImportedRigidContact, draped: Bool, keepsClear: Bool = false, asked: [PendingProp],
+                              frame: MembranePose, in objects: [SceneObject],
+                              tries: (Int) -> [SIMD3<Double>]) -> [(index: Int, pose: MembranePose)]? {
         var places: [(index: Int, pose: MembranePose)] = []
         for (o, request) in asked.enumerated() where request.mode == .inside || request.mode == .wrapped {
             guard let p = objects.firstIndex(where: { $0.id == request.id }), !objects[p].fixed, objects[p].id != manipulatedID,
@@ -1334,12 +1339,11 @@ final class SceneState {
                 !contact.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(pose.origin),
                                                  obstacleRotation: frame.rotation.inverse * pose.rotation)
             }
-            if near {
-                let solved = MembranePose(origin: request.pose.origin + slide(o), rotation: request.pose.rotation)
-                if clear(solved) {
-                    places.append((p, solved))
-                    continue
-                }
+            if keepsClear && clear(now) { continue }
+            if near, let solved = tries(o).lazy.map({ MembranePose(origin: request.pose.origin + $0, rotation: request.pose.rotation) })
+                .first(where: clear) {
+                places.append((p, solved))
+                continue
             }
             guard clear(now) else { return nil }
         }
