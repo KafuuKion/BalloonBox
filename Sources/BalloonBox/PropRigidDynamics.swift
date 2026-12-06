@@ -522,13 +522,36 @@ enum PropRigidDynamics {
     /// there, so a centre below the mouth, or in the hole of a Donut, reads as outside.
     private static func isInside(_ prop: Body, _ wall: Body) -> Bool {
         guard let mouth = wall.sheetMouth, case .mesh(let sheet) = wall.shape else { return false }
-        let centre = wall.rotation.inverse.act(prop.boundsInScene().center - wall.position)
+        let centre = wall.rotation.inverse.act(materialPoint(of: prop) - wall.position)
         let away = centre - mouth
         let length = simd_length(away)
         guard length > 0 else { return false }
         // A slight fixed tilt leaves no component of the ray zero, so it never runs along a node's face.
         let tilt = 1e-6 * Point(1, 0.3713906763541037, 0.6180339887498949)
         return sheet.crossesOddly(from: centre, along: away / length + tilt)
+    }
+
+    /// The point of `prop` the inside test asks about, scene frame: its bounds' centre, unless it is a mesh that does not
+    /// enclose that point (a ring's lies in its hole, where a wall draped on it may dip between its sides, BX-50); then
+    /// the middle of the first stretch of the mesh that a ray from there along an axis passes through, as the dent
+    /// solve asks about its mesh props (`MeshProximity.interior`).
+    private static func materialPoint(of prop: Body) -> Point {
+        let centre = prop.boundsInScene().center
+        guard case .mesh(let mesh) = prop.shape, !mesh.nodes.isEmpty else { return centre }
+        let root = mesh.nodes[0].bounds
+        let low = Point(root.lower), high = Point(root.upper)
+        let middle = (low + high) / 2
+        let skew = Point(1, 0.3713906763541037, 0.6180339887498949)
+        guard !mesh.crossesOddly(from: middle, along: skew) else { return centre }
+        let span = simd_length(high - low)
+        for axis in [Point(1, 0, 0), [0, 0, 1], [0, 1, 0], [-1, 0, 0], [0, 0, -1], [0, -1, 0]] {
+            let end = middle + simd_normalize(axis + 1e-3 * skew) * span
+            let cuts = mesh.crossings(from: middle, to: end)
+            guard cuts.count >= 2 else { continue }
+            let inside = middle + (cuts[0] + cuts[1]) / 2 * (end - middle)
+            if mesh.crossesOddly(from: inside, along: skew) { return prop.position + prop.rotation.act(inside) }
+        }
+        return centre
     }
 
     /// Where a prop inside an inflatable's open wall meets the wall from that side (BB-D48): whatever of it has passed

@@ -23,6 +23,10 @@ struct MeshProximity: Sendable {
     /// The mesh's bounds.
     let lower: SIMD3<Double>
     let upper: SIMD3<Double>
+    /// A point inside the mesh, which tests of the prop's side of a wall ask about: the middle of its bounds when the
+    /// mesh encloses it, else (a ring's lies in its hole, where a wall draped on it may dip between its sides) the middle
+    /// of the first stretch of the mesh that a ray from there along an axis passes through.
+    private(set) var interior: SIMD3<Double>
 
     /// The most triangles a leaf holds.
     private static let leafSize = 4
@@ -36,6 +40,7 @@ struct MeshProximity: Sendable {
         let high = vertices.reduce(SIMD3(repeating: -Double.infinity)) { simd_max($0, $1) }
         lower = low
         upper = high
+        interior = (low + high) / 2
         guard !triangles.isEmpty else {
             order = []
             nodes = []
@@ -82,6 +87,22 @@ struct MeshProximity: Sendable {
         _ = build(0..<triangles.count)
         self.order = order
         self.nodes = nodes
+        interior = Self.interior(of: self)
+    }
+
+    private static func interior(of mesh: MeshProximity) -> SIMD3<Double> {
+        let middle = (mesh.lower + mesh.upper) / 2
+        guard !mesh.encloses(middle) else { return middle }
+        let span = simd_length(mesh.upper - mesh.lower)
+        let tilt = 1e-3 * SIMD3<Double>(1, 0.3713906763541037, 0.6180339887498949)
+        for axis in [SIMD3<Double>(1, 0, 0), [0, 0, 1], [0, 1, 0], [-1, 0, 0], [0, 0, -1], [0, -1, 0]] {
+            let end = middle + simd_normalize(axis + tilt) * span
+            let cuts = mesh.crossings(from: middle, to: end)
+            guard cuts.count >= 2 else { continue }
+            let inside = middle + (cuts[0] + cuts[1]) / 2 * (end - middle)
+            if mesh.encloses(inside) { return inside }
+        }
+        return middle
     }
 
     private func corners(_ k: Int) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
@@ -174,6 +195,45 @@ struct MeshProximity: Sendable {
             stack.append(Int(node.first))
         }
         return false
+    }
+
+    /// Where the segment from `a` to `b` crosses the mesh's triangles, as fractions of the way along it, in order; a
+    /// crossing through an edge or vertex several triangles share once.
+    func crossings(from a: SIMD3<Double>, to b: SIMD3<Double>) -> [Double] {
+        guard !nodes.isEmpty else { return [] }
+        let d = b - a
+        let pad = SIMD3<Double>(repeating: 8 * simd_reduce_max(simd_max(simd_abs(lower), simd_abs(upper))).ulp)
+        var cuts: [Double] = []
+        var stack: [Int] = [0]
+        while let index = stack.popLast() {
+            let node = nodes[index]
+            guard Self.segment(a, b, meets: node.lower - pad, node.upper + pad) else { continue }
+            if node.count > 0 {
+                for k in Int(node.first)..<Int(node.first + node.count) {
+                    // Möller and Trumbore (1997).
+                    let (p, q, r) = corners(k)
+                    let e1 = q - p, e2 = r - p
+                    let h = simd_cross(d, e2)
+                    let det = simd_dot(e1, h)
+                    guard det != 0 else { continue }
+                    let s = a - p
+                    let u = simd_dot(s, h) / det
+                    guard u >= 0, u <= 1 else { continue }
+                    let w = simd_cross(s, e1)
+                    let v = simd_dot(d, w) / det
+                    guard v >= 0, u + v <= 1 else { continue }
+                    let t = simd_dot(e2, w) / det
+                    if t > 0, t < 1 { cuts.append(t) }
+                }
+                continue
+            }
+            stack.append(index + 1)
+            stack.append(Int(node.first))
+        }
+        cuts.sort()
+        var merged: [Double] = []
+        for cut in cuts where merged.last.map({ cut - $0 > 16 * Swift.max(cut.ulp, $0.ulp) }) ?? true { merged.append(cut) }
+        return merged
     }
 
     /// Whether the segment from `a` to `b` meets the box from `low` to `high` (slabs).
