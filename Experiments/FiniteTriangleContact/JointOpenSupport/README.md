@@ -1,5 +1,7 @@
 # 开放膜双压具共同支撑试验
 
+> （2026-12-07 清理：下文的 `--offscreen-donut-joint-support-check`、`run.sh`、`route.json`、`ObliquePoses.json` 等入口与脚本已不在仓库。2026-12-02 提交 `77130dd`「Keep offscreen checks out of the shipped app; retire pinned probes」把绑定私有资产和一次性回放的检查移出应用，`Sources/` 中已无此命令。本目录的脚本、回执和 `route.json` 移到本机 `__deprecated/Experiments/FiniteTriangleContact/JointOpenSupport/`（git 不跟踪），源码仍可从 `77130dd^` 取回。下文数字是 2026-11-26 的验收结果，保持原样，不能再用现行命令复跑。）
+
 在原Donut P r866上导入两件原矩形压具。两具分别保持0°和100°朝向，留出至少0.300毫米的连续刚体净空。选定轨迹沿各自进给轴进入原外壁20.5和95微米。先放哪一侧、先撤哪一侧均在轨迹中记录。
 
 两处局部压区从同一张当前膜面取接触见证。共享顶点对两条实际膜面法向的位移要求各写一个不等式，求同时满足它们的最短位移，再写回一次。单侧足以满足两项要求时采用该侧解，两项同时起作用时求双约束解。源法线使用该分支的局部变形梯度更新。开放试验覆盖法向相容且局部变形梯度行列式为正的情形。

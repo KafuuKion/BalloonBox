@@ -87,7 +87,7 @@ D84实拍V5项目的三档均为720×960，691,200个可见深度值和六个摆
 
 原始导出是 `/tmp/bb-d84-object-exports.bOOhuRgy/export/merged-tight.psd`，1332×1405、每通道 32 位 RGB+A，SHA-256 为 `47e73b02f52f6dbbaec64a87f3215d75e0f6c815dcf768dcbbac7816a4c559f8`。本机已有的 pytoshop 1.2.1 用自身图层解码器读取原文件的 `Lr32`，确认 Sphere 和 Box 各有独立的固有透明度和启用的用户蒙版。分别关闭蒙版后，252,614 和 655,729 个原先蒙版为零的像素在重组中改变。仅由两物体从透明画布重组，去除合并预览的白底后，最大预乘线性 RGB 差为 0.00012204，最大 alpha 差为 0.00024414。满幅灰度深度层默认隐藏，777,689 个被遮且合成为空的像素深度为零。
 
-重建用隔离源 `a9db56127aee2f44a0bc58ee4b0caa1f237c0ece` 的生产 `WorkspaceObjectExport.write(to:)`。原离屏夹具入口为 `/tmp/bb-d84-object-exports.bOOhuRgy/Probe <空输出目录> <D84原HEIC>`，同目录的 `Probe.swift` 和 `replay.sh` 记录场景及编译输入。D84 原 HEIC SHA-256 为 `fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。实窗操作对应深度对齐后的 Box 与 Sphere 多选、合并一图、紧裁、PSD。
+重建用隔离源 `a9db56127aee2f44a0bc58ee4b0caa1f237c0ece` 的生产 `WorkspaceObjectExport.write(to:)`。原离屏夹具入口为 `/tmp/bb-d84-object-exports.bOOhuRgy/Probe <空输出目录> <D84原HEIC>`，同目录的 `Probe.swift` 和 `replay.sh` 记录场景及编译输入（2026-12-07 注：该临时目录不在仓库，两件文件已不可得，只剩本段文字和隔离源提交 `a9db561`；`WorkspaceObjectExportCheck.swift` 是现存的同类检查）。D84 原 HEIC SHA-256 为 `fc467db9634bf8333366521ae480c00e4386fc3918c4243da33fcd656ca3bbef`。实窗操作对应深度对齐后的 Box 与 Sphere 多选、合并一图、紧裁、PSD。
 
 Photoshop 实开仍待验收。用同一文件检查 32 位文档的正常透明合成，Shift 点按一个对象的蒙版缩略图观察被挡部分，再单独显示深度层。
 

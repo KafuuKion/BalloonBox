@@ -1,5 +1,7 @@
 # BalloonBox Linux 工作台
 
+> （2026-12-07 清理：BX-01 Linux 工作台整条线暂缓，只做过语法检查，见 `Docs/Progress.md`「BX-01：Linux 工作台整条线暂缓」及 `Docs/Pending-Decisions.md` 待决 7；用户 2026-12-03 定的优先级。本目录描述 Linux 树，不是 macOS 应用的入口，日常开发不必读；用户恢复这条线之前不在 `Linux/` 上开工。）
+
 Linux 是独立应用，不是 macOS .app。支持编辑静态场景以及只读查看原生项目；不会在 Linux 重算 macOS 保存的物理状态，也不能代替 Apple HDR、Finder 或 iPhone 验收。
 
 - [静态工作台安装](BalloonBox-Linux-Stage-Source/START-HERE.zh-CN.md)：配置 Qt、VTK EGL、Swift 后，从本目录运行 `./launch-workbench-files.sh [场景或模型…]`。普通摆位、PNG 和 PSD 不要求摄影伴侣。

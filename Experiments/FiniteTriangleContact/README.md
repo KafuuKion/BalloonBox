@@ -199,7 +199,7 @@ cp Tests/Fixtures/NotchedRamp.usda "$ramp_run/NotchedRamp.usda"
 
 ## 道具固定与释放的离屏复跑
 
-在仓库根目录用系统工具将`Tests/Fixtures/DonutWidePress.usda`打包。原Donut和4毫米圆头杆沿用本页「导入USDZ的刚性接触」的两个原件。压具源文件的边长是0.024米。
+在仓库根目录用系统工具将`Tests/Fixtures/DonutWidePress.usda`打包（2026-12-07 注：该夹具随 `77130dd` 移出，现存本机 `__deprecated/Tests/Fixtures/DonutWidePress.usda`，`Tests/Fixtures/` 里已没有）。原Donut和4毫米圆头杆沿用本页「导入USDZ的刚性接触」的两个原件。压具源文件的边长是0.024米。
 
 内置球与方块使用球面和有向方盒。USDZ道具从与视口一致的模型坐标读取三角面。物理每秒按120个固定步推进，释放的道具受9.81米/秒²向下重力，接触时计算法向冲量、摩擦和转动。球体按球体积与球惯量估算，方块和导入道具按包围体积与箱体惯量估算，以编辑器的几何中心为参考。气球沿用原先的竖向运动规则，参与道具碰撞时，其质量系数取同体积道具的1/40。这些系数是预览参数。
 
