@@ -54,6 +54,15 @@ enum VRMSpringColliderPhotoCheck {
         let matchedFirstStepWithoutWait: Bool
         let firstStepDifferenceFromRestartMetres: Float
         let changedPixels: [String: [String: Int]]
+        let extendedColliders: ExtendedReport
+    }
+
+    /// VRMC_springBone_extended_collider on the same strands, derived from the fixture JSON (see `extendedColliders`).
+    private struct ExtendedReport: Encodable {
+        let steps: Int
+        let minimumSlackMetres: [String: Float]
+        let controlMinimumSlackMetres: [String: Float]
+        let unknownVersionKeepsBaseShapes: Bool
     }
 
     private static let step = Float(VRMSpringBone.Simulation.step)
@@ -198,6 +207,8 @@ enum VRMSpringColliderPhotoCheck {
         try OffscreenCheck.require(prior == held && resumedPixels.allSatisfy { $0 > 0 } && resumeDifference > roundoff,
                                    "one resumed step reaches both renderers without resetting history or mutating the paused snapshot")
 
+        let extended = try extendedColliders(modelURL: modelURL, controlURL: controlURL, output: output, roundoff: roundoff)
+
         for (name, frames) in [("registered", contactFrames), ("control", freeFrames), ("paused-edit", editedFrames), ("resumed", resumedFrames)] {
             try write(frames.preview, to: output.appendingPathComponent("\(name)-preview.png"))
             try write(frames.still, to: output.appendingPathComponent("\(name)-still.png"))
@@ -212,11 +223,138 @@ enum VRMSpringColliderPhotoCheck {
                             matchedFirstStepWithoutWait: true,
                             firstStepDifferenceFromRestartMetres: resumeDifference,
                             changedPixels: ["registeredVsControl": pixelCounts(contactPixels), "pausedEdit": pixelCounts(editPixels),
-                                            "firstActiveStep": pixelCounts(resumedPixels)])
+                                            "firstActiveStep": pixelCounts(resumedPixels)],
+                            extendedColliders: extended)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         try encoder.encode(report).write(to: output.appendingPathComponent("spring-collider-photo-check.json"), options: .atomic)
-        print("VRM spring collider photography: sphere gap \(activeMinimums["sphere"] ?? .nan) m, capsule gap \(activeMinimums["capsule"] ?? .nan) m, shaft t \(shaft), steps \(ticks) → \(ticks + 1)")
+        print("VRM spring collider photography: sphere gap \(activeMinimums["sphere"] ?? .nan) m, capsule gap \(activeMinimums["capsule"] ?? .nan) m, shaft t \(shaft), steps \(ticks) → \(ticks + 1); extended slack \(extended.minimumSlackMetres.sorted { $0.key < $1.key })")
+    }
+
+    /// Gives the three strands a plane, an inside capsule and an inside sphere through VRMC_springBone_extended_collider,
+    /// keeping the base shapes as the fallback, and runs the production rig for one second. The head node is
+    /// translation-only, so the expected shapes are written in its local frame.
+    private static func extendedColliders(modelURL: URL, controlURL: URL, output: URL,
+                                          roundoff: Float) throws -> ExtendedReport {
+        let planePoint: Point = [1.19, 1.30, 0.13], capsule: (Point, Point) = ([0.92, 1.08, 0.17], [0.92, 0.78, 0.17])
+        let capsuleRadius: Float = 0.45, sphereCenter: Point = [1.22, 0.70, 0.21], sphereRadius: Float = 0.30
+        func variant(_ url: URL, version: String) throws -> Data {
+            try editedGLB(Data(contentsOf: url)) { root in
+                guard var extensions = root["extensions"] as? [String: Any],
+                      var spring = extensions["VRMC_springBone"] as? [String: Any],
+                      var colliders = spring["colliders"] as? [[String: Any]], colliders.count == 3,
+                      var springs = spring["springs"] as? [[String: Any]], springs.count == 3 else {
+                    throw OffscreenCheck(step: "fixture spring colliders")
+                }
+                func array(_ point: Point) -> [Double] { [Double(point.x), Double(point.y), Double(point.z)] }
+                let plane: [String: Any] = ["offset": array(planePoint), "normal": [0.0, 1.0, 0.0]]
+                let insideCapsule: [String: Any] = ["offset": array(capsule.0), "tail": array(capsule.1),
+                                                    "radius": Double(capsuleRadius), "inside": true]
+                let insideSphere: [String: Any] = ["offset": array(sphereCenter), "radius": Double(sphereRadius), "inside": true]
+                let shapes: [[String: Any]] = [["plane": plane], ["capsule": insideCapsule], ["sphere": insideSphere]]
+                for index in 0..<3 {
+                    let extended: [String: Any] = ["specVersion": version, "shape": shapes[index]]
+                    colliders[index]["extensions"] = ["VRMC_springBone_extended_collider": extended] as [String: Any]
+                    if url == modelURL { springs[index]["colliderGroups"] = [index] }
+                }
+                spring["colliders"] = colliders
+                spring["springs"] = springs
+                extensions["VRMC_springBone"] = spring
+                root["extensions"] = extensions
+            }
+        }
+        func rig(_ data: Data) throws -> VRMSpringBone.Rig {
+            try VRMSpringBone.Rig(file: data, document: VRMDocument(data: data))
+        }
+        let extendedData = try variant(modelURL, version: "1.0")
+        let unknownData = try variant(modelURL, version: "2.0")
+        try extendedData.write(to: output.appendingPathComponent("spring-extended-colliders.vrm"), options: .atomic)
+        let extended = try rig(extendedData)
+        let control = try rig(variant(controlURL, version: "1.0"))
+        let unknown = try rig(unknownData)
+        let registered = try rig(Data(contentsOf: modelURL))
+        let heads = extended.simulatedJointNodes
+        try OffscreenCheck.require(heads.count == 6 && control.simulatedJointNodes == heads, "three two-segment strands")
+
+        let rest = extended.authoredPose()
+        let toHead = try OffscreenCheck.value(rest[5], "head pose").inverse
+        func local(_ point: Point) -> Point {
+            let value = toHead * SIMD4(point, 1)
+            return [value.x, value.y, value.z]
+        }
+        let contacts = try heads.map { try extended.contacts(for: $0, pose: rest) }
+        let fallback = try heads.map { try unknown.contacts(for: $0, pose: rest) }
+        let base = try heads.map { try registered.contacts(for: $0, pose: rest) }
+        let upward = contacts[0...1].allSatisfy { list in
+            guard list.count == 1, case .plane(let normal) = list[0].kind else { return false }
+            return simd_distance(normal, [0, 1, 0]) <= roundoff
+        }
+        try OffscreenCheck.require(upward && contacts[2...5].allSatisfy { $0.count == 1 && $0[0].kind == .inside },
+                                   "extended colliders become a plane, an inside capsule and an inside sphere")
+        try OffscreenCheck.require(fallback[0...3].elementsEqual(base[0...3]) &&
+                                   fallback[4...5].allSatisfy { $0.count == 1 && $0[0].kind == .outside && $0[0].radius == radius },
+                                   "an unknown extension version keeps every base shape")
+        let plane = contacts[0][0], inside = contacts[4][0]
+        let onPlane = plane.start, centre = inside.start
+        try OffscreenCheck.require(plane.penetration(of: [onPlane + [0, -0.01, 0], onPlane + [0.1, 0.02, 0], onPlane + [0, 0.02, 0.1]]) > 0.009 &&
+                                   plane.penetration(of: [onPlane + [0, 0.01, 0], onPlane + [0.1, 0.02, 0], onPlane + [0, 0.02, 0.1]]) == 0 &&
+                                   inside.penetration(of: [centre, centre + [0.1, 0, 0], centre + [0, 0.35, 0]]) > 0.04 &&
+                                   inside.penetration(of: [centre, centre + [0.1, 0, 0], centre + [0, 0.25, 0]]) == 0,
+                                   "anchor penetration treats the outside of an inside collider and the back of a plane as inside the collider")
+
+        func slack(_ rig: VRMSpringBone.Rig) throws -> [Float] {
+            var simulation = VRMSpringBone.Simulation(rig: rig)
+            var minimum = [Float](repeating: .infinity, count: 3)
+            for _ in 0..<120 {
+                _ = try simulation.update(pose: rest, elapsed: VRMSpringBone.Simulation.step, isPaused: false)
+                for (index, head) in heads.enumerated() {
+                    let tail = local(try OffscreenCheck.value(simulation.displayedSegment(for: head, authored: rest), "segment").tail)
+                    let value: Float
+                    switch index / 2 {
+                    case 0: value = tail.y - planePoint.y - tailRadius
+                    case 1:
+                        let axis = capsule.1 - capsule.0
+                        let t = min(1, max(0, simd_dot(tail - capsule.0, axis) / simd_length_squared(axis)))
+                        value = capsuleRadius - tailRadius - simd_distance(tail, capsule.0 + t * axis)
+                    default: value = sphereRadius - tailRadius - simd_distance(tail, sphereCenter)
+                    }
+                    minimum[index / 2] = min(minimum[index / 2], value)
+                }
+            }
+            return minimum
+        }
+        let names = ["plane", "insideCapsule", "insideSphere"]
+        let held = try slack(extended)
+        let free = try slack(control)
+        for (index, name) in names.enumerated() {
+            try OffscreenCheck.require(free[index] < -roundoff, "unregistered strand leaves the \(name) region, slack \(free[index]) m")
+            try OffscreenCheck.require(abs(held[index]) <= roundoff, "registered \(name) holds its tails at contact, minimum slack \(held[index]) m")
+        }
+        return ExtendedReport(steps: 120, minimumSlackMetres: Dictionary(uniqueKeysWithValues: zip(names, held)),
+                              controlMinimumSlackMetres: Dictionary(uniqueKeysWithValues: zip(names, free)),
+                              unknownVersionKeepsBaseShapes: true)
+    }
+
+    /// Rewrites the JSON chunk of a GLB and keeps its binary chunk.
+    private static func editedGLB(_ data: Data, edit: (inout [String: Any]) throws -> Void) throws -> Data {
+        func word(_ offset: Int) -> Int {
+            Int(data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) })
+        }
+        try OffscreenCheck.require(data.count >= 20 && word(0) == 0x46546c67 && word(16) == 0x4e4f534a, "fixture GLB header")
+        let end = 20 + word(12)
+        var root = try OffscreenCheck.value(JSONSerialization.jsonObject(with: data.subdata(in: 20..<end)) as? [String: Any],
+                                            "fixture JSON")
+        try edit(&root)
+        var json = try JSONSerialization.data(withJSONObject: root, options: .sortedKeys)
+        while !json.count.isMultiple(of: 4) { json.append(0x20) }
+        let binary = data.subdata(in: end..<data.count)
+        var result = Data()
+        for value in [0x46546c67, 2, 20 + json.count + binary.count, json.count, 0x4e4f534a] {
+            withUnsafeBytes(of: UInt32(value).littleEndian) { result.append(contentsOf: $0) }
+        }
+        result.append(json)
+        result.append(binary)
+        return result
     }
 
     private static func authoredCenter(_ url: URL) throws -> Point {

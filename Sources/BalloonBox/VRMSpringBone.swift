@@ -35,16 +35,41 @@ enum VRMSpringBone {
         }
 
         fileprivate struct Collider: Sendable {
+            enum Shape: Sendable {
+                case outside, inside
+                /// A node-local unit normal. `start` lies on the plane.
+                case plane(SIMD3<Float>)
+            }
+
             let node: Int
             let start: SIMD3<Float>
             let end: SIMD3<Float>
             let radius: Float
+            var shape = Shape.outside
 
             func contact(in pose: [simd_float4x4?], extraRadius: Float = 0) throws -> Contact {
                 let matrix = try transform(pose[node])
-                let expanded = radius + extraRadius
-                guard expanded.isFinite else { throw Failure.invalidCollider }
-                return Contact(node: node, start: point(matrix, start), end: point(matrix, end), radius: expanded)
+                switch shape {
+                case .outside:
+                    let expanded = radius + extraRadius
+                    guard expanded.isFinite else { throw Failure.invalidCollider }
+                    return Contact(node: node, start: point(matrix, start), end: point(matrix, end), radius: expanded)
+                case .inside:
+                    // The whole joint sphere stays inside. A joint wider than the collider is held to its axis.
+                    let shrunk = max(0, radius - extraRadius)
+                    guard shrunk.isFinite else { throw Failure.invalidCollider }
+                    return Contact(node: node, start: point(matrix, start), end: point(matrix, end), radius: shrunk, kind: .inside)
+                case .plane(let normal):
+                    // Normals follow the inverse transpose of the node matrix, as in the extension's reference.
+                    let linear = simd_float3x3(columns: (SIMD3(matrix.columns.0.x, matrix.columns.0.y, matrix.columns.0.z),
+                                                         SIMD3(matrix.columns.1.x, matrix.columns.1.y, matrix.columns.1.z),
+                                                         SIMD3(matrix.columns.2.x, matrix.columns.2.y, matrix.columns.2.z)))
+                    guard extraRadius.isFinite, let world = unit(linear.inverse.transpose * normal) else {
+                        throw Failure.invalidCollider
+                    }
+                    let origin = point(matrix, start)
+                    return Contact(node: node, start: origin, end: origin, radius: extraRadius, kind: .plane(world))
+                }
             }
         }
 
@@ -260,6 +285,10 @@ enum VRMSpringBone {
                     guard shapes.indices.contains(index) else { throw Failure.invalidCollider }
                     let collider = shapes[index]
                     guard indices.indices.contains(collider.node), indices[collider.node] != nil else { throw Failure.invalidCollider }
+                    if let extended = collider.extended.flatMap({ extendedShape($0, node: collider.node) }) {
+                        resolved.append(extended)
+                        continue
+                    }
                     switch (collider.shape.sphere, collider.shape.capsule) {
                     case (let sphere?, nil):
                         let offset = try colliderVector(sphere.offset)
@@ -272,6 +301,30 @@ enum VRMSpringBone {
                 }
             }
             return resolved
+        }
+
+        /// VRMC_springBone_extended_collider 1.0 replaces the base shape. Like three-vrm, an unknown version,
+        /// a missing shape or invalid values keep the base shape, which exporters write as the fallback.
+        private static func extendedShape(_ extended: Source.Extension.Collider.Extended, node: Int) -> Collider? {
+            guard extended.specVersion == "1.0", let shape = extended.shape else { return nil }
+            if let sphere = shape.sphere {
+                guard let offset = try? colliderVector(sphere.offset),
+                      var collider = try? colliderShape(node: node, start: offset, end: offset, radius: sphere.radius) else { return nil }
+                if sphere.inside == true { collider.shape = .inside }
+                return collider
+            }
+            if let capsule = shape.capsule {
+                guard let offset = try? colliderVector(capsule.offset), let tail = try? colliderVector(capsule.tail),
+                      var collider = try? colliderShape(node: node, start: offset, end: tail, radius: capsule.radius) else { return nil }
+                if capsule.inside == true { collider.shape = .inside }
+                return collider
+            }
+            if let plane = shape.plane {
+                guard let offset = try? colliderVector(plane.offset),
+                      let normal = unit((try? colliderVector(plane.normal ?? [0, 0, 1])) ?? .zero) else { return nil }
+                return Collider(node: node, start: offset, end: offset, radius: 0, shape: .plane(normal))
+            }
+            return nil
         }
 
         private static func colliderVector(_ values: [Float]?) throws -> SIMD3<Float> {
@@ -384,10 +437,28 @@ enum VRMSpringBone {
     }
 
     struct Contact: Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            /// Keeps tails outside the sphere or capsule.
+            case outside
+            /// Keeps tails inside the sphere or capsule (VRMC_springBone_extended_collider `inside`).
+            case inside
+            /// Keeps tails at least `radius` on the side this world-space unit normal points to. `start` lies on the plane.
+            case plane(SIMD3<Float>)
+        }
+
         let node: Int
         let start: SIMD3<Float>
         let end: SIMD3<Float>
         let radius: Float
+        let kind: Kind
+
+        init(node: Int, start: SIMD3<Float>, end: SIMD3<Float>, radius: Float, kind: Kind = .outside) {
+            self.node = node
+            self.start = start
+            self.end = end
+            self.radius = radius
+            self.kind = kind
+        }
 
         func nearest(to point: SIMD3<Float>) -> SIMD3<Float> {
             let axis = end - start
@@ -397,7 +468,22 @@ enum VRMSpringBone {
         }
 
         func penetration(of triangle: [SIMD3<Float>]) -> Float {
-            guard triangle.count == 3, radius > 0 else { return 0 }
+            guard triangle.count == 3 else { return 0 }
+            switch kind {
+            case .outside: break
+            case .inside, .plane:
+                // Both allowed regions are convex, so a triangle leaves them first at a corner.
+                let depths = triangle.map { vertex -> Float in
+                    if case .plane(let normal) = kind { return radius - simd_dot(vertex - start, normal) }
+                    return simd_distance(vertex, nearest(to: vertex)) - radius
+                }
+                let depth = depths.max() ?? 0
+                let scale = triangle.reduce(max(radius, simd_reduce_max(simd_abs(start)), simd_reduce_max(simd_abs(end)))) {
+                    max($0, simd_reduce_max(simd_abs($1)))
+                }
+                return depth > 16 * scale.ulp ? depth : 0
+            }
+            guard radius > 0 else { return 0 }
             let low = simd_min(triangle[0], simd_min(triangle[1], triangle[2]))
             let high = simd_max(triangle[0], simd_max(triangle[1], triangle[2]))
             let capsuleLow = simd_min(start, end) - SIMD3<Float>(repeating: radius)
@@ -876,18 +962,11 @@ enum VRMSpringBone {
             for _ in 0..<8 {
                 let previous = tail
                 for contact in contacts {
-                    let center = contact.nearest(to: tail)
-                    let scale = max(contact.radius, simd_reduce_max(simd_abs(tail)), simd_reduce_max(simd_abs(center)))
-                    guard simd_distance(tail, center) < contact.radius - 4 * scale.ulp,
-                          let axis = unit(center - pivot) else { continue }
-                    let distance = Double(simd_distance(center, pivot))
-                    let bone = Double(length)
-                    let radius = Double(contact.radius)
-                    // The intersection with the bone-length sphere is an angular cap. Move to its rim
-                    // instead of pushing then normalizing back into the collider near tangencies.
-                    let limit = Float(max(-1, min(1, (bone * bone + distance * distance - radius * radius) / (2 * bone * distance))))
-                    let forbidden = unit(tail - pivot) ?? fallback
-                    let tangent = unit(forbidden - axis * simd_dot(forbidden, axis))
+                    // The collider's boundary meets the bone-length sphere on a circle around an axis through the pivot.
+                    // Move to that rim instead of pushing then normalizing back into the collider near tangencies.
+                    guard let (axis, limit) = violatedCap(contact, tail: tail, pivot: pivot, length: length) else { continue }
+                    let violating = unit(tail - pivot) ?? fallback
+                    let tangent = unit(violating - axis * simd_dot(violating, axis))
                         ?? unit(fallback - axis * simd_dot(fallback, axis))
                     let basis: SIMD3<Float> = abs(axis.x) < abs(axis.y) ? [1, 0, 0] : [0, 1, 0]
                     let around = tangent ?? simd_normalize(simd_cross(axis, basis))
@@ -896,6 +975,31 @@ enum VRMSpringBone {
                 if tail == previous { break }
             }
             return tail
+        }
+
+        /// For a tail that violates `contact`: the axis of the cone of allowed or forbidden tail directions
+        /// and the cosine of its rim. An inside or plane contact allows the cone, an outside one forbids it.
+        private static func violatedCap(_ contact: Contact, tail: SIMD3<Float>, pivot: SIMD3<Float>,
+                                        length: Float) -> (axis: SIMD3<Float>, limit: Float)? {
+            let bone = Double(length)
+            switch contact.kind {
+            case .outside, .inside:
+                let center = contact.nearest(to: tail)
+                let scale = max(contact.radius, simd_reduce_max(simd_abs(tail)), simd_reduce_max(simd_abs(center)))
+                let reach = simd_distance(tail, center)
+                let violated = contact.kind == .outside ? reach < contact.radius - 4 * scale.ulp
+                                                        : reach > contact.radius + 4 * scale.ulp
+                guard violated, let axis = unit(center - pivot) else { return nil }
+                let distance = Double(simd_distance(center, pivot))
+                let radius = Double(contact.radius)
+                // Beyond ±1 the bone-length sphere misses the collider: the axis itself is the nearest allowed direction.
+                return (axis, Float(max(-1, min(1, (bone * bone + distance * distance - radius * radius) / (2 * bone * distance)))))
+            case .plane(let normal):
+                let scale = max(contact.radius, simd_reduce_max(simd_abs(tail)), simd_reduce_max(simd_abs(contact.start)))
+                guard simd_dot(tail - contact.start, normal) < contact.radius - 4 * scale.ulp else { return nil }
+                let height = Double(simd_dot(pivot - contact.start, normal))
+                return (normal, Float(max(-1, min(1, (Double(contact.radius) - height) / bone))))
+            }
         }
     }
 
@@ -922,8 +1026,35 @@ enum VRMSpringBone {
                     let sphere: Sphere?
                     let capsule: Capsule?
                 }
+                /// VRMC_springBone_extended_collider on one collider.
+                struct Extended: Decodable {
+                    struct Shape: Decodable {
+                        struct Sphere: Decodable { let offset: [Float]?; let radius: Float?; let inside: Bool? }
+                        struct Capsule: Decodable { let offset: [Float]?; let tail: [Float]?; let radius: Float?; let inside: Bool? }
+                        struct Plane: Decodable { let offset: [Float]?; let normal: [Float]? }
+                        let sphere: Sphere?
+                        let capsule: Capsule?
+                        let plane: Plane?
+                    }
+                    let specVersion: String
+                    let shape: Shape?
+                }
+                private struct Extensions: Decodable {
+                    let VRMC_springBone_extended_collider: Extended?
+                }
+                private enum CodingKeys: String, CodingKey { case node, shape, extensions }
+
                 let node: Int
                 let shape: Shape
+                let extended: Extended?
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    node = try c.decode(Int.self, forKey: .node)
+                    shape = try c.decode(Shape.self, forKey: .shape)
+                    // A malformed extension leaves the base shape, which is its fallback.
+                    extended = (try? c.decodeIfPresent(Extensions.self, forKey: .extensions))?.VRMC_springBone_extended_collider
+                }
             }
             struct ColliderGroup: Decodable { let colliders: [Int] }
             let specVersion: String

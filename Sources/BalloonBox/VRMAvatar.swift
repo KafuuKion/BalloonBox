@@ -757,7 +757,7 @@ struct VRMPhotoSubject: Sendable {
         guard let springPose else { return [] }
         return try avatar.anchorContacts(surface, pose: springPose.pose).map { contact in
             VRMSpringBone.Contact(node: contact.node, start: avatar.centeredModelPoint(contact.start),
-                                  end: avatar.centeredModelPoint(contact.end), radius: contact.radius)
+                                  end: avatar.centeredModelPoint(contact.end), radius: contact.radius, kind: contact.kind)
         }
     }
 
