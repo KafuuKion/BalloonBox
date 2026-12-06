@@ -1299,9 +1299,10 @@ extension ShellDent {
     }
 
     /// The same with its gradient over the three nodes and, into `hessian` when given, its nine 3×3 blocks by node pair
-    /// (row node × 3 + column node).
+    /// (row node × 3 + column node), `filtered` positive semidefinite.
     func elastic(_ t: Int, _ p0: SIMD3<Double>, _ p1: SIMD3<Double>, _ p2: SIMD3<Double>,
-                 hessian: UnsafeMutablePointer<simd_double3x3>?) -> (Double, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)? {
+                 hessian: UnsafeMutablePointer<simd_double3x3>?, filtered: Bool = false)
+        -> (Double, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)? {
         let limit = shell.limit
         let a = wa[t], b = wb[t]
         let f0 = a.x * p0 + a.y * p1 + a.z * p2, f1 = b.x * p0 + b.y * p1 + b.z * p2
@@ -1326,11 +1327,34 @@ extension ShellDent {
             hi[1][0] -= 1 / jj
             hi[0][1] -= 1 / jj
             hi[2][2] += 2 / jj
+            // The Hessian is the constitutive part ∂C/∂x · (w2·∇I1∇I1ᵀ + w1·∂²I1/∂C²) · ∂C/∂xᵀ, positive semidefinite (w1
+            // and w2 are positive, and 1/J is convex in C), plus the initial-stress part w1·(S ⊗ I) over the triangle's
+            // two directions, S = 2(I − C⁻¹/J). Under compression (a fold squeezed flat, a triangle crushed against a
+            // prop) S has a negative principal stress whose curvature can outweigh the membrane's a millionfold, and the
+            // damping it calls for (BB-D37) stalls the whole wall. Filtered, S's negative principal stresses take their
+            // absolute values, which makes the triangle's Hessian positive semidefinite as projected Newton makes each
+            // element's (Teran et al. 2005, as IPC does), with absolute-value rather than zero filtering (Chen et al.
+            // 2024), so a slack triangle keeps a stiffness and a step does not run off along it: the gradient stays
+            // exact, and a triangle in tension is unchanged.
+            var s11 = 2 * di.x, s22 = 2 * di.y, s12 = di.z
+            if filtered, !(s11 + s22 >= 0 && s11 * s22 - s12 * s12 >= 0) {
+                let mean = (s11 + s22) / 2, radius = ((s11 - s22) * (s11 - s22) / 4 + s12 * s12).squareRoot()
+                let top = mean + radius
+                // The eigenvector of the larger eigenvalue, from the better-conditioned row.
+                let e = s11 >= s22 ? SIMD2(top - s22, s12) : SIMD2(s12, top - s11)
+                if top <= 0 || simd_length(e) == 0 {
+                    (s11, s22, s12) = (-s11, -s22, -s12)
+                } else {
+                    let u = simd_normalize(e), flipped = radius - mean
+                    (s11, s22, s12) = (top * u.x * u.x + flipped * (1 - u.x * u.x), top * u.y * u.y + flipped * (1 - u.y * u.y),
+                                       (top - flipped) * u.x * u.y)
+                }
+            }
             for n in 0..<3 {
                 let dn = pick(n, d0, d1, d2), gn = pick(n, g0, g1, g2)
                 for m in 0..<3 {
                     let dm = pick(m, d0, d1, d2), gm = pick(m, g0, g1, g2)
-                    let sw = di.x * 2 * a[n] * a[m] + di.y * 2 * b[n] * b[m] + di.z * (a[n] * b[m] + b[n] * a[m])
+                    let sw = s11 * a[n] * a[m] + s22 * b[n] * b[m] + s12 * (a[n] * b[m] + b[n] * a[m])
                     let outer = simd_double3x3(columns: (gn * gm.x, gn * gm.y, gn * gm.z))
                     hessian[3 * n + m] = w2 * outer + w1 * (dn * hi * dm.transpose + sw * matrix_identity_double3x3)
                 }
@@ -1750,6 +1774,9 @@ private struct DentContext {
     /// The neighbour list of the wall's contact with itself (BX-53), shared by this context's copies.
     let selfCandidates = SelfCandidates()
     var kappa = 0.0
+    /// Whether the elastic Hessian is filtered positive semidefinite (`ShellDent.elastic`): from the first step of a
+    /// solve whose unfiltered matrix the factorization refuses (`run`).
+    var filtered = false
     /// The volume of props inside the wall (BX-50), which the gas does not fill: the assembled volume is the gas's.
     var insideVolume = 0.0
     var topology: Topology { prepared.topology }
@@ -2400,10 +2427,10 @@ private struct DentContext {
                                  blocks: UnsafeMutablePointer<simd_double3x3>?, energy: UncheckedSendableBuffer<Double>,
                                  volume: UncheckedSendableBuffer<Double>, gradient: UncheckedSendableBuffer<Double>,
                                  volumeGradient: UncheckedSendableBuffer<Double>, hessian: UncheckedSendableBuffer<Double>,
-                                 volumeHessian: UncheckedSendableBuffer<Double>) {
+                                 volumeHessian: UncheckedSendableBuffer<Double>, filtered: Bool) {
         let tri = model.shell.triangles[t]
         let p0 = x[Int(tri.x)], p1 = x[Int(tri.y)], p2 = x[Int(tri.z)]
-        guard let (value, g0, g1, g2) = model.elastic(t, p0, p1, p2, hessian: blocks) else {
+        guard let (value, g0, g1, g2) = model.elastic(t, p0, p1, p2, hessian: blocks, filtered: filtered) else {
             energy.buffer[a] = .nan
             return
         }
@@ -2465,7 +2492,7 @@ private struct DentContext {
                             volumeHessian: wantHessian ? [Double](repeating: 0, count: pattern.rowIndices.count) : [],
                             gap: .infinity, forces: [SIMD3<Double>](repeating: .zero, count: obstacles.count))
         // Triangles of one colour share no node, so each colour's run in parallel without two writing one entry.
-        let places = topology.places, turn = turn, local = local, active = active, model = model
+        let places = topology.places, turn = turn, local = local, active = active, model = model, filtered = filtered
         var energies = [Double](repeating: 0, count: active.count), volumes = [Double](repeating: 0, count: active.count)
         system.gradient.withUnsafeMutableBufferPointer { gradient in
         system.volumeGradient.withUnsafeMutableBufferPointer { volumeGradient in
@@ -2484,7 +2511,7 @@ private struct DentContext {
                             let a = Int(index)
                             Self.triangle(a, model: model, triangle: Int(active[a]), x: x, local: local, turn: turn, places: places,
                                           starts: starts, blocks: wantHessian ? blocks.baseAddress! : nil, energy: e, volume: v,
-                                          gradient: g, volumeGradient: vg, hessian: h, volumeHessian: vh)
+                                          gradient: g, volumeGradient: vg, hessian: h, volumeHessian: vh, filtered: filtered)
                         }
                     }
                 }
@@ -2586,7 +2613,9 @@ private struct DentContext {
         }
         // The wall against itself (BX-53), the same barrier. Its pairs join nodes the pattern does not couple, so each
         // node takes only its own block of the Gauss–Newton term (dropping a positive semidefinite rank-one term's
-        // off-diagonal blocks keeps it so): the gradient is exact and the step a little shorter than Newton's.
+        // off-diagonal blocks keeps it so): the gradient is exact and the step a little shorter than Newton's. The whole
+        // pair's blocks, as IPC assembles them, were tried (BB-D57): the pattern then changes with the contact set, and
+        // analysing it again each time costs about a factorization, which outweighed the better steps.
         guard let selves = selfPairs(y, limit: ShellDent.reach) else { return nil }
         for pair in selves {
             let (b, b1, b2) = ShellDent.barrier(pair.distance)
@@ -2898,23 +2927,39 @@ private struct DentContext {
         while !done && iterations < 100 && Date().timeIntervalSince(began) < budget && !(stop?() ?? false) {
             iterations += 1
             let p = atmosphere * (air / system.volume - 1)
-            var matrix = system.hessian
-            for i in matrix.indices { matrix[i] -= p * system.volumeHessian[i] }
-            // A loaded prop not yet touching has no stiffness along its slide, and the unpivoted factorization stalls on
-            // a zero pivot: until the barrier holds it, its step is taken as if a spring of load over reach did (only in
-            // the step, as modified Newton does), so it moves about `reach` a step.
-            for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && loads[o] > 0 {
-                let slot = pattern.diagonal[unknown]
-                matrix[slot] = Swift.max(matrix[slot], loads[o] / ShellDent.reach)
+            var matrix: [Double] = [], diagonal = 0.0
+            func build() {
+                matrix = system.hessian
+                for i in matrix.indices { matrix[i] -= p * system.volumeHessian[i] }
+                // A loaded prop not yet touching has no stiffness along its slide, and the unpivoted factorization stalls
+                // on a zero pivot: until the barrier holds it, its step is taken as if a spring of load over reach did
+                // (only in the step, as modified Newton does), so it moves about `reach` a step.
+                for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && loads[o] > 0 {
+                    let slot = pattern.diagonal[unknown]
+                    matrix[slot] = Swift.max(matrix[slot], loads[o] / ShellDent.reach)
+                }
+                // The mean diagonal of the rows that move (held rows are identity rows).
+                var diagonalSum = 0.0, diagonalCount = 0
+                for (u, slot) in pattern.diagonal.enumerated() where u >= nodeUnknowns || !prepared.held[u / 3] {
+                    diagonalSum += abs(matrix[slot])
+                    diagonalCount += 1
+                }
+                diagonal = diagonalSum / Double(Swift.max(diagonalCount, 1))
             }
+            build()
             let alpha = atmosphere * air / (system.volume * system.volume)
-            // The mean diagonal of the rows that move (held rows are identity rows).
-            var diagonalSum = 0.0, diagonalCount = 0
-            for (u, slot) in pattern.diagonal.enumerated() where u >= nodeUnknowns || !prepared.held[u / 3] {
-                diagonalSum += abs(matrix[slot])
-                diagonalCount += 1
+            // A matrix refused undamped is first filtered rather than damped: a compressed triangle's elastic Hessian can
+            // have more negative curvature than the gas lifts, and damping enough for it slows every node (BB-D57). The
+            // solve keeps the filtered Hessian to its end, as projected Newton filters where the unfiltered model fails
+            // (Chen et al. 2024); a solve that never needs it keeps Newton's own steps.
+            func filter() -> Bool {
+                guard !context.filtered else { return false }
+                context.filtered = true
+                guard let again = context.assemble(state, hessian: true) else { return false }
+                system = again
+                build()
+                return true
             }
-            let diagonal = diagonalSum / Double(Swift.max(diagonalCount, 1))
             // The step at damping `d`, nil where the damped matrix with the gas's term is not positive definite (then a
             // descent direction is not certain). Damping adds to every diagonal, so a matrix refused at `d` is refused at
             // any less, and one taken at `d` at any more.
@@ -2958,18 +3003,18 @@ private struct DentContext {
                 topology.climbed = rungs[taken]
                 return (rungs[taken], steps[taken]!)
             }
-            // The first step takes the least damping on the ladder (0, then 1e-8 up tenfold) whose matrix is taken, as
-            // climbing it from 0 does, but looks first where the last solve's first step ended (`guess`), as interior-
-            // point solvers start their inertia correction from the last one (IPOPT); pumped on, the next ends there too
-            // (BB-D37). With no guess no damping is tried first, then where the last climb ended.
+            // The first step tries no damping, then (refused) the filtered Hessian undamped, and only then the least
+            // damping on the ladder (0, then 1e-8 up tenfold) whose matrix is taken, looking first where the last solve's
+            // first step ended (`guess`), as interior-point solvers start their inertia correction from the last one
+            // (IPOPT; BB-D37), else where the last climb ended.
             var known: (damping: Double, step: [Double])?
             if iterations == 1 {
-                if guess > 0 {
-                    known = climb(from: 0, hint: guess, refused: -1)
-                } else if let undamped = tried(0) {
+                if let undamped = tried(0) {
+                    known = (0, undamped)
+                } else if filter(), let undamped = tried(0) {
                     known = (0, undamped)
                 } else {
-                    known = climb(from: 0, hint: topology.climbed, refused: 0)
+                    known = climb(from: 0, hint: guess > 0 ? guess : topology.climbed, refused: 0)
                 }
                 damping = known?.damping ?? 1e9
             }
@@ -2980,6 +3025,10 @@ private struct DentContext {
                     step = known.step
                 } else if let taken = tried(damping) {
                     step = taken
+                } else if filter() {
+                    known = nil
+                    damping = 0
+                    continue
                 } else if let next = climb(from: damping, hint: topology.climbed, refused: 0) {
                     known = next
                     damping = next.damping
