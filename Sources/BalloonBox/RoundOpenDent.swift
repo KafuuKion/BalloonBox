@@ -17,6 +17,23 @@ extension RoundOpenInflation {
 
     var dentSegments: Int { columnCount / Self.dentColumnStride }
 
+    /// The solve keeps each node above the floor (BB-D49), but the drawn rings and columns between nodes follow a
+    /// Catmull–Rom curve through them, which dips past the nodes where the wall turns up off the floor: by up to about a
+    /// sixteenth of the next node's rise at the ring between two nodes, a fourteenth at a column. Such a vertex is lifted
+    /// back smoothly: its height `d` over the floor becomes `floorGap + s·exp((d − floorBand)/s)`, s = floorBand −
+    /// floorGap. That is `d` itself from `floorBand` up, never below `d` and rising with it, so where the wall lies on the
+    /// floor its drawn rings keep their shape squeezed into the band, a few hundredths of a millimetre, rather than cut off
+    /// flat.
+    static let floorGap = 1e-5
+    static let floorBand = 5e-5
+
+    /// How far a drawn vertex `d` metres over the floor is lifted along its normal; zero from `floorBand` up.
+    static func floorLift(_ d: Double) -> Double {
+        guard d < floorBand else { return 0 }
+        let span = floorBand - floorGap
+        return floorGap + span * exp((d - floorBand) / span) - d
+    }
+
     /// The dent membrane: the stress-free meridian (P) turned at every `dentColumnStride`-th column angle; ring j is
     /// meridian node j (ring 0 the fixed attachment), the last node the pole; the triangles of each ring band take
     /// their element's stiffness, as the shell check builds it.
@@ -70,12 +87,13 @@ extension RoundOpenInflation {
     }
 
     /// `undented` (this model's `mesh` at the dent's gas, moved by `mouth`) with the dent nodes moved by `dent` (handoff
-    /// axes), kept outside `obstacles` (handoff axes, mouth at the origin). Both walls move alike: the wall keeps its
-    /// undented thickness, as Donut's and Treble's do. A drawn vertex the interpolation leaves inside a box or sphere is
-    /// put a hundredth of a millimetre outside it; each moved normal turns as the outer wall turns there, so the
-    /// undented part of the wall keeps its normals exactly.
+    /// axes), kept outside `obstacles` (handoff axes, mouth at the origin) and above `floor` (the same frame, BB-D49).
+    /// Both walls move alike: the wall keeps its undented thickness, as Donut's and Treble's do. A drawn vertex the
+    /// interpolation leaves inside a box or sphere is put a hundredth of a millimetre outside it; one it leaves at or
+    /// under the floor is lifted (`floorLift`). Each moved normal turns as the outer wall turns there, so the undented
+    /// part of the wall keeps its normals exactly.
     func dentedMesh(_ undented: PhotoMesh, mouth: SIMD3<Float>, dent: [SIMD3<Double>],
-                    outside obstacles: [ShellDent.Obstacle]) -> PhotoMesh {
+                    outside obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor? = nil) -> PhotoMesh {
         let n = columnCount, m = dentSegments, s = Self.dentColumnStride, rings = membrane.nodeCount - 1
         let lipRings = lipRingCount, count = ringCount, wallSize = count * n + 1, pole = rings * m
         guard dent.count == pole + 1, undented.positions.count == 2 * wallSize, var normals = undented.normals else { return undented }
@@ -111,11 +129,19 @@ extension RoundOpenInflation {
             where simd_reduce_max(bounds[o].lower - kept) <= 0 && simd_reduce_max(kept - bounds[o].upper) <= 0 {
                 kept = obstacle.keepingOutside(kept)
             }
+            // The floor holds up only a wall standing clear of it undented, as the solve holds up only such nodes.
+            let floored = floor.flatMap { $0.distance(handoff(positions[v])) > ShellDent.reach ? $0 : nil }
+            if let floored { kept += Self.floorLift(floored.distance(kept)) * floored.normal }
             if kept != h { p = app(kept) + mouth }
             let shift = p - positions[v]
             guard shift != .zero else { return }
             positions[v] = p
             positions[wallSize + v] += shift
+            // The inner wall keeps its undented offset, which a wall bent over onto the floor may turn under the outer.
+            if let floored {
+                let lift = Self.floorLift(floored.distance(handoff(positions[wallSize + v])))
+                if lift > 0 { positions[wallSize + v] += app(lift * floored.normal) }
+            }
             changed[v] = true
         }
         for r in 0..<displayRings {

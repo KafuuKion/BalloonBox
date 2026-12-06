@@ -1298,7 +1298,7 @@ enum RoundOpenInflationCheck {
         // dent, until the wall takes no dent there (a pause then flags the crossing, BX-23).
         let floorY = -open.position.y
         var deepSteps: [String] = [], deepest: (depth: Float, dent: OpenBalloon.Dent)?, deepRefused: Float?
-        var deepCrossed: Float?, deepEnd = ""
+        var deepCrossed: Float?, deepUnder: Float?, deepEnd = ""
         let deepCosts = costs.count
         scene.isPaused = false
         for depth in [Float(0.02), 0.04, 0.06, 0.08, 0.1, 0.12, 0.16, 0.2] {
@@ -1311,6 +1311,7 @@ enum RoundOpenInflationCheck {
             deepest = (depth, dent)
             let crosses = boxCrossesShownWall()
             let lowest = (dent.mesh.positions.map(\.y).min() ?? 0) - floorY
+            if lowest < 0 { deepUnder = deepUnder ?? depth }
             deepSteps.append(String(format: "%.0f mm: dent %.1f mm%@, the box takes %.1f N, %+.0f Pa, %d iterations%@, lowest drawn point %.1f mm above the floor, %d frames%@",
                                     depth * 1000, dent.result.depth * 1000, holding(dent.result),
                                     simd_length(dent.result.forces.reduce(.zero, +)), dent.result.pressure - dent.result.basePressure,
@@ -1346,6 +1347,10 @@ enum RoundOpenInflationCheck {
         }
         lines.append("- pressed deeper with the gas at Normal (BB-D49): " + (deepSteps.isEmpty ? "no deeper dent" : deepSteps.joined(separator: "; "))
                      + deepEnd + "; main-actor time per frame " + costSummary(Array(costs.dropFirst(deepCosts))) + "; dent-deep-section.png")
+        // The solve keeps the wall over the floor, and so must the wall drawn from it, between its nodes too.
+        if let deepUnder {
+            failures.append(String(format: "pressed %.0f mm deep, the drawn wall goes under the floor", deepUnder * 1000))
+        }
         // A crossing a pause found holds physics (BX-23) until the box is moved off it.
         scene.isPaused = true
         scene.setPosition(boxAt(wallTop + 0.5) + [2, 0, 0], for: box)
