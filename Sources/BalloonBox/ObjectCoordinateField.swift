@@ -156,6 +156,26 @@ final class LiveCoordinateTextField: NSTextField, NSTextFieldDelegate {
     /// inspector: after Return the field stays focused, and the next ⌘Z takes back the value just committed.
     var holdsTypedValue: Bool { draft.hasInput }
 
+    /// Commits typed text as Return does and keeps the field focused, so a save, close, project switch or history
+    /// jump includes the value the field shows, as a document commits the edit in progress before saving (BX-21).
+    func commitTypedValue() {
+        guard draft.hasInput, let current = value?() ?? shown else { return }
+        if let edited = draft.finish(current: current, locale: locale) { onCommit?(edited) }
+        draft = ObjectCoordinateDraft()
+        shown = value?() ?? shown
+        showFocused()
+    }
+
+    /// Commits the value typed into whichever coordinate field is being edited, in any window or popover.
+    @MainActor
+    static func commitPendingEdits() {
+        for window in NSApp?.windows ?? [] {
+            guard let responder = window.firstResponder else { continue }
+            let field = ((responder as? NSTextView)?.delegate as? LiveCoordinateTextField) ?? (responder as? LiveCoordinateTextField)
+            field?.commitTypedValue()
+        }
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         refresh.windowWillChange()
