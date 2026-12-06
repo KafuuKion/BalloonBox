@@ -81,6 +81,8 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
     private var dentRevision = 0
     /// The key of what the scene shows: the shown dent's, or that of the last request found clear.
     private var shownKey: [Double]?
+    /// Solving time, seconds, spent since the shown wall on drives of held props the time limit cut short (`solveDent`).
+    private var unreachedSeconds = 0.0
 
     private init(resource: SceneDocument.Resource, model: Model) throws {
         self.resource = resource
@@ -294,6 +296,12 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         var key: [Double] {
             switch self { case .dent(let d): d.key; case .clear(_, let key, _), .failed(_, let key): key }
         }
+
+        /// The gas the wall shown with it stands for: the gas asked for, or one the pump has not left yet while the wall
+        /// catches up with it (`solveDent`). The scene publishes this gas with it.
+        var air: Double {
+            switch self { case .dent(let d): d.air; case .clear(let air, _, _), .failed(let air, _): air }
+        }
     }
 
     /// Whether props dent this balloon's wall: all three families do.
@@ -418,6 +426,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             if shownDent != nil || wall.dent != nil { dentRevision &+= 1 }
             shownDent = wall.dent
             shownKey = wall.key
+            unreachedSeconds = 0
             lastDent = wall.dent?.result
             lastResting = nil
             lastWrap = wraps ? wall.dent?.result : nil
@@ -457,6 +466,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             if shownDent != nil { dentRevision &+= 1 }
             shownDent = nil
             shownKey = nil
+            unreachedSeconds = 0
             lastDent = nil
             lastResting = nil
             lastWrap = nil
@@ -492,6 +502,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         }
         return (base, drawing)
     }
+
+    /// The most solving time, seconds, the wall shown and its gas wait for drives of held props cut short (`solveDent`)
+    /// before one is shown as it got: the pump slows there but never stops.
+    static let driveWait = 6.0
 
     private func solveDent(air: Double, obstacles: [ShellDent.Obstacle], floor: ShellDent.Floor?, key: [Double], budget: Double)
         -> DentOutcome {
@@ -574,6 +588,27 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             lastWrap = wraps ? result : nil
         }
         let solveSeconds = Date().timeIntervalSince(began)
+        // A prop held in place that the time limit left short of its place, driven in from outside the wall (a solve
+        // started over from the undented wall, deep in): the wall clears the prop where the drive left it and may cross it
+        // where it is, so it is not shown (BX-49). The wall and the gas shown stay, the pump waiting there, marked
+        // unsettled so the scene asks again, and the next solve drives the prop on from where this one left it
+        // (`lastDent`) rather than backing it out again. After `driveWait` seconds of such drives the one reached is
+        // shown, as before, so the gas does not stop.
+        let kept = lock.withLock { () -> Dent? in
+            guard !result.reached, obstacles.allSatisfy(\.isHeld), unreachedSeconds < Self.driveWait, let shown = shownDent else {
+                unreachedSeconds = 0
+                return nil
+            }
+            unreachedSeconds += solveSeconds
+            return shown
+        }
+        if let kept {
+            var unsettled = kept.result
+            unsettled.converged = false
+            return .dent(Dent(air: kept.air, key: key, result: unsettled, motions: [ShellDent.Motion?](repeating: nil, count: asked),
+                              mesh: kept.mesh, contact: kept.contact, seconds: Date().timeIntervalSince(began),
+                              solveSeconds: solveSeconds, draped: kept.draped))
+        }
         guard let mesh = profiled("mesh", { dentedMesh(drawing, displacement: result.displacement, outside: solved) }) else {
             return .failed(air: air, key: key)
         }
