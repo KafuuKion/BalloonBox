@@ -1094,8 +1094,10 @@ private struct PhotoRayTracer: Sendable {
         }
         let emission = material.emittedRadiance(at: attributes)
         sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + emission, sampled.w)
-        if let matcap = material.toon?.matcap {
-            let radiance = matcap.radiance(normal: view, towardsEye: camera.viewPoint(camera.eye - point))
+        if let toon = material.toon, toon.matcap != nil || toon.rim != nil {
+            // The still does not light the MToon colour above, so the rim lighting mix has white to mix in.
+            let radiance = material.rimRadiance(at: attributes, normal: view, towardsEye: camera.viewPoint(camera.eye - point),
+                                                light: SIMD3<Float>(repeating: 1))
             sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + radiance, sampled.w)
         }
         return sampled

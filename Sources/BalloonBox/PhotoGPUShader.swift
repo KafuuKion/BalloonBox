@@ -43,6 +43,7 @@ constant uint MAT_TRANSPARENT_DEPTH = 1u << 3;
 constant uint MAT_OUTLINE = 1u << 4;
 constant uint MAT_AUTHOR_QUEUE = 1u << 5;
 constant uint MAT_EMISSION = 1u << 6;
+constant uint MAT_RIM = 1u << 7;
 
 constant int ROLE_INNER = 1;
 constant int ROLE_ROLL = 2;
@@ -81,6 +82,10 @@ struct MaterialRecord {
     int4 textures;
     uint4 sets;
     uint4 modes;
+    float4 rim;          // MToon rim colour, Fresnel power
+    float4 rimParams;    // lift, lighting mix, MatCap UV scale, MatCap joins the rim
+    float4 matcapFactor;
+    int4 rimTextures;    // rim mask slot (set: sets.w)
 };
 
 struct OpticsRecord {
@@ -954,6 +959,35 @@ struct Sampled {
     float4 color;
 };
 
+/// `PhotoMaterial.rimRadiance`: MToon MatCap and rim in view space. `light` is what this pass multiplied into the
+/// surface colour (white in the still, which leaves MToon colours unlit).
+inline float3 mtoonRim(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
+                       float3 w, float3 normal, float3 towardsEye, float3 light) {
+    float3 matcap = float3(0);
+    if (m.textures.w >= 0) {
+        float3 horizontal = float3(-towardsEye.z, 0, towardsEye.x);
+        if (dot(horizontal, horizontal) > 0) {
+            float3 right = normalize(horizontal);
+            float3 upward = cross(right, normalize(towardsEye));
+            float2 uv = float2(dot(right, normal), -dot(upward, normal)) * m.rimParams.z + 0.5f;
+            matcap = sampleTexture(s, m.textures.w, uv).xyz * m.matcapFactor.xyz;
+        }
+    }
+    if ((m.modes.x & MAT_RIM) == 0) return matcap;
+    bool joins = m.rimParams.w != 0;
+    float3 term = joins ? matcap : float3(0);
+    if (any(m.rim.xyz != float3(0)) && dot(towardsEye, towardsEye) > 0) {
+        float facing = dot(normal, normalize(towardsEye));
+        term += m.rim.xyz * pow(min(1.0f, max(0.0f, 1 - facing + m.rimParams.x)), max(m.rim.w, 0.00001f));
+    }
+    if (m.rimTextures.x >= 0) {
+        float2 uv;
+        term = uvAt(o, m.sets.w, idx, w, uv) ? term * sampleTexture(s, m.rimTextures.x, uv).xyz : float3(0);
+    }
+    term *= mix(float3(1), light, m.rimParams.y);
+    return joins ? term : term + matcap;
+}
+
 NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread const Scene& s, device const MaterialRecord& m,
                        device const ObjectRecord& o, device const SurfaceRecord& sf, Tri t, float3 w, float3 point,
                        float3 normal, thread const ShadowContext& ctx) {
@@ -1019,15 +1053,8 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
         }
         sampled.xyz += emission;
     }
-    if (m.textures.w >= 0) {
-        float3 towardsEye = viewPoint(s, f.eye.xyz - point);
-        float3 horizontal = float3(-towardsEye.z, 0, towardsEye.x);
-        if (dot(horizontal, horizontal) > 0) {
-            float3 right = normalize(horizontal);
-            float3 upward = cross(right, normalize(towardsEye));
-            float2 uv = float2(dot(right, view), -dot(upward, view)) * 0.5f + 0.5f;
-            sampled.xyz += sampleTexture(s, m.textures.w, uv).xyz;
-        }
+    if (m.textures.w >= 0 || (flags & MAT_RIM) != 0) {
+        sampled.xyz += mtoonRim(s, m, o, t.idx, w, view, viewPoint(s, f.eye.xyz - point), float3(1));
     }
     result.valid = true;
     result.color = sampled;

@@ -190,7 +190,8 @@ extension PhotoGPU {
         guard let gpu = shared else { return nil }
         for object in objects {
             guard let material = object.material else { continue }
-            for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture].compactMap({ $0 })
+            for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
+                            material.toon?.rim?.texture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 log("CPU: texture coordinate set \(texture.texCoord) is beyond the GPU's four sets")
                 return nil
@@ -239,6 +240,26 @@ struct GPUMaterialRecord {
     var textures = SIMD4<Int32>(repeating: -1)
     var sets: SIMD4<UInt32> = .zero
     var modes: SIMD4<UInt32> = .zero
+    /// MToon rim (`PhotoMaterial.rimRadiance`): colour and Fresnel power; lift, lighting mix, MatCap UV scale and
+    /// whether the MatCap joins the rim; MatCap factor; rim mask texture slot (its set is `sets.w`).
+    var rim: SIMD4<Float> = .zero
+    var rimParams = SIMD4<Float>(0, 0, 0.5, 0)
+    var matcapFactor: SIMD4<Float> = .one
+    var rimTextures = SIMD4<Int32>(repeating: -1)
+
+    /// Fills the MatCap and rim fields and returns the rim flag bit (1 << 7), or 0 without a rim.
+    mutating func setRim(of material: PhotoMaterial, slot: (PhotoTexture?) throws -> Int32) rethrows -> UInt32 {
+        if let matcap = material.toon?.matcap {
+            matcapFactor = SIMD4(matcap.factor, 0)
+            rimParams.z = matcap.uvScale
+        }
+        guard let rimLight = material.toon?.rim else { return 0 }
+        rim = SIMD4(rimLight.color, rimLight.fresnelPower)
+        rimParams = SIMD4(rimLight.lift, rimLight.lightingMix, rimParams.z, rimLight.includesMatcap ? 1 : 0)
+        rimTextures.x = try slot(rimLight.texture)
+        sets.w = UInt32(rimLight.texture?.texCoord ?? 0)
+        return 1 << 7
+    }
 }
 
 private struct GPUOpticsRecord {
@@ -662,6 +683,7 @@ extension PhotoGPU {
                                         try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
                 record.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
                                     UInt32(material.emission?.texture?.texCoord ?? 0), 0)
+                flags |= try record.setRim(of: material, slot: slot)
                 record.modes.x = flags
                 switch material.alphaMode {
                 case .opaque: record.modes.y = 0

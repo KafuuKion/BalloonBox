@@ -80,6 +80,7 @@ extension PhotoObject {
         pass.doubleSided = false
         pass.emission = nil
         pass.toon?.matcap = nil
+        pass.toon?.rim = nil
         if pass.toon?.writesTransparentDepth == true, let queue = pass.toon?.transparentRenderQueue {
             // The outline pass follows the surface pass, so the surface's depth hides the hull behind it.
             pass.toon?.transparentRenderQueue = queue + 1
