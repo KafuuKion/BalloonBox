@@ -313,6 +313,7 @@ struct PhotoDepthEditorView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black, radius: 2)
+                    .accessibilityHidden(true)
                     .position(x: CGFloat(sample.point.x) * size.width, y: CGFloat(sample.point.y) * size.height)
             }
             if !isComparingOriginalOcclusion, let pointer, layout.visibleFrame.contains(pointer),
@@ -384,6 +385,7 @@ struct PhotoDepthEditorView: View {
                         .foregroundStyle(.yellow)
                         .shadow(color: .black, radius: 2)
                         .rotationEffect(.radians(atan2(end.y - start.y, end.x - start.x)))
+                        .accessibilityHidden(true)
                         .position(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
                     gradientMarker(2, at: end)
                 }
@@ -400,6 +402,7 @@ struct PhotoDepthEditorView: View {
             .frame(width: 16, height: 16)
             .background(.yellow, in: Circle())
             .overlay { Circle().strokeBorder(.black, lineWidth: 1) }
+            .accessibilityHidden(true)
             .position(point)
     }
 
