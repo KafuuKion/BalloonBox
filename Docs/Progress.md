@@ -83,7 +83,7 @@
 - 分支 `claude/audit-and-dev`，每个里程碑推送；需要用户决定或只有用户能做的事记在 [待决事项](Pending-Decisions.md)。
 - 每一步是一个能构建、不破坏现有功能的提交，并在本文件当前接续一节留一条带数字和负载的记录；未完成的步骤在记录里写明停在哪里、下一步是什么。
 - 在做的工作线：按价值排：① Treble 顶着方块的外形与 MAX 时卡在自接触折处（BX-60、BX-49 的余项；里程碑后已做，见当前接续「Treble 顶着上方物体充气的外形（BB-D65）」一条）；② 凹陷求解提速（BX-34）：杠杆 2b（以共享邻居表作自接触 CCD 的宽相，边界见 BB-D64）、连同自由道具一起的求解约 1.1 s（里程碑后已改，BB-D66：负载 65 以下自由方块一项通过，高负载仍会不过，缺低负载复测，见当前接续「带自由道具的凹陷求解：自身接触整对组装、IPC 步长终止」一条）、低负载下的前后交替计时；③ 腔内自由网格道具贴墙时每帧主线程 19–25 ms（`insideContacts` 约占 87%；里程碑后已减去所改各段的 44–55%，负载下每帧均值多数段少约 15–32%，仍超 8.3 ms，见当前接续「腔内自由网格道具贴墙时刚性步提速」一条）；④ BX-50 偶发方块离开腔的原因；⑤ BX-57 Treble 画出形继续优化（低优先级）。每条线开工前先读对应的 BB-D 行与本文件里的条目。
-- 回归检查（诊断版）：`--offscreen-round-open-check`、`--offscreen-shell-open-check`（Donut、Treble）、`--offscreen-action-history-check`、`--offscreen-workspace-navigation-check`、`--offscreen-photo-gpu-check`；前台 `--onscreen-ui-check`、`--onscreen-frame-rate`。参数见 README。时限项在高负载下可能偶发不过，先重跑一次再查代码。
+- 回归检查（诊断版）：`--offscreen-round-open-check`、`--offscreen-shell-open-check`（Donut、Treble）、`--offscreen-action-history-check`、`--offscreen-workspace-navigation-check`、`--offscreen-photo-gpu-check`；前台 `--onscreen-ui-check`、`--onscreen-frame-rate`。参数见 README 与 [测试指南](Testing-Guide.md) 的「命令参数一览」，环境变量、优化前后对照与负载下计时的做法也在那里。时限项在高负载下可能偶发不过，先重跑一次再查代码。
 
 ## 当前接续（Claude 接手 · 2026-12-02 起）
 
