@@ -1,3 +1,4 @@
+import Foundation
 import RealityKit
 import simd
 
@@ -36,7 +37,7 @@ final class RoundOpenViewportMesh {
             guard let self else { return }
             self.building = false
             if let mesh {
-                self.update(mesh, air: next.air)
+                self.update(mesh, air: next.air, easing: revision != self.dentRevision)
                 self.dentRevision = revision
             }
             if let again = self.wanted { self.request(air: again.air, from: again.balloon) }
@@ -56,26 +57,68 @@ final class RoundOpenViewportMesh {
         mesh.withUnsafeMutableIndices { raw in source.indices.withUnsafeBytes { raw.copyMemory(from: $0) } }
         self.air = air
         entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [material])
-        write(source)
+        show(Self.vertices(of: source))
     }
 
-    func update(_ source: PhotoMesh, air: Double) {
+    /// The vertices shown, and the move toward a newly shown dent under way.
+    private var shown: [Vertex] = []
+    private var ease: Task<Void, Never>?
+    /// How long the wall takes to move to a dent the background solve has just shown, or away from one let go (BX-59).
+    /// Pumped against a prop, a solve lands a few times a second, each moving the wall by up to several millimetres at
+    /// once; the display moves there over about one solve's time instead, as games draw a state between physics steps
+    /// rather than jump at each. A new gas without a new dent (pumping in the open, a paused target) is shown at once.
+    static let easeTime = 0.2
+
+    func update(_ source: PhotoMesh, air: Double, easing: Bool = false) {
         guard source.indices.count == indexCount else { return }
-        write(source)
+        ease?.cancel()
+        ease = nil
         self.air = air
+        let target = Self.vertices(of: source)
+        guard easing, shown.count == target.count else {
+            show(target)
+            return
+        }
+        // From where the wall is shown now, so a dent landing mid-way carries on without a step.
+        let from = shown, began = Date()
+        ease = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self {
+                let t = Swift.min(Float(Date().timeIntervalSince(began) / Self.easeTime), 1)
+                self.show(t < 1 ? Self.blend(from, target, t) : target)
+                guard t < 1 else {
+                    self.ease = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
     }
 
-    private func write(_ source: PhotoMesh) {
+    private static func vertices(of source: PhotoMesh) -> [Vertex] {
         let normals = source.normals ?? []
+        return source.positions.indices.map { index in
+            Vertex(position: source.positions[index], normal: index < normals.count ? normals[index] : [0, 1, 0])
+        }
+    }
+
+    private static func blend(_ from: [Vertex], _ to: [Vertex], _ t: Float) -> [Vertex] {
+        zip(from, to).map { a, b in
+            let normal = a.normal + t * (b.normal - a.normal)
+            let length = simd_length(normal)
+            return Vertex(position: a.position + t * (b.position - a.position), normal: length > 0 ? normal / length : b.normal)
+        }
+    }
+
+    private func show(_ source: [Vertex]) {
+        shown = source
         var lower = SIMD3<Float>(repeating: .infinity)
         var upper = SIMD3<Float>(repeating: -.infinity)
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
             let vertices = raw.bindMemory(to: Vertex.self)
-            for index in source.positions.indices {
-                let position = source.positions[index]
-                vertices[index] = Vertex(position: position, normal: index < normals.count ? normals[index] : [0, 1, 0])
-                lower = simd_min(lower, position)
-                upper = simd_max(upper, position)
+            for index in source.indices {
+                vertices[index] = source[index]
+                lower = simd_min(lower, source[index].position)
+                upper = simd_max(upper, source[index].position)
             }
         }
         let bounds = BoundingBox(min: lower, max: upper)
