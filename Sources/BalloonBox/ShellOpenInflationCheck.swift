@@ -7,7 +7,7 @@ import simd
 /// its cache, fit, endpoints, the seam at Normal and one inflate-and-release cycle, then runs Round's scene part on it.
 @MainActor
 enum ShellOpenInflationCheck {
-    static func run(source url: URL, output: URL) async throws {
+    static func run(source url: URL, output: URL, meshProp: URL? = nil) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var failures: [String] = []
 
@@ -163,7 +163,7 @@ enum ShellOpenInflationCheck {
         lines.append("- the lowest 160 mm as a slice through the mouth's axis, 17 gases from P to MAX: shell-open-neck.png")
         lines += try drawCloseUps(model: model, source: source, output: output)
         lines += try drawDeflated(model: model, source: source, output: output)
-        lines += try await RoundOpenInflationCheck.checkScene(source: url, output: output, failures: &failures)
+        lines += try await RoundOpenInflationCheck.checkScene(source: url, output: output, meshProp: meshProp, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "shell-open-check.md"), atomically: true, encoding: .utf8)
         print(lines.joined(separator: "\n"))

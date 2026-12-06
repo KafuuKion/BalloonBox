@@ -119,11 +119,15 @@ enum OffscreenCommands {
             guard arguments.count <= 3 else { usage("--offscreen-prop-rigid-interaction-check [round-v11-handoff.zip|folder]") }
             try await PropRigidInteractionCheck.run(round: arguments.count == 3 ? url(2) : nil)
         case "--offscreen-round-open-check":
-            guard arguments.count == 4 else { usage("--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory>") }
-            try await RoundOpenInflationCheck.run(source: url(2), output: url(3))
+            guard (4...5).contains(arguments.count) else {
+                usage("--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]")
+            }
+            try await RoundOpenInflationCheck.run(source: url(2), output: url(3), meshProp: arguments.count == 5 ? url(4) : nil)
         case "--offscreen-shell-open-check":
-            guard arguments.count == 4 else { usage("--offscreen-shell-open-check <donut-handoff.zip|folder> <output-directory>") }
-            try await ShellOpenInflationCheck.run(source: url(2), output: url(3))
+            guard (4...5).contains(arguments.count) else {
+                usage("--offscreen-shell-open-check <donut-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]")
+            }
+            try await ShellOpenInflationCheck.run(source: url(2), output: url(3), meshProp: arguments.count == 5 ? url(4) : nil)
         case "--offscreen-shell-check":
             guard arguments.count == 4 else { usage("--offscreen-shell-check <round-v11-handoff.zip|folder> <output-directory>") }
             try InflationShellCheck.run(round: url(2), output: url(3))
