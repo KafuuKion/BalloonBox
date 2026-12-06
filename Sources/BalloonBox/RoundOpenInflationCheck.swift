@@ -865,8 +865,10 @@ enum RoundOpenInflationCheck {
               try await run(to: puffed, "free, let out to P", wraps: true),
               try await run(to: (puffed + normal) / 2, "free, pumped half-way to Normal") else { return lines }
 
-        // A second box, fixed, lowered from 2 mm above the wall's top to 10 mm into it, a step each frame, held, and lifted
-        // off, with the free box inside: the wall dents under it and still holds the inside box, neither crossing it.
+        // A second box, fixed, lowered from 2 mm above the wall's top to 10 mm past where it meets the wall, a step each
+        // frame, held, and lifted off, with the free box inside: the wall dents under it and still holds the inside box,
+        // neither crossing it. The top is the one shown when the press starts; a wall that still wraps the inside box then
+        // may let go of it and drop on the way, so the box goes on down until it meets the wall, as a hand pressing does.
         if let open = scene.workspaceObject(id), let air = open.inflation?.air, let shown = balloon.contactSurface(air: air) {
             var top = SIMD3<Double>(repeating: -.infinity)
             for face in shown.triangles.indices {
@@ -877,18 +879,26 @@ enum RoundOpenInflationCheck {
             let presser = scene.add(.box)
             scene.setSize(SIMD3(repeating: 0.1), for: presser)
             scene.setFixed(true, for: presser)
-            // Then held until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
-            var ahead = 0, crossedInside = 0, frames = 0
-            for k in 0..<720 {
-                let depth = Float(Swift.min(k, 120)) / 120 * 0.012 - 0.002
+            // 0.1 mm a frame, at most 60 mm down while it has not met the wall (it first crosses the shown wall); then held
+            // until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
+            var ahead = 0, crossedInside = 0, frames = 0, heldFrames = 0
+            var depth: Float = -0.002, met: Float?
+            while heldFrames < 600 {
+                let goal = met.map { $0 + 0.010 } ?? 0.060
+                depth = Swift.min(depth + 0.0001, goal)
                 scene.setPosition(topWorld + SIMD3(0, 0.05 - depth, 0), for: presser)
                 scene.advance(by: 1.0 / 120)
                 frames += 1
                 let pressing = crosses(presser, in: scene)
-                if pressing { ahead += 1 }
+                if pressing {
+                    ahead += 1
+                    if met == nil { met = depth }
+                }
                 if crossesShown() { crossedInside += 1 }
                 try await Task.sleep(for: .milliseconds(8))
-                if k >= 120, !pressing { break }
+                guard depth >= goal else { continue }
+                if !pressing { break }
+                heldFrames += 1
             }
             let pressedClear = !crosses(presser, in: scene) && !crossesShown(), paused = flagged(), state = held(in: scene)
             let dented = balloon.shown.dent?.result.obstacles.count ?? 0
@@ -899,8 +909,10 @@ enum RoundOpenInflationCheck {
                 try await Task.sleep(for: .milliseconds(8))
             }
             let after = held(in: scene)
-            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered from 2 mm above the top to 10 mm into it over 120 frames and held: it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
-                                air * 1000, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
+            let meeting = met.map { String(format: "met the wall %.1f mm below the top shown at the start", $0 * 1000) }
+                ?? "did NOT meet the wall within 60 mm of the top shown at the start"
+            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered 0.1 mm a frame from 2 mm above the top to 10 mm past where it meets the wall, and held: it %@; it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
+                                air * 1000, meeting, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
                                 crossedInside, after.inside ? "yes" : "NO"))
             if !pressedClear || paused || !state.inside || crossedInside > 0 || !after.inside || dented < 2 {
                 failures.append("BX-50: a box pressed on the wall from outside upsets the box inside")
