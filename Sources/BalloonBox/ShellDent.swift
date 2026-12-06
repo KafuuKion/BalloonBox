@@ -680,6 +680,10 @@ struct ShellDent: Sendable {
         /// The floor solved against, and its push on the wall along its normal, newtons.
         var floor: Floor?
         var floorPush = 0.0
+        /// False when the time limit cut short a drive of a prop held in place in from outside the wall (`solveOnce`):
+        /// the wall is then solved against the prop where the drive left it, `obstacles`, short of its place, and is no
+        /// wall to show with the prop where it is; a solve starting from it drives the prop on from there.
+        var reached = true
 
         /// The largest move, metres.
         var depth: Double { displacement.reduce(0) { Swift.max($0, simd_length($1)) } }
@@ -1092,7 +1096,9 @@ struct ShellDent: Sendable {
         // reach into the last wall. The predicted start keeps the wall where it stood near the props, moved along with
         // a prop that moved, and carries the dent with the base elsewhere; failing that, the last dented wall where it
         // stood cleared the props where they were, as each IPC step starts from the last intersection-free state.
-        if let start {
+        // A start whose drive was cut short (`Dent.reached`) is carried on as a drive: predicting would move the wall by
+        // all the prop has still to go at once.
+        if let start, start.reached {
             let predicted = plain.state(predicting: start)
             if plain.admits(predicted), keepsSides(predicted, in: plain) {
                 countProfiled("start: predicted", 1)
@@ -3124,6 +3130,17 @@ private struct DentContext {
                 solved[o] = obstacles[o].placed(places[o])
             }
         }
+        // A prop held in place and driven in from outside the wall (`solveOnce`) is pulled to its place by a stiff
+        // spring, so a solve the time limit ends may leave it short of it. The wall then clears the prop where the drive
+        // left it, not where it is, and may cross it there: the dent keeps the prop where the drive left it, so the next
+        // solve drives it on from there, and is marked not `reached`, so it is not shown with the prop where it is.
+        var reached = true
+        for (o, unknown) in shiftUnknown.enumerated() where unknown >= 0 && bodies[o] == nil && springs[o] > 0 {
+            let shift = state.shifts[unknown - nodeUnknowns]
+            guard abs(shift) >= Swift.min(system.gap, ShellDent.reach) else { continue }
+            reached = false
+            solved[o] = obstacles[o].placed(ShellDent.Placement(shift: directions[o] * shift))
+        }
         // Each step's CCD keeps every pair from closing, yet a deep dent wrapping a box from inside has been seen to end
         // with a triangle across one of its edges: that is no state, and the solve fails as for one with no start.
         let (_, ended) = positions(state)
@@ -3133,7 +3150,7 @@ private struct DentContext {
                               iterations: iterations, regionNodes: prepared.freeCount, converged: done, gap: system.gap,
                               forces: system.forces, obstacles: solved, motions: motions,
                               wall: base.drawn.indices.map { base.drawn[$0] + displacement[$0] }, damping: needed,
-                              floor: floor, floorPush: system.floorPush)
+                              floor: floor, floorPush: system.floorPush, reached: reached)
     }
 }
 

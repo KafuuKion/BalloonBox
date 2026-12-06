@@ -1003,7 +1003,7 @@ final class SceneState {
                 step.pending = nil
             }
         }
-        if let key = step.pendingKey, let pendingAir = step.pending {
+        if let key = step.pendingKey, step.pending != nil {
             guard let outcome = balloon.dentOutcome(for: key) else { return (nil, false, false) }
             step.pendingKey = nil
             step.pending = nil
@@ -1013,7 +1013,7 @@ final class SceneState {
             case _ where step.refining && balloon.shown.dent != nil:
                 balloon.keepShownDent(as: Array(key.dropLast()) + [Self.dentRounds])
             // A balloon that could not be built at that gas shows without a dent there; the gas runs on (BX-49).
-            case .failed: balloon.show(.clear(air: pendingAir, key: key))
+            case .failed: balloon.show(.clear(air: outcome.air, key: key))
             case .clear: balloon.show(outcome)
             }
             // A body the wall gave way under (it would fold, BB-D36) presses it with its weight from now on.
@@ -1040,8 +1040,9 @@ final class SceneState {
             } else {
                 release(on: id)
             }
-            published = pendingAir
-            air = pendingAir
+            // The gas the shown wall stands for: the pump waits there while the wall catches up (BX-49).
+            published = outcome.air
+            air = outcome.air
         }
         let shown = published != nil
         let props = dentKey(of: pressing, on: frame)
