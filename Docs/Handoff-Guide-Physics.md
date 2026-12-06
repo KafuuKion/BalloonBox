@@ -12,7 +12,7 @@
 - 物理相关的两个：
   - ~~`claude/floor-keep-wip`（深压画出壁不低于地面）~~：已合入（`81d9973`），见 5 节末。
   - `claude/side-carry-wip`（BX-50 侧别延续）：2026-12-07 核对未修好，不合入，见 ④。
-- 应用相关的两个：`claude/present-bands-wip`、`claude/depth-calibration-wip`，见应用指引。
+- 应用相关的两个：`claude/present-bands-wip`、`claude/depth-calibration-wip`，2026-12-07 都已核对合入（`1e4defc`）。
 - 合入方式：合到当前工作分支，构建，跑该项的最小核对。观感或手感要实测才知好坏的，用 `BBOX_*` 环境变量或设置项做开关合入，默认取证据支持的一边，并在待决事项里请用户验收；不要因为不确定就删掉。
 
 开工前按 AGENTS.md 先读 README、Progress、现行需求；每条工作线先读对应的 BB-D 行与 Progress 条目。
