@@ -36,8 +36,9 @@ out="$(mktemp -d)"
 | 素材 | 来源 |
 | --- | --- |
 | ContactPads／NotchedRamp／PhotoSet `.usdz` | 打包仓库里的 `Tests/Fixtures/*.usda`：`/usr/bin/usdzip --arkitAsset X.usda X.usdz` |
+| torus／round_knot／dense_sphere `.usdz`（压具、腔内网格道具、自由气球样本） | 生成方式没有记录，仓库里没有对应脚本。本机副本在项目外 `/private/tmp/claude-501/bbwork/fixtures/`（2026-12-03 生成的临时目录，可能已被清掉）。torus 是闭合环面：主半径 0.13 m、管半径 0.055 m，绕 Y 轴 64×28 段，3584 三角形；round_knot 2304 三角形，dense_sphere 262144 三角形。`--offscreen-round-open-check`、`--offscreen-shell-open-check` 会把第三个参数缩放到腔内方块的大小，所以没有这份时，任一闭合、可读三角面的 USDZ 都能代替（2026-12-07 清理补记） |
 | 深度 HEIC 夹具（`depth.heic`、`rgb.heic`、`disparity.heic`、`hdr-depth.heic`） | `swiftc -O Experiments/FixedCameraDepth/make_fixtures.swift -o make-fixtures && ./make-fixtures <目录> [带增益图的实拍HDR.heic]` |
-| 合成 VRM（spring-world、pose-0/1、spring-colliders 等） | `python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本之间互相导入） |
+| 合成 VRM（spring-world、pose-0/1、spring-colliders 等） | `python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本之间互相导入；`make_fixture.py` 是其他脚本共用的库，单独跑时参数是输出的 `.vrm` 文件，不是目录） |
 | 气球收据 JSON | `python3 Scripts/make_balloon_receipt.py <目录> <气球.usdz>…` |
 | 真实 iPhone 照片 | 公开样张（来源与许可见 [开发进展](Progress.md) 中「公开 iPhone 实拍照片的摄影管线验证」）。也可以用你自己的 iPhone 人像 HEIC。 |
 | 气球资产过渡包（Round P、Heart Normal #2、Donut 等） | 用户提供的 `Docs/BalloonBox-Balloon-Asset-Transition-2026-12-02.zip`，解压到项目外 |
@@ -69,9 +70,9 @@ out="$(mktemp -d)"
 | 估光、阴影、接收面、材质 | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check`（`$out [depth.heic]`），`--offscreen-photo-material-light-check $out [气球.usdz]` | |
 | 遮挡蒙版 | `--offscreen-photo-occlusion-mask-check <深度照片> $out` | iPhone 人像 |
 | 面板呈现（HDR／SDR） | `--offscreen-photo-present-check <深度照片> $out` | |
-| VRM | `--offscreen-vrm-photo-check <夹具目录> $out [depth.heic]`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check <spring.vrm> $out`、`--offscreen-vrm-spring-photo <spring.vrm> $out [--geometry-only]`、`--offscreen-vrm-spring-collider-check <人物.vrm> <对照.vrm> $out` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成；最后是人物缩放段（BB-D41 ⑥）：一行历史、夹限、撤回重做、保存重开，200% 人物的视线、四肢、发束、锚点与摄影网格等于 100% 放大一倍 |
+| VRM | `--offscreen-vrm-photo-check <夹具目录> $out [depth.heic]`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check <spring.vrm> $out`、`--offscreen-vrm-spring-photo <spring.vrm> $out [--geometry-only]`、`--offscreen-vrm-spring-collider-check <人物.vrm> <对照.vrm> $out` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成；然后是人物缩放段（BB-D41 ⑥）：一行历史、夹限、撤回重做、保存重开，200% 人物的视线、四肢、发束、锚点与摄影网格等于 100% 放大一倍；最后是工作区拖动段（BX-30）：隐藏窗口里拖方块（移动轴与旋转环）、发束锚点标记、暂停的发束尾端和局部施力箭头，各为一行历史、撤回重做可恢复、Esc 不留行，并打印每事件中位耗时（随负载变） |
 
-上表只列常用的几组。每条命令的全部参数（含可选项）见下面「命令参数一览」，源头是 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift) 里各命令的用法字符串，参数个数不符时程序打印同一条用法并以非 0 退出。最近一次全量回归（2026-12-05，`5b1c797`）是 43 条命令、67 次进程全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
+上表只列常用的几组。每条命令的全部参数（含可选项）见下面「命令参数一览」，源头是 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift) 里各命令的用法字符串，参数个数不符时程序打印同一条用法并以非 0 退出。最近一次全量回归是 2026-12-06 16:31–17:31，基于 `49e97be`，在负载 59–245 下跑：43 个通过，3 个未过（Round、Treble 充放气的时限项与 BX-50 腔内方块，`--offscreen-shell-check` 的突跳配对），其后的处理见 [开发进展](Progress.md) 的「离屏全量回归（2026-12-06 16:31–17:31，基于 `49e97be`）」。上一轮 2026-12-05 基于 `5b1c797`，43 条命令、67 次进程全部通过（Progress「诊断命令全量回归（2026-12-05……）」）。
 
 ### 命令参数一览
 
@@ -230,17 +231,17 @@ VRM
 "$app" --onscreen-frame-rate "$out" --round-open Round-v11交接包.zip
 ```
 
-`--onscreen-ui-check` 把事件放进应用自己的事件队列，逐项验证：
+`--onscreen-ui-check` 把事件放进应用自己的事件队列，逐项验证。下面 7 类共 10 项，报告按项计（Progress 记的「9/10」「10/10」就是这 10 项）：
 
-1. 场景层级：双击改名后按 Return 确认、按 Esc 取消，右键「重命名」。
-2. 照片画布：用键盘取深度参考点，与在同一位置单击的结果相同。
-3. 灯光列表：点选添加的灯后按 ⌫ 删除它；主光、补光按 ⌫ 不变；场景物体都不受影响。
-4. 深度画布：用键盘取样，与在同一位置单击的结果相同。
-5. 遮挡蒙版：画一笔后 ⌘Z 撤回。
-6. 物体导出：「无法导出物体」提示和结果表都能用 Esc 关闭。
-7. 摄影面板 EDR：HDR 开时 drawable 有超过 1.0 的值；HDR 关时压到 1.0 以内。
+1. 场景层级（3 项）：双击改名后按 Return 确认；双击改名后按 Esc 取消；右键「重命名」。
+2. 照片画布（1 项）：用键盘取深度参考点，与在同一位置单击的结果相同。只在照片的相对深度还没选参考点时跑。
+3. 灯光列表（2 项）：点选添加的灯后按 ⌫ 删除它；主光、补光按 ⌫ 不变；场景物体都不受影响。开着全键盘控制时改用 Tab 聚焦的行。
+4. 深度画布（1 项）：用键盘取样，与在同一位置单击的结果相同。
+5. 遮挡蒙版（1 项）：画一笔后 ⌘Z 撤回。
+6. 物体导出（1 项）：「无法导出物体」提示和结果表都能用 Esc 关闭。
+7. 摄影面板 EDR（1 项，只在给出第三个参数 HDR 样张时跑）：HDR 开时 drawable 有超过 1.0 的值；HDR 关时压到 1.0 以内。
 
-结果在输出目录的报告里，每项以 `pass` 或 `FAIL` 开头。
+结果写在输出目录的 `onscreen-ui-check.md`（表格，每项一行 `pass` 或 `FAIL`）和 `onscreen-ui-check.json`；终端每项一行，以 `pass` 或 `FAIL` 开头。项目列表以 `OnscreenUICheck.swift` 为准。
 
 `--onscreen-frame-rate` 报告：
 - 编辑、环绕、接触、气球按压时实际上屏的 FPS 和超过 33 ms 的帧数；

@@ -193,7 +193,7 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 
 ## 现场验收清单
 
-1. 在获准进行可见验收时打开应用。检查初始选中的气球、检查器的「固定几何中心」以及工具栏的「暂停物理」。分别调整两侧面板的显示状态和宽度，重新打开应用确认恢复。
+1. 在获准进行可见验收时打开应用。检查初始选中的气球、检查器的「固定几何中心」以及窗口顶部按钮条的「暂停物理」。分别调整两侧面板的显示状态和宽度，重新打开应用确认恢复。
 2. 暂停后，添加球体或方块并点选。用移动工具直接拖动物体，或拖动各轴手柄。切到旋转工具后沿各轴圆环拖动。检查器也可输入位置与角度。
 3. 用中键拖动或双指滑动环绕场景，按住Shift再平移，滚轮或捏合缩放。解除气球固定，确认暂停期间保留布置，继续后气球受重力和碰撞影响。重新固定后仍可移动气球。
 4. 暂停时导入双平台USDZ，确认层级、视口点选和检查器一致，并可布置和旋转。将自由气球放在一块平台正上方后继续物理，观察代理接触。
@@ -202,6 +202,6 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 
 ## 需求文档
 
-- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01–58），B区记录阶段判断和技术方案。2026-12-03 起以仓库内文件为准；[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)停在 v0.25。
+- [现行需求](Docs/BalloonBox-Requirements.md)的A区记录用户明确要求与约束（BX-01–60），B区记录阶段判断和技术方案。2026-12-03 起以仓库内文件为准；[Drive原件](https://drive.google.com/file/d/12HosPaETAOC7jWlMMnc-1ogYF8vJHq84/view)停在 v0.25。
 - [变更历史](Docs/BalloonBox-Requirements-History.md)按轮次追加有明确来源的需求变更。[Drive原件](https://drive.google.com/file/d/19y-fZbaFOwQciNeymvIhtrf5LEiwj3qQ/view)停在 v0.25，之后的变更只记在仓库。
 - [待决事项](Docs/Pending-Decisions.md)集中列出需要用户决定、或只能在设备上验收的项。
