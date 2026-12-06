@@ -731,6 +731,14 @@ struct ShellDent: Sendable {
     func crossesItself(wall y: [SIMD3<Double>], base: Base) -> Bool {
         let x = base.drawn, triangles = shell.triangles
         guard y.count == x.count else { return false }
+        let memo = base.cache.selfCandidates
+        if let known = memo.knownCrossing(y) { return known }
+        let crossed = crossesItself(wall: y, rest: x, triangles: triangles)
+        memo.remember(y, crossing: crossed)
+        return crossed
+    }
+
+    private func crossesItself(wall y: [SIMD3<Double>], rest x: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> Bool {
         let moved = triangles.indices.filter { index in
             let s = triangles[index]
             return y[Int(s.x)] != x[Int(s.x)] || y[Int(s.y)] != x[Int(s.y)] || y[Int(s.z)] != x[Int(s.z)]
@@ -1719,6 +1727,9 @@ final class DentCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [Key: Prepared] = [:]
     private var order: [Key] = []
+    /// The wall's contact with itself, shared by every solve at this base (BX-34): what `selfCandidates` keeps depends on the
+    /// base alone (`base.drawn`), never on the props.
+    let selfCandidates = SelfCandidates()
 
     fileprivate func prepared(_ key: Key, make: () -> Prepared) -> Prepared {
         lock.lock()
@@ -1776,8 +1787,9 @@ private struct DentContext {
     let directions: [SIMD3<Double>]
     let loads: [Double]
     let springs: [Double]
-    /// The neighbour list of the wall's contact with itself (BX-53), shared by this context's copies.
-    let selfCandidates = SelfCandidates()
+    /// The neighbour list of the wall's contact with itself (BX-53), shared by this context's copies and by the contexts of
+    /// the base's other solves (`DentCache.selfCandidates`).
+    let selfCandidates: SelfCandidates
     var kappa = 0.0
     /// Whether the elastic Hessian is filtered positive semidefinite (`ShellDent.elastic`): from the first step of a
     /// solve whose unfiltered matrix the factorization refuses (`run`).
@@ -1826,6 +1838,7 @@ private struct DentContext {
         }
         self.model = model
         self.base = base
+        selfCandidates = base.cache.selfCandidates
         self.obstacles = obstacles
         self.bodies = bodies
         var shiftUnknown = [Int](repeating: -1, count: obstacles.count)
@@ -1894,7 +1907,14 @@ private struct DentContext {
         let (_, y) = positions(s)
         let places = placements(s)
         return floorGap(y) > 0 && pairs(y, at: places, limit: ShellDent.reach) != nil && crossings(y, at: places).isEmpty
-            && selfPairs(y, limit: ShellDent.reach) != nil && !model.crossesItself(wall: y, base: base)
+            && selfClear(y) && !model.crossesItself(wall: y, base: base)
+    }
+
+    /// Whether the wall `y` touches itself nowhere (`selfPairs` is not nil), as it was found when a wall bit for bit the
+    /// same was met (`SelfCandidates.known`): the solve that ended at a wall is where the next at its base starts.
+    private func selfClear(_ y: [SIMD3<Double>]) -> Bool {
+        if let known = selfCandidates.knownClear(y) { return known }
+        return selfPairs(y, limit: ShellDent.reach) != nil
     }
 
     /// For each prop the wall at `s` passes into, the move that takes it back out: along the mean outward normal of the
@@ -2155,7 +2175,10 @@ private struct DentContext {
     func selfPairs(_ y: [SIMD3<Double>], limit: Double) -> [SelfPair]? {
         let candidates = selfCandidates.pairs(for: y, limit: limit) { radius in self.buildSelfCandidates(y, radius: radius) }
         let count = candidates.count, chunk = 4096, parts = (count + chunk - 1) / chunk
-        guard parts > 0 else { return [] }
+        guard parts > 0 else {
+            if limit == ShellDent.reach { selfCandidates.remember(y, clear: true, gap: limit) }
+            return []
+        }
         let found = UnsafeMutableBufferPointer<[SelfPair]?>.allocate(capacity: parts)
         found.initialize(repeating: [])
         defer { found.deinitialize(); found.deallocate() }
@@ -2193,9 +2216,13 @@ private struct DentContext {
         }
         var result: [SelfPair] = []
         for part in 0..<parts {
-            guard let pairs = found[part] else { return nil }
+            guard let pairs = found[part] else {
+                if limit == ShellDent.reach { selfCandidates.remember(y, clear: false, gap: nil) }
+                return nil
+            }
             result += pairs
         }
+        if limit == ShellDent.reach { selfCandidates.remember(y, clear: true, gap: result.reduce(limit) { Swift.min($0, $1.distance) }) }
         return result
     }
 
@@ -2208,6 +2235,18 @@ private struct DentContext {
     /// that can come within reach anywhere on the step, so the line search's tries along it take them as candidates
     /// (`SelfCandidates.keep`), as IPC reuses its CCD broad phase, instead of building a list for each.
     private func selfSafeFraction(_ y: [SIMD3<Double>], _ moved: [SIMD3<Double>], within bound: Double) -> Double {
+        // A step too short for any pair to close by four fifths of its gap within the bound is safe as a whole (IPC's
+        // displacement bound): a pair closes by at most the two largest moves together, and none is nearer than the
+        // nearest pair `selfPairs` found within reach at `y` (BX-34); one it did not find is as far as the reach.
+        if let gap = selfCandidates.knownGap(y) {
+            var first = 0.0, second = 0.0, finite = true
+            for m in moved {
+                let length = simd_length(m)
+                guard length.isFinite else { finite = false; break }
+                if length > first { second = first; first = length } else if length > second { second = length }
+            }
+            if finite, 0.8 * gap >= (first + second) * bound * (1 + 1e-9) { return bound }
+        }
         let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn, reach = ShellDent.reach, model = model
         var longest = 0.0, largest = 0.0
         for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
@@ -3280,6 +3319,73 @@ final class SelfCandidates: @unchecked Sendable {
 
     /// The least margin beyond the asked limit a list is built with, metres.
     static let skin = 0.004
+
+    /// What is known of a wall at this base, each a pure function of the wall (and the base), found when one bit for bit the
+    /// same was met (BX-34): whether `selfPairs` at the reach found it clear of itself, how near its nearest pair is (the
+    /// reach when it has none), and whether `crossesItself`.
+    private struct Known {
+        var wall: [SIMD3<Double>]
+        var clear: Bool?
+        var gap: Double?
+        var crossing: Bool?
+    }
+    private let memoLock = NSLock()
+    private var memo: [Known] = []
+    private static let remembered = 8
+
+    /// Whether `a` and `b` hold the same bit patterns (a −0 is not a +0, and a miss is always safe).
+    private static func same(_ a: [SIMD3<Double>], _ b: [SIMD3<Double>]) -> Bool {
+        guard a.count == b.count else { return false }
+        return a.withUnsafeBufferPointer { pa in
+            b.withUnsafeBufferPointer { pb in
+                if pa.baseAddress == pb.baseAddress { return true }
+                for i in 0..<pa.count {
+                    let p = pa[i], q = pb[i]
+                    if p.x.bitPattern != q.x.bitPattern || p.y.bitPattern != q.y.bitPattern || p.z.bitPattern != q.z.bitPattern { return false }
+                }
+                return true
+            }
+        }
+    }
+
+    /// The slot of `y` in the recent walls, with `memoLock` held.
+    private func slot(_ y: [SIMD3<Double>]) -> Int? { memo.firstIndex { Self.same($0.wall, y) } }
+
+    private func update(_ y: [SIMD3<Double>], _ change: (inout Known) -> Void) {
+        memoLock.lock()
+        defer { memoLock.unlock() }
+        if let at = slot(y) {
+            change(&memo[at])
+            return
+        }
+        var made = Known(wall: y)
+        change(&made)
+        memo.append(made)
+        if memo.count > Self.remembered { memo.removeFirst() }
+    }
+
+    func knownClear(_ y: [SIMD3<Double>]) -> Bool? {
+        memoLock.lock()
+        defer { memoLock.unlock() }
+        return slot(y).flatMap { memo[$0].clear }
+    }
+
+    func knownGap(_ y: [SIMD3<Double>]) -> Double? {
+        memoLock.lock()
+        defer { memoLock.unlock() }
+        return slot(y).flatMap { memo[$0].gap }
+    }
+
+    func knownCrossing(_ y: [SIMD3<Double>]) -> Bool? {
+        memoLock.lock()
+        defer { memoLock.unlock() }
+        return slot(y).flatMap { memo[$0].crossing }
+    }
+
+    /// Notes that `selfPairs` at the reach found `y` clear of itself or not, and, if clear, its nearest pair's distance.
+    func remember(_ y: [SIMD3<Double>], clear: Bool, gap: Double?) { update(y) { $0.clear = clear; $0.gap = gap } }
+
+    func remember(_ y: [SIMD3<Double>], crossing: Bool) { update(y) { $0.crossing = crossing } }
 
     private let lock = NSLock()
     private var built: [SIMD3<Double>] = []
