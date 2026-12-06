@@ -105,12 +105,12 @@
 
 ### 4.1 物理膜与拟合
 
-- Round：轴对称 Gent 膜 `InflationMembrane`（`BandMatrix` 求解）；凹陷用的三维膜由 `RoundOpenDent.dentShell` 绕轴转出（64 段，6145 节点，12224 三角形，第 0 圈固定；BB-D38），各气量物理形取轴对称平衡转一周。`--offscreen-shell-check` 对照这份三维膜与轴对称模型。
+- Round：轴对称 Gent 膜 `InflationMembrane`（`BandMatrix` 求解）；凹陷用的三维膜由 `RoundOpenInflation.dentShell`（`RoundOpenDent.swift` 里的扩展）绕轴转出（64 段，6145 节点，12224 三角形，第 0 圈固定；BB-D38），各气量物理形取轴对称平衡转一周。`--offscreen-shell-check` 对照这份三维膜与轴对称模型。
 - Donut、Treble：三维膜 `InflationShell`（`equilibrium`），拟合在 `ShellOpenFit`，缓存 `ShellOpenCache`（`derivation = 12`；改了拟合、表或画法要升推导号，只改画法的旧版本列为可重画）。`BBOX_SHELL_CACHE=off` 每次重拟合（1.5–3 分钟），绝对路径则读写该文件夹；跨进程对照时两边用同一设置。同一版本两次全新拟合结果可不同（BB-D44：Gent 极限 144.7、145.6），不要拿两次全新拟合的差当作代码改动的效果。
 
 ### 4.2 画出形（不受压时）
 
-- Round：`CommonNeck`（颈部统一到 Donut、Treble 的认可形，BB-D43）；P→Normal、Normal→MAX 都是画出节点按体积立方根直线移动（`RoundOpenInflation.displayedNodes`，BB-D62），颈部按长度比例混合（BB-D45 ②）。凹陷画法 `RoundOpenDent.dentedMesh`：节点位移按 Catmull–Rom 插到画出网格，留在盒、球内的画出顶点推到面外 0.01 mm。
+- Round：`CommonNeck`（颈部统一到 Donut、Treble 的认可形，BB-D43）；P→Normal、Normal→MAX 都是画出节点按体积立方根直线移动（`RoundOpenInflation.displayedNodes`，BB-D62），颈部按长度比例混合（BB-D45 ②）。凹陷画法 `RoundOpenInflation.dentedMesh`（同在 `RoundOpenDent.swift`）：节点位移按 Catmull–Rom 插到画出网格，留在盒、球内的画出顶点推到面外 0.01 mm。
 - Donut、Treble：`ShellOpenDisplay`（BB-D44 的 `eyeStart`、`opened`、`settled`、`bridgesSettled`、`sidesRepaired`、`slid`；BB-D51 的基形加细节路径与 `untangled`），颈部光顺 `ShellOpenNeck`（BB-D45 ①）。
 - 不受压时颈部按 BX-44 认可形画出，长期改由物理决定（BX-53、待决 18）。
 
@@ -152,24 +152,24 @@ Progress「接续方式」列的顺序：①Treble 顶着方块的外形（已�
 
 ### ③ 腔内自由网格道具贴墙时的刚性步（BX-50 余项）
 
-进行中，以 Progress 最新条目为准。截至 `a1a1079`：所改各段已减 44–55%（3.2 节），每帧仍 13–36 ms；边越墙的线段求交已交给子任务（要求不改所得接触）。
+进行中，以 Progress 最新条目为准。截至 `a1a1079`：所改各段已减 44–55%（3.2 节），每帧仍 13–36 ms；边越墙的线段求交当时交给子任务（要求不改所得接触），其后已合入（`332d67a`，合入 `826457b`，见 3.2 节）。
 
 - 目标：贴墙时每帧主线程接近 8.3 ms（120 Hz）；所得接触逐位不变。
 - 入口：`PropRigidDynamics.insideContacts` 内的 `meshInside`、`measure`、`InsideMeshCache`；`ImportedRigidContact.vertexIndices`、`visitSourceFaces`；`MeshProximity`。
-- 下一步：等边求交子任务的结果合入后，按 Progress 剩余占比（叶下行约 20%、射线奇偶约 10%、测距约 8%）选下一段；Progress 提到的结构改动（墙不变时跨子步保留列表）未做，会动缓存失效条件，要按 3.2 节同法做影子核对。
+- 下一步：边求交已合入，按 Progress 剩余占比（叶下行约 20%、射线奇偶约 10%、测距约 8%）选下一段，做法见 3.2 节末；Progress 提到的结构改动（墙不变时跨子步保留列表）未做，会动缓存失效条件，要按 3.2 节同法做影子核对。
 - 验证：带环面跑 `--offscreen-round-open-check`、`--offscreen-shell-open-check`（Donut、Treble 两包），影子副本记每遍接触失配数；另跑 `--offscreen-prop-rigid-interaction-check <Round 交接包>`，腔内方块与球的数字应与 BB-D48 相同（方块落下 71.6 mm、离内壁 0.0076 mm、穿墙 0）。每帧毫秒用同进程新旧并跑比例。
 - 坑：BX-50 方块各项不经网格代码，但会因时序在不同版本上随机失败（Progress 记录：同晚只带①的版本在 Round 只有新版未过、在 Treble 只有旧版未过）；不要据此判定改动有害或无害。
 
 ### ④ BX-50 方块偶发离开腔
 
-进行中，以 Progress 最新条目为准。截至 `a1a1079`：原因未查明，只有读代码得到的一个候选，未验证、未改代码。
+进行中，以 Progress 最新条目为准。截至 `a1a1079`：原因未查明，只有读代码得到的一个候选，未验证；工作分支未改代码（其后写好的改法在未合入分支，见下一步 2）。
 
 - 目标（BX-50 原话）：物体在气球内部时完全放气，气球「包裹住物体，然后也需要能正常再次充气或局部充气，过程中也需要能正常进行物理交互」。验收：三族检查 `BX-50:` 各项通过，腔内道具每帧都在腔内、穿墙帧 0，含撤回、重做、存档重开、暂停中拖动。
 - 已见现象：Round（原代码，9 帧穿墙）、Treble（0 帧穿墙、离放置处 294 mm）各一次，都在「撤回重做后充回 Normal」；带追踪的诊断版这一段重复 14 次未再现。另有 BB-D64 杠杆 2a 构建上 Round 三次中两次方块跑出（离原位 355–396 mm），合入 BX-50 发布规则后未再现。
 - 候选（Progress「BX-50 方块偶发离开腔：读代码得到的一个候选」）：`isInside` 每帧按射线奇偶重新判定，不保留上一帧；放空或刚充回时墙皱在方块周围，若某处自接触没完全分开，墙片自身重叠，射线多数一次，读作外侧，这一帧方块按外侧接触沿外法线一帧推出墙外，因而可以没有穿墙帧。
 - 下一步：
   1. 核对：诊断副本里对已在腔内的道具每帧记录判定，记下由内变外的帧与当时射线的交点数。重复跑撤回重做那一段，直到再现或给出次数。
-  2. 这一步的改法已写好，在分支 `claude/side-carry-wip`（`f534015`，没编译过）：`PropRigidDynamics.WallSides` 按（道具，墙）记侧别与物质点，`isInside(_:inflatable:after:)` 只在该点自己的路径穿墙时改侧别，`SceneState` 在输入位姿、撤回、重做、重开时丢弃记录。先合到工作分支并构建，不要重写。若属实，借鉴连续碰撞里「侧别随时间延续」：上一帧在内的道具，除非中心这一帧确实穿过墙（中心位移线段与墙求交），否则仍判在内。凹陷求解一侧（`ShellDent.enclosed` 的缠绕数，BB-D47 ②）与刚体侧须仍共用同一结论（BB-D52 ②）。
+  2. 这一步的改法已写好，在分支 `claude/side-carry-wip`（`f534015`，没编译过）。下面的 `WallSides` 等名字只在该分支上，工作分支里搜不到：`PropRigidDynamics.WallSides` 按（道具，墙）记侧别与物质点，`isInside(_:inflatable:after:)` 只在该点自己的路径穿墙时改侧别，`SceneState` 在输入位姿、撤回、重做、重开时丢弃记录。先合到工作分支并构建，不要重写。若属实，借鉴连续碰撞里「侧别随时间延续」：上一帧在内的道具，除非中心这一帧确实穿过墙（中心位移线段与墙求交），否则仍判在内。凹陷求解一侧（`ShellDent.enclosed` 的缠绕数，BB-D47 ②）与刚体侧须仍共用同一结论（BB-D52 ②）。
   3. 交叉操作（BX-21）：撤回、重做、跳转历史、存档重开、缺件重新关联、暂停中拖动、导入新道具、道具解除固定时，「上一帧侧别」从哪里来要明确（不能从历史快照外带来过期状态）。
 - 验证：三族检查各跑多次、记每次负载；只看 `BX-50:` 行与「穿墙帧」「在腔内」的数字。一次通过不算修好（14 次未再现的前例）。
 - 何时停：若延续侧别会让真正被挤出墙外的道具被错误留在「腔内」，属行为取舍，写进待决事项。
@@ -184,14 +184,14 @@ Progress「接续方式」列的顺序：①Treble 顶着方块的外形（已�
 
 ### 版本内有边界的其他物理项
 
-- Round 深压 200 mm 时画出网格低于地面 0.2 mm：进行中，以 Progress 最新条目为准。截至 `a1a1079` 未处理。Progress 记录的原因：求解节点在地面上，细分后的画出面略低（Round 的画出由 `RoundOpenDent.dentedMesh` 用 Catmull–Rom 插值；该函数只把留在盒、球内的顶点推出 0.01 mm，不看地面）。来源：`--offscreen-round-open-check` 的 Normal 下按深一段，报告每级一行 `… lowest drawn point %.1f mm above the floor …`（`RoundOpenInflationCheck.swift`），200 mm 一级读数为 −0.2；该检查目前不把它判为失败（Progress 记为「未处理」）。修改画出时注意 BX-59（不跳变）、视口 0.2 s 过渡、以及接触面仍取求得的墙。
+- Round 深压 200 mm 时画出网格低于地面 0.2 mm：进行中，以 Progress 最新条目为准。截至 `a1a1079` 未处理。Progress 记录的原因：求解节点在地面上，细分后的画出面略低（Round 的画出由 `RoundOpenInflation.dentedMesh` 用 Catmull–Rom 插值；该函数只把留在盒、球内的顶点推出 0.01 mm，不看地面）。来源：`--offscreen-round-open-check` 的 Normal 下按深一段，报告每级一行 `… lowest drawn point %.1f mm above the floor …`（`RoundOpenInflationCheck.swift`），200 mm 一级读数为 −0.2；该检查目前不把它判为失败（Progress 记为「未处理」）。修改画出时注意 BX-59（不跳变）、视口 0.2 s 过渡、以及接触面仍取求得的墙。
   - 22:40 更新：分支 `claude/floor-keep-wip`（`12222f4`，基于 `f51483e`）有一版未验证的改法。
     - 原因推测：Catmull–Rom 在壁从地面翘起处越过节点下探，约为相邻节点抬起量的 1/14–1/16；内壁沿用未凹偏移，倒伏后也可能低于外壁。
     - 改法：`dentedMesh(…, floor:)` 在避开道具后，把离地 0.05 mm 以下的移动顶点平滑抬进 0.01–0.05 mm 带内，只用于按地面求解的凹陷。检查在任一深压步画出壁低于地面时判失败。
     - 下一步：低负载（< 50）下在合并后的树上 `git merge claude/floor-keep-wip`，构建后跑一次 `--offscreen-round-open-check`，只看 200 mm 一级的 `lowest drawn point` 是否 ≥ 0.0，以及有无新失败项。高负载下按深 80 mm 起求解只有 3–4 次迭代，到不了 200 mm，不要在高负载下据此下结论。
     - 停下的信号：抬起带的参数改到第三次；或要把同一抬起加到悬垂（`wrapped`）和重开的墙上。此时停下，改为在求解侧加更细的地面障碍，或记入待决。
 - 自由方块落在顶上、拖动刷新率：见 ②。
-- Donut、Treble 首次导入要拟合 1.5–3 分钟（有缓存时十几秒），已有进度提示。
+- Donut、Treble 首次导入要拟合 1.5–3 分钟（有当前推导号的缓存时不到 1 秒；只有旧推导号的缓存时只重画，约十几秒），已有进度提示。
 
 ## 6. 验证
 
@@ -208,7 +208,7 @@ out="$(mktemp -d)"
 "$app" --offscreen-action-history-check ContactPads.usdz depth.heic
 ```
 
-- 交接包是用户提供的 `Docs/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip`、`Docs/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip`、`Docs/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip`，不入 Git。腔内网格道具 Progress 用的是闭合环面（3584 三角形）；其生成方式本指南未核对。素材与输出放项目外。
+- 交接包是用户提供的 `Docs/BalloonBox-Round-v11-OPEN-Physics-Handoff-20261204.zip`、`Docs/BalloonBox-Donut-D20-v5-OPEN-Physics-Supplement-20261204.zip`、`Docs/BalloonBox-Treble-OPEN-Physics-Supplement-20261204.zip`，不入 Git。腔内网格道具 Progress 用的是闭合环面（3584 三角形）；它的生成方式没有记录，参数、本机副本位置和代用办法见 Testing-Guide「测试素材」表的 torus 一行。素材与输出放项目外。
 - 结果：`round-open-check.md`、`shell-open-check.md`、`shell-check.md` 末行为 `Result: pass` 或 `Result: FAIL — <各项>`。`--offscreen-prop-rigid-interaction-check` 在终端打印「Inside the Round's Normal wall, a free … fell … mm … frames crossing the wall 0.」等行。
 - 参数全表见 Testing-Guide「命令参数一览」。
 

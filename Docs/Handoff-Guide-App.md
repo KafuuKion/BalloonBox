@@ -3,7 +3,7 @@
 写于 2026-12-06 晚。依据：`claude/audit-and-dev` 的 `25b23a4`；主工作树 `Docs/Progress.md` 里当时还没提交的三条记录（VRM 法线贴图、VoiceOver 补缺、物理代码审查）；`git log --all`。
 
 - 物理部分见 [物理交接指引](Handoff-Guide-Physics.md)，包括充放气气球、凹陷、接触和 BX-34／49／50／57／60。本文不重复。
-- 本文的状态说法都注明出处：Progress 的行号或条目名、需求 B 区的 BB-D 行，或源码位置。行号以写作时为准，之后会移动，按条目名搜索即可。
+- 本文的状态说法都注明出处：Progress 的条目名、需求 B 区的 BB-D 行，或源码里的函数和类型名。按名字搜索即可。（2026-12-07 清理：原引 Progress 行号和源码行号，行号随编辑移动，已改为条目名和符号名；第 6 节保留原样。）
 - 本文与 Progress 或 B 区冲突时，以那两处为准。把出入记进 Progress，不要改本文了事。
 
 **未合入的分支（已推送到 origin，开工前先看）**：2026-12-06 晚收口时留下四个分支，都未经验证、未合入。完整说明见 Progress「接续方式」。
@@ -34,14 +34,14 @@
     - 方法或改动。
     - 结果：命令、输入、负载、数字。
     - 「未做与边界」。
-    - 格式照主工作树 Progress 末尾「VRM 法线贴图（BX-07……）」那条。
-- 证据分三级（Progress 第 6 行）：「离屏」是诊断版的隐藏窗口，「前台」是 `--onscreen-*` 的可见窗口，「实机」是用户本人看过或用过。三者不混用。「通过」只指某条命令以退出码 0 结束。
+    - 格式照 Progress「VRM 法线贴图（BX-07……）」那条。
+- 证据分三级（Progress「2026-12-06 里程碑版本」一节的「验证层」）：「离屏」是诊断版的隐藏窗口，「前台」是 `--onscreen-*` 的可见窗口，「实机」是用户本人看过或用过。三者不混用。「通过」只指某条命令以退出码 0 结束。
 - 没上屏，就不写「流畅」；没经人眼，就不写「观感正确」。
 
 ### 1.2 Git
 
 - 只在 `claude/audit-and-dev` 或从它分出的分支上工作。每个提交都要能构建、不破坏现有功能（Progress「接续方式」）。
-- 每个里程碑推送一次工作分支，用户已授权（Progress 第 109 行）。不要 force-push，不要 rebase 已推送的提交，不要自己合入 `main`。
+- 每个里程碑推送一次工作分支，用户已授权（Progress「2026-12-03 08:00 起：用户授权每个里程碑后直接推送……」一条）。不要 force-push，不要 rebase 已推送的提交，不要自己合入 `main`。
 - 子任务在独立 worktree 里做，完成后由主会话用 `git merge --no-ff` 合入，现有历史都这样做，如 `5333160`、`96b39be`。
 - 提交信息用英文祈使句，括号里写需求号和 BB-D 号，照 `git log` 的样子。
 - 不提交构建物、截图、夹具输出、资产原件和大文件（AGENTS.md）。`Docs/BalloonBox-Test-VRM-Handoff/`、各交接包 zip 和 `Docs/WidePad_r866.usdz` 在本机已排除在 Git 外，不要 `git add -f`。
@@ -59,10 +59,10 @@
 - 构建命令见 Testing-Guide 第 1 节：
   - 诊断版：`BBOX_OFFSCREEN=1 BBOX_CONFIGURATION=release bash Scripts/build_app.sh`
   - 发布版：`bash Scripts/build_app.sh`
-- 本机只有 Command Line Tools。`build_app.sh` 自带 SDK 回退（Progress 第 91 行），不要改它的 SDK 逻辑。
+- 本机只有 Command Line Tools。`build_app.sh` 自带 SDK 回退（Progress「当前接续」开头「构建：本机只有 Command Line Tools……」一条），不要改它的 SDK 逻辑。
 - 每个计时数字旁都写负载：运行前后各跑一次 `uptime`。负载高时，只报同进程比例和不随负载变的计数，如像素差、凹深、失配数（Testing-Guide「在负载下计时」）。
 - 带时限的检查失败时，先原样重跑一次。仍失败再查代码。重跑通过也要在记录里写「第一次未过」（Testing-Guide「带时限、高负载下可能不过的检查」）。
-- 只跑改动需要的检查。全量回归只在里程碑前、低负载时做。12-06 那次在负载 59–245 下跑了一小时，3 项未过都是时序项（Progress 第 44、77 行）。
+- 只跑改动需要的检查。全量回归只在里程碑前、低负载时做。12-06 那次在负载 59–245 下跑了一小时，3 项未过：Round、Treble 充放气是时限项和 BX-50 腔内方块，`--offscreen-shell-check` 是突跳配对的检查口径，其后各自处理（Progress「离屏全量回归（2026-12-06 16:31–17:31，基于 `49e97be`）」）。
 - 先用离屏 `--offscreen-*`。只有离屏测不到的才上前台 `--onscreen-*`，如真实指针、焦点环、上屏帧率。本机每分钟自动移动一次鼠标，前台偶发失败先重跑（Testing-Guide 第 4 节）。
 - 声称「结果不变」时，用同进程新旧并算、逐位比较（Testing-Guide「优化前后对照」），不拿两次运行的数字目测。
 - 负载约 300 时（写本文时就是）：可以构建，可以跑不计时的检查（逐像素比较、退出码），用 `nice -n 10` 减少干扰，法线贴图那次就是这样跑的。所有计时和帧率结论推迟。
@@ -83,7 +83,7 @@
 - 不为这条另起大调研、测试矩阵或全项目回溯。给子任务派活时也沿用这条。
 - 项目里已有的先例，可照它们的格式写 BB-D 行和 Progress：
   - 保存前提交正在键入的值：照 NSEditor `commitEditing`（Progress「保存、关窗、退出、打开项目和操作历史先提交……」）。
-  - 撤回、重做、跳转后断开视角合并：照 macOS 文本编辑（Progress 第 107 行）。
+  - 撤回、重做、跳转后断开视角合并：照 macOS 文本编辑（Progress「诊断版改用独立标识 `local.balloonbox.offscreen`……」一条）。
   - 灯光列表 ⌫：照 Finder（待决 11）。
   - 尺寸框：照 Blender N 面板的 Dimensions 和 Unity Inspector（BB-D41）。
   - 替换项目前问「保存／不保存／取消」：照 macOS 文稿惯例（待决 1）。
@@ -92,7 +92,7 @@
 
 ### 1.7 子 agent
 
-- 上限有三种说法：BX-13 写每会话最多 16 个；Progress 第 118 行写「同时最多 2 个（用户指示，永久）」；本机会话记忆写「同时 4–5 个」。按最紧的那个办，开新 agent 前先问主会话。
+- 上限有三种说法：BX-13 写每会话最多 16 个；Progress「2026-12-03 约 11:40 额度中断……」一条写「同时最多 2 个（用户指示，永久）」；本机会话记忆写「同时 4–5 个」。按最紧的那个办，开新 agent 前先问主会话。
 - 每个子任务用独立 worktree，写入范围互不重叠。简单任务用较小的模型。
 
 ## 2. 应用地图
@@ -106,7 +106,7 @@
 | 应用、菜单与撤回命令 | `BalloonBoxApp.swift`、`WorkspaceUndoCommands.swift` | |
 | 主视图、检查器、场景列表 | `WorkspaceView.swift`（约 2400 行） | 数值框、改名、尺寸框（BB-D41） |
 | 悬浮面板与按钮条 | `WorkspacePanels.swift` | 整窗渲染区（BB-D42） |
-| 3D 视口 | `SceneViewport.swift`（约 4200 行） | RealityKit `WorkspaceARView`；点选、操控轴、悬停高亮（BB-D40）；拖动时直接改实体、不经 SwiftUI（Progress 第 106 行） |
+| 3D 视口 | `SceneViewport.swift`（约 4200 行） | RealityKit `WorkspaceARView`；点选、操控轴、悬停高亮（BB-D40）；拖动时直接改实体、不经 SwiftUI（Progress「编辑掉帧第一轮已合入」一条） |
 | 场景状态 | `SceneState.swift`（约 5200 行） | 物体、固定、暂停、穿模判定，也是物理入口；改动前先看物理指引 |
 | 导航 | `WorkspaceNavigationInput.swift`、`WorkspaceMouseNavigation.swift`、`WorkspaceNavigationSettings.swift` | Blender／Maya／自定义预设（BB-D40），⌥＋左键按住充放气（BX-51） |
 | 相机与命名视角 | `WorkspaceCameraControls.swift`、`WorkspaceCameraHistory.swift`、`WorkspaceCameraViewsMenu.swift` | |
@@ -121,7 +121,7 @@
 | 场景数据模型 | `SceneDocument.swift` | Codable；格式见 `Docs/Scene-Document.md` |
 | 文件读写 | `SceneProjectFile.swift`、`ProjectAttachmentArchive.swift` | `.bbproj` 是单文件分帧：预览、场景 JSON、原图，与 Quick Look 共用 |
 | 预览图 | `ProjectPreviewSnapshot.swift`、`WorkspaceProjectPreview.swift` | |
-| 保存动作 | `SceneDocumentPanels.swift` | 覆盖、权限、umask、`RENAME_EXCL` 回退规则见 BB-D18 和 Progress 第 103 行 |
+| 保存动作 | `SceneDocumentPanels.swift` | 覆盖、权限、umask、`RENAME_EXCL` 回退规则见 BB-D18 和 Progress「项目保存与打开 7 项已合入」一条 |
 | 操作历史 | `ProjectActionHistory.swift`、`HistorySnapshot.swift`、`WorkspaceHistoryEditing.swift`、`WorkspaceHistorySlider.swift`、`ProjectHistoryPanel.swift` | 规则见 `Docs/Action-History.md`；只改视角的行只恢复相机，物理照常运行 |
 
 保存、关窗、退出、打开项目和打开操作历史之前，都先提交正在键入的值（Progress 中这一条和随后两条）。新增会读数值框的动作也要走这一步。
@@ -191,29 +191,29 @@
 
 ### 3.1 VRM 法线贴图：轻量预览（CPU 光栅与 GPU 预览）
 
-**现状**：写实的 CPU 与 GPU 路径已用上法线贴图（`bceddc3`，合入为 `5333160`），轻量预览两条路径都还没有。出处：主工作树 Progress「VRM 法线贴图」的「未做与边界」；里程碑第 25 行。
+**现状**：写实的 CPU 与 GPU 路径已用上法线贴图（`bceddc3`，合入为 `5333160`），轻量预览两条路径都还没有。出处：Progress「VRM 法线贴图」的「未做与边界」；里程碑「版本内有边界」的 BX-07 一行。
 
 **可复用的部件**：
-- 材质：`PhotoMaterial.normalMap`（纹理与 `scale`）和 `PhotoMaterial.mappedNormal(_:tangent:attributes:)`（`PhotoMaterial.swift:446`）。描边外壳没有法线贴图时，它返回 nil。
+- 材质：`PhotoMaterial.normalMap`（纹理与 `scale`）和 `PhotoMaterial.mappedNormal(_:tangent:attributes:)`（`PhotoMaterial.swift`）。描边外壳没有法线贴图时，它返回 nil。
 - 切线：
-  - `PhotoMesh.shadingTangents(texCoord:)`（`PhotoProjection.swift` 约 130–165 行）。有 `TANGENT` 就用；没有时由 UV 推导，手性记在 w。
-  - 物体的世界切线（同文件约 232–240 行），随物体的朝向和尺寸转。
+  - `PhotoMesh.shadingTangents(texCoord:)`（`PhotoProjection.swift`）。有 `TANGENT` 就用；没有时由 UV 推导，手性记在 w。
+  - 物体的世界切线 `PhotoObject.worldTangents()`（同文件），随物体的朝向和尺寸转。
 - GPU：
   - 记录字段：`ObjectRecord.tangents`、`MaterialRecord.normalTextures` 与 `normalMap`。
-  - 共享函数 `mappedNormal()`（`PhotoGPUShader.swift:966`）。
+  - 共享函数 `mappedNormal()`（`PhotoGPUShader.swift`）。
   - 数据纹理经 `rgba8Unorm` 视图按数据取样，与 CPU 的 `sampleData` 一致。
 
 **推荐做法**：两条路径在同一个提交里改完。只改一条，CPU 与 GPU 的对照检查就会失败。
 
-1. **CPU 光栅**（`PhotoProjection.rasterizeMaterial`，`PhotoProjection.swift:653`）：
-   - 顶点和插值出的 `localNormal` 都在相机空间。相机基是左手系（同文件约 834 行的注释）。
-   - 给 `rasterizeMaterial` 加三个顶点切线的参数，形式同 `sourceNormals`。调用方（约 830–850 行）从物体的世界切线取值。
+1. **CPU 光栅**（`PhotoProjection.swift` 里 `rasterizePhotoObjects` 的嵌套函数 `rasterizeMaterial`）：
+   - 顶点和插值出的 `localNormal` 都在相机空间。相机基是左手系（`rasterizePhotoObjects` 里调用 `rasterizeMaterial` 之前「The camera basis is left-handed」一段注释）。
+   - 给 `rasterizeMaterial` 加三个顶点切线的参数，形式同 `sourceNormals`。调用方（同在 `rasterizePhotoObjects`，那段注释之后）从物体的世界切线取值。
    - **手性**：左手相机基里的 `cross(n, t)` 与右手世界里方向相反。推荐把插值法线和切线放在世界空间，调用现成的 `PhotoMaterial.mappedNormal` 算出扰动法线，再转到相机空间。这样不必自己处理符号。另一种做法是在相机空间计算，并把 w 乘以 −1（相机基行列式为 −1）。不论用哪种，都在注释里写明。
-   - 扰动放在 `localNormal` 按 `faceNormal`、`facingNormal` 定向之后，描边外壳取反之前。背面按 glTF 把整组切线框取反；写实路径已这样做，照抄（`PhotoTransmission.swift` 约 1084 行）。
+   - 扰动放在 `localNormal` 按 `faceNormal`、`facingNormal` 定向之后，描边外壳取反之前。背面按 glTF 把整组切线框取反；写实路径已这样做，照抄（`PhotoTransmission.swift` 的 `materialSample` 里「glTF negates the whole tangent frame on a back face」一段）。
 2. **GPU 预览**（`PhotoGPUPreview.swift`、`PhotoGPUPreviewShader.swift`）：
-   - `RasterGeometry`（约 44–57、443 行）目前没有切线缓冲。照 `PhotoGPU.swift` 写实路径的 `tangents`（约 348–373、429 行）上传一份，并在填 `ObjectRecord` 的地方（约 747 行，`normals:` 旁边）填上 `tangents`。
-   - 预览的材质记录（`PhotoGPUPreview.swift:712`）照写实路径（`PhotoGPU.swift:674`）填 `normalTextures` 和 `normalMap`。
-   - 在 `previewMaterialSample`（`PhotoGPUPreviewShader.swift:193` 起）里，`localNormal` 定好之后调用共享的 `mappedNormal`。这个函数已经构造了 `Scene s`，正是为了调用共享函数。
+   - `RasterGeometry`（类的字段，以及建它的 `geometry(for:key:previous:)`）目前没有切线缓冲。照 `PhotoGPU.swift` 写实路径的 `tangents`（`PhotoGPUGeometry.tangents` 与 `WorldGeometry.tangents`）上传一份，并在 `prepareDraws` 填 `GPUObjectRecord` 的地方（`normals:` 旁边）填上 `tangents`。
+   - 预览的材质记录（`PhotoGPUPreview.prepareDraws` 里的 `GPUMaterialRecord`）照写实路径（`PhotoGPU.prepareScene` 里的同一记录）填 `normalTextures` 和 `normalMap`。
+   - 在 `previewMaterialSample`（`PhotoGPUPreviewShader.swift`）里，`localNormal` 定好之后调用共享的 `mappedNormal`。这个函数已经构造了 `Scene s`，正是为了调用共享函数。
    - 预览法线经 `previewViewNormal` 转到视空间，切线也要做同样的转换，手性规则同第 1 步。
 3. 没有法线贴图的材质必须走原来的算式。GPU 侧的 `m.normalTextures.x < 0` 已经提前返回，CPU 侧同样要提前返回。
 
@@ -221,7 +221,7 @@
 - 无贴图时输出不变：`"$app" --offscreen-vrm-photo-check <合成夹具目录> "$out"`，6 张人物帧与改前构建逐字节相同。这组 MToon 夹具没有法线贴图。
 - 有贴图时 CPU 与 GPU 一致：上次的夹具在项目外，已不在。建议在 `Experiments/VRMProbe/` 加一个生成脚本，与现有的 `make_*.py` 同类，只生成测试输入，不编进应用。内容：0.8 m 的 MToon 面板，256 px 法线贴图上有四个球面凸起；用一个开关选择带不带 `TANGENT`。然后跑：
   `"$app" --offscreen-photo-gpu-check "$out" round.usdz --vrm bump.vrm --lightweight --only preview-vrm-bump --previews-only`
-  轻量场景名是 `preview-vrm-<文件名>`，写实是 `vrm-<文件名>`（`PhotoGPUCheck.swift:436`）。
+  轻量场景名是 `preview-vrm-<文件名>`，写实是 `vrm-<文件名>`（`PhotoGPUCheck.vrmScenario`）。
 - 看图：凸起左上亮、右下暗，与光向一致。写实那次的判读也是这样。
 
 **已试或已否**：写实路径已做。轻量预览没有被否决，只是因为「MToon 分段明暗下影响较小」排在后面（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」）。
@@ -233,10 +233,10 @@
 
 ### 3.2 VRM 法线贴图：3D 工作区（RealityKit）
 
-**现状**：工作区里的人物用 RealityKit `PhysicallyBasedMaterial`，不用法线贴图，也不画描边（里程碑第 25 行；`VRMWorkspaceEntity.makeMaterial`，`VRMWorkspaceEntity.swift:404`）。
+**现状**：工作区里的人物用 RealityKit `PhysicallyBasedMaterial`，不用法线贴图，也不画描边（里程碑「版本内有边界」的 BX-07 一行；`VRMWorkspaceEntity.makeMaterial`）。
 
 **推荐做法**：
-1. 给 `VRMWorkspaceEntity.Vertex`（第 13 行）加切线和副切线，并在 `LowLevelMesh` 的顶点布局里加 `.tangent`、`.bitangent` 语义。RealityKit 的法线贴图要靠这两个属性。
+1. 给 `VRMWorkspaceEntity.Vertex` 加切线和副切线，并在 `LowLevelMesh` 的顶点布局里加 `.tangent`、`.bitangent` 语义。RealityKit 的法线贴图要靠这两个属性。
    - 切线来源复用 `PhotoMesh.shadingTangents`，与摄影保持同一份推导。
    - 副切线取 `cross(n, t) × w`。按 RealityKit 的坐标系核对一次方向。
 2. 在 `makeMaterial` 里设 `material.normal = .init(texture:)`，纹理经 `nativeTexture` 按数据语义（非 sRGB）载入。
@@ -248,17 +248,17 @@
 
 ### 3.3 MToon 明暗偏移贴图（1.0 `shadingShiftTexture`、0.x `_ShadingGradeTexture`）
 
-**现状**：未做（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」，以及主工作树「VRM 法线贴图」）。现在只读 `shadingShiftFactor`（`VRMDocument.swift` 约 622–652、1308 行），`PhotoMaterial.Toon.shift` 是常数。原记录写着「需按线性数据取样，GPU 目前按颜色贴图取」。法线贴图的提交已经加了按数据取样的视图，现在可以直接复用。
+**现状**：未做（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」，以及「VRM 法线贴图」）。现在只读 `shadingShiftFactor`（`VRMDocument.swift`：解码在 `VRMSource.Material.Extensions.Toon`，取用在 `VRMGeometryReader.material(_:)`），`PhotoMaterial.Toon.shift` 是常数。原记录写着「需按线性数据取样，GPU 目前按颜色贴图取」。法线贴图的提交已经加了按数据取样的视图，现在可以直接复用。
 
 **推荐做法**（依据：`VRMC_materials_mtoon` 1.0 规范，仓库提交 `c24d76d`，BB-D60 已在用）：
 1. 解析：
    - 1.0 读 `shadingShiftTexture` 的 `index`、`texCoord`、`scale`。
-   - 0.x 读 `_ShadingGradeTexture`，与现有的 0.x MToon 读取放在一起（`VRMDocument.swift` 约 1300–1500 行）。
+   - 0.x 读 `_ShadingGradeTexture`，与现有的 0.x MToon 读取放在一起（`VRMDocument.swift` 里 `VRMGeometryReader` 的 `material(_:)`、`legacyMToon(at:)`、`legacyRim(_:)` 一带）。
    - 0.x 的「grade」与 1.0 的「shift」语义不同。先读 UniVRM 从 0.x 迁移到 1.0 的转换代码，确认换算方法，写进 BB-D 行。不要凭印象写。
-2. 在 `PhotoMaterial.Toon` 里加 `shiftTexture: PhotoTexture?` 和 `shiftScale`。`sample(attributes:illumination:brightness:)`（`PhotoMaterial.swift:391`）里的 `shifted` 改为 `illumination + toon.shift + shiftTexture.sampleData(uv).x * shiftScale`。必须用 `sampleData`（数据），不能用 `sample`（颜色）。
+2. 在 `PhotoMaterial.Toon` 里加 `shiftTexture: PhotoTexture?` 和 `shiftScale`。`PhotoMaterial.sample(attributes:illumination:brightness:)` 里的 `shifted` 改为 `illumination + toon.shift + shiftTexture.sampleData(uv).x * shiftScale`。必须用 `sampleData`（数据），不能用 `sample`（颜色）。
 3. GPU：
-   - 给 `MaterialRecord` 加一个纹理槽和一个系数：Metal 侧在 `PhotoGPUShader.swift:77`，Swift 侧 `GPUMaterialRecord` 在 `PhotoGPU.swift:235`。
-   - 写实和预览各填一次（`PhotoGPU.swift:674`、`PhotoGPUPreview.swift:712`）。
+   - 给 `MaterialRecord` 加一个纹理槽和一个系数：Metal 侧是 `PhotoGPUShader.swift` 的 `struct MaterialRecord`，Swift 侧是 `PhotoGPU.swift` 的 `GPUMaterialRecord`。
+   - 写实和预览各填一次（`PhotoGPU.prepareScene`、`PhotoGPUPreview.prepareDraws`）。
    - 取样走法线贴图用的同一个数据视图。
    - 同步改四处：写实 CPU、写实 GPU、轻量 CPU、轻量 GPU。
 4. **结构体布局**：Swift 与 Metal 两侧的记录必须同尺寸、同顺序。12-04 曾因步长不符（Swift 48 字节，着色器 32 字节）读错位置、越界退出，见 Progress「BX-41 第五阶段」的「修过的问题」。加字段后，在渲染开始前核对 `MemoryLayout<GPUMaterialRecord>.stride`。项目里已有核对布局的先例，照做。
@@ -271,20 +271,20 @@
 
 ### 3.4 `KHR_texture_transform`
 
-**现状**：未做（同上）。`VRMDocument.TextureReference` 只有 `index` 和 `texCoord`（`VRMDocument.swift:602–605`）。
+**现状**：未做（同上）。`VRMSource.TextureReference`（`VRMDocument.swift` 里的私有类型）只有 `index` 和 `texCoord`。
 
 **推荐做法**：
 1. 解析：`TextureReference` 和 `NormalTextureReference` 读 `extensions.KHR_texture_transform` 的 `offset`、`rotation`、`scale`、`texCoord`。扩展里的 `texCoord` 优先于外层。
-2. CPU：在 `PhotoTexture` 里加一个 2×3 变换，默认为单位变换。在 `sample` 与 `sampleData`（`PhotoMaterial.swift:201`、`222`）里先做变换再 wrap，矩阵顺序照 glTF 扩展规范。这样所有按 UV 取的贴图都在这一处改完。MatCap 按视空间法线取样，不受影响。
-3. GPU：`TextureEntry`（`PhotoGPUShader.swift:111`）现在只有纹理和采样器。把变换放进 `TextureEntry`，每张纹理一份，所有着色器共用的取样入口只改一处。
-4. MToon 0.x 的 `_MainTex_ST` 在 `vectorProperties`（`VRMDocument.swift` 约 826–838 行）。它作用于哪些贴图，1.0 MToon 是否让其他贴图沿用基础色的变换，都先读规范原文和 UniVRM 的实现，依据写进 BB-D 行。
+2. CPU：在 `PhotoTexture` 里加一个 2×3 变换，默认为单位变换。在 `PhotoTexture.sample` 与 `sampleData`（`PhotoMaterial.swift`）里先做变换再 wrap，矩阵顺序照 glTF 扩展规范。这样所有按 UV 取的贴图都在这一处改完。MatCap 按视空间法线取样，不受影响。
+3. GPU：`TextureEntry`（`PhotoGPUShader.swift`）现在只有纹理和采样器。把变换放进 `TextureEntry`，每张纹理一份，所有着色器共用的取样入口只改一处。
+4. MToon 0.x 的 `_MainTex_ST` 在 `vectorProperties`（`VRMSource.Extensions.Legacy.MaterialProperties`）。它作用于哪些贴图，1.0 MToon 是否让其他贴图沿用基础色的变换，都先读规范原文和 UniVRM 的实现，依据写进 BB-D 行。
 5. UV 旋转后，法线贴图的切线也要跟着转。切线由 UV 推导时，先变换 UV 再推导即可。带 `TANGENT` 的情况 glTF 没有明文规定，照 three-vrm 的做法并记录下来。
 
 **最小核对**：
 - 做一个 VRM 1.0 合成夹具：棋盘贴图，scale 2，rotation 90°。写实和 `--lightweight` 各跑一次 `--offscreen-photo-gpu-check`，要求 CPU 与 GPU 一致。看图：棋盘应重复两次并转 90°。
 - 不带扩展的夹具：`--offscreen-vrm-photo-check` 的输出逐字节不变。
 
-**停止信号**：`VRMDocument.swift` 约 263 行对非 VRM glTF 的 `extensionsRequired` 检查会拒收文件。那是另一条路径，先确认它是否影响 VRM，不要顺手放宽。
+**停止信号**：`VRMDocument.swift` 里 `StaticGLTF.readSource` 对非 VRM glTF 的 `extensionsRequired` 检查会拒收文件。那是另一条路径，先确认它是否影响 VRM，不要顺手放宽。
 
 ### 3.5 MToon UV 动画（`uvAnimation*`、0.x `_UvAnim*`）
 
@@ -298,7 +298,7 @@
 
 ### 3.6 法线贴图还没核对的部分
 
-**现状**（主工作树 Progress「VRM 法线贴图」）：没有渲染过带 `TANGENT` 的变体、0.x `_BumpMap` 变体和 Seed-san；姿势下的蒙皮切线也没核对。
+**现状**（Progress「VRM 法线贴图」）：没有渲染过带 `TANGENT` 的变体、0.x `_BumpMap` 变体和 Seed-san；姿势下的蒙皮切线也没核对。
 
 **建议**：一次补齐。这一项只做核对，发现错误才改代码。
 - 给 3.1 的夹具脚本加两个变体：带 `TANGENT`、0.x `_BumpMap`。三种夹具都跑 `--offscreen-photo-gpu-check … --only vrm-bump`，要求各自 CPU 与 GPU 一致，三者画面也一致：几何和贴图相同，只是切线来源不同。
@@ -310,30 +310,30 @@
 ### 3.7 BX-41：呈现转换与剩下的 CPU 路径
 
 **现状与证据**：
-- 里程碑第 24 行写着「呈现转换和未对齐相对深度上开镜头的预览仍在 CPU」。但 Progress 里另有两条记录：
-  - 「BX-41 第四阶段」（BB-D28，Progress 第 293–298 行）：面板已改为 `CAMetalLayer` 直接呈现。HDR 由系统映射，SDR 曲线在着色器里算，主线程每帧 0.47–0.89 ms。
-  - 「未对齐深度上的镜头」（Progress 第 444–447 行）：这条路径已上 GPU；第 387 行的表格也已把它划掉。
-  - 所以第 24 行很可能是旧说法（见第 6 节）。
+- 写本文时，里程碑「版本内有边界」的 BX-41 一行写着「呈现转换和未对齐相对深度上开镜头的预览仍在 CPU」。但 Progress 里另有两条记录：
+  - 「BX-41 第四阶段」（BB-D28）：面板已改为 `CAMetalLayer` 直接呈现。HDR 由系统映射，SDR 曲线在着色器里算，主线程每帧 0.47–0.89 ms。
+  - 「未对齐深度上的镜头」：这条路径已上 GPU；「BX-41 第五阶段」的表格也已把它划掉。
+  - 所以那一行是旧说法。2026-12-07 清理已把它改为「两者都已在 GPU，成片拷进呈现缓冲并量余量仍在 CPU」。
 - 写本文时，今晚没有任何分支提交 BX-41 的改动（`git log --all --grep=BX-41` 最新的一条是 12-04 的 `2798a9a`）。22:40 主会话停下了做 BX-41 的子任务，它未完成的改动存为分支 `claude/present-bands-wip`（`0f50284`）：成片像素按行带并发拷进 Metal 缓冲，同时量内容余量。没编译过，见 Progress「停在构建之前的三项」。
 - 按 Progress 原文，确实还在 CPU 上的：
-  - 选区时的照片本身，以及没有 Metal 设备时的帧，仍走 CGImage（第 294 行）。
-  - 保存、导出、PSD 或项目预览图第一次读取时，生成带余量标记的母版和 Core Image SDR 图（第 295 行）。
-  - 面板缓冲复用约可省 0.3 ms，要等 GPU 用完才能回收，未做（第 434 行）。
-  - PSD 的 ZIP 编码、物体选取与紧裁统计（第 387 行表格）。
+  - 选区时的照片本身，以及没有 Metal 设备时的帧，仍走 CGImage（「BX-41 第四阶段」）。
+  - 保存、导出、PSD 或项目预览图第一次读取时，生成带余量标记的母版和 Core Image SDR 图（同一条）。
+  - 面板缓冲复用约可省 0.3 ms，要等 GPU 用完才能回收，未做（「预览帧交给面板前的转换」）。
+  - PSD 的 ZIP 编码、物体选取与紧裁统计（「BX-41 第五阶段」的表格）。
 
 **推荐做法**：
-1. 先看今晚做 BX-41 的 agent 有没有留下分支或记录：`git log --all --oneline | head -30`，以及主工作树 Progress 的末尾。有就接着做，不要另起。
-2. 先测再改。低负载下跑 `BBOX_PHOTO_GPU_LOG=1 "$app" --offscreen-photo-present-check <iPhone人像> "$out"`，拿到每帧各段的耗时。如果呈现一段已经不到 1 ms，BX-41 在呈现上就没什么可做了：在 Progress 新写一条记录，说明证据，更正第 24 行的说法，不改历史条目。这一项到此结束。
+1. 先看做 BX-41 的 agent 留下的分支或记录：`claude/present-bands-wip`（见上），`git log --all --oneline | head -30`，以及 Progress 的末尾。有就接着做，不要另起。
+2. 先测再改。低负载下跑 `BBOX_PHOTO_GPU_LOG=1 "$app" --offscreen-photo-present-check <iPhone人像> "$out"`，拿到每帧各段的耗时。如果呈现一段已经不到 1 ms，BX-41 在呈现上就没什么可做了：在 Progress 新写一条记录，说明证据；里程碑一节的 BX-41 一行若仍与证据不符就更正，不改历史条目。这一项到此结束。
 3. 要做那 0.3 ms 的缓冲复用时，用 Metal 的标准做法：三缓冲环，数量与 drawable 一致，在命令缓冲的完成回调里归还缓冲。收益很小，排在 3.1 和 3.3 之后。
 
 **最小核对**：`--offscreen-photo-present-check`，像素与改前逐值相同（判读方法见 BB-D28）；`--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，保存的文件逐字节不变。
 
-**停止信号**：发现自己要改 `PhotoFramePresenter` 里「不可见时不呈现、不排队」的逻辑。Progress 第 440 行记录了为什么不改：改动的风险大于它要防的情况。
+**停止信号**：发现自己要改 `PhotoFramePresenter` 里「不可见时不呈现、不排队」的逻辑。Progress「照片面板 `nextDrawable()` 是否会卡主线程」一条记录了为什么不改：改动的风险大于它要防的情况。
 
 ### 3.8 BX-16：导出视差带相机标定
 
 **现状**：
-- 里程碑第 26 行：导出的视差不带相机标定。
+- 里程碑「版本内有边界」的 BX-16 一行：导出的视差不带相机标定。
 - 今晚的 `5389e57`「Carry the frame's camera calibration in exported depth (BX-16)」在分支 `claude/depth-calibration-wip` 上，**还没合入** `claude/audit-and-dev`，也没编译过。Progress「停在构建之前的三项」有记录。
 - 主会话读代码时有个疑点：标定写入失败会抛错，整次导出随之失败，而原来不带标定也能导出。合入前考虑改为写不进就不带标定，回读核对相应放宽。
 - 改动范围：`PhotoDepthHEIC.swift` 新增 81 行，`PhotoOutput.swift` 也有改动。
@@ -353,10 +353,10 @@
 ### 3.9 VoiceOver：布局检查与实机复核
 
 **现状**：
-- 12-03 已改代码层（Progress「可访问性代码层」，第 119–126 行）：滑块、坐标框、视口标签「场景视口」、灯光和姿势行的「已选」等。`--offscreen-workspace-navigation-check` 里有视口标签的断言。
-- 12-06 晚的 `25b23a4` 把景深编辑画布上三处装饰图标对 VoiceOver 隐藏（主工作树 Progress「VoiceOver 补缺」）。没跑 `--offscreen-layout-check`，也没有实机复核。
+- 12-03 已改代码层（Progress「可访问性代码层」）：滑块、坐标框、视口标签「场景视口」、灯光和姿势行的「已选」等。`--offscreen-workspace-navigation-check` 里有视口标签的断言。
+- 12-06 晚的 `25b23a4` 把景深编辑画布上三处装饰图标对 VoiceOver 隐藏（Progress「VoiceOver 补缺」）。没跑 `--offscreen-layout-check`，也没有实机复核。
 - **注意**：这次补缺的子任务从 `c023d25`（12-02）开工，那是它的提交 `c2e4cfa` 的父提交。它的审计结论（「仅图标的控件都已有 `accessibilityLabel`……」）针对的是旧源码，没看 12-03 之后加的界面，如悬浮面板（BB-D42）、尺寸框（BB-D41）和充放气控件。它报告的「已选姿势行补上 `.isSelected`」在 `1e28ec1`（12-03）里就已经有了。
-- 待实机核对：朗读顺序与措辞、视口选中变化的播报、焦点环外观（Progress 第 126 行；Testing-Guide 5.6）。照片与深度画布的键盘取点已在前台验过（待决 6）。
+- 待实机核对：朗读顺序与措辞、视口选中变化的播报、焦点环外观（Progress「可访问性代码层」的「待实机」；Testing-Guide 5.6）。照片与深度画布的键盘取点已在前台验过（待决 6）。
 
 **推荐做法**：
 1. 补跑 `"$app" --offscreen-layout-check "$out/window.png"`。这个检查没有时限项，高负载下也能跑。
@@ -384,13 +384,13 @@
 - 有前台时间时，按上面的清单手动或用 `--onscreen-ui-check` 的方式核对。`--onscreen-ui-check` 现有各项都不涉及人物（Testing-Guide 第 4 节）；要新增项时，照 `OnscreenUICheck.swift` 现有各项的写法加，不要另写一个前台程序。
 - 新加任何「提交到当前选中物体」的数值框时，直接用已有的 AppKit 坐标框组件，在 `WorkspaceView.swift` 里搜现在的位置、尺寸框怎么建。不要再用 SwiftUI `TextField` 直接写选中物体。
 
-**最小核对**：`--offscreen-layout-check`，已覆盖尺寸框和锚点框的键入提交（Testing-Guide 第 3 节表格）。人物相关的框没有离屏覆盖。
+**最小核对**：`--offscreen-layout-check "$out/window.png"`，已覆盖尺寸框和锚点框的键入提交（Testing-Guide 第 3 节表格）。必须给出 PNG：这两段在画出完整工作区的隐藏窗口里跑，不给 PNG 时跳过。人物相关的框没有离屏覆盖。
 
 **停止信号**：新框要同时改 `SceneState` 的提交逻辑才能工作，说明没有复用已有组件，回去找那个组件。
 
 ### 3.11 BX-30：拖人物时照片窗格每个事件都重算
 
-**现状**（Progress 第 839、845 行）：摄影窗格与 3D 编辑并排时，拖人物或发束尾端会让照片窗格的 body 每个事件都重算一次，因为 `PhotoPreviewDelivery.Revision` 读了 `vrm.revision`。原文：「这条路径按前台测量调过（BB-D28），没有前台测量不改」。
+**现状**（Progress「人物拖动不再经 SwiftUI」与「发束尾端与局部施力方向拖动也不再每事件经 SwiftUI」两条的「未验与未动」）：摄影窗格与 3D 编辑并排时，拖人物或发束尾端会让照片窗格的 body 每个事件都重算一次，因为 `PhotoPreviewDelivery.Revision` 读了 `vrm.revision`。原文：「这条路径按前台测量调过（BB-D28），没有前台测量不改」。
 
 **建议**：没有低负载的前台测量之前，不要动。有前台时间时跑 `"$app" --onscreen-frame-rate "$out" --photo <iPhone人像>`。拖人物达到 BX-30 的 60 FPS 就只记录，不改。
 
@@ -398,7 +398,7 @@
 
 ### 3.12 BX-37：PSD
 
-**现状**：PSD 只用 psd-tools 和 ImageIO 回读过，Photoshop 没打开过（里程碑第 27 行、待决 6、Testing-Guide 5.3）。Testing-Guide 5.3 提到以后考虑改用「带预测的 ZIP」。
+**现状**：PSD 只用 psd-tools 和 ImageIO 回读过，Photoshop 没打开过（里程碑「版本内有边界」的 BX-37 一行、待决 6、Testing-Guide 5.3）。Testing-Guide 5.3 提到以后考虑改用「带预测的 ZIP」。
 
 **建议**：
 - Photoshop 验收只能用户做。用其他程序打开成功，不能写成「Photoshop 可打开」。
@@ -410,7 +410,7 @@
 ### 3.13 BX-05 写实与 MToon 间接光
 
 **现状**：
-- 写实还没有实拍照片估光和复杂 3D 场景的人眼验收（里程碑第 24 行）。
+- 写实还没有实拍照片估光和复杂 3D 场景的人眼验收（里程碑「版本内有边界」的 BX-05 一行）。
 - MToon 没有全局光均衡，也没有 0.x 的 `_IndirectLightIntensity`、`_LightColorAttenuation`（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」）。
 - 充放气气球的写实材质，真实窗口里的材质菜单操作还没做过（Progress「充放气气球的写实材质」）。
 
@@ -459,16 +459,16 @@
 每条依次是：迹象，然后怎么办。
 
 1. **同一个阈值调到第三次。** 说明在拟合噪声或症状，不是在修原因。停下来，写出你对原因的假设，用一个不依赖时序的量去验证它，比如像素差、计数、逐位比较。验证不了，就记成 Progress 的「未做与边界」，或写成给用户的待决项。B 区规则 2：「实验测值不等于门槛」。
-2. **往发布版里加探针、trace、`TEMP`、`print` 或新的环境开关。** 12-02 的审计删掉过 113 个命令行入口和 83 个检查文件（Progress 第 93 行）。诊断代码只能放在 `#if BALLOONBOX_OFFSCREEN` 里，或者放在项目外的诊断副本里（Testing-Guide「优化前后对照」第 1 步）。历史探针和一次性回放不编进可执行文件（AGENTS.md）。
+2. **往发布版里加探针、trace、`TEMP`、`print` 或新的环境开关。** 12-02 的审计删掉过 113 个命令行入口和 83 个检查文件（Progress「审计结论（2026-12-02，只读，10 路）」的「移除」）。诊断代码只能放在 `#if BALLOONBOX_OFFSCREEN` 里，或者放在项目外的诊断副本里（Testing-Guide「优化前后对照」第 1 步）。历史探针和一次性回放不编进可执行文件（AGENTS.md）。
 3. **在高负载下跑全量回归或计时，再据此下结论。** 时序项会随负载随机失败（Testing-Guide 的表）。负载高时只报计数和同进程比例，速度结论等低负载时补。
 4. **修复扩散到无关文件。** 比如一个 VRM 材质问题改到了 `SceneState` 或物理文件。停下来，重新定位：回到最小复现，只看渲染路径。扩散通常说明找错了层。
-5. **改检查而不是改应用，让检查通过。** 先证明是检查过时，并且产品行为正是用户要的，才能改检查。先例见 Progress 第 107–108 行：一次是产品缺陷，改的是产品；一次是检查过时，依据 `Docs/Action-History.md` 的规则改了检查。两次都在 Progress 写明了理由。没有这样的证据，就改应用。
-6. **把 3D 资产的状态写过了头。** 历史原件、预览派生件、视觉验收、材质验收、物理验证是五种不同的状态（AGENTS.md）。比如过渡包里的艺术候选只用于摄影，没有尺寸收据（Progress 第 111 行）。证据到哪里，就写到哪里。
+5. **改检查而不是改应用，让检查通过。** 先证明是检查过时，并且产品行为正是用户要的，才能改检查。先例见 Progress「诊断版改用独立标识……」和随后「`--offscreen-action-history-check` 原先在……处失败」两条：一次是产品缺陷，改的是产品；一次是检查过时，依据 `Docs/Action-History.md` 的规则改了检查。两次都在 Progress 写明了理由。没有这样的证据，就改应用。
+6. **把 3D 资产的状态写过了头。** 历史原件、预览派生件、视觉验收、材质验收、物理验证是五种不同的状态（AGENTS.md）。比如过渡包里的艺术候选只用于摄影，没有尺寸收据（Progress「过渡包导入验证」一条）。证据到哪里，就写到哪里。
 7. **依赖 BalloonSpace 未固定的工作树。** 只引用它某个提交里的文件，并写明提交号。不要读它的构建产物，也不要假设它的路径不变。
 8. **CPU 与 GPU 只改一边**，或者只改写实、不改轻量。四条着色路径（写实 CPU、写实 GPU、轻量 CPU、轻量 GPU）列成清单，逐一打勾。
 9. **凭感觉设计交互。** 先找成熟软件怎么做（1.6）；偏离时写清理由。
-10. **在 SwiftUI 的 body 里做每帧或每事件的工作。** BX-30 的几轮优化都是把拖动移出 SwiftUI（Progress 第 106 行，以及「人物拖动不再经 SwiftUI」「发束尾端与局部施力方向拖动……」）。新功能如果要跟随拖动，就走实体或 AppKit 视图，不要加 `@Published` 修订号。
-11. **为某个资产写特例**，比如按 SHA 列白名单、按文件名分支。12-02 的审计放宽了只认三个资产 SHA 的限制（Progress 第 94 行）。新功能应该对所有合规输入都工作。
+10. **在 SwiftUI 的 body 里做每帧或每事件的工作。** BX-30 的几轮优化都是把拖动移出 SwiftUI（Progress「编辑掉帧第一轮已合入」，以及「人物拖动不再经 SwiftUI」「发束尾端与局部施力方向拖动……」）。新功能如果要跟随拖动，就走实体或 AppKit 视图，不要加 `@Published` 修订号。
+11. **为某个资产写特例**，比如按 SHA 列白名单、按文件名分支。12-02 的审计放宽了只认三个资产 SHA 的限制（Progress「审计结论（2026-12-02，只读，10 路）」的「放宽」）。新功能应该对所有合规输入都工作。
 12. **在 A 区写自己的推断**，或者把工程阈值写成「用户要求」（BX-11）。
 13. **等用户回复而停工。** 用户要求做到没有可做的为止（BX-10）。把要问的写进待决事项，按默认继续做下一项。
 
