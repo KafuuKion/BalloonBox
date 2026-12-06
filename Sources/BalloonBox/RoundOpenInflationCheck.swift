@@ -7,7 +7,7 @@ import simd
 /// one inflate-and-release cycle (BX-42). Writes a report and side views of the meridians.
 @MainActor
 enum RoundOpenInflationCheck {
-    static func run(source url: URL, output: URL) async throws {
+    static func run(source url: URL, output: URL, meshProp: URL? = nil) async throws {
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var started = Date()
         let source = try RoundOpenSource.load(from: url)
@@ -103,7 +103,7 @@ enum RoundOpenInflationCheck {
         if open > 0 { failures.append("the mesh is not closed") }
 
         try drawSideViews(model: model, source: source, samples: samples, to: output.appending(path: "round-open-meridians.png"))
-        lines += try await checkScene(source: url, output: output, failures: &failures)
+        lines += try await checkScene(source: url, output: output, meshProp: meshProp, failures: &failures)
         lines += ["", failures.isEmpty ? "Result: pass" : "Result: FAIL — " + failures.joined(separator: "; ")]
         try (lines.joined(separator: "\n") + "\n").write(to: output.appending(path: "round-open-check.md"), atomically: true, encoding: .utf8)
         print(lines.joined(separator: "\n"))
@@ -112,7 +112,7 @@ enum RoundOpenInflationCheck {
 
     /// The object as the app uses it: placed at Normal, pumped while physics runs, saved and reopened,
     /// then emptied while paused. The mouth must stay put and the gas must survive the file.
-    static func checkScene(source url: URL, output: URL, failures: inout [String]) async throws -> [String] {
+    static func checkScene(source url: URL, output: URL, meshProp: URL? = nil, failures: inout [String]) async throws -> [String] {
         let loading = Date()
         let balloon = try await OpenBalloon.load(from: url)
         let loadTime = Date().timeIntervalSince(loading)
@@ -170,7 +170,7 @@ enum RoundOpenInflationCheck {
         if !(areas[1] < areas[2] && areas[2] < areas[3]) || areas.contains(0) {
             failures.append("the viewport balloon does not grow with its gas")
         }
-        let contact = try await checkContact(balloon: balloon, output: output, failures: &failures)
+        let contact = try await checkContact(balloon: balloon, output: output, source: url, meshProp: meshProp, failures: &failures)
         return ["", String(format: "- loaded as the app loads it (model, contact and dent membranes) in %.2f s", loadTime),
                 String(format: "- scene: 2 s of pumping at %.1f L/s took Normal %.3f L to %.3f L; saved %d bytes and reopened with the same gas and pose; paused target D applied at once",
                            gas.rate * 1000, normal * 1000, gas.air * 1000, data.count),
@@ -185,7 +185,8 @@ enum RoundOpenInflationCheck {
     /// wall that dents (BB-D36), presses a dent into it (`checkDent`); a free box dropped on the wall rests on it (in the
     /// dent its weight presses, for a wall that dents), one beside it is pushed out as the gas rises, and neither is flagged
     /// when paused.
-    static func checkContact(balloon: OpenBalloon, output: URL, failures: inout [String]) async throws -> [String] {
+    static func checkContact(balloon: OpenBalloon, output: URL, source: URL? = nil, meshProp: URL? = nil,
+                             failures: inout [String]) async throws -> [String] {
         var lines = ["", "Contact (BB-D33):"]
         // The contact wall against every drawn vertex more than 2 cm from the mouth (both walls; the rolled lip is left out).
         for endpoint in [RoundOpenSource.Endpoint.normal, .max] {
@@ -627,7 +628,13 @@ enum RoundOpenInflationCheck {
         }
         lines.append("- main-actor time of a running 1/120 s frame while inflating: with the box pushed " + costSummary(pushCosts) +
                      "; with no prop " + costSummary(bareCosts))
-        if balloon.dents { lines += try await checkInside(scene: scene, balloon: balloon, id: id, box: box, failures: &failures) }
+        if balloon.dents {
+            lines += try await checkInside(scene: scene, balloon: balloon, id: id, box: box, output: output, source: source,
+                                           failures: &failures)
+            if let meshProp {
+                lines += try await checkInsideMesh(scene: scene, balloon: balloon, id: id, model: meshProp, failures: &failures)
+            }
+        }
         return lines
     }
 
@@ -635,7 +642,7 @@ enum RoundOpenInflationCheck {
     /// let out to D, where the wall wraps the box, pumped back to Normal, let out to P and pumped half-way back; then the
     /// box is freed, and the gas let out to D and pumped back to Normal once more. The gas must reach each target, no
     /// frame's shown wall may cross the box, and no pause may find a crossing.
-    private static func checkInside(scene: SceneState, balloon: OpenBalloon, id: UUID, box: UUID,
+    private static func checkInside(scene: SceneState, balloon: OpenBalloon, id: UUID, box: UUID, output: URL, source: URL?,
                                     failures: inout [String]) async throws -> [String] {
         var lines: [String] = []
         let normal = balloon.air(at: .normal), puffed = balloon.air(at: .puffed), deflated = balloon.air(at: .deflated)
@@ -647,20 +654,7 @@ enum RoundOpenInflationCheck {
             return lines
         }
         let frame = MembranePose(open)
-        // The point of the cavity farthest from the wall, among points set in from its faces (which face out): one no
-        // nearer any other part of the wall than to its own face is inside. (The wall is a sheet open at the mouth, so
-        // it reports distances, not containment.)
-        var best = (point: SIMD3<Double>.zero, clearance: 0.0)
-        for face in stride(from: 0, to: wall.triangles.count, by: 7) {
-            let t = wall[face]
-            let outward = simd_normalize(simd_cross(t.b - t.a, t.c - t.a))
-            for depth in [0.02, 0.04, 0.06, 0.09, 0.12] {
-                let p = (t.a + t.b + t.c) / 3 - depth * outward
-                guard let hit = wall.sphereContact(at: p, radius: 0.2) else { continue }
-                let distance = 0.2 - hit.depth
-                if distance >= 0.8 * depth, distance > best.clearance { best = (p, distance) }
-            }
-        }
+        let best = cavity(of: wall)
         guard best.clearance > 0.01 else {
             failures.append("BX-50: no room inside the Normal wall for a box")
             return lines
@@ -823,6 +817,38 @@ enum RoundOpenInflationCheck {
             if crossing || flagged || !state.wraps || !state.inside || crossed > 0 || !after.inside || reopened.isPaused {
                 failures.append("BX-50: a project saved with the wall around the box does not reopen and run as saved")
             }
+
+            // The same file opened with the balloon's package missing (its bookmark leads to a file since deleted), saved
+            // again while missing, and relinked to the package: the relinked balloon shows the saved wall round the box,
+            // as when the package is found on opening, and runs on from it.
+            if let source {
+                let missing = try documentMissingPackage(data, objectID: id, scratch: output)
+                let waiting = SceneState()
+                try await waiting.open(missing)
+                let unavailable = waiting.unavailableResources.map(\.id) == [id] && waiting.workspaceObject(id) == nil
+                let resaved = try waiting.makeDocument(includingCheckpoint: true).checkpoint?.openWalls
+                let kept = resaved != nil && resaved == missing.checkpoint?.openWalls
+                try await waiting.relinkResource(id: id, to: source)
+                let crossing = crosses(inner, in: waiting), flagged = !waiting.placementPenetrationIDs.isEmpty
+                let state = held(in: waiting)
+                waiting.isPaused = false
+                waiting.setInflationTarget(puffed, for: id)
+                var crossed = 0
+                for _ in 0..<240 {
+                    waiting.advance(by: 1.0 / 120)
+                    if crosses(inner, in: waiting) { crossed += 1 }
+                    try await Task.sleep(for: .milliseconds(8))
+                }
+                let air = waiting.workspaceObject(id)?.inflation?.air ?? 0
+                let after = held(in: waiting)
+                lines.append(String(format: "- inside, free, the same file opened with the balloon's package missing: listed as missing %@, a resave keeps the wall %@; relinked to the package: the shown wall crosses the box %@, a pause flags it %@, the wall wraps it %@, the box inside %@; run on toward P for 240 frames, to %.3f L: frames crossing %d, still inside %@",
+                                    unavailable ? "yes" : "NO", kept ? "yes" : "NO", crossing ? "YES" : "no", flagged ? "YES" : "no",
+                                    state.wraps ? "yes" : "NO", state.inside ? "yes" : "NO", air * 1000, crossed, after.inside ? "yes" : "NO"))
+                if !unavailable || !kept || crossing || flagged || !state.wraps || !state.inside || crossed > 0 || !after.inside
+                    || waiting.isPaused {
+                    failures.append("BX-50: a project saved with the wall around the box, opened with the package missing and relinked, does not show the saved wall")
+                }
+            }
         }
 
         // Pumped back to Normal as an undoable action, then undone to the wrapped wall and redone: each restored state
@@ -845,8 +871,10 @@ enum RoundOpenInflationCheck {
               try await run(to: puffed, "free, let out to P", wraps: true),
               try await run(to: (puffed + normal) / 2, "free, pumped half-way to Normal") else { return lines }
 
-        // A second box, fixed, lowered from 2 mm above the wall's top to 10 mm into it, a step each frame, held, and lifted
-        // off, with the free box inside: the wall dents under it and still holds the inside box, neither crossing it.
+        // A second box, fixed, lowered from 2 mm above the wall's top to 10 mm past where it meets the wall, a step each
+        // frame, held, and lifted off, with the free box inside: the wall dents under it and still holds the inside box,
+        // neither crossing it. The top is the one shown when the press starts; a wall that still wraps the inside box then
+        // may let go of it and drop on the way, so the box goes on down until it meets the wall, as a hand pressing does.
         if let open = scene.workspaceObject(id), let air = open.inflation?.air, let shown = balloon.contactSurface(air: air) {
             var top = SIMD3<Double>(repeating: -.infinity)
             for face in shown.triangles.indices {
@@ -857,18 +885,26 @@ enum RoundOpenInflationCheck {
             let presser = scene.add(.box)
             scene.setSize(SIMD3(repeating: 0.1), for: presser)
             scene.setFixed(true, for: presser)
-            // Then held until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
-            var ahead = 0, crossedInside = 0, frames = 0
-            for k in 0..<720 {
-                let depth = Float(Swift.min(k, 120)) / 120 * 0.012 - 0.002
+            // 0.1 mm a frame, at most 60 mm down while it has not met the wall (it first crosses the shown wall); then held
+            // until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
+            var ahead = 0, crossedInside = 0, frames = 0, heldFrames = 0
+            var depth: Float = -0.002, met: Float?
+            while heldFrames < 600 {
+                let goal = met.map { $0 + 0.010 } ?? 0.060
+                depth = Swift.min(depth + 0.0001, goal)
                 scene.setPosition(topWorld + SIMD3(0, 0.05 - depth, 0), for: presser)
                 scene.advance(by: 1.0 / 120)
                 frames += 1
                 let pressing = crosses(presser, in: scene)
-                if pressing { ahead += 1 }
+                if pressing {
+                    ahead += 1
+                    if met == nil { met = depth }
+                }
                 if crossesShown() { crossedInside += 1 }
                 try await Task.sleep(for: .milliseconds(8))
-                if k >= 120, !pressing { break }
+                guard depth >= goal else { continue }
+                if !pressing { break }
+                heldFrames += 1
             }
             let pressedClear = !crosses(presser, in: scene) && !crossesShown(), paused = flagged(), state = held(in: scene)
             let dented = balloon.shown.dent?.result.obstacles.count ?? 0
@@ -879,14 +915,200 @@ enum RoundOpenInflationCheck {
                 try await Task.sleep(for: .milliseconds(8))
             }
             let after = held(in: scene)
-            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered from 2 mm above the top to 10 mm into it over 120 frames and held: it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
-                                air * 1000, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
+            let meeting = met.map { String(format: "met the wall %.1f mm below the top shown at the start", $0 * 1000) }
+                ?? "did NOT meet the wall within 60 mm of the top shown at the start"
+            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered 0.1 mm a frame from 2 mm above the top to 10 mm past where it meets the wall, and held: it %@; it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
+                                air * 1000, meeting, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
                                 crossedInside, after.inside ? "yes" : "NO"))
             if !pressedClear || paused || !state.inside || crossedInside > 0 || !after.inside || dented < 2 {
                 failures.append("BX-50: a box pressed on the wall from outside upsets the box inside")
             }
         }
         return lines
+    }
+
+    /// The point of the cavity farthest from `wall` (the balloon's frame), among points set in from its faces (which
+    /// face out): one no nearer any other part of the wall than to its own face is inside. (The wall is a sheet open at
+    /// the mouth, so it reports distances, not containment.)
+    private static func cavity(of wall: ImportedRigidContact) -> (point: SIMD3<Double>, clearance: Double) {
+        var best = (point: SIMD3<Double>.zero, clearance: 0.0)
+        for face in stride(from: 0, to: wall.triangles.count, by: 7) {
+            let t = wall[face]
+            let outward = simd_normalize(simd_cross(t.b - t.a, t.c - t.a))
+            for depth in [0.02, 0.04, 0.06, 0.09, 0.12] {
+                let p = (t.a + t.b + t.c) / 3 - depth * outward
+                guard let hit = wall.sphereContact(at: p, radius: 0.2) else { continue }
+                let distance = 0.2 - hit.depth
+                if distance >= 0.8 * depth, distance > best.clearance { best = (p, distance) }
+            }
+        }
+        return best
+    }
+
+    /// BX-50 with an imported mesh prop (a closed USDZ given to the check, such as a torus): fitted in the Normal cavity
+    /// where the box stood, held there, then free. Each time the gas is let out to D, where the wall must wrap it, and
+    /// pumped back to Normal, where it must have let go; free, it first falls onto the wall's inner side, and the project
+    /// is saved and reopened at D. No frame's shown wall may cross it, no pause may find a crossing, and it stays inside.
+    private static func checkInsideMesh(scene: SceneState, balloon: OpenBalloon, id: UUID, model url: URL,
+                                        failures: inout [String]) async throws -> [String] {
+        var lines: [String] = []
+        let normal = balloon.air(at: .normal), deflated = balloon.air(at: .deflated)
+        scene.isPaused = true
+        scene.removeObjectsFromScene(Set(scene.objects.filter { $0.id != id }.map(\.id)))
+        scene.setInflationTarget(normal, for: id)
+        guard let open = scene.workspaceObject(id), let wall = balloon.contactSurface(air: normal) else {
+            failures.append("the inside mesh scene did not start")
+            return lines
+        }
+        let frame = MembranePose(open)
+        let best = cavity(of: wall)
+        let prop = try await scene.importModel(from: url)
+        guard let placed = scene.workspaceObject(prop), case .imported(let model) = placed.kind, best.clearance > 0.01,
+              let triangles = model.rigidContact?.triangles.count else {
+            failures.append("BX-50: no room inside the Normal wall for the mesh, or the mesh has no contact surface")
+            return lines
+        }
+        // Its bounds' half-diagonal 0.7 of the clearance, as the box's.
+        scene.setScale(model.scale * Float(0.7 * best.clearance) / (simd_length(placed.size) / 2), for: prop)
+        scene.setFixed(true, for: prop)
+        let place = SIMD3<Float>(frame.world(best.point))
+        scene.setPosition(place, for: prop)
+        let size = scene.workspaceObject(prop)?.size ?? .zero
+        func crosses(in other: SceneState? = nil) -> Bool {
+            let current = other ?? scene
+            guard let open = current.workspaceObject(id), let air = open.inflation?.air, let object = current.workspaceObject(prop),
+                  let shown = open.kind.roundOpenBalloon?.contactSurface(air: air),
+                  let shape = PropRigidDynamics.finitePlacementMesh(for: object) else { return true }
+            let pose = MembranePose(object), frame = MembranePose(open)
+            return shown.hasPlacementPenetration(with: shape, obstacleOrigin: frame.local(pose.origin),
+                                                 obstacleRotation: frame.rotation.inverse * pose.rotation)
+        }
+        func flagged() -> Bool {
+            let wasPaused = scene.isPaused
+            scene.isPaused = true
+            scene.recheckPlacementWithoutReuse()
+            let crossing = !scene.placementPenetrationIDs.isEmpty
+            scene.isPaused = wasPaused
+            return crossing
+        }
+        let startCrosses = crosses(), startFlagged = flagged()
+        lines.append(String(format: "- inside, mesh (BX-50): %@, %d triangles, %.0f × %.0f × %.0f mm, fixed in the Normal cavity; paused, the shown wall crosses it %@, a pause flags it %@",
+                            url.lastPathComponent, triangles, size.x * 1000, size.y * 1000, size.z * 1000,
+                            startCrosses ? "YES" : "no", startFlagged ? "YES" : "no"))
+        guard !startCrosses, !startFlagged else {
+            failures.append("BX-50: a mesh prop inside the balloon is judged a crossing")
+            return lines
+        }
+        scene.setInflationRate(2e-3, for: id)
+        scene.isPaused = false
+        var drapes: [Double] = []
+        // Runs the gas to `target` (none: `frames` frames at the gas it has), then 60 frames more so the last solve lands.
+        // False once a pause finds a crossing.
+        func run(to target: Double?, _ label: String, frames limit: Int = 2400, wraps: Bool? = nil, letsGo: Bool = false)
+            async throws -> Bool {
+            if let target { scene.setInflationTarget(target, for: id) }
+            var frames = 0, crossed = 0, settle = 0
+            var revision = balloon.shown.revision
+            var costs: [Double] = []
+            while frames < limit, target == nil || settle < 60 {
+                let began = Date()
+                scene.advance(by: 1.0 / 120)
+                costs.append(Date().timeIntervalSince(began))
+                frames += 1
+                if let target, scene.workspaceObject(id)?.inflation?.air == target { settle += 1 }
+                if crosses() { crossed += 1 }
+                let shown = balloon.shown
+                if shown.revision != revision {
+                    revision = shown.revision
+                    if let dent = shown.dent, dent.draped { drapes.append(dent.seconds) }
+                }
+                try await Task.sleep(for: .milliseconds(8))
+            }
+            let air = scene.workspaceObject(id)?.inflation?.air ?? 0
+            let paused = flagged()
+            let object = scene.workspaceObject(prop)
+            let inside = object.map { PropRigidDynamics.isInside($0, inflatable: scene.workspaceObject(id) ?? open) } ?? false
+            let wrapped = balloon.shownDentWraps(), draped = balloon.drapes(at: air)
+            let moved = object.map { simd_length($0.position - place) } ?? 0
+            lines.append(String(format: "- inside, mesh, %@: after %d frames the gas is at %.3f L; the mesh is %.1f mm from where it was placed, inside %@; frames whose shown wall crosses it %d; a pause flags a crossing %@; the shown wall wraps it %@ (draped %@), standing at most %.1f mm off its undented place; main-actor time of a frame %@",
+                                label, frames, air * 1000, moved * 1000, inside ? "yes" : "NO", crossed, paused ? "YES" : "no",
+                                wrapped ? "yes" : "no", draped ? "yes" : "no", (balloon.shown.dent?.result.depth ?? 0) * 1000,
+                                costSummary(costs)))
+            if target.map({ air != $0 }) == true || crossed > 0 || paused || !inside || wraps.map({ $0 != wrapped }) == true
+                || letsGo && draped {
+                failures.append("BX-50: mesh, \(label) does not keep the wall around the mesh")
+            }
+            return !paused
+        }
+        guard try await run(to: deflated, "fixed, let out to D", wraps: true),
+              try await run(to: normal, "fixed, pumped back to Normal", wraps: false) else { return lines }
+        scene.setFixed(false, for: prop)
+        guard try await run(to: nil, "free at Normal, 240 frames to fall onto the wall", frames: 240),
+              try await run(to: deflated, "free, let out to D", wraps: true) else { return lines }
+
+        // Saved and reopened while the wall wraps the mesh, as for the box: the reopened scene shows the saved wall round
+        // the mesh, nothing is flagged, and it runs on toward P from there.
+        let data = try scene.makeDocument(includingCheckpoint: true).encodedJSON()
+        let reopened = SceneState()
+        try await reopened.open(try JSONDecoder().decode(SceneDocument.self, from: data))
+        let reopenedCrosses = crosses(in: reopened), reopenedFlagged = !reopened.placementPenetrationIDs.isEmpty
+        let reopenedWraps = reopened.workspaceObject(id)?.kind.roundOpenBalloon?.shownDentWraps() ?? false
+        func insideReopened() -> Bool {
+            guard let object = reopened.workspaceObject(prop), let open = reopened.workspaceObject(id) else { return false }
+            return PropRigidDynamics.isInside(object, inflatable: open)
+        }
+        let reopenedInside = insideReopened()
+        reopened.isPaused = false
+        reopened.setInflationTarget(balloon.air(at: .puffed), for: id)
+        var reopenedCrossed = 0
+        for _ in 0..<240 {
+            reopened.advance(by: 1.0 / 120)
+            if crosses(in: reopened) { reopenedCrossed += 1 }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        let reopenedAir = reopened.workspaceObject(id)?.inflation?.air ?? 0
+        let stillInside = insideReopened()
+        lines.append(String(format: "- inside, mesh, free, saved at D (%d bytes) and reopened: the shown wall crosses it %@, a pause flags it %@, the wall wraps it %@, the mesh inside %@; run on toward P for 240 frames, to %.3f L: frames crossing %d, still inside %@",
+                            data.count, reopenedCrosses ? "YES" : "no", reopenedFlagged ? "YES" : "no", reopenedWraps ? "yes" : "NO",
+                            reopenedInside ? "yes" : "NO", reopenedAir * 1000, reopenedCrossed, stillInside ? "yes" : "NO"))
+        if reopenedCrosses || reopenedFlagged || !reopenedWraps || !reopenedInside || reopenedCrossed > 0 || !stillInside
+            || reopened.isPaused {
+            failures.append("BX-50: a project saved with the wall around the mesh does not reopen and run as saved")
+        }
+
+        guard try await run(to: normal, "free, pumped back to Normal", letsGo: true) else { return lines }
+        let sorted = drapes.sorted()
+        if !sorted.isEmpty {
+            lines.append(String(format: "- inside, mesh: %d drapes shown, each with its solve tried first %.0f ms median, %.0f ms longest",
+                                sorted.count, sorted[sorted.count / 2] * 1000, sorted.last! * 1000))
+        }
+        return lines
+    }
+
+    /// The saved project `data` with the package of object `objectID` missing, as when the file is moved to another Mac:
+    /// its bookmark leads to a file of the same name, since deleted, under `scratch`; its name and fingerprint stay.
+    private static func documentMissingPackage(_ data: Data, objectID: UUID, scratch: URL) throws -> SceneDocument {
+        func bookmark(_ resource: Any?) -> String? { (resource as? [String: Any])?["bookmark"] as? String }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let objects = json["objects"] as? [[String: Any]],
+              let resource = objects.first(where: { ($0["id"] as? String) == objectID.uuidString })?["resource"] as? [String: Any],
+              let filename = resource["filename"] as? String, let original = bookmark(resource)
+        else { throw PhotoCheckError("the saved project has no package for the balloon") }
+        let folder = scratch.appendingPathComponent("missing-package", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(filename)
+        try Data().write(to: file)
+        let stale = try SceneDocument.Resource.capture(file, sha256: resource["sha256"] as? String)
+        try FileManager.default.removeItem(at: file)
+        guard let replacement = bookmark(try JSONSerialization.jsonObject(with: JSONEncoder().encode(stale))) else {
+            throw PhotoCheckError("no bookmark for the missing package")
+        }
+        // Only the bookmark's text changes, so every other value reads back exactly (the encoder escapes slashes).
+        func escaped(_ text: String) -> String { text.replacingOccurrences(of: "/", with: "\\/") }
+        let text = String(decoding: data, as: UTF8.self)
+        guard text.contains(escaped(original)) else { throw PhotoCheckError("the saved bookmark was not found") }
+        let moved = text.replacingOccurrences(of: escaped(original), with: escaped(replacement))
+        return try JSONDecoder().decode(SceneDocument.self, from: Data(moved.utf8))
     }
 
     /// Main-actor times of running frames, sorted or not.

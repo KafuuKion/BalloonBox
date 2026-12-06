@@ -199,6 +199,22 @@ enum PropRigidDynamics {
         }
     }
 
+    /// What the first contact pass of a substep found of a mesh prop near the inner side of an inflatable's wall
+    /// (BX-50), so the passes after it measure again only what can have come within reach since.
+    private struct InsideMeshCache {
+        /// How far a point of the prop may move from where it was listed, metres, before the list is made again.
+        static let margin = 5e-4
+        let position: Point
+        let rotation: simd_quatd
+        /// The farthest a vertex lies from the prop's origin, metres.
+        let radius: Double
+        /// The vertices of the prop's faces near the wall, by index, each with its distance to the wall (infinity beyond
+        /// half its longest edge and the margin) and whether it had passed it.
+        let vertices: [(index: Int, distance: Double, past: Bool)]
+        /// Their edges, as places in `vertices`, with their lengths.
+        let edges: [(a: Int, b: Int, length: Double)]
+    }
+
     private struct Contact {
         /// Unit normal pointing from the second body toward the first.
         let normal: Point
@@ -309,6 +325,8 @@ enum PropRigidDynamics {
                 bodies[index]?.integrate(dt)
                 sceneBounds[index] = bodies[index]?.boundsInScene()
             }
+            // What the first pass found of a mesh prop near a wall it is inside (BX-50), by (prop, wall).
+            var meshInsides: [SIMD2<Int>: InsideMeshCache] = [:]
 
             // Several contact passes allow a supported prop to pass load through a stack.
             // An active pair is solved once per pass in scene order.
@@ -325,7 +343,10 @@ enum PropRigidDynamics {
                         guard !movableProp[other] || other > index, let otherBounds = sceneBounds[other],
                               overlaps(bodyBounds, otherBounds), var obstacle = bodies[other] else { continue }
                         if inside.contains([index, other]), case .mesh(let sheet) = obstacle.shape {
-                            guard resolveInside(insideContacts(body, sheet, on: obstacle), on: &body, step: dt) else { continue }
+                            var cache = meshInsides[[index, other]]
+                            let contacts = insideContacts(body, sheet, on: obstacle, step: dt, cache: &cache)
+                            meshInsides[[index, other]] = cache
+                            guard resolveInside(contacts, on: &body, step: dt) else { continue }
                             bodyBounds = body.boundsInScene()
                             foundContact = true
                             metWalls.insert(objects[index].id)
@@ -501,13 +522,36 @@ enum PropRigidDynamics {
     /// there, so a centre below the mouth, or in the hole of a Donut, reads as outside.
     private static func isInside(_ prop: Body, _ wall: Body) -> Bool {
         guard let mouth = wall.sheetMouth, case .mesh(let sheet) = wall.shape else { return false }
-        let centre = wall.rotation.inverse.act(prop.boundsInScene().center - wall.position)
+        let centre = wall.rotation.inverse.act(materialPoint(of: prop) - wall.position)
         let away = centre - mouth
         let length = simd_length(away)
         guard length > 0 else { return false }
         // A slight fixed tilt leaves no component of the ray zero, so it never runs along a node's face.
         let tilt = 1e-6 * Point(1, 0.3713906763541037, 0.6180339887498949)
         return sheet.crossesOddly(from: centre, along: away / length + tilt)
+    }
+
+    /// The point of `prop` the inside test asks about, scene frame: its bounds' centre, unless it is a mesh that does not
+    /// enclose that point (a ring's lies in its hole, where a wall draped on it may dip between its sides, BX-50); then
+    /// the middle of the first stretch of the mesh that a ray from there along an axis passes through, as the dent
+    /// solve asks about its mesh props (`MeshProximity.interior`).
+    private static func materialPoint(of prop: Body) -> Point {
+        let centre = prop.boundsInScene().center
+        guard case .mesh(let mesh) = prop.shape, !mesh.nodes.isEmpty else { return centre }
+        let root = mesh.nodes[0].bounds
+        let low = Point(root.lower), high = Point(root.upper)
+        let middle = (low + high) / 2
+        let skew = Point(1, 0.3713906763541037, 0.6180339887498949)
+        guard !mesh.crossesOddly(from: middle, along: skew) else { return centre }
+        let span = simd_length(high - low)
+        for axis in [Point(1, 0, 0), [0, 0, 1], [0, 1, 0], [-1, 0, 0], [0, 0, -1], [0, -1, 0]] {
+            let end = middle + simd_normalize(axis + 1e-3 * skew) * span
+            let cuts = mesh.crossings(from: middle, to: end)
+            guard cuts.count >= 2 else { continue }
+            let inside = middle + (cuts[0] + cuts[1]) / 2 * (end - middle)
+            if mesh.crossesOddly(from: inside, along: skew) { return prop.position + prop.rotation.act(inside) }
+        }
+        return centre
     }
 
     /// Where a prop inside an inflatable's open wall meets the wall from that side (BB-D48): whatever of it has passed
@@ -517,8 +561,13 @@ enum PropRigidDynamics {
     /// the wall as for any sheet, and if its centre itself has passed, back across. A box by its corners, the stretches
     /// of its edges past the wall, and the wall's vertices within it, which covers every way a box can cross a sheet of
     /// triangles; the last two on the box grown by the skin, as rounding a pose to single precision moves its corners
-    /// by some 0.2 µm. A mesh by its support points in 26 directions.
-    private static func insideContacts(_ prop: Body, _ sheet: ImportedRigidContact, on wall: Body) -> [Contact] {
+    /// by some 0.2 µm. A mesh likewise (BX-50): its support points in 26 directions, which reach deep past the wall;
+    /// then every vertex of the parts of it within reach of the wall over this substep of `step` seconds (the leaves of
+    /// its hierarchy there; a vertex in front of the wall at the substep's start passes it by at most its travel), the
+    /// stretches of their edges past the wall, and the wall's vertices within it. What the substep's first pass lists of
+    /// a mesh it keeps in `cache` for the passes after it.
+    private static func insideContacts(_ prop: Body, _ sheet: ImportedRigidContact, on wall: Body, step: Double,
+                                       cache: inout InsideMeshCache?) -> [Contact] {
         func local(_ point: Point) -> Point { wall.rotation.inverse.act(point - wall.position) }
         func scene(_ normal: Point, _ depth: Double, _ point: Point) -> Contact {
             Contact(normal: wall.rotation.act(normal), depth: depth, point: wall.position + wall.rotation.act(point))
@@ -527,18 +576,119 @@ enum PropRigidDynamics {
         let reach = simd_length(prop.bounds.half)
         var contacts: [Contact] = []
         // A point of the prop within two skins in front of the wall, or past it, is a contact. Returns whether it has
-        // passed the wall: it is on the outer side of the face it is nearest, unless `known`.
+        // passed the wall: it is on the outer side of the face it is nearest (looked for within `within`, else the
+        // prop's reach), unless `known`.
         @discardableResult
-        func meet(_ point: Point, known: Bool? = nil) -> Bool {
-            guard let hit = sheet.nearestFace(to: point, limit: reach * reach) else { return false }
+        func meet(_ point: Point, known: Bool? = nil) -> Bool { measure(point, known: known, within: reach).past }
+        // The same, with how far `point` is from the wall (infinity beyond `within`).
+        func measure(_ point: Point, known: Bool? = nil, within limit: Double) -> (distance: Double, past: Bool) {
+            guard let hit = sheet.nearestFace(to: point, limit: limit * limit) else { return (.infinity, false) }
             let distance = sqrt(hit.squared)
             let offset = point - hit.point
             let past = known ?? (simd_dot(offset, hit.normal) > 0)
             let gap = past ? -distance : distance
-            guard gap < 2 * skin else { return past }
+            guard gap < 2 * skin else { return (distance, past) }
             let normal = distance > 0 ? (past ? -offset : offset) / distance : -hit.normal
             contacts.append(scene(normal, skin - gap, point))
-            return past
+            return (distance, past)
+        }
+        // A mesh's parts near the wall (BX-50), as the box's corners, edges and the wall's vertices within it below. The
+        // first pass of a substep lists them, with each vertex's distance to the wall, in `cache`; a later pass, the prop
+        // having moved at most `margin` since, measures again only the vertices that can have come within two skins of
+        // the wall or past it, and the edges that can have come to cross it.
+        func meshInside(_ mesh: ImportedRigidContact) {
+            guard !mesh.nodes.isEmpty else { return }
+            func wallPoint(_ v: SIMD3<Float>) -> Point { local(prop.position + prop.rotation.act(Point(v))) }
+            let vertices = mesh.surfaceVertices
+            let travel = (simd_length(prop.velocity) + simd_length(prop.angularVelocity) * reach) * step
+            let band = 2 * travel + 4 * skin + 1e-4
+            var moved = cache.map { last in
+                simd_distance(prop.position, last.position) + (prop.rotation * last.rotation.inverse).angle * last.radius
+            } ?? .infinity
+            // A list made now has already met its vertices near the wall; one kept from an earlier pass meets them again.
+            let listing = moved > InsideMeshCache.margin
+            if listing {
+                // The leaves whose bounds come within the band and the margin of the wall.
+                var faces: [Int] = []
+                var stack = [0]
+                while let index = stack.popLast() {
+                    let node = mesh.nodes[index]
+                    let low = Point(node.bounds.lower), high = Point(node.bounds.upper)
+                    let around = simd_length(high - low) / 2 + band + InsideMeshCache.margin
+                    guard sheet.nearestFace(to: local(prop.position + prop.rotation.act((low + high) / 2)),
+                                            limit: around * around) != nil else { continue }
+                    if let children = node.children {
+                        stack.append(children.x)
+                        stack.append(children.y)
+                    } else {
+                        faces.append(contentsOf: node.range)
+                    }
+                }
+                var half: [Int: Double] = [:], lengths: [SIMD2<Int>: Double] = [:]
+                for face in faces {
+                    let corners = mesh.triangles[face].corners
+                    for (a, b) in [(corners.x, corners.y), (corners.y, corners.z), (corners.z, corners.x)] {
+                        let length = simd_distance(Point(vertices[a]), Point(vertices[b]))
+                        lengths[SIMD2(min(a, b), max(a, b))] = length
+                        half[a] = max(half[a] ?? 0, length / 2)
+                        half[b] = max(half[b] ?? 0, length / 2)
+                    }
+                }
+                // Each vertex's distance as far as half its longest edge, which its edges are judged by.
+                let order = half.keys.sorted()
+                let slot = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+                let measured = order.map { v -> (index: Int, distance: Double, past: Bool) in
+                    let found = measure(wallPoint(vertices[v]), within: max(band, half[v, default: 0] + InsideMeshCache.margin))
+                    return (v, found.distance, found.past)
+                }
+                let edges = lengths.keys.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+                    .compactMap { edge -> (a: Int, b: Int, length: Double)? in
+                        guard let a = slot[edge.x], let b = slot[edge.y], let length = lengths[edge] else { return nil }
+                        return (a, b, length)
+                    }
+                cache = InsideMeshCache(position: prop.position, rotation: prop.rotation,
+                                        radius: vertices.reduce(0) { max($0, simd_length(Point($1))) },
+                                        vertices: measured, edges: edges)
+                moved = 0
+            }
+            guard let listed = cache else { return }
+            var side = listed.vertices.map(\.past)
+            if !listing {
+                for (k, last) in listed.vertices.enumerated() where last.past || last.distance - moved < 2 * skin {
+                    let within = band + moved + (last.distance.isFinite ? last.distance : 0)
+                    side[k] = measure(wallPoint(vertices[last.index]), within: within).past
+                }
+            }
+            // An edge that passes the wall on the way between its vertices: from the middle of each stretch past it, as
+            // for a box. One crossing the wall has a point on the wall, so one of its vertices lies within half its
+            // length of it.
+            for (a, b, length) in listed.edges
+            where Swift.min(listed.vertices[a].distance, listed.vertices[b].distance) - moved <= length / 2 {
+                let p = wallPoint(vertices[listed.vertices[a].index]), q = wallPoint(vertices[listed.vertices[b].index])
+                var beyond = side[a], from = 0.0
+                for cut in sheet.crossings(from: p, to: q) {
+                    if beyond && from > 0 { meet(p + (from + cut) / 2 * (q - p), known: true) }
+                    beyond.toggle()
+                    from = cut
+                }
+            }
+            // The wall's vertices within the mesh: the mesh leaves each by moving against the wall's outward normal
+            // there, as far as the first crossing of its surface that way.
+            let root = mesh.nodes[0].bounds
+            let skew = Point(1, 0.3713906763541037, 0.6180339887498949)
+            let sheetVertices = sheet.surfaceVertices
+            let centre = local(prop.position + prop.rotation.act(prop.bounds.center))
+            for index in sheet.vertexIndices(near: centre, radius: reach) {
+                let vertex = Point(sheetVertices[index])
+                let inProp = prop.rotation.inverse.act(wall.position + wall.rotation.act(vertex) - prop.position)
+                guard simd_reduce_max(Point(root.lower) - inProp) < 0, simd_reduce_max(inProp - Point(root.upper)) < 0,
+                      mesh.crossesOddly(from: inProp, along: skew),
+                      let face = sheet.nearestFace(to: vertex, limit: 1e-12) else { continue }
+                let along = prop.rotation.inverse.act(wall.rotation.act(face.normal))
+                let span = 2 * reach
+                guard let cut = mesh.crossings(from: inProp, to: inProp + along * span).first else { continue }
+                contacts.append(scene(-face.normal, cut * span, vertex))
+            }
         }
         let corners: [Point]
         switch prop.shape {
@@ -574,6 +724,10 @@ enum PropRigidDynamics {
             }
         }
         corners.forEach { meet($0) }
+        if case .mesh(let mesh) = prop.shape {
+            meshInside(mesh)
+            return contacts
+        }
         guard case .box(let box) = prop.shape else { return contacts }
         // Edges and faces keep the skin too: they are taken on the box grown by it.
         let frame = OrientedBox(Box(center: box.center, half: box.half + skin), on: prop)
