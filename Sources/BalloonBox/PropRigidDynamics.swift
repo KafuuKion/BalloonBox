@@ -223,6 +223,17 @@ enum PropRigidDynamics {
         let wallVertices: [(index: Int, inside: Bool, distance: Double)]
         /// The mesh's support points in its own frame (`insideContacts`).
         let supports: [Point]
+        /// The wall's faces each of `edges` can cross until the list is made again.
+        let edgeFaces: EdgeFaces
+    }
+
+    /// The wall's faces near each edge of an `InsideMeshCache`, gathered the first pass the edge comes near enough to
+    /// the wall to need them, as a stretch of `faces` by edge (nil until then).
+    private final class EdgeFaces {
+        var spans: [Range<Int>?]
+        var faces: [Int] = []
+        var stack: [Int] = []
+        init(count: Int) { spans = Array(repeating: nil, count: count) }
     }
 
     private struct Contact {
@@ -696,7 +707,8 @@ enum PropRigidDynamics {
                 cache = InsideMeshCache(position: prop.position, rotation: prop.rotation,
                                         wallPosition: wall.position, wallRotation: wall.rotation,
                                         radius: vertices.reduce(0) { max($0, simd_length(Point($1))) },
-                                        vertices: measured, edges: edges, wallVertices: near, supports: supports)
+                                        vertices: measured, edges: edges, wallVertices: near, supports: supports,
+                                        edgeFaces: EdgeFaces(count: edges.count))
                 moved = 0
             }
             guard let listed = cache else { return }
@@ -710,14 +722,28 @@ enum PropRigidDynamics {
             // An edge that passes the wall on the way between its vertices: from the middle of each stretch past it, as
             // for a box. One crossing the wall has a point on the wall, and the distance to the wall changes by no more
             // than the way along the edge, so its vertices' distances add up to at most its length; each has moved at
-            // most `moved` since, and one listed as beyond lay farther than half the edge and the margin.
+            // most `moved` since, and one listed as beyond lay farther than half the edge and the margin. The wall is
+            // still and each end stays within the margin of where it was listed, so within the margin and `moved` of
+            // where it is when the edge is first met: the faces whose bounds meet the box of the edge grown by that
+            // (and a rounding allowance) are all the edge can cross until the list is made again.
             func atLeast(_ k: Int, _ length: Double) -> Double {
                 listed.vertices[k].distance.isFinite ? listed.vertices[k].distance : length / 2 + InsideMeshCache.margin
             }
-            for (a, b, length) in listed.edges where atLeast(a, length) + atLeast(b, length) <= length + 2 * moved {
+            let gathered = listed.edgeFaces
+            for (e, (a, b, length)) in listed.edges.enumerated() where atLeast(a, length) + atLeast(b, length) <= length + 2 * moved {
                 let p = wallPoint(vertices[listed.vertices[a].index]), q = wallPoint(vertices[listed.vertices[b].index])
+                let span: Range<Int>
+                if let kept = gathered.spans[e] {
+                    span = kept
+                } else {
+                    let grow = InsideMeshCache.margin + moved + 1e-7 * (1 + simd_reduce_max(simd_max(simd_abs(p), simd_abs(q))))
+                    let start = gathered.faces.count
+                    sheet.appendFaces(meeting: simd_min(p, q) - grow, simd_max(p, q) + grow, to: &gathered.faces, stack: &gathered.stack)
+                    span = start..<gathered.faces.count
+                    gathered.spans[e] = span
+                }
                 var beyond = side[a], from = 0.0
-                for cut in sheet.crossings(from: p, to: q) {
+                for cut in sheet.crossings(from: p, to: q, among: gathered.faces[span]) {
                     if beyond && from > 0 { meet(p + (from + cut) / 2 * (q - p), known: true) }
                     beyond.toggle()
                     from = cut
