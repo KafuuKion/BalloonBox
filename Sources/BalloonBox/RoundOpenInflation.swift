@@ -46,7 +46,7 @@ struct RoundOpenInflation: Sendable {
     /// The drawn nodes at P, Normal and MAX (BX-44). Below Normal the drawing moves straight from P's to Normal's; from
     /// Normal to MAX the neck (what MAX holds within its tube) moves along the shared neck's blend by length (`profile`,
     /// each node's `fractions` of the length on Normal and MAX, and what the profile leaves out of each, `residuals`),
-    /// and `weight` is how much of each node does (1 in the neck, easing to 0 above it, where the membrane is drawn).
+    /// and `weight` is how much of each node does (1 in the neck, easing to 0 above it, where the straight move is drawn).
     private let neck: (puffed: [SIMD2<Double>], normal: [SIMD2<Double>], max: [SIMD2<Double>], weight: [Double],
                        profile: CommonNeck.Profile, fractions: [SIMD2<Double>], residuals: [SIMD4<Double>])
     /// Height of the lip's outer bottom, where the shared neck's heights start.
@@ -284,11 +284,13 @@ struct RoundOpenInflation: Sendable {
     /// Rest length over which the neck's straight morph hands over to the membrane.
     static let neckBand = 0.010
 
-    /// The drawn meridian nodes (BX-44). From P to Normal they move straight from P's to Normal's, paced by size (the
-    /// cube root of the volume), as Donut's and Treble's do (BB-D43): the membrane there is barely tense, stretches its
-    /// neck and flattens its bottom, far from both approved shapes. From Normal the equilibrium is drawn plus the display
-    /// correction for its volume, except that up to MAX the neck moves along the shared neck's blend by length, paced by
-    /// size as Donut's and Treble's.
+    /// The drawn meridian nodes (BX-44, BX-59): straight from P's to Normal's, then from Normal's to MAX's, paced by size
+    /// (the cube root of the volume), as Donut's and Treble's are below Normal (BB-D43); between Normal and MAX the neck
+    /// moves along the shared neck's blend by length at the same pace. The drawing is a function of the volume alone.
+    /// Above Normal it used to be the equilibrium plus the display correction, but the membrane has a soft mode that
+    /// moves gas between the neck and the lower body at nearly the same pressure (Normal's two ends of it differ by
+    /// 12 Pa): gas pumped across Normal holds the wall about 30 mm along it from where a pose solved straight to that gas
+    /// does, and the drawing jumped by that much, the neck a quarter of the way to MAX's, in the frame it crossed.
     func displayedNodes(_ equilibrium: InflationMembrane.Equilibrium) -> [SIMD2<Double>] {
         let restVolume = endpointAir[.puffed]!
         let volume = equilibrium.volume, normalVolume = corrections[0].volume, maxVolume = corrections[1].volume
@@ -296,18 +298,8 @@ struct RoundOpenInflation: Sendable {
             let w = Swift.min(Swift.max((cbrt(volume) - cbrt(restVolume)) / (cbrt(normalVolume) - cbrt(restVolume)), 0), 1)
             return zip(neck.puffed, neck.normal).map { $0 + w * ($1 - $0) }
         }
-        let nodes = Self.corrected(equilibrium, by: corrections, restVolume: restVolume)
-        guard volume < maxVolume else { return nodes }
-        // The neck keeps pace with the membrane drawn above it (as Donut's and Treble's, `ShellOpenNeck`): how far the
-        // band's nodes are from Normal's places toward MAX's.
-        var along = 0.0, scale = 0.0
-        for i in neck.weight.indices where neck.weight[i] > 0 && neck.weight[i] < 1 {
-            let move = neck.max[i] - neck.normal[i]
-            along += simd_dot(nodes[i] - neck.normal[i], move)
-            scale += simd_length_squared(move)
-        }
-        let size = (cbrt(volume) - cbrt(normalVolume)) / (cbrt(maxVolume) - cbrt(normalVolume))
-        let toMax = Swift.min(Swift.max(scale > 0 ? along / scale : size, 0), 1)
+        let toMax = Swift.min(Swift.max((cbrt(volume) - cbrt(normalVolume)) / (cbrt(maxVolume) - cbrt(normalVolume)), 0), 1)
+        let nodes = zip(neck.normal, neck.max).map { $0 + toMax * ($1 - $0) }
         return nodes.indices.map { i in
             let w = neck.weight[i]
             guard w > 0, i < neck.fractions.count else { return nodes[i] }
