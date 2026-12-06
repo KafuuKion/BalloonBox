@@ -38,7 +38,7 @@ out="$(mktemp -d)"
 | ContactPads／NotchedRamp／PhotoSet `.usdz` | 打包仓库里的 `Tests/Fixtures/*.usda`：`/usr/bin/usdzip --arkitAsset X.usda X.usdz` |
 | torus／round_knot／dense_sphere `.usdz`（压具、腔内网格道具、自由气球样本） | 生成方式没有记录，仓库里没有对应脚本。本机副本在项目外 `/private/tmp/claude-501/bbwork/fixtures/`（2026-12-03 生成的临时目录，可能已被清掉）。torus 是闭合环面：主半径 0.13 m、管半径 0.055 m，绕 Y 轴 64×28 段，3584 三角形；round_knot 2304 三角形，dense_sphere 262144 三角形。`--offscreen-round-open-check`、`--offscreen-shell-open-check` 会把第三个参数缩放到腔内方块的大小，所以没有这份时，任一闭合、可读三角面的 USDZ 都能代替（2026-12-07 清理补记） |
 | 深度 HEIC 夹具（`depth.heic`、`rgb.heic`、`disparity.heic`、`hdr-depth.heic`） | `swiftc -O Experiments/FixedCameraDepth/make_fixtures.swift -o make-fixtures && ./make-fixtures <目录> [带增益图的实拍HDR.heic]` |
-| 合成 VRM（spring-world、pose-0/1、spring-colliders 等） | `python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本之间互相导入；`make_fixture.py` 是其他脚本共用的库，单独跑时参数是输出的 `.vrm` 文件，不是目录） |
+| 合成 VRM（spring-world、pose-0/1、spring-colliders 等） | `python3 Experiments/VRMProbe/make_*.py <目录>`（不能加 `-I`，脚本之间互相导入；`make_fixture.py` 是其他脚本共用的库，单独跑时参数是输出的 `.vrm` 文件，不是目录）。法线贴图面板：`make_normal_map_fixtures.py <目录>` 写 `bump.vrm` 与带 `TANGENT` 的 `bump-tangent.vrm`，用于 `--offscreen-photo-gpu-check … --vrm bump.vrm [--lightweight] --only [preview-]vrm-bump` |
 | 气球收据 JSON | `python3 Scripts/make_balloon_receipt.py <目录> <气球.usdz>…` |
 | 真实 iPhone 照片 | 公开样张（来源与许可见 [开发进展](Progress.md) 中「公开 iPhone 实拍照片的摄影管线验证」）。也可以用你自己的 iPhone 人像 HEIC。 |
 | 气球资产过渡包（Round P、Heart Normal #2、Donut 等） | 用户提供的 `Docs/BalloonBox-Balloon-Asset-Transition-2026-12-02.zip`，解压到项目外 |
