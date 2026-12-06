@@ -510,9 +510,14 @@ struct InflationShell: Sendable {
     /// Relative errors of the analytic gradients and Hessians against central differences along `direction`.
     func derivativeErrors(at x: [SIMD3<Double>], direction: [Double]) -> (energy: Double, volume: Double,
                                                                          hessian: Double, volumeHessian: Double)? {
-        let step = 1e-7
+        // The Hessians' differences of gradients take a short step; the energy's and volume's, sums over every
+        // triangle that cancel to a small difference, a wider one, which keeps their rounding (about √n·ε of the
+        // total) well under the check's tolerance (at 1e-7 it read 3e-6 to 2e-4 by direction).
+        let step = 1e-7, wide = 1e-5
         guard let centre = assemble(x), let plus = assemble(applying(direction, factor: step, to: x)),
-              let minus = assemble(applying(direction, factor: -step, to: x)) else { return nil }
+              let minus = assemble(applying(direction, factor: -step, to: x)),
+              let farPlus = assemble(applying(direction, factor: wide, to: x)),
+              let farMinus = assemble(applying(direction, factor: -wide, to: x)) else { return nil }
         func relative(_ a: Double, _ b: Double) -> Double { abs(a - b) / Swift.max(abs(a), abs(b), 1e-30) }
         func product(_ values: [Double]) -> [Double] {
             var y = [Double](repeating: 0, count: unknownCount)
@@ -530,8 +535,8 @@ struct InflationShell: Sendable {
         }
         let numericHessian = zip(plus.gradient, minus.gradient).map { ($0 - $1) / (2 * step) }
         let numericVolumeHessian = zip(plus.volumeGradient, minus.volumeGradient).map { ($0 - $1) / (2 * step) }
-        return (relative(dot(centre.gradient, direction), (plus.energy - minus.energy) / (2 * step)),
-                relative(dot(centre.volumeGradient, direction), (plus.volume - minus.volume) / (2 * step)),
+        return (relative(dot(centre.gradient, direction), (farPlus.energy - farMinus.energy) / (2 * wide)),
+                relative(dot(centre.volumeGradient, direction), (farPlus.volume - farMinus.volume) / (2 * wide)),
                 vectorError(product(centre.hessian), numericHessian),
                 vectorError(product(centre.volumeHessian), numericVolumeHessian))
     }
