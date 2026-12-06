@@ -609,7 +609,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                               mesh: kept.mesh, contact: kept.contact, seconds: Date().timeIntervalSince(began),
                               solveSeconds: solveSeconds, draped: kept.draped))
         }
-        guard let mesh = profiled("mesh", { dentedMesh(drawing, displacement: result.displacement, outside: solved) }) else {
+        guard let mesh = profiled("mesh", { dentedMesh(drawing, displacement: result.displacement, outside: solved, floor: result.floor) }) else {
             return .failed(air: air, key: key)
         }
         // The contact surface takes the solved nodes themselves, so a prop meets exactly the wall the solve kept it off.
@@ -620,8 +620,10 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                           seconds: Date().timeIntervalSince(began), solveSeconds: solveSeconds))
     }
 
-    /// The wall `drawing` draws displaced by `displacement`, each prop in `outside` left outside it.
-    private func dentedMesh(_ drawing: DentDrawing, displacement: [SIMD3<Double>], outside: [ShellDent.Obstacle]) -> PhotoMesh? {
+    /// The wall `drawing` draws displaced by `displacement`, each prop in `outside` left outside it, and a Round's kept over
+    /// `floor` (BB-D49), the floor its nodes were solved against.
+    private func dentedMesh(_ drawing: DentDrawing, displacement: [SIMD3<Double>], outside: [ShellDent.Obstacle],
+                            floor: ShellDent.Floor? = nil) -> PhotoMesh? {
         switch (model, drawing) {
         case (.shell(let shell), .shell(let taut)):
             let local = shell.mesh(taut, dent: displacement, outside: outside)
@@ -631,7 +633,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             moved.wallThickness = local.wallThickness
             return moved
         case (.round(let round), .round(let undented)):
-            return round.dentedMesh(undented, mouth: mouth, dent: displacement, outside: outside)
+            return round.dentedMesh(undented, mouth: mouth, dent: displacement, outside: outside, floor: floor)
         default:
             return nil
         }
