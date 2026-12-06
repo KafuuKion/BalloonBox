@@ -307,7 +307,7 @@
   - 「BX-41 第四阶段」（BB-D28，Progress 第 293–298 行）：面板已改为 `CAMetalLayer` 直接呈现。HDR 由系统映射，SDR 曲线在着色器里算，主线程每帧 0.47–0.89 ms。
   - 「未对齐深度上的镜头」（Progress 第 444–447 行）：这条路径已上 GPU；第 387 行的表格也已把它划掉。
   - 所以第 24 行很可能是旧说法（见第 6 节）。
-- 今晚没有任何分支提交 BX-41 的改动。`git log --all --grep=BX-41` 最新的一条是 12-04 的 `2798a9a`；主工作树 Progress 里也没有新条目。
+- 写本文时，今晚没有任何分支提交 BX-41 的改动（`git log --all --grep=BX-41` 最新的一条是 12-04 的 `2798a9a`）。22:40 主会话停下了做 BX-41 的子任务，它未完成的改动存为本地分支 `claude/present-bands-wip`（`0f50284`）：成片像素按行带并发拷进 Metal 缓冲，同时量内容余量。没编译过，见 Progress「停在构建之前的三项」。
 - 按 Progress 原文，确实还在 CPU 上的：
   - 选区时的照片本身，以及没有 Metal 设备时的帧，仍走 CGImage（第 294 行）。
   - 保存、导出、PSD 或项目预览图第一次读取时，生成带余量标记的母版和 Core Image SDR 图（第 295 行）。
@@ -327,7 +327,8 @@
 
 **现状**：
 - 里程碑第 26 行：导出的视差不带相机标定。
-- 今晚的 `5389e57`「Carry the frame's camera calibration in exported depth (BX-16)」在分支 `worktree-agent-a8fbe0d841e703375` 上，**还没合入** `claude/audit-and-dev`：写本文时核对过，它不是 `25b23a4` 的祖先。主工作树的 Progress 也还没有这一条。
+- 今晚的 `5389e57`「Carry the frame's camera calibration in exported depth (BX-16)」在本地分支 `claude/depth-calibration-wip` 上，**还没合入** `claude/audit-and-dev`，也没编译过。Progress「停在构建之前的三项」有记录。
+- 主会话读代码时有个疑点：标定写入失败会抛错，整次导出随之失败，而原来不带标定也能导出。合入前考虑改为写不进就不带标定，回读核对相应放宽。
 - 改动范围：`PhotoDepthHEIC.swift` 新增 81 行，`PhotoOutput.swift` 也有改动。
 - 提交说明中的做法：在 Apple depthData XMP 里写入内参矩阵及其参考尺寸（按存储的彩色像素）、单位外参、全画幅等效像素尺寸和零畸变，`AVDepthData.cameraCalibrationData` 能读回；导出后的回读也核对标定。
 
