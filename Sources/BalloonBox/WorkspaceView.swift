@@ -265,10 +265,16 @@ struct BalloonWorkspaceView: View {
                     Task { await relinkMotion(group.file, for: group.people[0].id) }
                 }
             }
-            if let avatarID = vrm.activeID {
-                Button("移除VRM人物", systemImage: "person.crop.circle.badge.minus") {
-                    state.sceneHistory?.removeSceneObject(avatarID)
+            // Like Edit > Delete, it acts on the selection and names it; the last person picked may not be the one in
+            // view when several share the scene (BX-21).
+            if vrm.activeID != nil {
+                let selectedPerson = state.listSelectionIDs.count == 1
+                    ? state.selection.flatMap { vrm.subjectIgnoringPose(withID: $0) } : nil
+                Button(selectedPerson.map { "移除人物「\($0.name)」" } ?? "移除VRM人物",
+                       systemImage: "person.crop.circle.badge.minus") {
+                    if let id = selectedPerson?.id { state.sceneHistory?.removeSceneObject(id) }
                 }
+                .disabled(selectedPerson == nil)
             }
         } label: {
             Label("摄影", systemImage: "camera")
