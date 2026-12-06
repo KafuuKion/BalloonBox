@@ -1370,6 +1370,12 @@ private struct Pattern {
         return low
     }
 
+    /// Whether local nodes `k` and `m` (k > m) have their blocks in the pattern.
+    func joins(_ k: Int, _ m: Int) -> Bool {
+        let list = upper[m]
+        return !list.isEmpty && list[neighbourIndex(k, below: m)] == Int32(k)
+    }
+
     /// The value slot of (row, column), row ≥ column; two props' unknowns only within one block.
     @inline(__always)
     func slot(_ row: Int, _ column: Int) -> Int {
@@ -1410,18 +1416,30 @@ private final class Factorizer: @unchecked Sendable {
     private let symbolic: SparseOpaqueSymbolicFactorization
     private var numeric: SparseOpaqueFactorization_Double?
     private let lock = NSLock()
+    /// The elimination order the symbolic factorization took: nested dissection found here, or `given`.
+    let order: [Int32]
 
-    init(pattern: Pattern) {
+    /// With `given`, that order is taken as it is instead of finding one (a pattern that only adds a few entries to one
+    /// already ordered keeps its order: the analysis then skips the ordering, its costly part).
+    init(pattern: Pattern, order given: [Int32]? = nil) {
         n = pattern.unknownCount
         starts = .allocate(capacity: pattern.columnStarts.count)
         starts.initialize(from: pattern.columnStarts, count: pattern.columnStarts.count)
         rows = .allocate(capacity: pattern.rowIndices.count)
         rows.initialize(from: pattern.rowIndices, count: pattern.rowIndices.count)
-        let options = SparseSymbolicFactorOptions(control: SparseDefaultControl, orderMethod: SparseOrderMetis, order: nil,
-                                                  ignoreRowsAndColumns: nil, malloc: { malloc($0) }, free: { free($0) },
-                                                  reportError: nil)
-        symbolic = SparseFactor(SparseFactorizationLDLTUnpivoted, Self.structure(n, starts, rows), options)
+        var order = given ?? [Int32](repeating: 0, count: n)
+        let (n, starts, rows) = (n, starts, rows)
+        symbolic = order.withUnsafeMutableBufferPointer { buffer in
+            let options = SparseSymbolicFactorOptions(control: SparseDefaultControl,
+                                                      orderMethod: given == nil ? SparseOrderMetis : SparseOrderUser,
+                                                      order: buffer.baseAddress, ignoreRowsAndColumns: nil,
+                                                      malloc: { malloc($0) }, free: { free($0) }, reportError: nil)
+            return SparseFactor(SparseFactorizationLDLTUnpivoted, Self.structure(n, starts, rows), options)
+        }
+        self.order = order
     }
+
+    var analysed: Bool { symbolic.status == SparseStatusOK }
 
     private static func structure(_ n: Int, _ starts: UnsafeMutablePointer<Int>, _ rows: UnsafeMutablePointer<Int32>)
         -> SparseMatrixStructure {
@@ -1481,6 +1499,73 @@ private final class Factorizer: @unchecked Sendable {
     }
 }
 
+/// The wall's contact with itself as one term of a pair's nodes (BX-53): its Gauss–Newton Hessian couples every two of
+/// them, `weight` times the outer product of their gradients. Local node numbers, −1 for a node not solved for.
+struct SelfTerm {
+    var nodes: SIMD4<Int32>
+    var g: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)
+    var weight: Double
+
+    func gradient(_ n: Int) -> SIMD3<Double> { n == 0 ? g.0 : n == 1 ? g.1 : n == 2 ? g.2 : g.3 }
+}
+
+/// A topology's pattern with node pairs the mesh does not join coupled in (`links`, local numbers, larger first, as
+/// `UInt64(k) << 32 | m`), for the wall's contact with itself (BB-D66): ordered as the topology's own pattern, so only
+/// the cheap part of the analysis is redone (a new ordering cost about a factorization each time, BB-D57).
+private final class Coupling: @unchecked Sendable {
+    let pattern: Pattern
+    /// Per slot of the topology's pattern, its slot here.
+    let map: [Int32]
+    let links: Set<UInt64>
+    let factorizer: Factorizer
+
+    init(topology: Topology, neighbours: [[Int32]], blocks: [Int], links: Set<UInt64>) {
+        let region = topology.region
+        var joined = neighbours
+        for link in links {
+            let k = region[Int(link >> 32)], m = region[Int(link & 0xFFFF_FFFF)]
+            joined[k].append(Int32(m))
+            joined[m].append(Int32(k))
+        }
+        let pattern = Pattern(region: region, local: topology.local, neighbours: joined, blocks: blocks)
+        self.pattern = pattern
+        self.links = links
+        // Each column's rows ascend in both patterns, and the topology's are among these.
+        let base = topology.pattern
+        var map = [Int32](repeating: 0, count: base.rowIndices.count)
+        for column in 0..<base.unknownCount {
+            var slot = pattern.columnStarts[column]
+            for s in base.columnStarts[column]..<base.columnStarts[column + 1] {
+                while pattern.rowIndices[slot] != base.rowIndices[s] { slot += 1 }
+                map[s] = Int32(slot)
+            }
+        }
+        self.map = map
+        factorizer = Factorizer(pattern: pattern, order: topology.factorizer.order)
+    }
+
+    /// `values` over the topology's pattern carried here, with each self-contact term's blocks between its nodes added.
+    func values(_ values: [Double], adding terms: [SelfTerm]) -> [Double] {
+        var result = [Double](repeating: 0, count: pattern.rowIndices.count)
+        for s in values.indices { result[Int(map[s])] = values[s] }
+        let starts = pattern.columnStarts
+        for term in terms {
+            for n in 0..<4 where term.nodes[n] >= 0 {
+                let k = Int(term.nodes[n]), gn = term.gradient(n)
+                for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                    let j = Int(term.nodes[m]), gm = term.gradient(m)
+                    let index = pattern.neighbourIndex(k, below: j)
+                    for c in 0..<3 {
+                        let start = starts[3 * j + c] + (3 - c) + 3 * index
+                        for r in 0..<3 { result[start + r] += term.weight * gn[r] * gm[c] }
+                    }
+                }
+            }
+        }
+        return result
+    }
+}
+
 /// What solves over one region share at every gas: the region, its pattern and symbolic factorization, the triangles
 /// it moves, their Hessian slots and colours. Only the mesh's connectivity enters, so a new gas reuses them.
 private final class Topology: @unchecked Sendable {
@@ -1499,11 +1584,17 @@ private final class Topology: @unchecked Sendable {
     let places: [Int32]
     /// The active triangles (as indices into `active`) by colour: no two of one colour share a node.
     let colours: [[Int32]]
+    private let blocks: [Int]
+    private let neighbours: [[Int32]]
+    private let couplingLock = NSLock()
+    private var coupling: Coupling?
 
     init(model: ShellDent, region: [Int], blocks: [Int]) {
         let shell = model.shell
         let n = shell.rest.count
         self.region = region
+        self.blocks = blocks
+        neighbours = model.neighbours
         var local = [Int32](repeating: -1, count: n)
         for (k, i) in region.enumerated() { local[i] = Int32(k) }
         self.local = local
@@ -1540,6 +1631,38 @@ private final class Topology: @unchecked Sendable {
             colours[colour].append(Int32(a))
         }
         self.colours = colours
+    }
+
+    /// A pattern joining every two nodes of each of `terms` (BB-D66): the last one made while it does, else one made anew
+    /// with the last one's links too while they are not many more (the wall's contact with itself moves little from step
+    /// to step, so it is seldom analysed again). Nil without terms, or when the analysis fails.
+    func coupling(for terms: [SelfTerm]) -> Coupling? {
+        guard !terms.isEmpty else { return nil }
+        couplingLock.lock()
+        defer { couplingLock.unlock() }
+        func links(missingFrom current: Coupling?) -> Set<UInt64> {
+            var found = Set<UInt64>()
+            for term in terms {
+                for n in 0..<4 where term.nodes[n] >= 0 {
+                    let k = Int(term.nodes[n])
+                    for m in 0..<4 where term.nodes[m] >= 0 && Int(term.nodes[m]) < k {
+                        let j = Int(term.nodes[m])
+                        guard !(current?.pattern ?? pattern).joins(k, j) else { continue }
+                        found.insert(UInt64(k) << 32 | UInt64(j))
+                    }
+                }
+            }
+            return found
+        }
+        if let coupling, links(missingFrom: coupling).isEmpty { return coupling }
+        let needed = links(missingFrom: nil)
+        let kept = coupling.map { $0.links.union(needed) } ?? needed
+        let made = profiled("couple") {
+            Coupling(topology: self, neighbours: neighbours, blocks: blocks, links: kept.count > 2 * needed.count + 64 ? needed : kept)
+        }
+        coupling = made.factorizer.analysed ? made : nil
+        countProfiled("couplings", 1)
+        return coupling
     }
 }
 
@@ -1690,6 +1813,8 @@ private struct DentContext {
         var forces: [SIMD3<Double>]
         /// The floor's push on the wall along its normal, newtons (BB-D49).
         var floorPush = 0.0
+        /// With the Hessian, the wall's contact with itself, whose blocks between a pair's nodes the pattern lacks.
+        var selfTerms: [SelfTerm] = []
     }
 
     /// A barrier pair: up to three membrane nodes, ∂d over each node's drawn position, and its obstacle.
@@ -2546,15 +2671,17 @@ private struct DentContext {
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * n[r] * n[c] } }
             }
         }
-        // The wall against itself (BX-53), the same barrier. Its pairs join nodes the pattern does not couple, so each
-        // node takes only its own block of the Gauss–Newton term (dropping a positive semidefinite rank-one term's
-        // off-diagonal blocks keeps it so): the gradient is exact and the step a little shorter than Newton's. The whole
-        // pair's blocks, as IPC assembles them, were tried (BB-D57): the pattern then changes with the contact set, and
-        // analysing it again each time costs about a factorization, which outweighed the better steps.
+        // The wall against itself (BX-53), the same barrier, its Gauss–Newton term whole as IPC assembles it (BB-D66): each
+        // node's own block here, and the blocks between a pair's nodes, which the mesh's pattern mostly lacks, as terms
+        // the step's factorization adds (`Coupling`). With its own blocks only, two sheets pressed together were held
+        // where they were as if each met a fixed wall, and Newton crept as they moved together, a few percent a step.
         guard let selves = selfPairs(y, limit: ShellDent.reach) else { return nil }
+        if wantHessian { system.selfTerms.reserveCapacity(selves.count) }
+        let held = prepared.held
         for pair in selves {
             let (b, b1, b2) = ShellDent.barrier(pair.distance)
             system.energy += weight * b
+            var nodes = SIMD4<Int32>(repeating: -1)
             for n in 0..<4 {
                 let k = Int(local[Int(pair.nodes[n])])
                 guard k >= 0 else { continue }
@@ -2563,7 +2690,9 @@ private struct DentContext {
                 guard wantHessian else { continue }
                 let h = weight * b2
                 for c in 0..<3 { for r in c..<3 { system.hessian[starts[3 * k + c] + r - c] += h * g[r] * g[c] } }
+                if !held[k] { nodes[n] = Int32(k) }
             }
+            if wantHessian { system.selfTerms.append(SelfTerm(nodes: nodes, g: pair.g, weight: weight * b2)) }
         }
         return constrained(system)
     }
@@ -2899,7 +3028,15 @@ private struct DentContext {
             func tried(_ d: Double) -> [Double]? {
                 var regularized = matrix
                 if d > 0 { for slot in pattern.diagonal { regularized[slot] += d * diagonal } }
-                guard let step = profiled("factor", { factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha) }),
+                // The wall's contact with itself couples nodes the mesh does not join (BB-D66).
+                let coupling = profiled("couple") { topology.coupling(for: system.selfTerms) }
+                guard let step = profiled("factor", {
+                    if let coupling {
+                        return coupling.factorizer.solve(coupling.values(regularized, adding: system.selfTerms), rhs: current.map { -$0 },
+                                                         u: system.volumeGradient, alpha: alpha)
+                    }
+                    return factorizer.solve(regularized, rhs: current.map { -$0 }, u: system.volumeGradient, alpha: alpha)
+                }),
                       step.allSatisfy(\.isFinite), dot(step, current) < 0 else {
                     countProfiled("retries", 1)
                     return nil
