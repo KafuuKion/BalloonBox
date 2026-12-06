@@ -221,6 +221,8 @@ enum PropRigidDynamics {
         /// it was within the prop and, if not, how far it was from the prop's surface (infinity beyond the margin): one
         /// farther from it than it has since moved in the prop's frame has not changed sides, so a later pass leaves it be.
         let wallVertices: [(index: Int, inside: Bool, distance: Double)]
+        /// The mesh's support points in its own frame (`insideContacts`).
+        let supports: [Point]
     }
 
     private struct Contact {
@@ -582,6 +584,17 @@ enum PropRigidDynamics {
         }
         let skin = max(1e-6, 8 * Double(Float(simd_reduce_max(simd_abs(prop.position))).ulp))
         let reach = simd_length(prop.bounds.half)
+        // A mesh's support points in its own frame toward the 26 directions of a cube's corners, edges and faces: they
+        // depend on the mesh alone, so a list kept from an earlier pass has them.
+        let supports: [Point] = {
+            guard case .mesh(let mesh) = prop.shape else { return [] }
+            if let kept = cache?.supports { return kept }
+            var directions: [Point] = []
+            for x in -1...1 { for y in -1...1 { for z in -1...1 where x != 0 || y != 0 || z != 0 {
+                directions.append(simd_normalize(Point(Double(x), Double(y), Double(z))))
+            } } }
+            return directions.compactMap { mesh.propSupport(along: -$0, maximum: .infinity, tolerance: prop.contactTolerance) }
+        }()
         var contacts: [Contact] = []
         // A point of the prop within two skins in front of the wall, or past it, is a contact. Returns whether it has
         // passed the wall: it is on the outer side of the face it is nearest (looked for within `within`, else the
@@ -683,7 +696,7 @@ enum PropRigidDynamics {
                 cache = InsideMeshCache(position: prop.position, rotation: prop.rotation,
                                         wallPosition: wall.position, wallRotation: wall.rotation,
                                         radius: vertices.reduce(0) { max($0, simd_length(Point($1))) },
-                                        vertices: measured, edges: edges, wallVertices: near)
+                                        vertices: measured, edges: edges, wallVertices: near, supports: supports)
                 moved = 0
             }
             guard let listed = cache else { return }
@@ -753,15 +766,8 @@ enum PropRigidDynamics {
             return contacts
         case .box(let box):
             corners = OrientedBox(box, on: prop).corners.map(local)
-        case .mesh(let mesh):
-            var directions: [Point] = []
-            for x in -1...1 { for y in -1...1 { for z in -1...1 where x != 0 || y != 0 || z != 0 {
-                directions.append(simd_normalize(Point(Double(x), Double(y), Double(z))))
-            } } }
-            corners = directions.compactMap { direction in
-                mesh.propSupport(along: -direction, maximum: .infinity, tolerance: prop.contactTolerance)
-                    .map { local(prop.position + prop.rotation.act($0)) }
-            }
+        case .mesh:
+            corners = supports.map { local(prop.position + prop.rotation.act($0)) }
         }
         corners.forEach { meet($0) }
         if case .mesh(let mesh) = prop.shape {
