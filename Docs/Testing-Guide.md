@@ -53,25 +53,94 @@ out="$(mktemp -d)"
 | --- | --- | --- |
 | 基础与打包 | `--self-check`、`--check-packaged-resources` | 无 |
 | 视口点选、拖动、旋转、操控轴悬停高亮、调整尺寸后重建方块 | `--offscreen-check $out/shot.png` | 无 |
-| 布局、键盘与鼠标导航（含 Shift／Option+左键拖动） | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图），并在该窗口复查：尺寸框键入的值在 Tab、在视口点选另一物体或开始拖动镜头时提交给原物体，Esc 与非数字不改；气球局部锚点的世界坐标在视口点选另一物体或回车时提交给原锚点，回车后紧接 ⌘Z 撤回该值，Esc 不改；指针在检查器上时不点亮其下的操控轴；深度照片可选 |
-| 撤回与历史、单个物体调整尺寸 | `--offscreen-action-history-check [ContactPads.usdz] [depth.heic]` | 尺寸段（BB-D41）：方块一行历史与夹限、撤回重做、保存重开、暂停改大穿入高亮并拦继续、解除固定后按新半高落地；给出 USDZ 时另验 200% 缩放的碰撞索引、摄影网格与重开 |
-| USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check` | |
+| 布局、键盘与鼠标导航（含 Shift／Option+左键拖动） | `--offscreen-layout-check [$out/window.png]`、`--offscreen-workspace-navigation-check [depth.heic] [--open-balloon <Round交接包.zip>]` | 给出 PNG 时另在隐藏窗口画出完整工作区（悬浮面板与按钮条；玻璃和 3D 画面不入此图），并在该窗口复查：尺寸框键入的值在 Tab、在视口点选另一物体或开始拖动镜头时提交给原物体，Esc 与非数字不改；气球局部锚点的世界坐标在视口点选另一物体或回车时提交给原锚点，回车后紧接 ⌘Z 撤回该值，Esc 不改；指针在检查器上时不点亮其下的操控轴；深度照片可选；加 `--open-balloon`（必须带 Round v11 交接包的 zip 或文件夹，否则打印用法）时，另在真实的充放气气球上查 Option+左键按住充放气（BX-51） |
+| 撤回与历史、单个物体调整尺寸 | `--offscreen-action-history-check [ContactPads.usdz [depth.heic]]` | 两个参数都可省，但深度照片必须排在 USDZ 之后，只传一个时它被当作 USDZ；给出深度照片时另跑编辑器历史一节。 尺寸段（BB-D41）：方块一行历史与夹限、撤回重做、保存重开、暂停改大穿入高亮并拦继续、解除固定后按新半高落地；给出 USDZ 时另验 200% 缩放的碰撞索引、摄影网格与重开 |
+| USDZ 导入与接触 | `--offscreen-import-check ContactPads.usdz $out/contact.png`、`--offscreen-notched-ramp-check NotchedRamp.usdz $out`、`--offscreen-prop-rigid-interaction-check [Round交接包.zip|文件夹]` | 不带参数只跑道具刚体各项；带 Round 交接包时另验腔内方块与球（BX-50） |
 | 静态气球导入 | `--offscreen-static-balloon-import-check <气球.usdz> <收据.json> $out` | 过渡包＋收据 |
 | 气球膜、施力、锚点 | `--offscreen-balloon-surface-check $out <压具.usdz> <气球.usdz>…`、`--offscreen-free-balloon-check $out <气球.usdz>…` | torus 夹具、Round P、Heart Normal #2 |
-| 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz round_normal_open.usdz Docs/WidePad_r866.usdz` | 过渡包、WidePad |
-| 充放气气球（BX-42） | `--offscreen-round-open-check <交接包.zip> $out` | 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；接触（BB-D33）：接触面离画出的面多远、暂停穿入高亮并拦住继续、固定方块压凹（BB-D36、BB-D38，各项同下面 Donut、Treble 一行）、固定方块仍在顶上时放气越过 P 到 D、自由方块落在顶上压出凹陷与在旁边被鼓起的气球推开（逐帧不穿入）、运行帧主线程耗时；写出报告和侧视图（`round-open-neck.png` 为下部放大四倍的侧视，BX-44）；视口截图另有 Normal 到 MAX 按尺寸三分之一、三分之二处两张（`round-open-viewport-4/5.png`） |
+| 按资产身份的载体 | `--offscreen-carrier-regression-check $out donut.usdz ContactRod_4mm.usdz [round_normal_open.usdz [Docs/WidePad_r866.usdz]]` | 过渡包、WidePad；后两个依次可省（WidePad 只能在给出 Round Normal 之后给） |
+| 充放气气球（BX-42） | `--offscreen-round-open-check <Round交接包.zip|文件夹> $out [腔内网格道具.usdz]` | 第三个参数可省：给出闭合 USDZ（如环面）时另跑「腔内网格道具」一节（BX-50）； 四端点尺寸、一轮充放气、闭合网格、场景里充气后保存重开；接触（BB-D33）：接触面离画出的面多远、暂停穿入高亮并拦住继续、固定方块压凹（BB-D36、BB-D38，各项同下面 Donut、Treble 一行）、固定方块仍在顶上时放气越过 P 到 D、自由方块落在顶上压出凹陷与在旁边被鼓起的气球推开（逐帧不穿入）、运行帧主线程耗时；写出报告和侧视图（`round-open-neck.png` 为下部放大四倍的侧视，BX-44）；视口截图另有 Normal 到 MAX 按尺寸三分之一、三分之二处两张（`round-open-viewport-4/5.png`） |
 | 三维膜（BX-43） | `--offscreen-shell-check <Round交接包.zip> $out` | 三维膜求解器对照 Round 轴对称模型，用的就是 Round 凹陷时求解的那份三维膜（BB-D38）：导数、同气量同起始形的平衡、各自从 P 充过 MAX 的颈部伸长；约 1 分钟，写出 `shell-check.md` |
-| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip> $out` | 四个端点的气量、体积、表压与批准外壁范围对照；Normal 接缝（Normal 气量下方与正好在 Normal 时画出的表面相差 ≤2 mm）；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图；与 Round 相同的接触一节（凹陷，BB-D36）：逐 2 mm 压入 Normal 顶部的凹深、气压、体积，压到墙不再凹时停住并被暂停高亮，移开后复原，充向 MAX 时压凹到极限再停住，自由方块落进承住重量的凹陷，写出 `dent-section.png`、`dent-rising-section.png` 和 `dent/` 视口截图。另写出 `shell-open-neck.png`（P 到 MAX 按尺寸取 17 个气量，最低 160 mm 过气嘴轴的切面，放大约四倍；Donut 的环、Treble 的卷曲在切面里会叠出横线，只看颈部），视口截图同 Round 一行多两张 Normal 到 MAX 之间的。缓存为空时首次拟合约 1.5–3 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
-| 项目存档与重开 | `--offscreen-project-checkpoint-save …`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录>` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md) |
+| Donut、Treble 充放气（BX-43） | `--offscreen-shell-open-check <Donut或Treble交接包.zip|文件夹> $out [腔内网格道具.usdz]` | 第三个参数同上； 四个端点的气量、体积、表压与批准外壁范围对照；Normal 接缝（Normal 气量下方与正好在 Normal 时画出的表面相差 ≤2 mm）；一轮「2 L/s 充到 MAX → 放开 → 挤到 D」；Normal 网格闭合；缓存往返；场景放置、存档重开与视口截图；与 Round 相同的接触一节（凹陷，BB-D36）：逐 2 mm 压入 Normal 顶部的凹深、气压、体积，压到墙不再凹时停住并被暂停高亮，移开后复原，充向 MAX 时压凹到极限再停住，自由方块落进承住重量的凹陷，写出 `dent-section.png`、`dent-rising-section.png` 和 `dent/` 视口截图。另写出 `shell-open-neck.png`（P 到 MAX 按尺寸取 17 个气量，最低 160 mm 过气嘴轴的切面，放大约四倍；Donut 的环、Treble 的卷曲在切面里会叠出横线，只看颈部），视口截图同 Round 一行多两张 Normal 到 MAX 之间的。缓存为空时首次拟合约 1.5–3 分钟，之后约 1 分钟以内；写出 `shell-open-check.md` |
+| 项目存档与重开 | `--offscreen-project-checkpoint-save <ContactPads.usdz> <spring.vrm> <project.json> $out`，然后 `--offscreen-project-checkpoint-reopen <project.json> <同一输出目录> [--expect-wrong-usdz | --relink-physical-usdz <内容相同的USDZ副本>]` | 重开必须用保存时的输出目录，见 [Scene-Document](Scene-Document.md)；两个可选开关互斥，分别查「USDZ 被换成别的文件时拒绝」与「重新关联同内容副本」 |
 | 照片合成与导出 | `--offscreen-photo-check`、`--offscreen-photo-export-check depth.heic $out`、`--offscreen-object-png-check $out` | |
 | EXIF 与 HDR | `--offscreen-photo-exif-check first|off|on hdr-depth.heic $out`，然后 `--offscreen-photo-hdr-read $out/first.heic` | HDR 回读要求画面有高光；没有高光的人像照片会不通过，属正常 |
 | 镜头 | `--offscreen-camera-lens-check depth.heic $out` | 生成的深度夹具 |
 | 估光、阴影、接收面、材质 | `--offscreen-photo-lighting-check`、`-shadow-check`、`-receiver-check`（`$out [depth.heic]`），`--offscreen-photo-material-light-check $out [气球.usdz]` | |
 | 遮挡蒙版 | `--offscreen-photo-occlusion-mask-check <深度照片> $out` | iPhone 人像 |
 | 面板呈现（HDR／SDR） | `--offscreen-photo-present-check <深度照片> $out` | |
-| VRM | `--offscreen-vrm-photo-check`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check`、`--offscreen-vrm-spring-photo`、`--offscreen-vrm-spring-collider-check` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成；最后是人物缩放段（BB-D41 ⑥）：一行历史、夹限、撤回重做、保存重开，200% 人物的视线、四肢、发束、锚点与摄影网格等于 100% 放大一倍 |
+| VRM | `--offscreen-vrm-photo-check <夹具目录> $out [depth.heic]`、`--offscreen-vrm-limb-history-check <人物.vrm>`、`--offscreen-vrm-spring-check <spring.vrm> $out`、`--offscreen-vrm-spring-photo <spring.vrm> $out [--geometry-only]`、`--offscreen-vrm-spring-collider-check <人物.vrm> <对照.vrm> $out` | 合成 VRM 或 Alicia；四肢历史检查之后接着查动作播放与撤回（BX-40），动作片段由检查自行生成；最后是人物缩放段（BB-D41 ⑥）：一行历史、夹限、撤回重做、保存重开，200% 人物的视线、四肢、发束、锚点与摄影网格等于 100% 放大一倍 |
 
-完整列表和参数见 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift)。最近一次全量回归（2026-12-05，`5b1c797`）是 43 条命令、67 次进程全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
+上表只列常用的几组。每条命令的全部参数（含可选项）见下面「命令参数一览」，源头是 [`OffscreenCommands.swift`](../Sources/BalloonBox/OffscreenCommands.swift) 里各命令的用法字符串，参数个数不符时程序打印同一条用法并以非 0 退出。最近一次全量回归（2026-12-05，`5b1c797`）是 43 条命令、67 次进程全部通过，记录在 [开发进展](Progress.md) 的「全量离屏回归」。
+
+### 命令参数一览
+
+与 `OffscreenCommands.swift` 的用法字符串逐条对应；`[ ]` 为可选，`…` 可重复，`|` 为二选一。除另注外，参数顺序固定。
+
+```text
+基础
+--self-check                          --check-packaged-resources
+工作区
+--offscreen-check <snapshot.png>
+--offscreen-layout-check [window-snapshot.png]
+--offscreen-workspace-navigation-check [depth-photo] [--open-balloon <round-v11-handoff.zip>]
+--offscreen-action-history-check [model.usdz [depth-photo]]
+--offscreen-named-camera-view-selection            （无参数）
+--offscreen-object-png-check <output-directory>
+--offscreen-fixed-photo-object-edit-check <output-directory> [depth-photo]
+--offscreen-import-check <ContactPads.usdz> <snapshot.png>
+前台（会占用屏幕）
+--onscreen-frame-rate <output-directory> [round.usdz] [heart.usdz]
+--onscreen-frame-rate <output-directory> --photo <depth-photo>
+--onscreen-frame-rate <output-directory> --round-open <round-v11-handoff.zip|folder>
+--onscreen-ui-check <output-directory> <depth-photo> [hdr-photo]
+物理、导入模型与膜
+--offscreen-prop-rigid-interaction-check [round-v11-handoff.zip|folder]
+--offscreen-round-open-check <round-v11-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]
+--offscreen-shell-open-check <donut-handoff.zip|folder> <output-directory> [inside-mesh-prop.usdz]
+--offscreen-shell-check <round-v11-handoff.zip|folder> <output-directory>
+--offscreen-membrane-check <ContactPads.usdz> <output-directory>
+--offscreen-membrane-photo-check <ContactPads.usdz> <output-directory>
+--offscreen-notched-ramp-check <NotchedRamp.usdz> <output-directory>
+--offscreen-imported-balloon-check <asset.usdz> <reference.json> <output-directory>
+--offscreen-static-balloon-import-check <asset.usdz> <reference.json> <output-directory>
+--offscreen-balloon-surface-check <output-directory> <press-prop.usdz> <balloon.usdz> [balloon.usdz ...]
+--offscreen-balloon-surface-frame-check <output-directory> <press-prop.usdz> <balloon.usdz> [balloon.usdz ...]
+--offscreen-free-balloon-check <output-directory> <balloon.usdz> [balloon.usdz ...]
+--offscreen-carrier-regression-check <output-directory> <donut.usdz> <rod.usdz> [round_normal.usdz [WidePad.usdz]]
+项目存档与重开（两个进程）
+--offscreen-project-checkpoint-save <ContactPads.usdz> <spring.vrm> <project.json> <output-directory>
+--offscreen-project-checkpoint-reopen <project.json> <output-directory> [--expect-wrong-usdz | --relink-physical-usdz <exact-usdz-copy>]
+摄影
+--offscreen-photo-check <fixtures-directory> <output-directory> [model.usdz ...]
+--offscreen-photo-set-check <PhotoSet.usdz> <output-directory>
+--offscreen-camera-lens-check <depth.heic> <output-directory>
+--offscreen-photo-export-check <depth.heic> <output-directory>
+--offscreen-photo-exif-check first|off|on <HDR-depth-camera-photo.heic> <output-directory>
+--offscreen-photo-hdr-read <exported.heic>
+--offscreen-photo-lighting-check <output-directory> [depth.heic]
+--offscreen-photo-shadow-check <output-directory> [depth.heic]
+--offscreen-photo-receiver-check <output-directory> [depth.heic]
+--offscreen-photo-material-light-check <output-directory> [balloon.usdz]
+--offscreen-photo-occlusion-mask-check <depth-photo> <output-directory>
+--offscreen-photo-present-check <depth-photo> <output-directory>
+--offscreen-photo-gpu-check <output-directory> <round.usdz> [--vrm <model.vrm>] [--photo <depth.heic>] [--cpu-exports] [--gpu-only] [--only <scene-prefix>] [--previews-only] [--open-balloon <handoff.zip|folder>]…
+        另可加 --lightweight、--layers、--edge-photo <depth-photo>…（用法字符串没列，代码里读取）
+VRM
+--offscreen-vrm-photo-check <fixtures-directory> <output-directory> [depth.heic]
+--offscreen-vrm-limb-history-check <humanoid.vrm>
+--offscreen-vrm-spring-check <spring.vrm> <output-directory>
+--offscreen-vrm-spring-photo <spring.vrm> <output-directory> [--geometry-only]
+--offscreen-vrm-spring-collider-check <model.vrm> <control.vrm> <output-directory>
+```
+
+要点：
+
+- `--offscreen-action-history-check` 的深度照片必须跟在 USDZ 之后；把输出目录当作第二个参数传入，会被当成深度照片去读，报「无法读取此图片」，这是传参错误，不是程序问题。
+- `--offscreen-workspace-navigation-check` 的 `--open-balloon` 后面必须跟路径，否则打印用法。
+- `--offscreen-prop-rigid-interaction-check` 不带交接包时，不跑要 Round 的各项；`--offscreen-round-open-check`、`--offscreen-shell-open-check` 不带第三个参数时，不跑「腔内网格道具」一节。
+- `--offscreen-carrier-regression-check` 的 WidePad 只有在已给出 Round Normal 时才能给。
+- `--offscreen-photo-gpu-check` 的用法字符串没有 `--lightweight`、`--layers`、`--edge-photo`，它们由代码直接读取。
 
 ### GPU 与 CPU 对照
 
@@ -79,13 +148,15 @@ out="$(mktemp -d)"
 
 ```sh
 "$app" --offscreen-photo-gpu-check "$out" round.usdz \
-  --vrm AliciaSolid_vrm-0.51.vrm --photo iphone_portrait_photo.heic [--lightweight] [--layers] \
-  [--only <场景名前缀>] [--previews-only] [--gpu-only]
+  [--vrm AliciaSolid_vrm-0.51.vrm] [--photo iphone_portrait_photo.heic] [--lightweight] [--layers] \
+  [--cpu-exports] [--gpu-only] [--only <场景名前缀>] [--previews-only] \
+  [--edge-photo <深度照片>]… [--open-balloon <交接包 zip 或文件夹>]…
 ```
 
 - 同一请求在 CPU 和 GPU 上各渲染一次，逐像素比较，结果写入 `gpu-compare.json`。
 - 加 `--lightweight` 比较轻量预览，否则比较写实静帧。
 - 加 `--layers` 比较 PSD 和物体导出的图层。
+- 加 `--edge-photo <深度照片>`（可重复）在该照片对焦清晰的遮挡边缘后放一个气球，并写出两种设备的整幅裁切对照。`--cpu-exports` 让原尺寸导出也在 CPU 上算并比较（不加时，只有场景本身就是原尺寸才比较，其余只给 GPU 计时）；`--gpu-only` 跳过 CPU 比较，与 `--layers` 同用时只出 GPU 文件摘要，用于跨进程比较。
 - 加 `--open-balloon <交接包 zip 或文件夹>`（可重复，只用于写实）检查充放气气球的材质菜单、撤回、项目保存与重开、正常与 MAX 的透光色调，再在 CPU 和 GPU 上比较两态的粉色预设（场景名以 `open-` 开头）。与 `--layers` 同用时改为比较这两个场景的 PSD 和物体导出，并核对气球自己的图层（完整 PSD、画布物体 PSD、紧裁 PSD 与 PNG）盖住按导出尺寸追踪出的轮廓、最低 1 cm（气嘴）和穿过两层壁的像素；只跑一态可加 `--only open-round-pink-normal` 之类。
 - 判读：p99 为 0，超过 8/255 的像素在万分之一以下，即属正常。少数大差异出在光栅三角形边缘，[开发进展](Progress.md) 里有每个场景的记录。
 
@@ -97,6 +168,53 @@ out="$(mktemp -d)"
 | `BBOX_PHOTO_GPU_LOG=1` | 打印每帧各阶段的耗时，以及改走 CPU 的原因 |
 | `BBOX_PHOTO_GPU_HEATMAP=1` | 显示写实画面每个像素的路径开销 |
 | `BBOX_OCCLUSION_EDGE=off`、`BBOX_OCCLUSION_DECONTAMINATE=off` | 恢复旧的遮挡边缘、关闭边缘去色，用于前后对照 |
+
+### 环境变量
+
+| 变量 | 作用于 | 取值与作用 |
+| --- | --- | --- |
+| `BBOX_OFFSCREEN` | `Scripts/build_app.sh` | `1` 时构建诊断版 `BalloonBox-Offscreen.app`（带 `BALLOONBOX_OFFSCREEN` 编译开关），否则构建发布版；默认 `0` |
+| `BBOX_CONFIGURATION` | `Scripts/build_app.sh` | `release`（默认）或 `debug` |
+| `BBOX_BUILD_DIR` | `Scripts/build_app.sh` | 构建目录；默认 `${TMPDIR:-/tmp}/BalloonBox-build`。两个变体各用自己的 scratch 目录，重建保持增量 |
+| `BBOX_SHELL_CACHE` | 运行时（`ShellOpenCache`），Donut、Treble 的拟合缓存 | `off` 关闭缓存，每次重新拟合（首次约 1.5–3 分钟）；以 `/` 开头的绝对路径把缓存文件写到并读自该文件夹，让另一版推导的诊断运行不动共享缓存；其他值或不设：用应用的缓存目录 |
+| `BBOX_PHOTO_RENDERER` | 诊断版 | `cpu`｜`gpu`，强制摄影所用设备 |
+| `BBOX_PHOTO_GPU_LOG` | 诊断版 | `1`：打印每帧各阶段耗时与改走 CPU 的原因 |
+| `BBOX_PHOTO_GPU_HEATMAP` | 诊断版 | `1`：写实画面改显示每个像素的路径开销 |
+| `BBOX_PHOTO_FRAGMENT_CAPACITY` | 诊断版（`PhotoGPUPreview`） | 整数：把每帧的片段列表起始容量设得这么小，以触发溢出后整帧重画的路径 |
+| `BBOX_OCCLUSION_EDGE`、`BBOX_OCCLUSION_DECONTAMINATE` | 诊断版 | `off`：分别恢复旧遮挡边缘、关闭边缘去色，用于前后对照 |
+
+`BBOX_SHELL_CACHE` 的读取不在诊断开关之内（`ShellOpenCache.swift` 没有 `BALLOONBOX_OFFSCREEN` 条件），发布版同样生效；表中标「诊断版」的摄影开关只在诊断版读取。做跨进程的前后对照时，两个进程用同一个 `BBOX_SHELL_CACHE` 文件夹，或都设为 `off`，避免第一个进程的拟合时间混进第二个的计时。
+
+### 优化前后对照
+
+改了一个求解或加速路径，且声称「结果不变」时，用同一进程里新旧并算、按位比较的办法，不靠两次运行的数字目测。做法见 [开发进展](Progress.md) 的「腔内自由网格道具贴墙时刚性步提速」与「自接触检查提速（BB-D64）」中的「影子核对」：
+
+1. 在**项目外**复制一份源码（诊断副本，不提交，也不并进诊断版），旧路径原样保留，新路径接在旁边。
+2. 每次调用时两条路都算，对输出逐位比较并记失配数：个数、顺序、距离、梯度等一个不差；−0 与 +0 视为不同。命中型的缓存同样把命中的结果与现算的结果比较。
+3. 在需要的检查里完整跑一遍（所改代码经过的各族，例如 Round、Donut、Treble 各一次），记录「比较次数 / 失配 0」。例：腔内自由网格道具那次，每遍所得接触 Round 6000 次、Donut 3500 次、Treble 3500 次都是 0 失配。
+4. 影子版每次多算一遍，检查里的限时项会因此变慢甚至不过，不能拿它的检查结果下结论；检查结论另用**正式构建**（与改前同一配置的构建）逐族交替跑。
+5. 同进程里也可以给新旧各自计时（同一批输入，两条路都跑），得到的比例不受系统其他负载整体涨落的影响，比两次运行的绝对值可靠（例：同进程计时里边与墙顶点一段 Round 16.1 s 对 34.5 s）。
+
+在不同提交之间对比时，用同一配置（release）的两个构建、同一输入，交替运行，报告每次的绝对值和同时段的负载。
+
+### 在负载下计时
+
+- 绝对的耗时和帧率只在低负载下取；运行前后各记一次 `uptime`（1 分钟负载），写进记录里并和数字放在一起。负载高且波动大时，只报同进程比例和不随负载变的计数，不下速度结论，等低负载时再补。
+- 同机另有别的构建或检查在跑时，优先用同进程比例，其次是新旧版同时并跑、按 before、after、after、before 的顺序交替；不要拿一次对一次。
+- 带时限的检查（下一节）在高负载下可能因时序而不过：先原样重跑一次，仍不过再查代码。记录里写明两次的负载；重跑通过不等于没问题，仍要写「第一次未过」。
+- 求解耗时、凹陷更新频率、每帧主线程毫秒都随负载变；凹深、体积、表压、穿墙帧数、失配数这类不依赖时序的数字不随负载变，更适合作对照依据。
+
+### 带时限、高负载下可能不过的检查
+
+下列项目的判据含时限或帧数上限，凹陷求解随负载变慢时可能不过，[开发进展](Progress.md) 有高负载下不过的记录。先重跑一次，再看是否仍是同一项：
+
+| 检查 | 项 | 说明 |
+| --- | --- | --- |
+| `--offscreen-round-open-check` | `a free prop neither rests in its dent nor falls clear`（落在 Normal 顶上的自由方块） | 2 秒内既没停稳也没翻落。连同自由道具的求解每次约 1.1 s，低负载下也是；Progress 把它记为凹陷求解速度的边界（BX-34）：只跑这一项时，负载 26–65 三次通过，55–121 与 64–84 未过 |
+| `--offscreen-round-open-check` | `a fixed prop dragged into the wall does not dent it`（Normal 下拖动固定方块的凹陷刷新率） | 判据含显示至少 2 次凹陷；低负载下约每秒 5–6 次，未达工程自设的 30 次/秒（BX-34）；负载高时更慢 |
+| `--offscreen-round-open-check`、`--offscreen-shell-open-check` | 以 `BX-50:` 开头的腔内自由方块各项（穿墙、方块离开腔、撤回重做后充回 Normal 等） | Progress 把这几项记为时序敏感：同一构建在不同负载下，有时只在 Round 或只在 Treble 不过；也有只在高负载下出现的方块离开腔。所改代码不经方块一段时，按时序敏感处理，先重跑 |
+
+另外，`--onscreen-ui-check`、`--onscreen-frame-rate` 受本机自动移动鼠标和失去前台影响，个别项偶发失败，同样先重跑一次（见第 4 节）。
 
 ## 4. 前台检查（会占用屏幕）
 

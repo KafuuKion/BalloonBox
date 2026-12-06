@@ -175,7 +175,7 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
 
 该入口调用「导入USDZ气球…」使用的产品导入路径，核对米制尺寸、居中枢轴、自动选中、默认固定和气嘴锚位姿，成功后写出 `static-balloon-import.json` 并退出。检查不创建窗口、不渲染、不推进模拟。产品导入仍会构建碰撞索引。
 
-按资产身份放行的载体路径用一条命令复验：Donut P r866 的开放局部膜（4 毫米杆穿孔与偏置压移，压住后原位暂停、撤回与重开继续）、BX-23 与 BX-38、「试验气室」开放与封闭、双压具及其封闭对压，以及可选的 Round Normal H 成对壁施力与锚点、原 WidePad 持压（参与与退出物理）。参数为过渡包的 `donut.usdz`、`ContactRod_4mm.usdz`、`round_normal_open.usdz` 和 `Docs/WidePad_r866.usdz`，后两个可省；哈希与代码钉住值不符时跳过 Round 或 WidePad。24 毫米压具和两块压垫由命令在输出目录生成为 GLB，存档也写在那里。release 诊断版约 30 秒。
+按资产身份放行的载体路径用一条命令复验：Donut P r866 的开放局部膜（4 毫米杆穿孔与偏置压移，压住后原位暂停、撤回与重开继续）、BX-23 与 BX-38、「试验气室」开放与封闭、双压具及其封闭对压，以及可选的 Round Normal H 成对壁施力与锚点、原 WidePad 持压（参与与退出物理）。参数为 `<输出目录> <donut.usdz> <ContactRod_4mm.usdz> [round_normal_open.usdz [WidePad_r866.usdz]]`，后两个依次可省（WidePad 只能在给出 Round Normal 之后给）；哈希与代码钉住值不符时跳过 Round 或 WidePad。24 毫米压具和两块压垫由命令在输出目录生成为 GLB，存档也写在那里。release 诊断版约 30 秒。
 
 ```sh
 "$app/Contents/MacOS/BalloonBox" --offscreen-carrier-regression-check "$out" \
@@ -183,11 +183,13 @@ python3 Scripts/make_balloon_receipt.py "$receipts" "$asset"
   Docs/WidePad_r866.usdz
 ```
 
-其余诊断命令及参数见[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。照片类命令所需的深度HEIC由[`make_fixtures.swift`](Experiments/FixedCameraDepth/README.md#复跑)生成，VRM类命令的合成人物由`Experiments/VRMProbe/make_*.py`生成。
+其余诊断命令及参数见[测试指引的「命令参数一览」](Docs/Testing-Guide.md#命令参数一览)和[`OffscreenCommands.swift`](Sources/BalloonBox/OffscreenCommands.swift)，参数不符时打印用法。带可选参数的例子：`--offscreen-round-open-check <交接包.zip|文件夹> <输出目录> [腔内网格道具.usdz]`（`--offscreen-shell-open-check` 同）、`--offscreen-prop-rigid-interaction-check [Round交接包]`、`--offscreen-workspace-navigation-check [深度照片] [--open-balloon <Round交接包.zip>]`、`--offscreen-action-history-check [USDZ [深度照片]]`。照片类命令所需的深度HEIC由[`make_fixtures.swift`](Experiments/FixedCameraDepth/README.md#复跑)生成，VRM类命令的合成人物由`Experiments/VRMProbe/make_*.py`生成。
 
-摄影渲染的诊断开关只在诊断版读取，发布版总是优先用GPU：`BBOX_PHOTO_RENDERER=cpu|gpu`强制摄影所用的设备，`BBOX_PHOTO_GPU_LOG=1`打印每帧分段耗时和改走CPU的原因，`BBOX_PHOTO_GPU_HEATMAP=1`把写实画面换成每个像素的路径开销，`BBOX_OCCLUSION_EDGE=off`和`BBOX_OCCLUSION_DECONTAMINATE=off`分别恢复旧遮挡边缘和关闭边缘去色，只作前后对照。`--offscreen-photo-gpu-check`在CPU和GPU上渲染同一请求并比较差异。
+摄影渲染的诊断开关只在诊断版读取，发布版总是优先用GPU：`BBOX_PHOTO_RENDERER=cpu|gpu`强制摄影所用的设备，`BBOX_PHOTO_GPU_LOG=1`打印每帧分段耗时和改走CPU的原因，`BBOX_PHOTO_GPU_HEATMAP=1`把写实画面换成每个像素的路径开销，`BBOX_OCCLUSION_EDGE=off`和`BBOX_OCCLUSION_DECONTAMINATE=off`分别恢复旧遮挡边缘和关闭边缘去色，只作前后对照。`--offscreen-photo-gpu-check`在CPU和GPU上渲染同一请求并比较差异。构建用的变量是`BBOX_OFFSCREEN`、`BBOX_CONFIGURATION`、`BBOX_BUILD_DIR`；Donut、Treble的拟合缓存可用`BBOX_SHELL_CACHE`关闭（`off`）或指向另一个绝对路径文件夹；`BBOX_PHOTO_FRAGMENT_CAPACITY`在诊断版里把片段列表容量压小以触发溢出重画。全部变量见[测试指引](Docs/Testing-Guide.md#环境变量)。
 
 `--onscreen-frame-rate`和`--onscreen-ui-check`在前台打开可见的活跃窗口，测量120 Hz屏上实际呈现的帧率，或用应用自己的事件队列模拟真实点击和按键（改名、灯光列表、深度与照片画布的键盘取点、蒙版撤回、导出结果表、EDR呈现）。运行约半分钟，期间不要操作Mac；结果写入给定目录。只在获准占用屏幕时运行。
+
+带时限的充放气检查（落在顶上的自由方块、拖动凹陷刷新率、BX-50的腔内自由方块各项）在机器负载高时可能不过，先重跑一次再查代码；比较优化前后时，用同一进程里新旧并算的按位核对和同进程比例，并记下`uptime`，做法见[测试指引](Docs/Testing-Guide.md#优化前后对照)。
 
 ## 现场验收清单
 
