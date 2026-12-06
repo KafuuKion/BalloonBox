@@ -350,6 +350,8 @@ private struct PhotoRayScene: Sendable {
         var roundNormalHRoles: Data? = nil
         /// Per vertex, the real wall's thickness in metres (BX-56).
         var wallThickness: [Float]? = nil
+        /// Per vertex, the world tangent of a normal-mapped material, handedness in w.
+        var tangents: [SIMD4<Double>]? = nil
 
         func hRole(for face: Int) -> RoundNormalH.Role? {
             roundNormalHRoles.flatMap { RoundNormalH.role(in: $0, at: face) }
@@ -436,7 +438,8 @@ private struct PhotoRayScene: Sendable {
             surfaces.append(Surface(objectIndex: objectIndex, owner: object.objectID, color: object.color, material: object.material,
                                     attributedMesh: object.material == nil ? nil : object.mesh, optics: optics,
                                     reversesWinding: object.mesh.reversesWinding, normals: normals, roundNormalHRoles: hRoles,
-                                    wallThickness: optics == nil ? nil : object.mesh.wallThickness))
+                                    wallThickness: optics == nil ? nil : object.mesh.wallThickness,
+                                    tangents: optics == nil ? object.worldTangents()?.map(SIMD4<Double>.init) : nil))
             let opaqueRoll: Int?
             if let optics, !object.opaqueFaceRanges.isEmpty {
                 opaqueRoll = surfaces.count
@@ -1065,15 +1068,22 @@ private struct PhotoRayTracer: Sendable {
     }
 
     private func materialSample(_ material: PhotoMaterial, mesh: PhotoMesh, triangle: RayTriangle, weights: Point,
-                                normals: [Point]?, at point: Point, facing normal: Point,
+                                normals: [Point]?, tangents: [SIMD4<Double>]?, at point: Point, facing normal: Point,
                                 shadows: LightShadows?) -> SIMD4<Float>? {
         var surfaceNormal = normal
+        let attributes = PhotoMaterial.Attributes(mesh: mesh, indices: triangle.indices, weights: SIMD3<Float>(weights))
         if let normals {
             let i = triangle.indices
             let smooth = normals[Int(i.x)] * weights.x + normals[Int(i.y)] * weights.y + normals[Int(i.z)] * weights.z
             let length = simd_length(smooth)
             if length > 0, length.isFinite {
-                surfaceNormal = (simd_dot(smooth, normal) < 0 ? -smooth : smooth) / length
+                var unit = smooth / length
+                if let tangents {
+                    // glTF negates the whole tangent frame on a back face, which negates the mapped normal with it.
+                    let along = tangents[Int(i.x)] * weights.x + tangents[Int(i.y)] * weights.y + tangents[Int(i.z)] * weights.z
+                    unit = material.mappedNormal(unit, tangent: along, attributes: attributes) ?? unit
+                }
+                surfaceNormal = simd_dot(smooth, normal) < 0 ? -unit : unit
             }
         }
         // An outline hull shows its rear faces. MToon lights them with the outward normal, away from the camera.
@@ -1081,7 +1091,6 @@ private struct PhotoRayTracer: Sendable {
         let view = camera.viewPoint(surfaceNormal)
         let illumination = Float(simd_dot(view, lighting?.direction ?? Self.light))
         let brightness: Float = lighting == nil ? 0.58 + 0.42 * max(0, illumination) : 1
-        let attributes = PhotoMaterial.Attributes(mesh: mesh, indices: triangle.indices, weights: SIMD3<Float>(weights))
         guard var sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness) else { return nil }
         if let lighting, material.toon == nil {
             let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
@@ -1302,7 +1311,7 @@ private struct PhotoRayTracer: Sendable {
                         if visibleSide,
                            let sampled = materialSample(material, mesh: mesh, triangle: triangle,
                                                         weights: hit.intersection.barycentric, normals: surface.normals,
-                                                        at: point, facing: opposing, shadows: shadows) {
+                                                        tangents: surface.tangents, at: point, facing: opposing, shadows: shadows) {
                             let alpha = Double(sampled.w)
                             if alpha > 0 {
                                 recordVisibleSurface(at: point, interfaces: path.interfaces)

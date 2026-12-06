@@ -328,6 +328,13 @@ struct PhotoMaterial: Equatable, Sendable {
         let texture: PhotoTexture?
     }
 
+    /// A glTF tangent-space normal map: OpenGL convention (+Y towards the top of the image), stored values read as
+    /// data, X and Y multiplied by `scale`. VRM 1.0 `normalTexture`; MToon 0.x `_BumpMap` and `_BumpScale`.
+    struct NormalMap: Equatable, Sendable {
+        let texture: PhotoTexture
+        var scale: Float = 1
+    }
+
     /// MToon's outline pass: the same mesh pushed out along its normals, drawn with front faces culled.
     struct Outline: Equatable, Sendable {
         enum Width: Equatable, Sendable {
@@ -359,6 +366,7 @@ struct PhotoMaterial: Equatable, Sendable {
     var toon: Toon? = nil
     var emission: Emission? = nil
     var outline: Outline? = nil
+    var normalMap: NormalMap? = nil
     /// Set only on the hull generated for `outline`. The renderers color it with the outline and do not let it cast shadows.
     var isOutlineHull = false
 
@@ -430,6 +438,26 @@ struct PhotoMaterial: Equatable, Sendable {
         }
         term *= simd_mix(SIMD3<Float>(repeating: 1), light, SIMD3<Float>(repeating: rim.lightingMix))
         return rim.includesMatcap ? term : term + matcap
+    }
+
+    /// The shading normal `normalMap` gives a smooth unit `normal` with the interpolated glTF `tangent` (handedness
+    /// in w), all in one space. Nil without a map, its texture coordinates or a tangent off the normal; outline hulls
+    /// keep their normal.
+    func mappedNormal(_ normal: SIMD3<Double>, tangent: SIMD4<Double>, attributes: Attributes) -> SIMD3<Double>? {
+        guard let normalMap, !isOutlineHull, let uv = attributes.uv(normalMap.texture.texCoord) else { return nil }
+        let along = SIMD3(tangent.x, tangent.y, tangent.z)
+        let orthogonal = along - simd_dot(along, normal) * normal
+        let length = simd_length(orthogonal)
+        guard length > 0, length.isFinite else { return nil }
+        let unitTangent = orthogonal / length
+        let bitangent = simd_cross(normal, unitTangent) * (tangent.w < 0 ? -1 : 1)
+        let stored = normalMap.texture.sampleData(uv)
+        let scale = Double(normalMap.scale)
+        let mapped = unitTangent * ((Double(stored.x) * 2 - 1) * scale) + bitangent * ((Double(stored.y) * 2 - 1) * scale) +
+            normal * (Double(stored.z) * 2 - 1)
+        let mappedLength = simd_length(mapped)
+        guard mappedLength > 0, mappedLength.isFinite else { return nil }
+        return mapped / mappedLength
     }
 
     private func texel(_ texture: PhotoTexture?, _ attributes: Attributes) -> SIMD4<Float> {

@@ -35,6 +35,8 @@ struct VRMDocument: Sendable {
         let texcoords: [Int: [SIMD2<Float>]]
         let vertexColors: [SIMD4<Float>]?
         let normals: [SIMD3<Float>]?
+        /// glTF TANGENT: unit XYZ and the bitangent's handedness in w.
+        var tangents: [SIMD4<Float>]? = nil
     }
 
     struct JointSet: Sendable {
@@ -307,9 +309,15 @@ struct StaticGLTF: Sendable {
                 }.flatMap { normals in
                     normals.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite } ? normals : nil
                 }
+                // Tangents turn with the surface; a mirroring node also mirrors the bitangent.
+                let tangents = normals == nil ? nil : primitive.tangents?.map { tangent -> SIMD4<Float> in
+                    let turned = linear * Self.xyz(tangent)
+                    let length = simd_length(turned)
+                    return length > 0 && length.isFinite ? SIMD4(turned / length, determinant < 0 ? -tangent.w : tangent.w) : .zero
+                }
                 let photoMesh = PhotoMesh(positions: positions, indices: primitive.indices, normals: normals,
                                          texcoords: primitive.texcoords, vertexColors: primitive.vertexColors,
-                                         reversesWinding: determinant < 0)
+                                         reversesWinding: determinant < 0, tangents: tangents)
                 result.append(Part(mesh: photoMesh, color: primitive.material == nil ? [255, 255, 255, 255] : primitive.color,
                                    material: primitive.material ?? PhotoMaterial()))
             }
@@ -595,6 +603,11 @@ private struct VRMSource: Decodable {
         let index: Int
         let texCoord: Int?
     }
+    struct NormalTextureReference: Decodable {
+        let index: Int
+        let texCoord: Int?
+        let scale: Float?
+    }
 
     struct Material: Decodable {
         struct PBR: Decodable {
@@ -682,12 +695,31 @@ private struct VRMSource: Decodable {
             }
         }
         let pbrMetallicRoughness: PBR?
+        let normalTexture: NormalTextureReference?
         let emissiveFactor: [Float]?
         let emissiveTexture: TextureReference?
         let alphaMode: String?
         let alphaCutoff: Float?
         let doubleSided: Bool?
         let extensions: Extensions?
+
+        private enum CodingKeys: String, CodingKey {
+            case pbrMetallicRoughness, normalTexture, emissiveFactor, emissiveTexture, alphaMode, alphaCutoff
+            case doubleSided, extensions
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            pbrMetallicRoughness = try c.decodeIfPresent(PBR.self, forKey: .pbrMetallicRoughness)
+            // A malformed normal map only loses the bumps, not the material.
+            normalTexture = try? c.decode(NormalTextureReference.self, forKey: .normalTexture)
+            emissiveFactor = try c.decodeIfPresent([Float].self, forKey: .emissiveFactor)
+            emissiveTexture = try c.decodeIfPresent(TextureReference.self, forKey: .emissiveTexture)
+            alphaMode = try c.decodeIfPresent(String.self, forKey: .alphaMode)
+            alphaCutoff = try c.decodeIfPresent(Float.self, forKey: .alphaCutoff)
+            doubleSided = try c.decodeIfPresent(Bool.self, forKey: .doubleSided)
+            extensions = try c.decodeIfPresent(Extensions.self, forKey: .extensions)
+        }
     }
 
     struct Texture: Decodable { let source: Int?; let sampler: Int? }
@@ -1148,9 +1180,13 @@ private struct VRMGeometryReader {
         let colors = try primitive.attributes["COLOR_0"].map { try vertexColors($0, vertexCount: positions.count) }
         let normals = try primitive.attributes["NORMAL"].map { try vector3($0) }
         guard normals.map({ $0.count == positions.count }) != false else { throw VRMDecodeError.malformed("顶点法线数量") }
+        // Tangents matter only to a normal map. Malformed ones fall back to tangents derived from the UVs.
+        let tangents = material?.normalMap == nil || normals == nil ? nil : primitive.attributes["TANGENT"].flatMap {
+            try? values($0, type: "VEC4", width: 4, allowed: [.float], zero: SIMD4<Float>.zero) { data, row in data.vector4(row) }
+        }.flatMap { $0.count == positions.count && $0.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && $0.w.isFinite } ? $0 : nil }
         return VRMDocument.Primitive(positions: positions, indices: indices, morphs: morphs,
                                      jointSets: jointSets, color: color(material?.baseColorFactor), material: material,
-                                     texcoords: texcoords, vertexColors: colors, normals: normals)
+                                     texcoords: texcoords, vertexColors: colors, normals: normals, tangents: tangents)
     }
 
     mutating func skin(_ skin: VRMSource.Skin) throws -> VRMDocument.Skin {
@@ -1302,12 +1338,32 @@ private struct VRMGeometryReader {
         } else if let legacy = legacyMToon(at: index) {
             outline = legacyOutline(legacy)
         }
-        let result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
+        var result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
                                    doubleSided: definition.doubleSided ?? false, toon: toon, emission: emission,
                                    outline: outline)
+        result.normalMap = normalMap(definition, legacy: modernToon == nil ? legacyMToon(at: index) : nil)
         materials[index] = result
         return result
+    }
+
+    /// glTF `normalTexture` with its `scale`. MToon 0.x keeps its own `_BumpMap` and `_BumpScale`, read with the
+    /// main texture coordinates, and UniVRM also writes the glTF field. A broken reference only loses the bumps.
+    private mutating func normalMap(_ definition: VRMSource.Material,
+                                    legacy: VRMSource.Extensions.Legacy.MaterialProperties?) -> PhotoMaterial.NormalMap? {
+        let map: PhotoTexture?
+        let scale: Float
+        if let bump = legacy?.textureProperties?["_BumpMap"] {
+            map = try? texture(.init(index: bump, texCoord: 0))
+            scale = legacy?.floatProperties?["_BumpScale"] ?? 1
+        } else if let reference = definition.normalTexture {
+            map = try? texture(.init(index: reference.index, texCoord: reference.texCoord))
+            scale = reference.scale ?? 1
+        } else {
+            return nil
+        }
+        guard let map, scale.isFinite else { return nil }
+        return .init(texture: map, scale: scale)
     }
 
     /// The MToon 0.x properties of a material, when the file is VRM 0.x and the material uses MToon.

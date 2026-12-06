@@ -126,6 +126,43 @@ struct PhotoMesh: Equatable, Sendable {
     var reversesWinding = false
     /// Per vertex, the thickness of the real latex wall it bounds, metres (BX-56). Nil where it is not known.
     var wallThickness: [Float]? = nil
+    /// Per vertex, the glTF TANGENT attribute in the space of `normals`, handedness in w.
+    var tangents: [SIMD4<Float>]? = nil
+
+    /// Tangents for a normal map read with texture coordinates `set`: the authored ones, otherwise per-triangle
+    /// accumulation of the UV derivatives, made orthogonal to the normal. The handedness in w follows glTF, whose
+    /// bitangent points to the top of the image (decreasing v). Nil without normals or those coordinates.
+    func shadingTangents(texCoord set: Int) -> [SIMD4<Float>]? {
+        if let tangents, tangents.count == positions.count { return tangents }
+        guard let normals, normals.count == positions.count, let uvs = texcoords[set], uvs.count == positions.count else {
+            return nil
+        }
+        var alongU = [SIMD3<Float>](repeating: .zero, count: positions.count)
+        var alongV = alongU
+        for face in stride(from: 0, to: indices.count - 2, by: 3) {
+            let a = Int(indices[face]), b = Int(indices[face + 1]), c = Int(indices[face + 2])
+            guard a < positions.count, b < positions.count, c < positions.count else { continue }
+            let edge1 = positions[b] - positions[a], edge2 = positions[c] - positions[a]
+            let step1 = uvs[b] - uvs[a], step2 = uvs[c] - uvs[a]
+            let determinant = step1.x * step2.y - step2.x * step1.y
+            guard determinant != 0, determinant.isFinite else { continue }
+            let u = (edge1 * step2.y - edge2 * step1.y) / determinant
+            let v = (edge2 * step1.x - edge1 * step2.x) / determinant
+            guard u.x.isFinite, u.y.isFinite, u.z.isFinite, v.x.isFinite, v.y.isFinite, v.z.isFinite else { continue }
+            for vertex in [a, b, c] {
+                alongU[vertex] += u
+                alongV[vertex] += v
+            }
+        }
+        return positions.indices.map { vertex in
+            let normal = normals[vertex]
+            let orthogonal = alongU[vertex] - simd_dot(normal, alongU[vertex]) * normal
+            let length = simd_length(orthogonal)
+            guard length > 0, length.isFinite else { return .zero }
+            let tangent = orthogonal / length
+            return SIMD4(tangent, simd_dot(simd_cross(normal, tangent), alongV[vertex]) > 0 ? -1 : 1)
+        }
+    }
 
     static let unitBox = PhotoMesh(
         positions: [
@@ -190,6 +227,17 @@ struct PhotoObject: Equatable, Sendable {
 
     func isOpaqueFace(_ faceIndex: Int) -> Bool {
         opaqueFaceRanges.contains { $0.contains(faceIndex) }
+    }
+
+    /// Unit world tangents for a normal-mapped material, handedness in w; nil without a map or vertex normals.
+    func worldTangents() -> [SIMD4<Float>]? {
+        guard let map = material?.normalMap, !(material?.isOutlineHull ?? false), mesh.normals != nil,
+              let tangents = mesh.shadingTangents(texCoord: map.texture.texCoord) else { return nil }
+        return tangents.map { tangent in
+            let turned = orientation.act(SIMD3(tangent.x, tangent.y, tangent.z) * size)
+            let length = simd_length(turned)
+            return length > 0 && length.isFinite ? SIMD4(turned / length, tangent.w) : .zero
+        }
     }
 }
 

@@ -55,6 +55,7 @@ struct ObjectRecord {
     device const float2* texcoords[4];
     device const float4* colors;
     device const uchar* faceRoles;
+    device const float4* tangents;
     uint surface;
     uint opaqueSurface;
     uint faceCount;
@@ -86,6 +87,8 @@ struct MaterialRecord {
     float4 rimParams;    // lift, lighting mix, MatCap UV scale, MatCap joins the rim
     float4 matcapFactor;
     int4 rimTextures;    // rim mask slot (set: sets.w)
+    int4 normalTextures; // normal map data slot, coordinate set
+    float4 normalMap;    // scale
 };
 
 struct OpticsRecord {
@@ -959,6 +962,25 @@ struct Sampled {
     float4 color;
 };
 
+/// `PhotoMaterial.mappedNormal`: the glTF tangent-space normal map (OpenGL convention) bends a smooth unit normal.
+inline float3 mappedNormal(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
+                           float3 w, float3 normal) {
+    if (m.normalTextures.x < 0 || o.tangents == nullptr) return normal;
+    float2 uv;
+    if (!uvAt(o, uint(m.normalTextures.y), idx, w, uv)) return normal;
+    float4 along = o.tangents[idx.x] * w.x + o.tangents[idx.y] * w.y + o.tangents[idx.z] * w.z;
+    float3 orthogonal = along.xyz - dot(along.xyz, normal) * normal;
+    float len = length(orthogonal);
+    if (!(len > 0) || !isfinite(len)) return normal;
+    float3 tangent = orthogonal / len;
+    float3 bitangent = cross(normal, tangent) * (along.w < 0 ? -1.0f : 1.0f);
+    float3 stored = sampleTexture(s, m.normalTextures.x, uv).xyz;
+    float3 mapped = tangent * ((stored.x * 2 - 1) * m.normalMap.x) + bitangent * ((stored.y * 2 - 1) * m.normalMap.x) +
+        normal * (stored.z * 2 - 1);
+    float mappedLength = length(mapped);
+    return mappedLength > 0 && isfinite(mappedLength) ? mapped / mappedLength : normal;
+}
+
 /// `PhotoMaterial.rimRadiance`: MToon MatCap and rim in view space. `light` is what this pass multiplied into the
 /// surface colour (white in the still, which leaves MToon colours unlit).
 inline float3 mtoonRim(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
@@ -998,7 +1020,11 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
     if (hasNormals(o, sf)) {
         float3 smooth = interpolatedNormal(o, t.idx, w);
         float len = length(smooth);
-        if (len > 0 && isfinite(len)) surfaceNormal = (dot(smooth, normal) < 0 ? -smooth : smooth) / len;
+        if (len > 0 && isfinite(len)) {
+            // glTF negates the whole tangent frame on a back face, which negates the mapped normal with it.
+            float3 unit = mappedNormal(s, m, o, t.idx, w, smooth / len);
+            surfaceNormal = dot(smooth, normal) < 0 ? -unit : unit;
+        }
     }
     uint flags = m.modes.x;
     bool hull = (flags & MAT_OUTLINE_HULL) != 0;

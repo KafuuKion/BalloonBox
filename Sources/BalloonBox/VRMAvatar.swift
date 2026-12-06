@@ -330,6 +330,7 @@ struct VRMAvatar: Sendable {
             try Task.checkCancellation()
             var mesh = PhotoMesh(positions: part.mesh.positions.map { ($0 - center) * scale }, indices: part.mesh.indices)
             mesh.normals = part.mesh.normals
+            mesh.tangents = part.mesh.tangents
             mesh.texcoords = part.mesh.texcoords
             mesh.vertexColors = part.mesh.vertexColors
             return PhotoObject(mesh: mesh, position: position, size: [1, 1, 1], orientation: orientation,
@@ -559,6 +560,7 @@ struct VRMAvatar: Sendable {
                 let posed = try deform(primitive, weights: weights, joints: joints, transform: transform, normals: material != nil)
                 var mesh = PhotoMesh(positions: posed.positions, indices: primitive.indices)
                 mesh.normals = posed.normals
+                mesh.tangents = posed.tangents
                 mesh.texcoords = primitive.texcoords
                 mesh.vertexColors = primitive.vertexColors
                 parts.append(Part(mesh: mesh, color: primitive.color, material: material))
@@ -619,11 +621,15 @@ struct VRMAvatar: Sendable {
 
     private static func deform(_ primitive: VRMDocument.Primitive, weights: [Int: Float], joints: [simd_float4x4]?,
                                transform: simd_float4x4, normals useNormals: Bool) throws
-        -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>]?) {
+        -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>]?, tangents: [SIMD4<Float>]?) {
         var positions = primitive.positions
         var normals = useNormals ? primitive.normals : nil
+        var tangents = normals == nil ? nil : primitive.tangents
         let normalTransform = normals == nil ? nil : normalMatrix(transform)
         let jointNormals = normals == nil ? nil : joints?.map(normalMatrix)
+        // Tangents lie in the surface and move with it, as positions do.
+        let tangentTransform = tangents == nil ? nil : linearPart(transform)
+        let jointTangents = tangents == nil ? nil : joints?.map(linearPart)
         for index in weights.keys.sorted() {
             guard primitive.morphs.indices.contains(index), let offset = primitive.morphs[index], let weight = weights[index] else { continue }
             for vertex in positions.indices {
@@ -635,7 +641,9 @@ struct VRMAvatar: Sendable {
             if index.isMultiple(of: 2048) { try Task.checkCancellation() }
             let local = SIMD4(positions[index].x, positions[index].y, positions[index].z, 1)
             let localNormal = normals?[index]
+            let localTangent = tangents.map { xyz($0[index]) }
             var direction = SIMD3<Float>.zero
+            var along = SIMD3<Float>.zero
             let point: SIMD4<Float>
             if let joints {
                 var sum = SIMD4<Float>.zero
@@ -647,6 +655,7 @@ struct VRMAvatar: Sendable {
                         let weight = set.weights[index][lane]
                         sum += weight * (joints[joint] * local)
                         if let localNormal, let jointNormals { direction += weight * (jointNormals[joint] * localNormal) }
+                        if let localTangent, let jointTangents { along += weight * (jointTangents[joint] * localTangent) }
                         total += weight
                     }
                 }
@@ -655,6 +664,7 @@ struct VRMAvatar: Sendable {
             } else {
                 point = transform * local
                 if let localNormal, let normalTransform { direction = normalTransform * localNormal }
+                if let localTangent, let tangentTransform { along = tangentTransform * localTangent }
             }
             guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { throw LoadError.invalidGeometry }
             positions[index] = xyz(point)
@@ -662,13 +672,21 @@ struct VRMAvatar: Sendable {
                 let length = simd_length(direction)
                 normals?[index] = length.isFinite && length > 0 ? direction / length : .zero
             }
+            if let handedness = tangents?[index].w {
+                let length = simd_length(along)
+                tangents?[index] = length.isFinite && length > 0 ? SIMD4(along / length, handedness) : .zero
+            }
         }
-        return (positions, normals)
+        return (positions, normals, tangents)
     }
 
     private static func normalMatrix(_ transform: simd_float4x4) -> simd_float3x3 {
-        let linear = simd_float3x3(columns: (xyz(transform.columns.0), xyz(transform.columns.1), xyz(transform.columns.2)))
+        let linear = linearPart(transform)
         return simd_determinant(linear) == 0 ? linear : linear.inverse.transpose
+    }
+
+    private static func linearPart(_ transform: simd_float4x4) -> simd_float3x3 {
+        simd_float3x3(columns: (xyz(transform.columns.0), xyz(transform.columns.1), xyz(transform.columns.2)))
     }
 
     private static func xyz(_ value: SIMD4<Float>) -> SIMD3<Float> { [value.x, value.y, value.z] }

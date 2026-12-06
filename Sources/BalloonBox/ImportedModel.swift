@@ -39,7 +39,7 @@ struct ImportedModel: Equatable {
         func scaled(by factor: Float) -> Self {
             let scaledMesh = PhotoMesh(positions: mesh.positions.map { $0 * factor }, indices: mesh.indices,
                                        normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
-                                       reversesWinding: mesh.reversesWinding)
+                                       reversesWinding: mesh.reversesWinding, tangents: mesh.tangents)
             return Self(mesh: scaledMesh, color: color, material: material, opaqueFaceRanges: opaqueFaceRanges,
                         roundNormalHRoles: roundNormalHRoles, materialSlot: materialSlot, viewportUVs: viewportUVs)
         }
@@ -678,7 +678,7 @@ private extension StaticGLTF {
             let mesh = part.mesh
             let centered = PhotoMesh(positions: mesh.positions.map { $0 - center }, indices: mesh.indices,
                                      normals: mesh.normals, texcoords: mesh.texcoords, vertexColors: mesh.vertexColors,
-                                     reversesWinding: mesh.reversesWinding)
+                                     reversesWinding: mesh.reversesWinding, tangents: mesh.tangents)
             // makeEntity gives each part its own model node and flips glTF UVs the same way.
             let uvSet = (part.material.baseColorTexture ?? part.material.emission?.texture)?.texCoord
             let uvs = uvSet.flatMap { mesh.texcoords[$0] }.map { $0.map { SIMD2($0.x, 1 - $0.y) } }
