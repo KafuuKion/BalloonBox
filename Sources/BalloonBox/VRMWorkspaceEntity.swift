@@ -58,6 +58,14 @@ final class VRMWorkspaceEntity {
         fileprivate let materials: [PhotoMaterial?]
         fileprivate let materialUVSets: [[Int]]
         fileprivate let nativeUVRemaps: [[Int: Int]]
+        let uvBakes: [[UVBake]]
+    }
+
+    /// A KHR_texture_transform baked into a free native UV slot of one primitive.
+    struct UVBake: Equatable, Sendable {
+        let texCoord: Int
+        let transform: PhotoTextureTransform
+        let slot: Int
     }
 
     enum Failure: LocalizedError {
@@ -75,6 +83,7 @@ final class VRMWorkspaceEntity {
     private var materials: [PhotoMaterial?] = []
     private var materialUVSets: [[Int]] = []
     private var nativeUVRemaps: [[Int: Int]] = []
+    private var uvBakes: [[UVBake]] = []
     private enum TextureUse: Hashable {
         case color, opacity
         case emission(factor: SIMD3<Float>)
@@ -200,6 +209,7 @@ final class VRMWorkspaceEntity {
         var materials: [PhotoMaterial?] = []
         var materialUVSets: [[Int]] = []
         var nativeUVRemaps: [[Int: Int]] = []
+        var uvBakes: [[UVBake]] = []
         var indexOffset = 0
         for part in parts {
             try Task.checkCancellation()
@@ -241,22 +251,21 @@ final class VRMWorkspaceEntity {
             }
             // Select the source channels once per primitive, before packing its vertices.
             let remappedSet = uvRemap.first(where: { $0.value == 0 })?.key
-            let uv0 = source.texcoords[0] ?? remappedSet.flatMap { source.texcoords[$0] }
-            let uv1 = source.texcoords[1]
-            let uv2 = source.texcoords[2]
-            let uv3 = source.texcoords[3]
-            let uv4 = source.texcoords[4]
-            let uv5 = source.texcoords[5]
-            let uv6 = source.texcoords[6]
-            let uv7 = source.texcoords[7]
+            var channels: [[SIMD2<Float>]?] = (0...7).map { source.texcoords[$0] }
+            channels[0] = channels[0] ?? remappedSet.flatMap { source.texcoords[$0] }
+            let bakes = transformBakes(part.material, texcoords: source.texcoords, remap: uvRemap)
+            for bake in bakes {
+                // The affine transform is applied in glTF space, before the V flip in nativeUV.
+                channels[bake.slot] = source.texcoords[bake.texCoord]?.map { bake.transform.apply($0) }
+            }
             let vertexColors = source.vertexColors
             for vertex in positions.indices {
                 vertices.append(Vertex(
                     position: positions[vertex], normal: normals[vertex], color: vertexColors?[vertex] ?? .one,
-                    uv0: nativeUV(uv0?[vertex]), uv1: nativeUV(uv1?[vertex]),
-                    uv2: nativeUV(uv2?[vertex]), uv3: nativeUV(uv3?[vertex]),
-                    uv4: nativeUV(uv4?[vertex]), uv5: nativeUV(uv5?[vertex]),
-                    uv6: nativeUV(uv6?[vertex]), uv7: nativeUV(uv7?[vertex])))
+                    uv0: nativeUV(channels[0]?[vertex]), uv1: nativeUV(channels[1]?[vertex]),
+                    uv2: nativeUV(channels[2]?[vertex]), uv3: nativeUV(channels[3]?[vertex]),
+                    uv4: nativeUV(channels[4]?[vertex]), uv5: nativeUV(channels[5]?[vertex]),
+                    uv6: nativeUV(channels[6]?[vertex]), uv7: nativeUV(channels[7]?[vertex])))
             }
             draws.append(Draw(vertexRange: range, indices: source.indices, indexOffset: indexOffset, reverseWinding: reversed))
             bounds.append(Bounds(lower: low, upper: high))
@@ -264,10 +273,27 @@ final class VRMWorkspaceEntity {
             materials.append(part.material)
             materialUVSets.append(source.texcoords.keys.sorted())
             nativeUVRemaps.append(uvRemap)
+            uvBakes.append(bakes)
             indexOffset += source.indices.count
         }
         return PreparedFrame(vertices: vertices, draws: draws, bounds: bounds, colors: colors, materials: materials,
-                             materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps)
+                             materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps, uvBakes: uvBakes)
+    }
+
+    /// One free native slot per distinct (texCoord, transform) of the base colour and emission textures.
+    /// A texture stays untransformed when all eight slots are taken.
+    fileprivate nonisolated static func transformBakes(_ material: PhotoMaterial?, texcoords: [Int: [SIMD2<Float>]],
+                                                       remap: [Int: Int]) -> [UVBake] {
+        var used = Set(texcoords.keys.filter { (0...7).contains($0) }).union(remap.values)
+        var bakes: [UVBake] = []
+        for texture in [material?.baseColorTexture, material?.emission?.texture] {
+            guard let texture, texture.transform != .identity, texcoords[texture.texCoord] != nil,
+                  !bakes.contains(where: { $0.texCoord == texture.texCoord && $0.transform == texture.transform }),
+                  let slot = (0...7).first(where: { !used.contains($0) }) else { continue }
+            used.insert(slot)
+            bakes.append(UVBake(texCoord: texture.texCoord, transform: texture.transform, slot: slot))
+        }
+        return bakes
     }
 
     /// Deliver local geometry independently of the root's current workspace placement.
@@ -275,9 +301,9 @@ final class VRMWorkspaceEntity {
         if let mesh, let model, draws == frame.draws {
             writeVertices(frame.vertices, to: mesh)
             if frame.colors != colors || frame.materials != materials || frame.materialUVSets != materialUVSets ||
-                frame.nativeUVRemaps != nativeUVRemaps {
+                frame.nativeUVRemaps != nativeUVRemaps || frame.uvBakes != uvBakes {
                 model.model?.materials = try frame.materials.enumerated().map { index, source in
-                    try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index]) }
+                    try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index]) }
                         ?? material(frame.colors[index])
                 }
             }
@@ -316,7 +342,7 @@ final class VRMWorkspaceEntity {
             }
             setMeshParts(frame, for: fresh)
             let nativeMaterials = try frame.materials.enumerated().map { index, source in
-                try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index]) }
+                try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index]) }
                     ?? material(frame.colors[index])
             }
             let replacement = ModelEntity(mesh: try MeshResource(from: fresh), materials: nativeMaterials)
@@ -332,6 +358,7 @@ final class VRMWorkspaceEntity {
         materials = frame.materials
         materialUVSets = frame.materialUVSets
         nativeUVRemaps = frame.nativeUVRemaps
+        uvBakes = frame.uvBakes
     }
 
     private func updatePickingBounds(_ newBounds: [Bounds]) {
@@ -401,10 +428,15 @@ final class VRMWorkspaceEntity {
         return material
     }
 
-    func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int]) throws -> any Material {
+    func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int],
+                      bakes: [UVBake] = []) throws -> any Material {
+        func nativeIndex(_ texture: PhotoTexture) -> Int {
+            bakes.first { $0.texCoord == texture.texCoord && $0.transform == texture.transform }?.slot
+                ?? remap[texture.texCoord] ?? texture.texCoord
+        }
         var material = PhysicallyBasedMaterial()
         let usableBaseTexture = source.baseColorTexture.flatMap { uvSets.contains($0.texCoord) ? $0 : nil }
-        let nativeUV = usableBaseTexture.map { remap[$0.texCoord] ?? $0.texCoord }
+        let nativeUV = usableBaseTexture.map(nativeIndex)
         let texture = try usableBaseTexture.map { try nativeTexture($0, usage: .color, nativeUVIndex: nativeUV) }
         var factor = source.baseColorFactor
         let opacityScale = source.alphaMode == .opaque ? 1 : factor.w
@@ -424,7 +456,7 @@ final class VRMWorkspaceEntity {
         material.baseColor = .init(tint: baseTint, texture: texture)
         if let emission = source.emission {
             if let map = emission.texture {
-                let nativeUV = remap[map.texCoord] ?? map.texCoord
+                let nativeUV = nativeIndex(map)
                 if uvSets.contains(map.texCoord), (0...7).contains(nativeUV) {
                     let texture = try nativeTexture(map, usage: .emission(factor: emission.factor), nativeUVIndex: nativeUV)
                     material.emissiveColor = .init(texture: texture)
