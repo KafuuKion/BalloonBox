@@ -684,6 +684,7 @@ extension PhotoGPUPreview {
         var next: [GeometryKey: RasterGeometry] = [:]
         var ordinals: [UUID?: Int] = [:]
         var draws: [Draw] = []
+        try GPUMaterialRecord.checkLayout()
         var materials: [GPUMaterialRecord] = []
         var objectRecords: [GPUObjectRecord] = []
         var textureEntries: [GPUTextureEntry] = []

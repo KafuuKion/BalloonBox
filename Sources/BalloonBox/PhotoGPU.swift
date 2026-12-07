@@ -254,6 +254,14 @@ struct GPUMaterialRecord {
     var shiftTextures = SIMD4<Int32>(-1, 0, 0, 0)
     var shiftScale: SIMD4<Float> = .zero
 
+    /// The shader's `MaterialRecord` is sixteen 16-byte fields in this order; a record that has drifted from it would be
+    /// read at the wrong offsets, so the frame goes to the CPU instead.
+    static func checkLayout() throws {
+        guard MemoryLayout<Self>.stride == 256, MemoryLayout<Self>.offset(of: \.shiftScale) == 240 else {
+            throw PhotoGPUError("材质记录布局与着色器不一致")
+        }
+    }
+
     /// Fills the MatCap and rim fields and returns the rim flag bit (1 << 7), or 0 without a rim.
     mutating func setRim(of material: PhotoMaterial, slot: (PhotoTexture?) throws -> Int32) rethrows -> UInt32 {
         if let matcap = material.toon?.matcap {
@@ -510,6 +518,7 @@ extension PhotoGPU {
         var scratchSize = 0
         var objectRecords: [GPUObjectRecord] = []
         var surfaces: [GPUSurfaceRecord] = []
+        try GPUMaterialRecord.checkLayout()
         var materials: [GPUMaterialRecord] = []
         var optics: [GPUOpticsRecord] = []
         var textureEntries: [GPUTextureEntry] = []
