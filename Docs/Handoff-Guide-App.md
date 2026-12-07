@@ -275,7 +275,7 @@
 
 ### 3.4 `KHR_texture_transform`
 
-**现状**（2026-12-07）：两种摄影的 CPU 与 GPU 已做（`d8094db`，B 区 BB-D69，Progress「VRM 贴图变换」），下面 1–3、5 已照此完成，旋转方向已对照 Khronos 参考渲染器。余下：第 4 步 0.x `_MainTex_ST`；3D 工作区（子任务在做，结果见 Progress 同一条）。原文留作参考。
+**现状**（2026-12-07）：两种摄影的 CPU 与 GPU 已做（`d8094db`，B 区 BB-D69，Progress「VRM 贴图变换」），下面 1–3、5 已照此完成，旋转方向已对照 Khronos 参考渲染器。3D 工作区也已做（`3ee1cc9`：基础色与自发光的变换烘进空闲 UV 槽，只核对了写入的 UV，画面待用户看，待决 6）。余下：第 4 步 0.x `_MainTex_ST`。原文留作参考。
 
 **推荐做法**：
 1. 解析：`TextureReference` 和 `NormalTextureReference` 读 `extensions.KHR_texture_transform` 的 `offset`、`rotation`、`scale`、`texCoord`。扩展里的 `texCoord` 优先于外层。
