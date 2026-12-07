@@ -875,6 +875,7 @@ enum RoundOpenInflationCheck {
         // frame, held, and lifted off, with the free box inside: the wall dents under it and still holds the inside box,
         // neither crossing it. The top is the one shown when the press starts; a wall that still wraps the inside box then
         // may let go of it and drop on the way, so the box goes on down until it meets the wall, as a hand pressing does.
+        // The wall may also drop after it met it, once the inside box no longer props it up: it then goes on down again.
         if let open = scene.workspaceObject(id), let air = open.inflation?.air, let shown = balloon.contactSurface(air: air) {
             var top = SIMD3<Double>(repeating: -.infinity)
             for face in shown.triangles.indices {
@@ -886,11 +887,16 @@ enum RoundOpenInflationCheck {
             scene.setSize(SIMD3(repeating: 0.1), for: presser)
             scene.setFixed(true, for: presser)
             // 0.1 mm a frame, at most 60 mm down while it has not met the wall (it first crosses the shown wall); then held
-            // until the dent has caught up with it (a solve may take its whole second), at most 600 frames.
-            var ahead = 0, crossedInside = 0, frames = 0, heldFrames = 0
-            var depth: Float = -0.002, met: Float?
+            // until the dent has caught up with it (a solve may take its whole second), at most 600 frames. Clear of the
+            // wall but not in the dent shown, the wall has dropped away from it: it goes on down, up to three times.
+            // The free box inside presses as a body or with its load; the fixed box with neither.
+            func dentHoldsPresser() -> Bool {
+                balloon.shown.dent?.result.obstacles.contains { $0.body == nil && $0.load == .zero } ?? false
+            }
+            var ahead = 0, crossedInside = 0, frames = 0, heldFrames = 0, again = 0
+            var depth: Float = -0.002, met: Float?, firstMet: Float?, limit: Float = 0.060
             while heldFrames < 600 {
-                let goal = met.map { $0 + 0.010 } ?? 0.060
+                let goal = met.map { $0 + 0.010 } ?? limit
                 depth = Swift.min(depth + 0.0001, goal)
                 scene.setPosition(topWorld + SIMD3(0, 0.05 - depth, 0), for: presser)
                 scene.advance(by: 1.0 / 120)
@@ -899,15 +905,22 @@ enum RoundOpenInflationCheck {
                 if pressing {
                     ahead += 1
                     if met == nil { met = depth }
+                    if firstMet == nil { firstMet = depth }
                 }
                 if crossesShown() { crossedInside += 1 }
                 try await Task.sleep(for: .milliseconds(8))
                 guard depth >= goal else { continue }
-                if !pressing { break }
+                if !pressing {
+                    if dentHoldsPresser() || met == nil || again == 3 { break }
+                    again += 1
+                    met = nil
+                    limit = depth + 0.060
+                    continue
+                }
                 heldFrames += 1
             }
             let pressedClear = !crosses(presser, in: scene) && !crossesShown(), paused = flagged(), state = held(in: scene)
-            let dented = balloon.shown.dent?.result.obstacles.count ?? 0
+            let dented = balloon.shown.dent?.result.obstacles.count ?? 0, holdsPresser = dentHoldsPresser()
             scene.removeObjectsFromScene([presser])
             for _ in 0..<60 {
                 scene.advance(by: 1.0 / 120)
@@ -915,12 +928,16 @@ enum RoundOpenInflationCheck {
                 try await Task.sleep(for: .milliseconds(8))
             }
             let after = held(in: scene)
-            let meeting = met.map { String(format: "met the wall %.1f mm below the top shown at the start", $0 * 1000) }
+            var meeting = firstMet.map { String(format: "met the wall %.1f mm below the top shown at the start", $0 * 1000) }
                 ?? "did NOT meet the wall within 60 mm of the top shown at the start"
-            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered 0.1 mm a frame from 2 mm above the top to 10 mm past where it meets the wall, and held: it %@; it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
-                                air * 1000, meeting, ahead, frames, pressedClear ? "yes" : "NO", dented, paused ? "YES" : "no", state.inside ? "yes" : "NO",
-                                crossedInside, after.inside ? "yes" : "NO"))
-            if !pressedClear || paused || !state.inside || crossedInside > 0 || !after.inside || dented < 2 {
+            if again > 0 {
+                meeting += String(format: ", the wall dropped away from it %d times and it met it again at last %@", again,
+                                  met.map { String(format: "%.1f mm below that top", $0 * 1000) } ?? "NOT within 60 mm")
+            }
+            lines.append(String(format: "- inside, free, at %.3f L a fixed 100 mm box lowered 0.1 mm a frame from 2 mm above the top to 10 mm past where it meets the wall, and held: it %@; it ran ahead of the shown wall on %d frames, the wall caught up after %d frames; both boxes then clear of the wall %@, the dent made for %d props, the pressing box among them %@, a pause flags a crossing %@, the free box inside %@; frames crossing the free box %d; lifted off, the box is still inside %@",
+                                air * 1000, meeting, ahead, frames, pressedClear ? "yes" : "NO", dented, holdsPresser ? "yes" : "NO",
+                                paused ? "YES" : "no", state.inside ? "yes" : "NO", crossedInside, after.inside ? "yes" : "NO"))
+            if !pressedClear || paused || !state.inside || crossedInside > 0 || !after.inside || !holdsPresser {
                 failures.append("BX-50: a box pressed on the wall from outside upsets the box inside")
             }
         }
