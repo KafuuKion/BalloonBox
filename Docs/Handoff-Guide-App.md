@@ -275,7 +275,7 @@
 
 ### 3.4 `KHR_texture_transform`
 
-**现状**：未做（同上）。`VRMSource.TextureReference`（`VRMDocument.swift` 里的私有类型）只有 `index` 和 `texCoord`。
+**现状**（2026-12-07）：两种摄影的 CPU 与 GPU 已做（`d8094db`，B 区 BB-D69，Progress「VRM 贴图变换」），下面 1–3、5 已照此完成，旋转方向已对照 Khronos 参考渲染器。余下：第 4 步 0.x `_MainTex_ST`；3D 工作区（子任务在做，结果见 Progress 同一条）。原文留作参考。
 
 **推荐做法**：
 1. 解析：`TextureReference` 和 `NormalTextureReference` 读 `extensions.KHR_texture_transform` 的 `offset`、`rotation`、`scale`、`texCoord`。扩展里的 `texCoord` 优先于外层。

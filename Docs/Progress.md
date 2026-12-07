@@ -22,7 +22,7 @@
 - 充放气过程（BX-59）：Round 越过 Normal 的一帧跳变已除（单帧最大位移 30.2 mm → 0.54 mm）；只在排空附近（D 到 P 只差 0.04 L）一帧走完，形状对气量仍连续。
 - 顶着上方物体充气的外形（BX-60，BB-D63）：Round、Donut 的凹陷位移不再按每节点旋转转到画出形上，印章状底座、收腰和环带消失（Round 环带量 6.9 → ≤2.0 mm，颈宽 73 → ≤33 mm）。Treble 仍用旋转（眼缝需要），顶着方块的外形未改：中腰折痕、眼周皱褶、颈部矮领（里程碑后已改为不旋转，BB-D65，折痕与矮领消失）。到 MAX 停泵后顶着方块会绕卷边倒开约 45°、保持接触；Normal 下压深 60 mm 起在颈部弯倒（原为对称压扁），都未经人眼看过。压深 200 mm 时画出网格低于地面 0.2 mm，未处理（里程碑后有一版未验证的改法，在分支 `claude/floor-keep-wip`，见当前接续「压深时画出的壁低于地面」一条）。
 - BX-05 写实：没有实拍照片估光效果与复杂 3D 场景的人眼验收。BX-41：摄影面板的呈现（`CAMetalLayer`，BB-D28）与未对齐相对深度上开镜头的预览都已在 GPU（见当前接续「BX-41 第四阶段」「未对齐深度上的镜头」）；成片拷进呈现缓冲并量高光余量仍在 CPU，2026-12-07 起按行带并发（`1e4defc`，每拖动帧省约 0.15 ms，见当前接续「BX-41 呈现交接按行带并发」）。（2026-12-07 清理：原写两者「仍在 CPU」，已过时。）
-- BX-07 VRM：法线贴图在写实摄影与轻量预览里用（都在里程碑后），3D 工作区未用；1.0 明暗偏移贴图里程碑后已用（BB-D67），0.x grade 贴图不读；材质缺 UV 动画、间接光均衡；3D 工作区用 RealityKit 基础材质、不画描边。扩展碰撞器只用自制夹具核对，待作者原件。
+- BX-07 VRM：法线贴图在写实摄影与轻量预览里用（都在里程碑后），3D 工作区未用；1.0 明暗偏移贴图里程碑后已用（BB-D67），0.x grade 贴图不读；`KHR_texture_transform` 里程碑后在两种摄影里用（BB-D69），0.x `_MainTex_ST` 不读；材质缺 UV 动画、间接光均衡；3D 工作区用 RealityKit 基础材质、不画描边。扩展碰撞器只用自制夹具核对，待作者原件。
 - BX-16：HDR＋深度 HEIC 是否在 iPhone 景深锁屏遮住时钟未验。（2026-12-07 起导出视差带相机标定，`1e4defc`，见当前接续「BX-16 导出视差带相机标定」；里程碑版本不带。）
 - BX-37：分图层 PSD 只用 psd-tools 与 ImageIO 回读，Photoshop 未实际打开。
 - BX-43／BX-57：Treble MAX 眼缝处约 55 对翻面三角形（近看不可见），N–MAX 眼孔右侧浅褶作为保底保留，继续优化排在后面。BX-44 修后用户未复看。
@@ -1442,7 +1442,7 @@
   - 未做与边界：
     - 带 `TANGENT` 的变体（2026-12-07 已渲染，与推导切线逐字节相同，见「轻量预览的 VRM 法线贴图」）、0.x `_BumpMap` 变体和 Seed-san（5 个带法线贴图的材质）没有渲染；姿势下的蒙皮切线也未核对。
     - （2026-12-07 已做，见「轻量预览的 VRM 法线贴图」一条。）轻量预览的 CPU 光栅（`PhotoProjection.rasterizeMaterial`）与 GPU 预览（`PhotoGPUPreviewShader`）仍不用法线贴图，两者要一起改，才能保持 CPU 与 GPU 一致。CPU 那条在左手视空间里着色，副切线的符号要留意。3D 工作区的 RealityKit 材质也不用法线贴图。
-    - 明暗偏移贴图（`shadingShiftTexture`、`_ShadingGradeTexture`）、UV 动画、间接光均衡、`KHR_texture_transform` 仍未做。
+    - 明暗偏移贴图（`shadingShiftTexture`、`_ShadingGradeTexture`）、UV 动画、间接光均衡、`KHR_texture_transform` 仍未做。（2026-12-07：1.0 明暗偏移贴图与 `KHR_texture_transform` 已做，见下方「MToon 明暗偏移贴图」「VRM 贴图变换」。）
     - 夹具、脚本与输出在项目外的临时目录。
 - VoiceOver 补缺（2026-12-06 晚；子任务做，`25b23a4`）：
   - 改动：景深编辑画布上的三处装饰图标（采样十字、渐变方向箭头、渐变编号标记）对 VoiceOver 隐藏。可见文字、布局和行为都没变。
@@ -1566,6 +1566,13 @@
   - 核对（release 诊断版，生成的 HDR 深度夹具，负载 52–55，均非时限项）：`--offscreen-photo-exif-check` 通过，含新断言：三种导出的视差读回的标定与成片投影相符（216×288：f 199.69 px，c 108/144，像素尺寸 0.1202 mm，即 24 mm 等效）；不带投影导出成功、不带标定、视差逐位相同；重开后相机按投影记录定。`--offscreen-photo-hdr-read` 与改前相同。与改前构建比视差逐位相同、PNG 逐字节相同。`--offscreen-photo-export-check` 通过（只导出 PNG）。
   - 边界：写不进时的退路只读代码核对，现有输入下写入都成功；iPhone 景深锁屏仍待用户实机看（待决 6），没有证据表明标定是锁屏识别景深的必要条件；其他程序读带标定文件未看；镜像画面方向时内参不表达镜像。
   - 合入后的工作分支尖端（`1e4defc`）另构建过一次，只确认能编译；两支改的文件与此前工作分支上的改动不重叠。
+
+- VRM 贴图变换 `KHR_texture_transform`（BX-07，2026-12-07，取舍见 B 区 BB-D69；子任务做，`1ffaf6d`，合入为 `d8094db`；主线程核对旋转方向）：
+  - 改动：贴图引用（基础色、自发光、法线、MToon 阴影、明暗偏移、描边宽度、边缘光遮罩）读扩展的 `offset`、`rotation`、`scale`、`texCoord`。CPU：`PhotoTexture.transform`（`PhotoTextureTransform`，2×3）在 `sample` 与 `sampleData` 开头变换 UV，按 UV 取的贴图都经这两处。GPU：着色器 `TextureEntry` 加两行变换，唯一的取样入口 `sampleTexture` 应用；`GPUTextureEntry.checkLayout()` 核对 48 字节布局。由 UV 推导的法线贴图切线按变换后的 UV 推导。
+  - 旋转方向（主线程）：子任务按 three.js 的写法实现。扩展规范正文的 GLSL 若按列主序读，符号相反，所以另读 Khronos glTF Sample Renderer 源码（`material.js`，gl-matrix 列主序，旋转列 (c, −s)、(s, c)，T·R·S），与实现逐项相同；MToon 1.0 规范也说旋转方向与此扩展相同。保留。
+  - 夹具：`Experiments/VRMProbe/make_texture_transform_fixtures.py <目录>` 写 `transform.vrm`（棋盘，左上角一格红色，scale 2、rotation 90°）与 `transform-none.vrm`。
+  - 核对（诊断版）：无扩展的 `--offscreen-vrm-photo-check`（`regr-in/vrm/photo`）8 张 PNG 与改前构建逐字节相同。`transform.vrm` 写实三档 CPU 对 GPU p99 0、超过 8/255 0.0000%；轻量 p99 0、0.0020%（改前构建同夹具 0.0010%，都是边缘像素），都未退回 CPU。看图（主线程）：改前一张 8×8 棋盘、红格在左上；改后 2×2 重复、每块红格在右上，与 u′ = 2v、v′ = −2u 一致。棋盘本身转 ±90° 看不出差别，方向只凭红格判断。
+  - 未做：0.x `_MainTex_ST`；带 `TANGENT` 与派生切线两支未渲染；3D 工作区（RealityKit）未用，子任务在做（把变换烘进空闲 UV 槽）。
 
 ## 接手前的记录（GPT 时期，2026-12-02 之前）
 
