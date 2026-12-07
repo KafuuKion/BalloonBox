@@ -1577,7 +1577,14 @@
   - 3D 工作区（子任务做，`25541d4`，合入为 `3ee1cc9`）：RealityKit 材质只有整材质一份坐标变换、约定未写明，所以不用它。`VRMWorkspaceEntity.prepare` 给基础色与自发光贴图里每个不同的（texCoord，变换）取一个空闲的原生 UV 槽（0–7 里网格没有的、也不是 `uvRemap` 的目标），在 glTF 空间变换源 UV 后照旧翻转 V 写入；`makeMaterial` 让这张贴图的 `uvIndex` 指向该槽。仿射变换逐顶点烘入与逐像素变换相同。不带扩展时不占槽、`uvIndex` 与改前相同。八个槽都占满时这张贴图不变换（不记日志）。
     - 核对：子任务临时加打印（未提交）：`transform.vrm` 取槽 1，每个顶点写入的 UV 都等于变换后再翻转的值；`transform-none.vrm` 不走烘入。合并后工作分支尖端（`3ee1cc9`，诊断版，负载 6–14）：三族 open 检查都通过；`--offscreen-vrm-photo-check` 通过。`--offscreen-vrm-limb-history-check`（Seed-san）在尖端构建与 `a1e1a50` 参考构建上都同样不过于「the box drag moves it in one history row」（11:27，负载约 10，两次），子任务 11:14 在负载 6–10 时两者都通过；与本改动无关，原因未查（盒子拖动这段不经材质）。
     - 未验：没有离屏检查能画出工作区里的人物，GPU 是否按槽 1 取样未看（待决 6 已加一行请用户看）。
-  - 未做：0.x `_MainTex_ST`；带 `TANGENT` 与派生切线两支未渲染。
+  - 未做：0.x `_MainTex_ST`；带 `TANGENT` 与派生切线两支未渲染（其后已核对，见下一条）。
+
+- VRM 法线贴图补核对（应用交接指南 3.6，2026-12-07 11:30–11:45；子任务做，`032c93f`、`4f51431`，合入为 `53063e7`）：
+  - 夹具（`make_normal_map_fixtures.py`）：加 `bump-mtoon`、`bump-legacy`（0.x `_BumpMap`）、`bump-transform`（scale 2、90°）、`pose-tilt-x`／`pose-tilt-y`（动的手臂上恒定倾斜的法线贴图）。
+  - 结果（负载 3–10）：五种平板变体写实与轻量 CPU 对 GPU 都是 p99 0（轻量 >8/255 0.0005%，边缘像素），无退回 CPU。推导切线与带 `TANGENT` 的 PNG 逐字节相同；1.0 MToon 与 0.x `_BumpMap` 至多差 1；带变换的圆凸仍从同一侧受光，即推导切线跟着变换后的 UV。抬手后 tilt-x 手臂的均色与静止 tilt-y 相同（72.7 对 72.7），蒙皮切线跟着转。Seed-san 写实三档 p99 0。
+  - 修正：`VRMAvatar.meshParts` 把无贴图、非卡通、不透明、双面的材质当纯色画（`material = nil`），会丢掉法线贴图；现在带法线贴图的不走这条捷径。不带法线贴图的输出逐字节不变。
+  - 未完（额度收尾时停下）：同一捷径也丢自发光。改法与发光夹具已写好，在分支 `claude/normal-map-checks` 的 `c3cb306`（WIP，未构建、未核对、未合入）；下一步构建后跑 `--offscreen-vrm-photo-check <夹具>/pose-emissive`，与改前构建比，并确认无发光夹具逐字节不变。
+  - 同时停下的：凹陷请求未计时部分的剖析（子任务，构建已完成、三族未跑完，无结果）；补丁存项目外 `prof2-out/patch.diff`，下次可直接套用再跑。
 
 ## 接手前的记录（GPT 时期，2026-12-02 之前）
 
