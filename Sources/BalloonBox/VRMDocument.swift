@@ -599,20 +599,33 @@ private struct VRMSource: Decodable {
         let extensions: Extensions?
     }
     struct Skin: Decodable { let joints: [Int]; let inverseBindMatrices: Int? }
+    /// `KHR_texture_transform` on a texture reference. Its `texCoord`, when present, replaces the reference's own.
+    struct TextureTransformExtension: Decodable {
+        let offset: [Float]?
+        let rotation: Float?
+        let scale: [Float]?
+        let texCoord: Int?
+    }
+    struct TextureExtensions: Decodable {
+        let KHR_texture_transform: TextureTransformExtension?
+    }
     struct TextureReference: Decodable {
         let index: Int
         let texCoord: Int?
+        var extensions: TextureExtensions? = nil
     }
     /// A glTF texture info with a `scale`: the MToon `shadingShiftTexture` (default scale 1).
     struct ScaledTextureReference: Decodable {
         let index: Int
         let texCoord: Int?
         let scale: Float?
+        var extensions: TextureExtensions? = nil
     }
     struct NormalTextureReference: Decodable {
         let index: Int
         let texCoord: Int?
         let scale: Float?
+        var extensions: TextureExtensions? = nil
     }
 
     struct Material: Decodable {
@@ -1323,7 +1336,7 @@ private struct VRMGeometryReader {
             var toon = try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
                                               shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
             if let reference = properties.shadingShiftTexture, (reference.scale ?? 1).isFinite,
-               let map = try? texture(.init(index: reference.index, texCoord: reference.texCoord)) {
+               let map = try? texture(.init(index: reference.index, texCoord: reference.texCoord, extensions: reference.extensions)) {
                 toon.shiftTexture = map
                 toon.shiftScale = reference.scale ?? 1
             }
@@ -1371,7 +1384,7 @@ private struct VRMGeometryReader {
             map = try? texture(.init(index: bump, texCoord: 0))
             scale = legacy?.floatProperties?["_BumpScale"] ?? 1
         } else if let reference = definition.normalTexture {
-            map = try? texture(.init(index: reference.index, texCoord: reference.texCoord))
+            map = try? texture(.init(index: reference.index, texCoord: reference.texCoord, extensions: reference.extensions))
             scale = reference.scale ?? 1
         } else {
             return nil
@@ -1440,7 +1453,9 @@ private struct VRMGeometryReader {
     private mutating func modernMatCap(_ properties: VRMSource.Material.Extensions.Toon) -> PhotoMaterial.MatCap? {
         let factor = properties.matcapFactor ?? [1, 1, 1]
         guard factor.count == 3, factor.allSatisfy({ $0.isFinite && $0 >= 0 }), factor.contains(where: { $0 > 0 }),
-              let map = properties.matcapTexture.flatMap({ try? texture($0) }) else { return nil }
+              var map = properties.matcapTexture.flatMap({ try? texture($0) }) else { return nil }
+        // The MatCap is read by view-space normal, not by a mesh UV, so a UV transform has nothing to act on.
+        map.transform = .identity
         return .init(texture: map, factor: SIMD3(factor[0], factor[1], factor[2]), uvScale: 0.495)
     }
 
@@ -1540,7 +1555,18 @@ private struct VRMGeometryReader {
         let wrapS = try wrap(sampler?.wrapS)
         let wrapT = try wrap(sampler?.wrapT)
         guard let index = definition.source, let image = try image(index) else { return nil }
-        return PhotoTexture(image: image, texCoord: reference.texCoord ?? 0, wrapS: wrapS, wrapT: wrapT, filter: filter)
+        var texture = PhotoTexture(image: image, texCoord: reference.texCoord ?? 0, wrapS: wrapS, wrapT: wrapT, filter: filter)
+        if let transform = reference.extensions?.KHR_texture_transform {
+            // The extension's own texCoord wins over the reference's.
+            texture.texCoord = transform.texCoord ?? texture.texCoord
+            let offset = transform.offset ?? [0, 0], scale = transform.scale ?? [1, 1], rotation = transform.rotation ?? 0
+            guard texture.texCoord >= 0, offset.count == 2, scale.count == 2,
+                  ([rotation] + offset + scale).allSatisfy(\.isFinite) else {
+                throw VRMDecodeError.malformed("纹理变换扩展")
+            }
+            texture.transform = .init(offset: SIMD2(offset[0], offset[1]), rotation: rotation, scale: SIMD2(scale[0], scale[1]))
+        }
+        return texture
     }
 
     private func wrap(_ value: Int?) throws -> PhotoTexture.Wrap {

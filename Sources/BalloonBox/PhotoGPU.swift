@@ -84,6 +84,11 @@ final class PhotoGPU: @unchecked Sendable {
 
     private static let addressModes: [MTLSamplerAddressMode] = [.clampToEdge, .mirrorRepeat, .repeat]
 
+    /// Textures that share an image and sampler but differ in transform need separate entries.
+    static func transformKey(_ transform: PhotoTextureTransform) -> String {
+        transform == .identity ? "" : "-\(transform.rows.0)-\(transform.rows.1)"
+    }
+
     static func samplerIndex(_ texture: PhotoTexture) -> Int {
         func wrap(_ mode: PhotoTexture.Wrap) -> Int {
             switch mode {
@@ -294,9 +299,26 @@ struct GPUEmitterRecord {
     var viewAxis: SIMD4<Float>
 }
 
+/// The shader's `TextureEntry`: texture, sampler, then the two rows (a, b, tx, 0) and (c, d, ty, 0) of the texture's
+/// `KHR_texture_transform` (identity when the texture has none).
 struct GPUTextureEntry {
     var texture: MTLResourceID
     var sampler: MTLResourceID
+    var transformRow0 = SIMD4<Float>(1, 0, 0, 0)
+    var transformRow1 = SIMD4<Float>(0, 1, 0, 0)
+
+    init(texture: MTLResourceID, sampler: MTLResourceID, transform: PhotoTextureTransform = .identity) {
+        self.texture = texture
+        self.sampler = sampler
+        transformRow0 = SIMD4(transform.rows.0, 0)
+        transformRow1 = SIMD4(transform.rows.1, 0)
+    }
+
+    static func checkLayout() throws {
+        guard MemoryLayout<Self>.stride == 48, MemoryLayout<Self>.offset(of: \.transformRow1) == 32 else {
+            throw PhotoGPUError("纹理记录布局与着色器不一致")
+        }
+    }
 }
 
 private struct GPUFrameUniforms {
@@ -519,6 +541,7 @@ extension PhotoGPU {
         var objectRecords: [GPUObjectRecord] = []
         var surfaces: [GPUSurfaceRecord] = []
         try GPUMaterialRecord.checkLayout()
+        try GPUTextureEntry.checkLayout()
         var materials: [GPUMaterialRecord] = []
         var optics: [GPUOpticsRecord] = []
         var textureEntries: [GPUTextureEntry] = []
@@ -539,14 +562,15 @@ extension PhotoGPU {
         func slot(_ texture: PhotoTexture?, data: Bool = false) throws -> Int32 {
             guard let texture else { return -1 }
             let sampler = Self.samplerIndex(texture)
-            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")"
+            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")\(Self.transformKey(texture.transform))"
             if let index = textureSlots[key] { return index }
             let decoded = try self.texture(for: texture.image)
             guard let resource = data ? decoded.makeTextureView(pixelFormat: .rgba8Unorm) : decoded else {
                 throw PhotoGPUError("无法创建VRM法线纹理")
             }
             let index = Int32(textureEntries.count)
-            textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: samplers[sampler].gpuResourceID))
+            textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: samplers[sampler].gpuResourceID,
+                                                  transform: texture.transform))
             textureResources.append(resource)
             textureSlots[key] = index
             return index

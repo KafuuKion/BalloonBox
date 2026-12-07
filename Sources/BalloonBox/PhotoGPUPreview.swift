@@ -47,13 +47,15 @@ final class PhotoGPUPreview: @unchecked Sendable {
         /// Mesh-space tangents for a normal map (`PhotoMesh.shadingTangents`), and the texture coordinate set they follow.
         let tangents: MTLBuffer?
         let tangentSet: Int?
+        /// The normal map's UV transform the tangents were derived under (the authored ones ignore it).
+        let tangentTransform: PhotoTextureTransform
         let faceCount: Int
         /// Local bounds of the vertices, for the frame's conservative projected region.
         let lower: SIMD3<Float>
         let upper: SIMD3<Float>
 
         init(mesh: PhotoMesh, positions: MTLBuffer, indices: MTLBuffer, normals: MTLBuffer?, texcoords: [MTLBuffer?],
-             colors: MTLBuffer?, tangents: MTLBuffer?, tangentSet: Int?, faceCount: Int) {
+             colors: MTLBuffer?, tangents: MTLBuffer?, tangentSet: Int?, tangentTransform: PhotoTextureTransform, faceCount: Int) {
             self.mesh = mesh
             self.positions = positions
             self.indices = indices
@@ -62,6 +64,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
             self.colors = colors
             self.tangents = tangents
             self.tangentSet = tangentSet
+            self.tangentTransform = tangentTransform
             self.faceCount = faceCount
             var lower = SIMD3<Float>(repeating: .infinity), upper = SIMD3<Float>(repeating: -.infinity)
             for point in mesh.positions {
@@ -432,7 +435,9 @@ extension PhotoGPUPreview {
         let tangentSet = object.material.flatMap { material in
             material.isOutlineHull || mesh.normals == nil ? nil : material.normalMap?.texture.texCoord
         }
-        if let saved = previous[key], saved.mesh == mesh, saved.tangentSet == tangentSet { return saved }
+        let tangentTransform = tangentSet == nil ? .identity : object.material?.normalMap?.texture.transform ?? .identity
+        if let saved = previous[key], saved.mesh == mesh, saved.tangentSet == tangentSet,
+           saved.tangentTransform == tangentTransform { return saved }
         let vertexCount = mesh.positions.count
         let faces = mesh.indices.count / 3
         let positions = try gpu.makeBuffer(mesh.positions)
@@ -452,10 +457,11 @@ extension PhotoGPUPreview {
             if let vertexColors = mesh.vertexColors, vertexColors.count == vertexCount { colors = try gpu.makeBuffer(vertexColors) }
         }
         let tangents = try tangentSet.flatMap { set in
-            try mesh.shadingTangents(texCoord: set).flatMap { $0.count == vertexCount ? try gpu.makeBuffer($0) : nil }
+            try mesh.shadingTangents(texCoord: set, transform: tangentTransform).flatMap { $0.count == vertexCount ? try gpu.makeBuffer($0) : nil }
         }
         return RasterGeometry(mesh: mesh, positions: positions, indices: indices, normals: normals, texcoords: texcoords,
-                              colors: colors, tangents: tangents, tangentSet: tangentSet, faceCount: faces)
+                              colors: colors, tangents: tangents, tangentSet: tangentSet,
+                              tangentTransform: tangentTransform, faceCount: faces)
     }
 
     private struct Draw {
@@ -685,6 +691,7 @@ extension PhotoGPUPreview {
         var ordinals: [UUID?: Int] = [:]
         var draws: [Draw] = []
         try GPUMaterialRecord.checkLayout()
+        try GPUTextureEntry.checkLayout()
         var materials: [GPUMaterialRecord] = []
         var objectRecords: [GPUObjectRecord] = []
         var textureEntries: [GPUTextureEntry] = []
@@ -694,14 +701,15 @@ extension PhotoGPUPreview {
         func slot(_ texture: PhotoTexture?, data: Bool = false) throws -> Int32 {
             guard let texture else { return -1 }
             let sampler = PhotoGPU.samplerIndex(texture)
-            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")"
+            let key = "\(ObjectIdentifier(texture.image).hashValue)-\(sampler)\(data ? "-data" : "")\(PhotoGPU.transformKey(texture.transform))"
             if let index = textureSlots[key] { return index }
             let decoded = try gpu.texture(for: texture.image)
             guard let resource = data ? decoded.makeTextureView(pixelFormat: .rgba8Unorm) : decoded else {
                 throw PhotoGPUError("无法创建VRM法线纹理")
             }
             let index = Int32(textureEntries.count)
-            textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: gpu.samplers[sampler].gpuResourceID))
+            textureEntries.append(GPUTextureEntry(texture: resource.gpuResourceID, sampler: gpu.samplers[sampler].gpuResourceID,
+                                                  transform: texture.transform))
             textureResources.append(resource)
             textureSlots[key] = index
             return index

@@ -113,6 +113,8 @@ struct EmitterRecord {
 struct TextureEntry {
     texture2d<float> texture;
     sampler smp;
+    float4 transformRow0; // KHR_texture_transform: a, b, tx
+    float4 transformRow1; // c, d, ty
 };
 
 struct FrameUniforms {
@@ -272,7 +274,9 @@ inline bool hasNormals(device const ObjectRecord& o, device const SurfaceRecord&
 inline float4 sampleTexture(thread const Scene& s, int t, float2 uv) {
     if (t < 0) return float4(1);
     if (!isfinite(uv.x) || !isfinite(uv.y)) return float4(1);
-    return s.textures[t].texture.sample(s.textures[t].smp, uv, level(0));
+    device const TextureEntry& e = s.textures[t];
+    float2 moved = float2(dot(e.transformRow0.xy, uv) + e.transformRow0.z, dot(e.transformRow1.xy, uv) + e.transformRow1.z);
+    return e.texture.sample(e.smp, moved, level(0));
 }
 
 inline bool uvAt(device const ObjectRecord& o, uint set, uint3 idx, float3 w, thread float2& uv) {

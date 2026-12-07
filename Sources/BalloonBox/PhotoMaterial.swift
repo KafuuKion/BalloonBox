@@ -188,6 +188,25 @@ final class PhotoTextureImage: Sendable, Equatable {
     }
 }
 
+/// glTF `KHR_texture_transform`: uv' = T * R * S * uv, with the spec's rotation matrix [[cos, sin], [-sin, cos]]
+/// (counter-clockwise in UV space, where V points down). Stored as the two rows (a, b, tx) and (c, d, ty).
+struct PhotoTextureTransform: Equatable, Sendable {
+    var rows: (SIMD3<Float>, SIMD3<Float>)
+    static let identity = PhotoTextureTransform(rows: (SIMD3(1, 0, 0), SIMD3(0, 1, 0)))
+
+    init(rows: (SIMD3<Float>, SIMD3<Float>)) { self.rows = rows }
+    init(offset: SIMD2<Float>, rotation: Float, scale: SIMD2<Float>) {
+        let c = cos(rotation), s = sin(rotation)
+        rows = (SIMD3(c * scale.x, s * scale.y, offset.x), SIMD3(-s * scale.x, c * scale.y, offset.y))
+    }
+
+    static func == (a: Self, b: Self) -> Bool { a.rows.0 == b.rows.0 && a.rows.1 == b.rows.1 }
+
+    func apply(_ uv: SIMD2<Float>) -> SIMD2<Float> {
+        SIMD2(rows.0.x * uv.x + rows.0.y * uv.y + rows.0.z, rows.1.x * uv.x + rows.1.y * uv.y + rows.1.z)
+    }
+}
+
 struct PhotoTexture: Equatable, Sendable {
     enum Wrap: Equatable, Sendable { case clamped, mirrored, repeated }
     enum Filter: Equatable, Sendable { case nearest, linear }
@@ -197,9 +216,12 @@ struct PhotoTexture: Equatable, Sendable {
     var wrapS = Wrap.repeated
     var wrapT = Wrap.repeated
     var filter = Filter.linear
+    /// Applied to every UV before wrapping, so each UV-sampled texture gets it in the two sampling functions below.
+    var transform = PhotoTextureTransform.identity
 
     func sample(_ uv: SIMD2<Float>) -> SIMD4<Float> {
         guard uv.x.isFinite, uv.y.isFinite else { return .one }
+        let uv = transform == .identity ? uv : transform.apply(uv)
         let dimensions = SIMD2(Float(image.width), Float(image.height))
         let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
         if filter == .nearest {
@@ -221,6 +243,7 @@ struct PhotoTexture: Equatable, Sendable {
     /// Samples a non-color texture, such as an outline width mask, at its stored values.
     func sampleData(_ uv: SIMD2<Float>) -> SIMD4<Float> {
         guard uv.x.isFinite, uv.y.isFinite else { return .one }
+        let uv = transform == .identity ? uv : transform.apply(uv)
         let dimensions = SIMD2(Float(image.width), Float(image.height))
         let point = SIMD2(Self.wrap(uv.x, mode: wrapS), Self.wrap(uv.y, mode: wrapT)) * dimensions
         if filter == .nearest {
