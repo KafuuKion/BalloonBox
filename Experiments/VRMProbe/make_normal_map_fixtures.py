@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Generate original VRM 1.0 inputs for the normal-map checks: a 0.8 m panel with four domes in its normal map.
 
-Writes `bump.vrm` (tangents derived from the texture coordinates) and `bump-tangent.vrm` (the same panel with
-an authored TANGENT attribute) to the output directory. With the key light from the upper left, each dome reads
-light on its upper-left side and dark on its lower right, in every renderer.
+Writes to the output directory:
+- `bump.vrm`: tangents derived from the texture coordinates;
+- `bump-tangent.vrm`: the same panel with an authored TANGENT attribute (w = +1);
+- `bump-mtoon.vrm`: the 1.0 panel as an MToon material, the baseline for the 0.x file;
+- `bump-legacy.vrm`: VRM 0.x MToon with `_BumpMap` and `_BumpScale` and no glTF `normalTexture`;
+- `bump-transform.vrm`: the 1.0 panel with `KHR_texture_transform` (scale 2, rotation 90 degrees, repeat wrap) on
+  the normal texture. The domes are round, so tangents derived from the transformed UVs keep each dome lit from the
+  upper left; tangents that ignored the transform would light it from 90 degrees off.
+With the key light from the upper left, each dome reads light on its upper-left side and dark on its lower right,
+in every renderer.
 """
 
 import argparse
@@ -17,7 +24,7 @@ import zlib
 
 sys.dont_write_bytecode = True
 from make_fixture import align4, build_glb
-from make_photo_fixtures import encode
+from make_photo_fixtures import encode, set_legacy_extension
 
 SIZE = 256
 DOMES = [(64, 64), (192, 64), (64, 192), (192, 192)]
@@ -45,7 +52,7 @@ def normal_map_png():
             + chunk(b"IEND", b""))
 
 
-def panel(with_tangents):
+def panel(with_tangents=False, toon=False, transform=False):
     source = build_glb()
     json_size = struct.unpack_from("<I", source, 12)[0]
     document = json.loads(source[20:20 + json_size])
@@ -88,11 +95,22 @@ def panel(with_tangents):
 
     image = view(normal_map_png())
     document["images"] = [{"bufferView": image, "mimeType": "image/png"}]
-    document["samplers"] = [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}]
+    wrap = 10497 if transform else 33071
+    document["samplers"] = [{"magFilter": 9729, "minFilter": 9729, "wrapS": wrap, "wrapT": wrap}]
     document["textures"] = [{"source": 0, "sampler": 0}]
-    document["materials"] = [{"name": "Domes", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1],
-                                                                        "metallicFactor": 0},
-                              "normalTexture": {"index": 0, "scale": 1}}]
+    normal = {"index": 0, "scale": 1}
+    material = {"name": "Domes", "pbrMetallicRoughness": {"baseColorFactor": [0.8, 0.8, 0.8, 1], "metallicFactor": 0},
+                "normalTexture": normal}
+    used = list(document.get("extensionsUsed", []))
+    if transform:
+        normal["extensions"] = {"KHR_texture_transform": {"scale": [2, 2], "rotation": math.pi / 2}}
+        used.append("KHR_texture_transform")
+    if toon:
+        material["extensions"] = {"VRMC_materials_mtoon": {"specVersion": "1.0", "shadeColorFactor": [0.5, 0.5, 0.5],
+                                                           "shadingToonyFactor": 0.95, "shadingShiftFactor": -0.45}}
+        used.append("VRMC_materials_mtoon")
+    document["extensionsUsed"] = used
+    document["materials"] = [material]
     mesh = document["meshes"][0]
     mesh["name"] = "NormalMapPanel"
     mesh["primitives"] = [{"attributes": attributes, "indices": triangles, "material": 0,
@@ -102,13 +120,33 @@ def panel(with_tangents):
     return document, binary
 
 
+def legacy_panel():
+    """VRM 0.x: the normal map only through MToon's `_BumpMap` and `_BumpScale`, not the glTF `normalTexture`."""
+    document, binary = panel(toon=True)
+    document["materials"][0].pop("normalTexture")
+    document["materials"][0].pop("extensions")
+    document["extensionsUsed"] = [name for name in document.get("extensionsUsed", []) if name != "VRMC_materials_mtoon"]
+    set_legacy_extension(document)
+    document["extensions"]["VRM"]["materialProperties"] = [{
+        "name": "Domes", "shader": "VRM/MToon", "renderQueue": 2000,
+        "floatProperties": {"_BumpScale": 1, "_ShadeShift": -0.45, "_ShadeToony": 0.95, "_Cutoff": 0.5},
+        "vectorProperties": {"_Color": [0.8, 0.8, 0.8, 1], "_ShadeColor": [0.5, 0.5, 0.5, 1]},
+        "textureProperties": {"_BumpMap": 0},
+        "keywordMap": {"_NORMALMAP": True},
+        "tagMap": {"RenderType": "Opaque"},
+    }]
+    return document, binary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
-    for name, with_tangents in (("bump", False), ("bump-tangent", True)):
-        data = encode(*panel(with_tangents))
+    variants = (("bump", panel()), ("bump-tangent", panel(with_tangents=True)), ("bump-mtoon", panel(toon=True)),
+                ("bump-legacy", legacy_panel()), ("bump-transform", panel(transform=True)))
+    for name, content in variants:
+        data = encode(*content)
         path = output / f"{name}.vrm"
         path.write_bytes(data)
         print(f"{path} ({len(data)} bytes) SHA-256 {hashlib.sha256(data).hexdigest()}")
