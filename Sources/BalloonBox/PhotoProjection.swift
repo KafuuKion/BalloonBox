@@ -131,12 +131,15 @@ struct PhotoMesh: Equatable, Sendable {
 
     /// Tangents for a normal map read with texture coordinates `set`: the authored ones, otherwise per-triangle
     /// accumulation of the UV derivatives, made orthogonal to the normal. The handedness in w follows glTF, whose
-    /// bitangent points to the top of the image (decreasing v). Nil without normals or those coordinates.
-    func shadingTangents(texCoord set: Int) -> [SIMD4<Float>]? {
+    /// bitangent points to the top of the image (decreasing v). Nil without normals or those coordinates. Derived
+    /// tangents follow the UVs the map is read with, so they are derived after the map's `KHR_texture_transform`
+    /// (three-vrm does the same); authored tangents are used as they are.
+    func shadingTangents(texCoord set: Int, transform: PhotoTextureTransform = .identity) -> [SIMD4<Float>]? {
         if let tangents, tangents.count == positions.count { return tangents }
-        guard let normals, normals.count == positions.count, let uvs = texcoords[set], uvs.count == positions.count else {
+        guard let normals, normals.count == positions.count, var uvs = texcoords[set], uvs.count == positions.count else {
             return nil
         }
+        if transform != .identity { uvs = uvs.map { transform.apply($0) } }
         var alongU = [SIMD3<Float>](repeating: .zero, count: positions.count)
         var alongV = alongU
         for face in stride(from: 0, to: indices.count - 2, by: 3) {
@@ -232,7 +235,7 @@ struct PhotoObject: Equatable, Sendable {
     /// Unit world tangents for a normal-mapped material, handedness in w; nil without a map or vertex normals.
     func worldTangents() -> [SIMD4<Float>]? {
         guard let map = material?.normalMap, !(material?.isOutlineHull ?? false), mesh.normals != nil,
-              let tangents = mesh.shadingTangents(texCoord: map.texture.texCoord) else { return nil }
+              let tangents = mesh.shadingTangents(texCoord: map.texture.texCoord, transform: map.texture.transform) else { return nil }
         return tangents.map { tangent in
             let turned = orientation.act(SIMD3(tangent.x, tangent.y, tangent.z) * size)
             let length = simd_length(turned)
