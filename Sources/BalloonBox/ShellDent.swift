@@ -734,15 +734,19 @@ struct ShellDent: Sendable {
     /// Whether the wall drawn at `drawn` keeps each prop on the side `wall` has it and crosses none (BB-D52): a wall
     /// around props inside it then need not hold them, as the gas comes back. A free prop it crosses that is clear of it
     /// lifted against its load by at most `settleReach` (one sunk in its weight's dent) counts as kept: a solve from the
-    /// drawn wall backs it out that way and lets it settle, on the same side.
+    /// drawn wall backs it out that way and lets it settle, on the same side. The side counts where it is lifted to: a
+    /// wall drawn near empty, smaller than a box inside it, is cleared by lifting the box out of it (BX-50).
     func keepsSides(_ obstacles: [Obstacle], of wall: [SIMD3<Double>], drawn: [SIMD3<Double>]) -> Bool {
-        guard enclosed(obstacles, by: drawn) == enclosed(obstacles, by: wall) else { return false }
-        return obstacles.allSatisfy { obstacle in
+        let sides = enclosed(obstacles, by: wall)
+        guard enclosed(obstacles, by: drawn) == sides else { return false }
+        return obstacles.indices.allSatisfy { o in
+            let obstacle = obstacles[o]
             guard !crossingNodes(drawn, obstacles: [obstacle]).isEmpty else { return true }
             guard obstacle.load != .zero, obstacle.body == nil else { return false }
             let up = -simd_normalize(obstacle.load)
             return [0.002, 0.005, 0.01, 0.02, Self.settleReach].contains { lift in
-                crossingNodes(drawn, obstacles: [obstacle.placed(Placement(shift: up * lift))]).isEmpty
+                let lifted = obstacle.placed(Placement(shift: up * lift))
+                return crossingNodes(drawn, obstacles: [lifted]).isEmpty && enclosed([lifted], by: drawn) == [sides[o]]
             }
         }
     }
