@@ -250,7 +250,9 @@
 
 ### 3.3 MToon 明暗偏移贴图（1.0 `shadingShiftTexture`、0.x `_ShadingGradeTexture`）
 
-**现状**：未做（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」，以及「VRM 法线贴图」）。现在只读 `shadingShiftFactor`（`VRMDocument.swift`：解码在 `VRMSource.Material.Extensions.Toon`，取用在 `VRMGeometryReader.material(_:)`），`PhotoMaterial.Toon.shift` 是常数。原记录写着「需按线性数据取样，GPU 目前按颜色贴图取」。法线贴图的提交已经加了按数据取样的视图，现在可以直接复用。
+**2026-12-07 已做 1.0**（`fdd52af`，合入为 `7840348`，B 区 BB-D67，Progress「MToon 明暗偏移贴图」）：四条路径按下面的推荐做法改，材质记录加了布局核对（`GPUMaterialRecord.checkLayout()`）。夹具脚本 `Experiments/VRMProbe/make_shading_shift_fixtures.py` 已入库。0.x `_ShadingGradeTexture` 按第 1 步的要求查了 UniVRM：迁移代码不转换它，0.x 里它是乘数，换算无从确认，按停止信号不做（BB-D67 ②）。下面是 12-06 晚写的原文，留作做法的出处。
+
+**现状**（12-06）：未做（Progress「MToon 边缘光与 1.0 MatCap」的「仍未做」，以及「VRM 法线贴图」）。现在只读 `shadingShiftFactor`（`VRMDocument.swift`：解码在 `VRMSource.Material.Extensions.Toon`，取用在 `VRMGeometryReader.material(_:)`），`PhotoMaterial.Toon.shift` 是常数。原记录写着「需按线性数据取样，GPU 目前按颜色贴图取」。法线贴图的提交已经加了按数据取样的视图，现在可以直接复用。
 
 **推荐做法**（依据：`VRMC_materials_mtoon` 1.0 规范，仓库提交 `c24d76d`，BB-D60 已在用）：
 1. 解析：
