@@ -603,6 +603,12 @@ private struct VRMSource: Decodable {
         let index: Int
         let texCoord: Int?
     }
+    /// A glTF texture info with a `scale`: the MToon `shadingShiftTexture` (default scale 1).
+    struct ScaledTextureReference: Decodable {
+        let index: Int
+        let texCoord: Int?
+        let scale: Float?
+    }
     struct NormalTextureReference: Decodable {
         let index: Int
         let texCoord: Int?
@@ -620,6 +626,7 @@ private struct VRMSource: Decodable {
                 let shadeColorFactor: [Float]?
                 let shadeMultiplyTexture: TextureReference?
                 let shadingShiftFactor: Float?
+                let shadingShiftTexture: ScaledTextureReference?
                 let shadingToonyFactor: Float?
                 let outlineWidthMode: String?
                 let outlineWidthFactor: Float?
@@ -637,7 +644,7 @@ private struct VRMSource: Decodable {
                 let renderQueueOffsetNumber: Int?
 
                 private enum CodingKeys: String, CodingKey {
-                    case shadeColorFactor, shadeMultiplyTexture, shadingShiftFactor, shadingToonyFactor
+                    case shadeColorFactor, shadeMultiplyTexture, shadingShiftFactor, shadingShiftTexture, shadingToonyFactor
                     case outlineWidthMode, outlineWidthFactor, outlineWidthMultiplyTexture, outlineColorFactor
                     case outlineLightingMixFactor
                     case matcapFactor, matcapTexture, parametricRimColorFactor, parametricRimFresnelPowerFactor
@@ -650,6 +657,8 @@ private struct VRMSource: Decodable {
                     shadeColorFactor = try c.decodeIfPresent([Float].self, forKey: .shadeColorFactor)
                     shadeMultiplyTexture = try c.decodeIfPresent(TextureReference.self, forKey: .shadeMultiplyTexture)
                     shadingShiftFactor = try c.decodeIfPresent(Float.self, forKey: .shadingShiftFactor)
+                    // A malformed shift texture only loses the texture.
+                    shadingShiftTexture = try? c.decode(ScaledTextureReference.self, forKey: .shadingShiftTexture)
                     shadingToonyFactor = try c.decodeIfPresent(Float.self, forKey: .shadingToonyFactor)
                     // A malformed outline only loses the outline, not the character.
                     outlineWidthMode = try? c.decode(String.self, forKey: .outlineWidthMode)
@@ -1313,6 +1322,11 @@ private struct VRMGeometryReader {
             }
             var toon = try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
                                               shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
+            if let reference = properties.shadingShiftTexture, (reference.scale ?? 1).isFinite,
+               let map = try? texture(.init(index: reference.index, texCoord: reference.texCoord)) {
+                toon.shiftTexture = map
+                toon.shiftScale = reference.scale ?? 1
+            }
             toon.matcap = modernMatCap(properties)
             toon.rim = modernRim(properties, hasMatcap: toon.matcap != nil)
             if mode == .blend, properties.transparentWithZWrite == true {

@@ -194,7 +194,7 @@ final class PhotoGPUPreview: @unchecked Sendable {
                 return nil
             }
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture, material.normalMap?.texture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shiftTexture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 PhotoGPU.log("preview CPU: texture coordinate set \(texture.texCoord)")
                 return nil
@@ -754,6 +754,10 @@ extension PhotoGPUPreview {
                 if let map = material.normalMap, geometry.tangents != nil {
                     m.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
                     m.normalMap = SIMD4(map.scale, 0, 0, 0)
+                }
+                if let map = material.toon?.shiftTexture {
+                    m.shiftTextures = SIMD4(try slot(map, data: true), Int32(map.texCoord), 0, 0)
+                    m.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
                 }
                 m.modes.x = bits
                 m.modes.y = switch material.alphaMode {

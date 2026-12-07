@@ -264,7 +264,7 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
         float4 shadeSample = texel(s, o, m.textures.y, m.sets.y, idx, w);
         float3 shade = shadeSample.xyz * m.shade.xyz;
         float feather = 1 - m.shade.w;
-        float shifted = illumination + m.params.y;
+        float shifted = illumination + m.params.y + shiftTextureTerm(s, m, o, idx, w);
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
