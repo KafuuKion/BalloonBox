@@ -538,12 +538,27 @@ enum PropRigidDynamics {
         return isInside(body, wall)
     }
 
+    /// The same test for `prop` at `pose` against the wall `surface` (in the balloon's own frame) of an inflatable posed
+    /// at `frame`: for a wall about to be shown, before it is (BX-50).
+    static func isInside(_ prop: SceneObject, at pose: MembranePose, wall surface: ImportedRigidContact,
+                         of balloon: OpenBalloon, frame: MembranePose) -> Bool {
+        guard var body = Body(prop, isManipulated: false, isCompliant: false) else { return false }
+        body.position = pose.origin
+        body.rotation = pose.rotation
+        let centre = frame.rotation.inverse.act(materialPoint(of: body) - frame.origin)
+        return encloses(surface, mouth: Point(balloon.mouth), centre)
+    }
+
     /// Whether a prop's centre lies inside an inflatable's wall (BB-D48): the ray from it straight away from the mouth
     /// crosses the wall an odd number of times. Heading away from the mouth, the ray never passes through the opening
     /// there, so a centre below the mouth, or in the hole of a Donut, reads as outside.
     private static func isInside(_ prop: Body, _ wall: Body) -> Bool {
         guard let mouth = wall.sheetMouth, case .mesh(let sheet) = wall.shape else { return false }
-        let centre = wall.rotation.inverse.act(materialPoint(of: prop) - wall.position)
+        return encloses(sheet, mouth: mouth, wall.rotation.inverse.act(materialPoint(of: prop) - wall.position))
+    }
+
+    /// Whether `centre`, in the wall's own frame, lies inside the open sheet `sheet` whose mouth is at `mouth`.
+    private static func encloses(_ sheet: ImportedRigidContact, mouth: Point, _ centre: Point) -> Bool {
         let away = centre - mouth
         let length = simd_length(away)
         guard length > 0 else { return false }
