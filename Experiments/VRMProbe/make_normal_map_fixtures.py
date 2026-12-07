@@ -189,6 +189,17 @@ def pose_fixture(normal, version):
     return document, binary
 
 
+def emissive_pose_fixture(version):
+    """The `--offscreen-vrm-photo-check` pose fixture with an orange `emissiveFactor` on its plain, opaque, double-sided
+    material and nothing else: the kind of material the photo path once drew as a plain colour, dropping the glow."""
+    document, binary = photo_geometry()
+    mesh = document["meshes"][0]
+    document["materials"][mesh["primitives"][0]["material"]]["emissiveFactor"] = [1.0, 0.4, 0.0]
+    if version == 0:
+        set_legacy_extension(document)
+    return document, binary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -200,6 +211,9 @@ def main():
         for version in (1, 0):
             data = encode(*pose_fixture(normal, version))
             (output / folder / f"pose-{version}.vrm").write_bytes(data)
+    (output / "pose-emissive").mkdir(exist_ok=True)
+    for version in (1, 0):
+        (output / "pose-emissive" / f"pose-{version}.vrm").write_bytes(encode(*emissive_pose_fixture(version)))
     variants = (("bump", panel()), ("bump-tangent", panel(with_tangents=True)), ("bump-mtoon", panel(toon=True)),
                 ("bump-legacy", legacy_panel()), ("bump-transform", panel(transform=True)))
     for name, content in variants:
