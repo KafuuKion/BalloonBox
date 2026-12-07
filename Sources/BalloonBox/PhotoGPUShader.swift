@@ -89,6 +89,8 @@ struct MaterialRecord {
     int4 rimTextures;    // rim mask slot (set: sets.w)
     int4 normalTextures; // normal map data slot, coordinate set
     float4 normalMap;    // scale
+    int4 shiftTextures;  // shading shift data slot, coordinate set
+    float4 shiftScale;   // scale
 };
 
 struct OpticsRecord {
@@ -286,6 +288,14 @@ inline float4 texel(thread const Scene& s, device const ObjectRecord& o, int t, 
     float2 uv;
     if (!uvAt(o, set, idx, w, uv)) return float4(1);
     return sampleTexture(s, t, uv);
+}
+
+/// `PhotoMaterial.Toon.shiftTexture`: the red channel of the data view times the scale, 0 without the texture.
+inline float shiftTextureTerm(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx, float3 w) {
+    if (m.shiftTextures.x < 0) return 0;
+    float2 uv;
+    if (!uvAt(o, uint(m.shiftTextures.y), idx, w, uv)) return 0;
+    return sampleTexture(s, m.shiftTextures.x, uv).x * m.shiftScale.x;
 }
 
 inline float4 baseColor(device const MaterialRecord& m, float4 sampled, device const ObjectRecord& o, uint3 idx, float3 w) {
@@ -1063,7 +1073,7 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
         float4 shadeSample = texel(s, o, m.textures.y, m.sets.y, t.idx, w);
         float3 shade = shadeSample.xyz * m.shade.xyz;
         float feather = 1 - m.shade.w;
-        float shifted = illumination + m.params.y;
+        float shifted = illumination + m.params.y + shiftTextureTerm(s, m, o, t.idx, w);
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }

@@ -191,7 +191,7 @@ extension PhotoGPU {
         for object in objects {
             guard let material = object.material else { continue }
             for texture in [material.baseColorTexture, material.toon?.shadeTexture, material.emission?.texture,
-                            material.toon?.rim?.texture, material.normalMap?.texture].compactMap({ $0 })
+                            material.toon?.rim?.texture, material.normalMap?.texture, material.toon?.shiftTexture].compactMap({ $0 })
             where !(0..<4).contains(texture.texCoord) {
                 log("CPU: texture coordinate set \(texture.texCoord) is beyond the GPU's four sets")
                 return nil
@@ -250,6 +250,9 @@ struct GPUMaterialRecord {
     /// Normal map (`PhotoMaterial.mappedNormal`): data texture slot and coordinate set; its scale.
     var normalTextures = SIMD4<Int32>(-1, 0, 0, 0)
     var normalMap: SIMD4<Float> = .zero
+    /// MToon shading shift texture (`PhotoMaterial.Toon.shiftTexture`): data texture slot and coordinate set; its scale.
+    var shiftTextures = SIMD4<Int32>(-1, 0, 0, 0)
+    var shiftScale: SIMD4<Float> = .zero
 
     /// Fills the MatCap and rim fields and returns the rim flag bit (1 << 7), or 0 without a rim.
     mutating func setRim(of material: PhotoMaterial, slot: (PhotoTexture?) throws -> Int32) rethrows -> UInt32 {
@@ -702,6 +705,10 @@ extension PhotoGPU {
                 if let map = material.normalMap, geometry.tangents != nil {
                     record.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
                     record.normalMap = SIMD4(map.scale, 0, 0, 0)
+                }
+                if let map = material.toon?.shiftTexture {
+                    record.shiftTextures = SIMD4(try slot(map, data: true), Int32(map.texCoord), 0, 0)
+                    record.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
                 }
                 record.modes.x = flags
                 switch material.alphaMode {

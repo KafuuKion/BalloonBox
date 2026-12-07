@@ -266,6 +266,10 @@ struct PhotoMaterial: Equatable, Sendable {
         var shadeColorFactor: SIMD3<Float> = .zero
         var shadeTexture: PhotoTexture? = nil
         var shift: Float = 0
+        /// VRM 1.0 `shadingShiftTexture`: its red channel, read as data and multiplied by `shiftScale`, is added to
+        /// `shift` per pixel. MToon 0.x `_ShadingGradeTexture` has no confirmed conversion and is not read.
+        var shiftTexture: PhotoTexture? = nil
+        var shiftScale: Float = 1
         var toony: Float = 0.9
         var matcap: MatCap? = nil
         var rim: Rim? = nil
@@ -406,7 +410,10 @@ struct PhotoMaterial: Equatable, Sendable {
         let shadeSample = toon.shadeTexture == baseColorTexture && toon.shadeTexture != nil ? baseTexel : texel(toon.shadeTexture, attributes)
         let shade = SIMD3(shadeSample.x, shadeSample.y, shadeSample.z) * toon.shadeColorFactor
         let feather = 1 - toon.toony
-        let shifted = illumination + toon.shift
+        var shifted = illumination + toon.shift
+        if let map = toon.shiftTexture, let uv = attributes.uv(map.texCoord) {
+            shifted += map.sampleData(uv).x * toon.shiftScale
+        }
         let amount = feather > 0 ? min(1, max(0, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1 : 0)
         return SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity)
     }
