@@ -261,6 +261,12 @@ struct ImportedRigidContact: Sendable {
         var isRest: Bool { deformation == nil && positions.isEmpty }
     }
 
+    private static let nextCacheToken = Atomic<UInt64>(1)
+    private static func allocateCacheToken() -> UInt64 {
+        nextCacheToken.wrappingAdd(1, ordering: .relaxed).oldValue
+    }
+    private(set) var cacheToken: UInt64
+
     private var vertices: [SIMD3<Float>] = []
     /// The surface's vertices and triangles as built, for a solve that takes the prop as a mesh (BB-D36).
     var surfaceVertices: [SIMD3<Float>] { vertices }
@@ -273,6 +279,7 @@ struct ImportedRigidContact: Sendable {
     private var hasClosedPlacementComponents = false
 
     init(meshes: [PhotoMesh]) {
+        cacheToken = Self.allocateCacheToken()
         let vertexCount = meshes.reduce(0) { $0 + $1.positions.count }
         let faceCount = meshes.reduce(0) { $0 + $1.indices.count / 3 }
         // Faces and nodes store 32-bit lanes. No loadable mesh comes near either limit.
@@ -327,6 +334,7 @@ struct ImportedRigidContact: Sendable {
         precondition(factor.isFinite && factor > 0)
         guard factor != 1 else { return self }
         var copy = self
+        copy.cacheToken = Self.allocateCacheToken()
         copy.vertices = vertices.map { $0 * factor }
         copy.triangles = triangles.map { $0.scaled(by: factor) }
         copy.nodes = nodes.map { Node(bounds: $0.bounds.scaled(by: factor), range: $0.range, children: $0.children) }
@@ -336,12 +344,27 @@ struct ImportedRigidContact: Sendable {
 
     /// Source vertices in a local support ball, in the same order as the authored mesh.
     func vertexIndices(near point: Point, radius: Double) -> [Int] {
-        guard radius.isFinite, radius > 0, !nodes.isEmpty else { return [] }
+        var indices: [Int] = []
+        var found: [Bool] = []
+        var stack: [Int] = []
+        vertexIndices(near: point, radius: radius, into: &indices, found: &found, stack: &stack)
+        return indices
+    }
+
+    func vertexIndices(near point: Point, radius: Double, into indices: inout [Int],
+                       found: inout [Bool], stack: inout [Int]) {
+        indices.removeAll(keepingCapacity: true)
+        guard radius.isFinite, radius > 0, !nodes.isEmpty else { return }
         let squaredRadius = radius * radius
         // Each vertex is marked when first found, and the marks are read in order (no hashing or sorting).
-        var found = [Bool](repeating: false, count: vertices.count)
+        if found.count != vertices.count {
+            found = [Bool](repeating: false, count: vertices.count)
+        } else {
+            for i in found.indices { found[i] = false }
+        }
         var count = 0
-        var stack = [0]
+        stack.removeAll(keepingCapacity: true)
+        stack.append(0)
         while let index = stack.popLast() {
             let node = nodes[index]
             guard node.bounds.distanceSquared(to: point) < squaredRadius else { continue }
@@ -359,10 +382,8 @@ struct ImportedRigidContact: Sendable {
                 }
             }
         }
-        var indices: [Int] = []
         indices.reserveCapacity(count)
         for (vertex, isFound) in found.enumerated() where isFound { indices.append(vertex) }
-        return indices
     }
 
     private mutating func classifyPlacementTopology() {
@@ -770,47 +791,91 @@ struct ImportedRigidContact: Sendable {
 
     private func nearest(to point: Point, limit: Double, in view: View = .rest, placementMaterialOnly: Bool = false)
         -> (point: Point, normal: Point, squared: Double)? {
+        var stack: [(index: Int, squared: Double)] = []
+        guard let hit = nearest(to: point, limit: limit, in: view, placementMaterialOnly: placementMaterialOnly,
+                                hintFace: nil, stack: &stack) else { return nil }
+        return (hit.point, hit.normal, hit.squared)
+    }
+
+    private func nearest(to point: Point, limit: Double, in view: View = .rest, placementMaterialOnly: Bool = false,
+                         hintFace: Int32?, stack: inout [(index: Int, squared: Double)])
+        -> (point: Point, normal: Point, squared: Double, face: Int32)? {
         let padding = view.padding
-        guard !nodes.isEmpty, nodeBounds(0, in: view).distanceSquared(to: point, padding: padding) <= limit else { return nil }
-        var best: (point: Point, normal: Point, squared: Double)?
-        var stack = [0]
-        while let index = stack.popLast() {
-            let node = nodes[index]
-            guard nodeBounds(index, in: view).distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
+        guard !nodes.isEmpty else { return nil }
+        var best: (point: Point, normal: Point, squared: Double, face: Int)?
+        var cutoff = limit
+        let hintIndex = hintFace.flatMap { hint -> Int? in
+            let face = Int(hint)
+            guard face >= 0, face < triangles.count, !placementMaterialOnly || triangles[face].isClosedPlacementFace else {
+                return nil
+            }
+            return face
+        }
+        if let face = hintIndex {
+            let triangle = triangle(face, in: view)
+            let witness = triangle.nearest(to: point)
+            let squared = simd_length_squared(witness - point)
+            if squared < cutoff {
+                best = (witness, triangle.normal, squared, face)
+                cutoff = squared
+            }
+        }
+        let rootSquared = nodeBounds(0, in: view).distanceSquared(to: point, padding: padding)
+        guard rootSquared <= cutoff else {
+            return best.map { ($0.point, $0.normal, $0.squared, Int32($0.face)) }
+        }
+        stack.removeAll(keepingCapacity: true)
+        stack.append((0, rootSquared))
+        while let item = stack.popLast() {
+            guard item.squared <= cutoff else { continue }
+            let node = nodes[item.index]
             if let children = node.children {
                 let left = nodeBounds(children.x, in: view).distanceSquared(to: point, padding: padding)
                 let right = nodeBounds(children.y, in: view).distanceSquared(to: point, padding: padding)
-                stack.append(left <= right ? children.y : children.x)
-                stack.append(left <= right ? children.x : children.y)
+                if left <= right {
+                    if right <= cutoff { stack.append((children.y, right)) }
+                    if left <= cutoff { stack.append((children.x, left)) }
+                } else {
+                    if left <= cutoff { stack.append((children.x, left)) }
+                    if right <= cutoff { stack.append((children.y, right)) }
+                }
             } else {
-                for face in node.range {
+                for face in node.range where face != hintIndex {
                     guard !placementMaterialOnly || triangles[face].isClosedPlacementFace else { continue }
-                    guard faceBounds(face, in: view).distanceSquared(to: point, padding: padding) <= (best?.squared ?? limit) else { continue }
+                    guard faceBounds(face, in: view).distanceSquared(to: point, padding: padding) <= cutoff else { continue }
                     let triangle = triangle(face, in: view)
                     let witness = triangle.nearest(to: point)
                     let squared = simd_length_squared(witness - point)
-                    if squared < (best?.squared ?? limit) { best = (witness, triangle.normal, squared) }
+                    if let current = best {
+                        if squared < current.squared || (squared == current.squared && face < current.face) {
+                            best = (witness, triangle.normal, squared, face)
+                            cutoff = squared
+                        }
+                    } else if squared < cutoff {
+                        best = (witness, triangle.normal, squared, face)
+                        cutoff = squared
+                    }
                 }
             }
         }
-        return best
+        return best.map { ($0.point, $0.normal, $0.squared, Int32($0.face)) }
     }
 
-    private struct RayCrossingScratch {
-        var distances: [Double] = []
-        var nodeStack: [Int] = []
+    struct RayScratch {
+        fileprivate var distances: [Double] = []
+        fileprivate var nodeStack: [Int] = []
     }
 
     private func encloses(_ point: Point, in view: View = .rest, placementMaterialOnly: Bool = false) -> Bool {
         let hasClosedMaterial = placementMaterialOnly ? hasClosedPlacementComponents : isClosed
         guard hasClosedMaterial, !nodes.isEmpty,
               nodeBounds(0, in: view).distanceSquared(to: point, padding: view.padding) == 0 else { return false }
-        var scratch = RayCrossingScratch()
+        var scratch = RayScratch()
         return hasInteriorCrossings(from: point, in: view, placementMaterialOnly: placementMaterialOnly, scratch: &scratch)
     }
 
     private func hasInteriorCrossings(from point: Point, in view: View = .rest, placementMaterialOnly: Bool = false,
-                                      staticFacePadding: Double? = nil, scratch: inout RayCrossingScratch) -> Bool {
+                                      staticFacePadding: Double? = nil, scratch: inout RayScratch) -> Bool {
         let direction = Point(1, 0.3713906763541037, 0.6180339887498949)
         // Require odd crossings on both ends of a line. Take parity across
         // all closed components together, so a nested inner shell stays a cavity.
@@ -823,7 +888,7 @@ struct ImportedRigidContact: Sendable {
     }
 
     private func oddCrossings(from point: Point, direction: Point, in view: View,
-                              placementMaterialOnly: Bool, staticFacePadding: Double?, scratch: inout RayCrossingScratch) -> Bool {
+                              placementMaterialOnly: Bool, staticFacePadding: Double?, scratch: inout RayScratch) -> Bool {
         let staticRay = view.isRest ? staticFacePadding.map {
             (padding: Point(repeating: $0), inverseDirection: Point(repeating: 1) / direction)
         } : nil
@@ -871,6 +936,51 @@ struct ImportedRigidContact: Sendable {
     /// lies on as wound (outward on an inflatable's wall, BB-D33).
     func nearestFace(to point: Point, limit: Double) -> (point: Point, normal: Point, squared: Double)? {
         nearest(to: point, limit: limit)
+    }
+
+    /// Same as `nearestFace(to:limit:)`, seeded with an optional `hintFace` from an earlier step and reusing `stack`.
+    func nearestFace(to point: Point, limit: Double, hintFace: Int32?, stack: inout [(index: Int, squared: Double)])
+        -> (point: Point, normal: Point, squared: Double, face: Int32)? {
+        nearest(to: point, limit: limit, hintFace: hintFace, stack: &stack)
+    }
+
+    /// Whether any face of the rest surface lies strictly within `radiusSquared` of `point`, updating `hintFace`.
+    func hasFace(near point: Point, radiusSquared limit: Double, hintFace: inout Int32,
+                 stack: inout [(index: Int, squared: Double)]) -> Bool {
+        guard !nodes.isEmpty else { return false }
+        if hintFace >= 0, Int(hintFace) < triangles.count {
+            let face = Int(hintFace)
+            if triangles[face].bounds.distanceSquared(to: point) <= limit,
+               simd_length_squared(self[face].nearest(to: point) - point) < limit {
+                return true
+            }
+        }
+        let rootSquared = nodes[0].bounds.distanceSquared(to: point)
+        guard rootSquared <= limit else { return false }
+        stack.removeAll(keepingCapacity: true)
+        stack.append((0, rootSquared))
+        while let item = stack.popLast() {
+            let node = nodes[item.index]
+            if let children = node.children {
+                let left = nodes[children.x].bounds.distanceSquared(to: point)
+                let right = nodes[children.y].bounds.distanceSquared(to: point)
+                if left <= right {
+                    if right <= limit { stack.append((children.y, right)) }
+                    if left <= limit { stack.append((children.x, left)) }
+                } else {
+                    if left <= limit { stack.append((children.x, left)) }
+                    if right <= limit { stack.append((children.y, right)) }
+                }
+            } else {
+                for face in node.range where triangles[face].bounds.distanceSquared(to: point) <= limit {
+                    if simd_length_squared(self[face].nearest(to: point) - point) < limit {
+                        hintFace = Int32(face)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     /// Each face of the rest surface within `radius` of `point`: its nearest point there and its normal as wound.
@@ -923,22 +1033,42 @@ struct ImportedRigidContact: Sendable {
     /// `crossings(from:to:)` looked for among `faces` alone: the same when they hold every face whose bounds the segment
     /// crosses, as a face's bounds lie within those of each node above it, so the segment crosses those too.
     func crossings(from start: Point, to end: Point, among faces: ArraySlice<Int>) -> [Double] {
+        var cuts: [Double] = []
+        crossings(from: start, to: end, among: faces, into: &cuts)
+        return cuts
+    }
+
+    func crossings(from start: Point, to end: Point, among faces: ArraySlice<Int>, into cuts: inout [Double]) {
+        cuts.removeAll(keepingCapacity: true)
         let direction = end - start
         let padding = Point(repeating: 8 * simd_reduce_max(simd_max(simd_abs(start), simd_abs(end))).ulp)
-        var cuts: [Double] = []
         for face in faces where triangles[face].bounds.crossesSegment(from: start, along: direction, before: 1, padding: padding) {
             if let t = self[face].intersection(from: start, direction: direction), t > 0, t < 1 { cuts.append(t) }
         }
-        return Self.merged(cuts)
+        Self.mergeInPlace(&cuts)
     }
 
     /// Cuts in order, one of those closer than rounding.
     private static func merged(_ cuts: [Double]) -> [Double] {
-        guard cuts.count > 1 else { return cuts }
-        let cuts = cuts.sorted()
-        var merged: [Double] = []
-        for cut in cuts where merged.last.map({ cut - $0 > 16 * max(cut.ulp, $0.ulp) }) ?? true { merged.append(cut) }
-        return merged
+        var copy = cuts
+        mergeInPlace(&copy)
+        return copy
+    }
+
+    private static func mergeInPlace(_ cuts: inout [Double]) {
+        guard cuts.count > 1 else { return }
+        cuts.sort()
+        var write = 1
+        var last = cuts[0]
+        for read in 1..<cuts.count {
+            let cut = cuts[read]
+            if cut - last > 16 * max(cut.ulp, last.ulp) {
+                cuts[write] = cut
+                last = cut
+                write += 1
+            }
+        }
+        cuts.removeLast(cuts.count - write)
     }
 
     /// Appends each face of the rest surface whose bounds meet the box from `lower` to `upper`; `stack` is scratch.
@@ -964,7 +1094,13 @@ struct ImportedRigidContact: Sendable {
     /// Whether the ray from `point` along `direction` crosses the rest surface an odd number of times.
     func crossesOddly(from point: Point, along direction: Point) -> Bool {
         guard !nodes.isEmpty else { return false }
-        var scratch = RayCrossingScratch()
+        var scratch = RayScratch()
+        return oddCrossings(from: point, direction: direction, in: .rest, placementMaterialOnly: false,
+                            staticFacePadding: nil, scratch: &scratch)
+    }
+
+    func crossesOddly(from point: Point, along direction: Point, scratch: inout RayScratch) -> Bool {
+        guard !nodes.isEmpty else { return false }
         return oddCrossings(from: point, direction: direction, in: .rest, placementMaterialOnly: false,
                             staticFacePadding: nil, scratch: &scratch)
     }
@@ -1283,7 +1419,7 @@ struct ImportedRigidContact: Sendable {
         // boundary sample still reaches the unchanged triangle intersection.
         let toolScale = max(simd_reduce_max(simd_abs(toolBounds.lower)), simd_reduce_max(simd_abs(toolBounds.upper)))
         let toolFacePadding = 16 * Double(toolScale.ulp)
-        var toolCrossings = RayCrossingScratch()
+        var toolCrossings = RayScratch()
         func toolExit(from point: Point) -> Point {
             let local = inverseToolRotation * (point - obstacleOrigin)
             guard toolBounds.distanceSquared(to: local) == 0,
