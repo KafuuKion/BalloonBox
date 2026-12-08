@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Generate original VRM 1.0 inputs for the glTF KHR_texture_transform checks.
+"""Generate original VRM 1.0 and 0.x inputs for the texture transform checks.
 
-Writes `transform.vrm` to the output directory: a 0.8 m MToon panel whose base colour is an 8 x 8 checkerboard (one red
-corner cell, top-left in the image) with `KHR_texture_transform` scale (2, 2) and rotation 90 degrees (pi / 2).
-With the repeat sampler the board shows twice across and down, turned a quarter turn, so the red cell lands in a
-different corner of each repeat. `transform-none.vrm` is the same panel without the extension. This script only writes
-test inputs; nothing here is compiled into the app.
+Writes to the output directory:
+- `transform.vrm`: a 0.8 m MToon 1.0 panel whose base colour is an 8 x 8 checkerboard (one red corner cell, top-left in
+  the image) with `KHR_texture_transform` scale (2, 2) and rotation 90 degrees (pi / 2). With the repeat sampler the
+  board shows twice across and down, turned a quarter turn, so the red cell lands in a different corner of each repeat.
+- `transform-none.vrm`: the same VRM 1.0 panel without the extension.
+- `transform-legacy-st.vrm`: a VRM 0.x MToon panel using the same checkerboard with `_MainTex_ST` = [1.5, 1.5, 0.25, 0.125]
+  and no `KHR_texture_transform`.
+This script only writes test inputs; nothing here is compiled into the app.
 """
 
 import argparse
@@ -19,7 +22,7 @@ import zlib
 
 sys.dont_write_bytecode = True
 from make_fixture import align4, build_glb
-from make_photo_fixtures import encode
+from make_photo_fixtures import encode, set_legacy_extension
 
 SIZE = 256
 
@@ -107,13 +110,39 @@ def panel(with_transform):
     return document, binary
 
 
+def legacy_panel():
+    """VRM 0.x MToon panel with `_MainTex_ST = [1.5, 1.5, 0.25, 0.125]` and no `KHR_texture_transform`."""
+    document, binary = panel(with_transform=False)
+    document["materials"][0].pop("extensions")
+    document["extensionsUsed"] = [name for name in document.get("extensionsUsed", []) if name != "VRMC_materials_mtoon"]
+    set_legacy_extension(document)
+    document["extensions"]["VRM"]["materialProperties"] = [{
+        "name": "Transform", "shader": "VRM/MToon", "renderQueue": 2000,
+        "floatProperties": {"_ShadeShift": 0.4, "_ShadeToony": 0.9, "_Cutoff": 0.5},
+        "vectorProperties": {
+            "_Color": [1, 1, 1, 1],
+            "_ShadeColor": [0.735, 0.735, 0.735, 1],
+            "_MainTex_ST": [1.5, 1.5, 0.25, 0.125],
+        },
+        "textureProperties": {"_MainTex": 0},
+        "keywordMap": {},
+        "tagMap": {"RenderType": "Opaque"},
+    }]
+    return document, binary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
-    for name, with_transform in (("transform", True), ("transform-none", False)):
-        data = encode(*panel(with_transform))
+    fixtures = (
+        ("transform", lambda: panel(True)),
+        ("transform-none", lambda: panel(False)),
+        ("transform-legacy-st", legacy_panel),
+    )
+    for name, make in fixtures:
+        data = encode(*make())
         path = output / f"{name}.vrm"
         path.write_bytes(data)
         print(f"{path} ({len(data)} bytes) SHA-256 {hashlib.sha256(data).hexdigest()}")

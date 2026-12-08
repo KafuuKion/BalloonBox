@@ -1324,7 +1324,7 @@ private struct VRMGeometryReader {
         }
         let cutoff = definition.alphaCutoff ?? 0.5
         guard cutoff.isFinite, cutoff >= 0 else { throw VRMDecodeError.malformed("透明裁切阈值") }
-        let baseColorTexture = try texture(definition.pbrMetallicRoughness?.baseColorTexture)
+        var baseColorTexture = try texture(definition.pbrMetallicRoughness?.baseColorTexture)
         let modernToon = try definition.extensions?.VRMC_materials_mtoon.map { properties -> PhotoMaterial.Toon in
             let shade = properties.shadeColorFactor ?? [0, 0, 0]
             let shift = properties.shadingShiftFactor ?? 0
@@ -1349,10 +1349,13 @@ private struct VRMGeometryReader {
             }
             return toon
         }
-        let toon = modernToon ?? legacyToon(for: index, baseTexture: baseColorTexture, alphaMode: mode)
+        let legacy = modernToon == nil ? legacyMToon(at: index) : nil
+        let legacyTransform = legacy.flatMap(legacyTextureTransform)
+        baseColorTexture = applyingLegacyTransform(baseColorTexture, legacyTransform)
+        let toon = modernToon ?? legacy.flatMap { legacyToon($0, baseTexture: baseColorTexture, alphaMode: mode, uvTransform: legacyTransform) }
         var emission: PhotoMaterial.Emission?
-        if modernToon == nil, let legacy = legacyMToon(at: index) {
-            emission = legacyEmission(legacy)
+        if let legacy {
+            emission = legacyEmission(legacy, uvTransform: legacyTransform)
         } else if let color = definition.emissiveFactor, color.count == 3,
                   color.allSatisfy({ (0...1).contains($0) }), color.contains(where: { $0 > 0 }) {
             emission = .init(factor: SIMD3(color[0], color[1], color[2]) * (definition.extensions?.emissiveScale ?? 1),
@@ -1361,14 +1364,14 @@ private struct VRMGeometryReader {
         var outline: PhotoMaterial.Outline?
         if let modern = definition.extensions?.VRMC_materials_mtoon {
             outline = modernOutline(modern)
-        } else if let legacy = legacyMToon(at: index) {
-            outline = legacyOutline(legacy)
+        } else if let legacy {
+            outline = legacyOutline(legacy, uvTransform: legacyTransform)
         }
         var result = PhotoMaterial(baseColorFactor: SIMD4(components[0], components[1], components[2], components[3]),
                                    baseColorTexture: baseColorTexture, alphaMode: mode, alphaCutoff: cutoff,
                                    doubleSided: definition.doubleSided ?? false, toon: toon, emission: emission,
                                    outline: outline)
-        result.normalMap = normalMap(definition, legacy: modernToon == nil ? legacyMToon(at: index) : nil)
+        result.normalMap = normalMap(definition, legacy: legacy, uvTransform: legacyTransform)
         materials[index] = result
         return result
     }
@@ -1376,7 +1379,8 @@ private struct VRMGeometryReader {
     /// glTF `normalTexture` with its `scale`. MToon 0.x keeps its own `_BumpMap` and `_BumpScale`, read with the
     /// main texture coordinates, and UniVRM also writes the glTF field. A broken reference only loses the bumps.
     private mutating func normalMap(_ definition: VRMSource.Material,
-                                    legacy: VRMSource.Extensions.Legacy.MaterialProperties?) -> PhotoMaterial.NormalMap? {
+                                    legacy: VRMSource.Extensions.Legacy.MaterialProperties?,
+                                    uvTransform: PhotoTextureTransform?) -> PhotoMaterial.NormalMap? {
         let map: PhotoTexture?
         let scale: Float
         if let bump = legacy?.textureProperties?["_BumpMap"] {
@@ -1388,7 +1392,7 @@ private struct VRMGeometryReader {
         } else {
             return nil
         }
-        guard let map, scale.isFinite else { return nil }
+        guard let map = applyingLegacyTransform(map, uvTransform), scale.isFinite else { return nil }
         return .init(texture: map, scale: scale)
     }
 
@@ -1398,6 +1402,24 @@ private struct VRMGeometryReader {
               let materials = source.extensions?.VRM?.materialProperties, materials.indices.contains(index),
               let properties = materials[index], properties.shader == "VRM/MToon" else { return nil }
         return properties
+    }
+
+    /// Unity MToon 0.x `_MainTex_ST` = `[scaleX, scaleY, offsetX, offsetY]` in bottom-left UV space,
+    /// converted to glTF top-left UV space: `u' = scaleX * u + offsetX`, `v' = scaleY * v + (1 - offsetY - scaleY)`.
+    private func legacyTextureTransform(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoTextureTransform? {
+        guard let st = properties.vectorProperties?["_MainTex_ST"], st.count == 4, st.allSatisfy(\.isFinite) else {
+            return nil
+        }
+        let transform = PhotoTextureTransform(offset: SIMD2(st[2], 1 - st[3] - st[1]),
+                                              rotation: 0,
+                                              scale: SIMD2(st[0], st[1]))
+        return transform == .identity ? nil : transform
+    }
+
+    private func applyingLegacyTransform(_ texture: PhotoTexture?, _ transform: PhotoTextureTransform?) -> PhotoTexture? {
+        guard var texture, let transform, texture.transform == .identity else { return texture }
+        texture.transform = transform
+        return texture
     }
 
     private mutating func modernOutline(_ properties: VRMSource.Material.Extensions.Toon) -> PhotoMaterial.Outline? {
@@ -1418,7 +1440,8 @@ private struct VRMGeometryReader {
                      color: SIMD3(color[0], color[1], color[2]), lightingMix: min(1, max(0, mix)))
     }
 
-    private mutating func legacyOutline(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Outline? {
+    private mutating func legacyOutline(_ properties: VRMSource.Extensions.Legacy.MaterialProperties,
+                                        uvTransform: PhotoTextureTransform?) -> PhotoMaterial.Outline? {
         let floats = properties.floatProperties ?? [:]
         let value = floats["_OutlineWidth"] ?? 0.5
         guard value.isFinite, value > 0 else { return nil }
@@ -1445,7 +1468,8 @@ private struct VRMGeometryReader {
         let mask = properties.textureProperties?["_OutlineWidthTexture"].flatMap {
             try? texture(.init(index: $0, texCoord: 0))
         }
-        return .init(width: width, widthTexture: mask, widthChannel: 0, color: linear, lightingMix: min(1, max(0, mix)))
+        return .init(width: width, widthTexture: applyingLegacyTransform(mask, uvTransform), widthChannel: 0,
+                     color: linear, lightingMix: min(1, max(0, mix)))
     }
 
     /// VRM 1.0 `matcapTexture` times `matcapFactor`. A black factor adds nothing.
@@ -1473,7 +1497,8 @@ private struct VRMGeometryReader {
 
     /// MToon 0.x `_RimColor` (sRGB, as UniVRM migrates it), `_RimTexture`, `_RimFresnelPower`, `_RimLift` and
     /// `_RimLightingMix`. The 0.x shader adds `_SphereAdd` outside the rim, unmasked and unlit.
-    private mutating func legacyRim(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Rim? {
+    private mutating func legacyRim(_ properties: VRMSource.Extensions.Legacy.MaterialProperties,
+                                    uvTransform: PhotoTextureTransform?) -> PhotoMaterial.Rim? {
         let color = properties.vectorProperties?["_RimColor"] ?? [0, 0, 0, 1]
         let floats = properties.floatProperties ?? [:]
         let power = floats["_RimFresnelPower"] ?? 1
@@ -1483,23 +1508,24 @@ private struct VRMGeometryReader {
               power.isFinite, lift.isFinite, mix.isFinite else { return nil }
         let linear = SIMD3((0..<3).map { Float(PhotoLighting.linear(Double(color[$0]))) })
         let mask = properties.textureProperties?["_RimTexture"].flatMap { try? texture(.init(index: $0, texCoord: 0)) }
-        return .init(color: linear, fresnelPower: power, lift: lift, texture: mask, lightingMix: min(1, max(0, mix)),
-                     includesMatcap: false)
+        return .init(color: linear, fresnelPower: power, lift: lift, texture: applyingLegacyTransform(mask, uvTransform),
+                     lightingMix: min(1, max(0, mix)), includesMatcap: false)
     }
 
     /// MToon 0.x emission, used as VRM 1.0 uses emissiveFactor and emissiveTexture.
-    private mutating func legacyEmission(_ properties: VRMSource.Extensions.Legacy.MaterialProperties) -> PhotoMaterial.Emission? {
+    private mutating func legacyEmission(_ properties: VRMSource.Extensions.Legacy.MaterialProperties,
+                                         uvTransform: PhotoTextureTransform?) -> PhotoMaterial.Emission? {
         // UniVRM reads the HDR _EmissionColor as linear when it migrates 0.x MToon to 1.0 emissiveFactor.
         let color = properties.vectorProperties?["_EmissionColor"] ?? [0, 0, 0, 1]
         guard color.count >= 3, color.prefix(3).allSatisfy({ $0.isFinite && $0 >= 0 }),
               color.prefix(3).contains(where: { $0 > 0 }) else { return nil }
         let map = properties.textureProperties?["_EmissionMap"].flatMap { try? texture(.init(index: $0, texCoord: 0)) }
-        return .init(factor: SIMD3(color[0], color[1], color[2]), texture: map)
+        return .init(factor: SIMD3(color[0], color[1], color[2]), texture: applyingLegacyTransform(map, uvTransform))
     }
 
-    private mutating func legacyToon(for index: Int, baseTexture: PhotoTexture?,
-                                     alphaMode: PhotoMaterial.AlphaMode) -> PhotoMaterial.Toon? {
-        guard let properties = legacyMToon(at: index) else { return nil }
+    private mutating func legacyToon(_ properties: VRMSource.Extensions.Legacy.MaterialProperties,
+                                     baseTexture: PhotoTexture?, alphaMode: PhotoMaterial.AlphaMode,
+                                     uvTransform: PhotoTextureTransform?) -> PhotoMaterial.Toon? {
         let shade = properties.vectorProperties?["_ShadeColor"] ?? [0.97, 0.81, 0.86, 1]
         let shadeLimit = properties.floatProperties?["_ShadeShift"] ?? 0
         let legacyToony = properties.floatProperties?["_ShadeToony"] ?? 0.9
@@ -1512,14 +1538,15 @@ private struct VRMGeometryReader {
                          Float(PhotoLighting.linear(Double(shade[1]))),
                          Float(PhotoLighting.linear(Double(shade[2]))))
         let shadeIndex = properties.textureProperties?["_ShadeTexture"]
-        let shadeTexture = try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) })
+        let shadeTexture = applyingLegacyTransform(try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) }), uvTransform)
         let sphereIndex = properties.textureProperties?["_SphereAdd"]
         let sphereTexture = try? texture(sphereIndex.map { .init(index: $0, texCoord: 0) })
         let writesDepth = alphaMode == .blend && properties.floatProperties?["_BlendMode"] == 3
             && properties.floatProperties?["_ZWrite"] == 1
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
                                   shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
-                                  matcap: sphereTexture.map { .init(texture: $0) }, rim: legacyRim(properties),
+                                  matcap: sphereTexture.map { .init(texture: $0) },
+                                  rim: legacyRim(properties, uvTransform: uvTransform),
                                   writesTransparentDepth: writesDepth,
                                   transparentRenderQueue: properties.renderQueue.flatMap { $0 >= 0 ? $0 : nil })
     }

@@ -13,6 +13,8 @@ final class VRMWorkspaceEntity {
     fileprivate struct Vertex: Sendable {
         let position: SIMD3<Float>
         let normal: SIMD3<Float>
+        let tangent: SIMD3<Float>
+        let bitangent: SIMD3<Float>
         let color: SIMD4<Float>
         let uv0: SIMD2<Float>
         let uv1: SIMD2<Float>
@@ -88,6 +90,7 @@ final class VRMWorkspaceEntity {
         case color, opacity
         case emission(factor: SIMD3<Float>)
         case cutout(factor: Float, cutoff: Float)
+        case normal(scale: Float)
 
         var isCutout: Bool {
             if case .cutout = self { return true }
@@ -98,6 +101,7 @@ final class VRMWorkspaceEntity {
             switch self {
             case .color, .emission: .color
             case .opacity, .cutout: .raw
+            case .normal: PhysicallyBasedMaterial.Normal.textureSemantic
             }
         }
     }
@@ -242,7 +246,9 @@ final class VRMWorkspaceEntity {
             }
             let range = vertices.count..<(vertices.count + positions.count)
             var uvRemap: [Int: Int] = [:]
-            if let sourceSet = (part.material?.baseColorTexture ?? part.material?.emission?.texture)?.texCoord,
+            let primaryTexture = part.material?.baseColorTexture ?? part.material?.emission?.texture
+                ?? (part.material?.isOutlineHull == false ? part.material?.normalMap?.texture : nil)
+            if let sourceSet = primaryTexture?.texCoord,
                !(0...7).contains(sourceSet), source.texcoords[sourceSet] != nil {
                 // RealityKit exposes UV0 through UV7. Each uploaded primitive
                 // owns distinct vertices, so a higher source set can be mapped
@@ -258,10 +264,14 @@ final class VRMWorkspaceEntity {
                 // The affine transform is applied in glTF space, before the V flip in nativeUV.
                 channels[bake.slot] = source.texcoords[bake.texCoord]?.map { bake.transform.apply($0) }
             }
+            let tangentBasis = tangentFrame(for: part, positions: positions, normals: normals,
+                                            rotation: thisRotation, negativeScale: negativeScale, reversed: reversed)
             let vertexColors = source.vertexColors
             for vertex in positions.indices {
                 vertices.append(Vertex(
-                    position: positions[vertex], normal: normals[vertex], color: vertexColors?[vertex] ?? .one,
+                    position: positions[vertex], normal: normals[vertex],
+                    tangent: tangentBasis.tangents[vertex], bitangent: tangentBasis.bitangents[vertex],
+                    color: vertexColors?[vertex] ?? .one,
                     uv0: nativeUV(channels[0]?[vertex]), uv1: nativeUV(channels[1]?[vertex]),
                     uv2: nativeUV(channels[2]?[vertex]), uv3: nativeUV(channels[3]?[vertex]),
                     uv4: nativeUV(channels[4]?[vertex]), uv5: nativeUV(channels[5]?[vertex]),
@@ -280,13 +290,14 @@ final class VRMWorkspaceEntity {
                              materialUVSets: materialUVSets, nativeUVRemaps: nativeUVRemaps, uvBakes: uvBakes)
     }
 
-    /// One free native slot per distinct (texCoord, transform) of the base colour and emission textures.
+    /// One free native slot per distinct (texCoord, transform) of the base colour, emission and normal textures.
     /// A texture stays untransformed when all eight slots are taken.
     fileprivate nonisolated static func transformBakes(_ material: PhotoMaterial?, texcoords: [Int: [SIMD2<Float>]],
                                                        remap: [Int: Int]) -> [UVBake] {
         var used = Set(texcoords.keys.filter { (0...7).contains($0) }).union(remap.values)
         var bakes: [UVBake] = []
-        for texture in [material?.baseColorTexture, material?.emission?.texture] {
+        let normalTexture = material?.isOutlineHull == true ? nil : material?.normalMap?.texture
+        for texture in [material?.baseColorTexture, material?.emission?.texture, normalTexture] {
             guard let texture, texture.transform != .identity, texcoords[texture.texCoord] != nil,
                   !bakes.contains(where: { $0.texCoord == texture.texCoord && $0.transform == texture.transform }),
                   let slot = (0...7).first(where: { !used.contains($0) }) else { continue }
@@ -296,6 +307,67 @@ final class VRMWorkspaceEntity {
         return bakes
     }
 
+    private nonisolated static func tangentFrame(
+        for part: PhotoObject, positions: [SIMD3<Float>], normals: [SIMD3<Float>],
+        rotation: simd_quatf, negativeScale: Bool, reversed: Bool
+    ) -> (tangents: [SIMD3<Float>], bitangents: [SIMD3<Float>]) {
+        let source = part.mesh
+        var tangents = [SIMD3<Float>]()
+        var bitangents = [SIMD3<Float>]()
+        tangents.reserveCapacity(positions.count)
+        bitangents.reserveCapacity(positions.count)
+        if let normalMap = part.material?.normalMap, !(part.material?.isOutlineHull ?? false) {
+            let validSize = !part.size.indices.contains(where: { part.size[$0] == 0 })
+            if let authored = source.tangents, authored.count == positions.count, validSize {
+                for vertex in positions.indices {
+                    let normal = normals[vertex]
+                    let raw = authored[vertex]
+                    let turned = rotation.act(SIMD3(raw.x, raw.y, raw.z) * part.size)
+                    let orthogonal = turned - simd_dot(normal, turned) * normal
+                    let length = simd_length(orthogonal)
+                    let tangent = length.isFinite && length > 0 ? orthogonal / length : fallbackTangent(for: normal)
+                    let handedness: Float = (raw.w < 0) != negativeScale ? -1 : 1
+                    tangents.append(tangent)
+                    bitangents.append(simd_cross(normal, tangent) * handedness)
+                }
+                return (tangents, bitangents)
+            }
+            let posed = PhotoMesh(positions: positions, indices: source.indices, normals: normals,
+                                  texcoords: source.texcoords, reversesWinding: reversed)
+            if let derived = posed.shadingTangents(texCoord: normalMap.texture.texCoord,
+                                                   transform: normalMap.texture.transform) {
+                for vertex in positions.indices {
+                    let normal = normals[vertex]
+                    let raw = derived[vertex]
+                    let along = SIMD3(raw.x, raw.y, raw.z)
+                    let orthogonal = along - simd_dot(normal, along) * normal
+                    let length = simd_length(orthogonal)
+                    if length.isFinite && length > 0, raw.w.isFinite {
+                        let tangent = orthogonal / length
+                        tangents.append(tangent)
+                        bitangents.append(simd_cross(normal, tangent) * (raw.w < 0 ? -1 : 1))
+                    } else {
+                        let tangent = fallbackTangent(for: normal)
+                        tangents.append(tangent)
+                        bitangents.append(simd_cross(normal, tangent))
+                    }
+                }
+                return (tangents, bitangents)
+            }
+        }
+        for normal in normals {
+            let tangent = fallbackTangent(for: normal)
+            tangents.append(tangent)
+            bitangents.append(simd_cross(normal, tangent))
+        }
+        return (tangents, bitangents)
+    }
+
+    private nonisolated static func fallbackTangent(for normal: SIMD3<Float>) -> SIMD3<Float> {
+        let axis: SIMD3<Float> = abs(normal.y) < 0.99 ? [0, 1, 0] : [1, 0, 0]
+        return unit(simd_cross(axis, normal))
+    }
+
     /// Deliver local geometry independently of the root's current workspace placement.
     func applyGeometry(_ frame: PreparedFrame) throws {
         if let mesh, let model, draws == frame.draws {
@@ -303,7 +375,9 @@ final class VRMWorkspaceEntity {
             if frame.colors != colors || frame.materials != materials || frame.materialUVSets != materialUVSets ||
                 frame.nativeUVRemaps != nativeUVRemaps || frame.uvBakes != uvBakes {
                 model.model?.materials = try frame.materials.enumerated().map { index, source in
-                    try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index]) }
+                    try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]),
+                                                      remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index],
+                                                      includeNormalMap: true) }
                         ?? material(frame.colors[index])
                 }
             }
@@ -313,15 +387,17 @@ final class VRMWorkspaceEntity {
             let attributes: [LowLevelMesh.Attribute] = [
                 .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position) ?? 0),
                 .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal) ?? 16),
-                .init(semantic: .color, format: .float4, offset: MemoryLayout<Vertex>.offset(of: \.color) ?? 32),
-                .init(semantic: .uv0, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv0) ?? 48),
-                .init(semantic: .uv1, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv1) ?? 56),
-                .init(semantic: .uv2, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv2) ?? 64),
-                .init(semantic: .uv3, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv3) ?? 72),
-                .init(semantic: .uv4, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv4) ?? 80),
-                .init(semantic: .uv5, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv5) ?? 88),
-                .init(semantic: .uv6, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv6) ?? 96),
-                .init(semantic: .uv7, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv7) ?? 104)
+                .init(semantic: .tangent, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.tangent) ?? 32),
+                .init(semantic: .bitangent, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.bitangent) ?? 48),
+                .init(semantic: .color, format: .float4, offset: MemoryLayout<Vertex>.offset(of: \.color) ?? 64),
+                .init(semantic: .uv0, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv0) ?? 80),
+                .init(semantic: .uv1, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv1) ?? 88),
+                .init(semantic: .uv2, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv2) ?? 96),
+                .init(semantic: .uv3, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv3) ?? 104),
+                .init(semantic: .uv4, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv4) ?? 112),
+                .init(semantic: .uv5, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv5) ?? 120),
+                .init(semantic: .uv6, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv6) ?? 128),
+                .init(semantic: .uv7, format: .float2, offset: MemoryLayout<Vertex>.offset(of: \.uv7) ?? 136)
             ]
             let indexCount = frame.draws.reduce(0) { $0 + $1.indices.count }
             let descriptor = LowLevelMesh.Descriptor(vertexCapacity: frame.vertices.count, vertexAttributes: attributes,
@@ -342,7 +418,9 @@ final class VRMWorkspaceEntity {
             }
             setMeshParts(frame, for: fresh)
             let nativeMaterials = try frame.materials.enumerated().map { index, source in
-                try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]), remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index]) }
+                try source.map { try makeMaterial($0, uvSets: Set(frame.materialUVSets[index]),
+                                                  remap: frame.nativeUVRemaps[index], bakes: frame.uvBakes[index],
+                                                  includeNormalMap: true) }
                     ?? material(frame.colors[index])
             }
             let replacement = ModelEntity(mesh: try MeshResource(from: fresh), materials: nativeMaterials)
@@ -429,7 +507,7 @@ final class VRMWorkspaceEntity {
     }
 
     func makeMaterial(_ source: PhotoMaterial, uvSets: Set<Int>, remap: [Int: Int],
-                      bakes: [UVBake] = []) throws -> any Material {
+                      bakes: [UVBake] = [], includeNormalMap: Bool = false) throws -> any Material {
         func nativeIndex(_ texture: PhotoTexture) -> Int {
             bakes.first { $0.texCoord == texture.texCoord && $0.transform == texture.transform }?.slot
                 ?? remap[texture.texCoord] ?? texture.texCoord
@@ -471,6 +549,14 @@ final class VRMWorkspaceEntity {
                 material.emissiveIntensity = 1
             }
         }
+        if includeNormalMap, !source.isOutlineHull, let normalMap = source.normalMap,
+           uvSets.contains(normalMap.texture.texCoord) {
+            let nativeUV = nativeIndex(normalMap.texture)
+            if (0...7).contains(nativeUV) {
+                let texture = try nativeTexture(normalMap.texture, usage: .normal(scale: normalMap.scale), nativeUVIndex: nativeUV)
+                material.normal = .init(texture: texture)
+            }
+        }
         material.faceCulling = source.doubleSided ? .none : .back
         switch source.alphaMode {
         case .opaque:
@@ -506,6 +592,7 @@ final class VRMWorkspaceEntity {
             case .emission(let factor): try source.image.emissionImage(factor: factor)
             case .opacity: try source.image.opacityImage()
             case .cutout(let factor, let cutoff): try source.image.opacityImage(cutout: (factor, cutoff))
+            case .normal(let scale): try normalImage(from: source.image, scale: scale)
             }
             let created = try TextureResource(image: image, withName: nil, options: .init(semantic: usage.semantic))
             textureResources[key] = created
@@ -524,6 +611,34 @@ final class VRMWorkspaceEntity {
         var texture = MaterialParameters.Texture(resource, sampler: sampler)
         texture.uvIndex = nativeUVIndex ?? source.texCoord
         return texture
+    }
+
+    private func normalImage(from image: PhotoTextureImage, scale: Float) throws -> CGImage {
+        var bytes = image.straightRGBABytes()
+        if scale != 1 {
+            for offset in stride(from: 0, to: bytes.count, by: 4) {
+                let nx = (Float(bytes[offset]) / 255 * 2 - 1) * scale
+                let ny = (Float(bytes[offset + 1]) / 255 * 2 - 1) * scale
+                let nz = Float(bytes[offset + 2]) / 255 * 2 - 1
+                let vector = SIMD3(nx, ny, nz)
+                let length = simd_length(vector)
+                let unit = length.isFinite && length > 0 ? vector / length : SIMD3<Float>(0, 0, 1)
+                bytes[offset] = UInt8(min(255, max(0, Int(((unit.x * 0.5 + 0.5) * 255).rounded()))))
+                bytes[offset + 1] = UInt8(min(255, max(0, Int(((unit.y * 0.5 + 0.5) * 255).rounded()))))
+                bytes[offset + 2] = UInt8(min(255, max(0, Int(((unit.z * 0.5 + 0.5) * 255).rounded()))))
+                bytes[offset + 3] = 255
+            }
+        }
+        let row = image.width * 4
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let space = CGColorSpace(name: CGColorSpace.linearSRGB),
+              let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let result = CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                   bytesPerRow: row, space: space, bitmapInfo: CGBitmapInfo(rawValue: info),
+                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw Failure.invalidGeometry
+        }
+        return result
     }
 
     private func nativeAddressMode(_ mode: PhotoTexture.Wrap) -> MTLSamplerAddressMode {
