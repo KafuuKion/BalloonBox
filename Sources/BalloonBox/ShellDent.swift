@@ -658,8 +658,8 @@ struct ShellDent: Sendable {
     /// Self-contact keeps a solve from doing so; a start brought from another gas or prop may.
     func crossesItself(_ dent: Dent, base: Base) -> Bool { crossesItself(wall: dent.wall, base: base) }
 
-    /// The same for the wall drawn at `y`: the triangles that moved, each against those sharing a bucket of a grid of
-    /// cells twice the longest edge (`SelfCandidates.Grid`), in parallel.
+    /// The same for the wall drawn at `y`: the triangles that moved, each against those whose boxes meet its own in a
+    /// bounding volume hierarchy (`SelfCandidates.BVH`), in parallel.
     func crossesItself(wall y: [SIMD3<Double>], base: Base) -> Bool {
         let x = base.drawn, triangles = shell.triangles
         guard y.count == x.count else { return false }
@@ -676,13 +676,8 @@ struct ShellDent: Sendable {
             return y[Int(s.x)] != x[Int(s.x)] || y[Int(s.y)] != x[Int(s.y)] || y[Int(s.z)] != x[Int(s.z)]
         }
         guard !moved.isEmpty else { return false }
-        var longest = 0.0
-        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
-        @Sendable func box(_ t: SIMD3<Int32>) -> (SIMD3<Double>, SIMD3<Double>) {
-            let a = y[Int(t.x)], b = y[Int(t.y)], c = y[Int(t.z)]
-            return (simd_min(a, simd_min(b, c)), simd_max(a, simd_max(b, c)))
-        }
-        let grid = SelfCandidates.Grid(count: triangles.count, cell: Swift.max(2 * longest, 1e-4), grow: 0) { box(triangles[$0]) }
+        let (triLow, triHigh) = SelfCandidates.triangleBoxes(y, triangles: triangles)
+        let triangleBVH = SelfCandidates.BVH(low: triLow, high: triHigh)
         @Sendable func crosses(_ p: [SIMD3<Double>], _ s: SIMD3<Int32>, _ t: SIMD3<Int32>) -> Bool {
             for k in 0..<3 {
                 if Self.segmentCrossesTriangle(p[Int(s[k])], p[Int(s[(k + 1) % 3])], p[Int(t.x)], p[Int(t.y)], p[Int(t.z)])
@@ -698,15 +693,13 @@ struct ShellDent: Sendable {
         defer { found.deallocate() }
         let out = UncheckedSendableBuffer(found)
         DispatchQueue.concurrentPerform(iterations: parts) { part in
-            var scratch: [Int32] = []
             for index in moved[(part * chunk)..<Swift.min(moved.count, (part + 1) * chunk)] {
-                let s = triangles[index], (lo, hi) = box(s)
+                let s = triangles[index]
                 var hit = false
-                grid.visit((lo, hi), scratch: &scratch) { other in
+                triangleBVH.visit(low: triLow[index], high: triHigh[index]) { other in
                     guard !hit, Int(other) != index else { return }
-                    let t = triangles[Int(other)], (tl, th) = box(t)
-                    guard simd_reduce_max(tl - hi) <= 0, simd_reduce_max(lo - th) <= 0,
-                          !selfNear(triangle: s, t) else { return }
+                    let t = triangles[Int(other)]
+                    guard !selfNear(triangle: s, t) else { return }
                     if crosses(y, s, t) && !crosses(x, s, t) { hit = true }
                 }
                 if hit {
@@ -2265,13 +2258,13 @@ private struct DentContext {
     }
 
     /// The largest fraction of the step `moved` from `y`, at most `bound`, that closes no pair of the wall against itself
-    /// by more than four fifths of its gap (BX-53). Broad phase as IPC's: each primitive's box swept over the step and
-    /// grown by the barrier's reach, in a grid of cells about an edge plus the step long; a pair whose boxes meet is
-    /// skipped unless the most its gap can close (the largest relative move of a node of one side against one of the
-    /// other: the gap between points of each moves by a weighted mean of those) reaches four fifths of its gap within
-    /// the bound, and only then advanced as the prop pairs are (additive CCD). The pairs whose boxes meet are every pair
-    /// that can come within reach anywhere on the step, so the line search's tries along it take them as candidates
-    /// (`SelfCandidates.keep`), as IPC reuses its CCD broad phase, instead of building a list for each.
+    /// by more than four fifths of its gap (BX-53). Broad phase as IPC's: each primitive's box swept over the step in a
+    /// bounding volume hierarchy, queried grown by the barrier's reach; a pair whose boxes meet is skipped unless the most
+    /// its gap can close (the largest relative move of a node of one side against one of the other: the gap between points
+    /// of each moves by a weighted mean of those) reaches four fifths of its gap within the bound, and only then advanced as
+    /// the prop pairs are (additive CCD). The pairs whose boxes meet are every pair that can come within reach anywhere on
+    /// the step, so the line search's tries along it take them as candidates (`SelfCandidates.keep`), as IPC reuses its CCD
+    /// broad phase, instead of building a list for each.
     private func selfSafeFraction(_ y: [SIMD3<Double>], _ moved: [SIMD3<Double>], within bound: Double) -> Double {
         // A step too short for any pair to close by four fifths of its gap within the bound is safe as a whole (IPC's
         // displacement bound): a pair closes by at most the two largest moves together, and none is nearer than the
@@ -2286,22 +2279,17 @@ private struct DentContext {
             if finite, 0.8 * gap >= (first + second) * bound * (1 + 1e-9) { return bound }
         }
         let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn, reach = ShellDent.reach, model = model
-        var longest = 0.0, largest = 0.0
-        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
-        for m in moved { largest = Swift.max(largest, simd_length(m)) }
         // Each node's, triangle's and edge's box swept over the step.
         let nodeLow = y.indices.map { simd_min(y[$0], y[$0] + moved[$0]) }, nodeHigh = y.indices.map { simd_max(y[$0], y[$0] + moved[$0]) }
         let triangleLow = triangles.map { simd_min(nodeLow[Int($0.x)], simd_min(nodeLow[Int($0.y)], nodeLow[Int($0.z)])) }
         let triangleHigh = triangles.map { simd_max(nodeHigh[Int($0.x)], simd_max(nodeHigh[Int($0.y)], nodeHigh[Int($0.z)])) }
         let edgeLow = edges.map { simd_min(nodeLow[Int($0.x)], nodeLow[Int($0.y)]) }
         let edgeHigh = edges.map { simd_max(nodeHigh[Int($0.x)], nodeHigh[Int($0.y)]) }
+        let (restTriLow, restTriHigh) = SelfCandidates.triangleBoxes(rest, triangles: triangles)
+        let (restEdgeLow, restEdgeHigh) = SelfCandidates.edgeBoxes(rest, edges: edges)
         let grow = reach
-        let cell = Swift.max(longest + largest + 2 * grow, 1e-4)
-        let triangleGrid = SelfCandidates.Grid(count: triangles.count, cell: cell, grow: grow) { (triangleLow[$0], triangleHigh[$0]) }
-        let edgeGrid = SelfCandidates.Grid(count: edges.count, cell: cell, grow: grow) { (edgeLow[$0], edgeHigh[$0]) }
-        @Sendable func overlap(_ al: SIMD3<Double>, _ ah: SIMD3<Double>, _ bl: SIMD3<Double>, _ bh: SIMD3<Double>) -> Bool {
-            simd_reduce_max(al - grow - bh) <= 0 && simd_reduce_max(bl - grow - ah) <= 0
-        }
+        let triangleBVH = SelfCandidates.BVH(low: triangleLow, high: triangleHigh)
+        let edgeBVH = SelfCandidates.BVH(low: edgeLow, high: edgeHigh)
         // The most a gap between points of two primitives can close over the whole step is the largest move of a node of
         // one against a node of the other (each point moves by a weighted mean of its nodes').
         @Sendable func closing(_ i: Int32, _ j: Int32) -> Double { simd_distance(moved[Int(i)], moved[Int(j)]) }
@@ -2341,16 +2329,18 @@ private struct DentContext {
         DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
             var limit = bound
             var pairs: [SelfCandidates.Pair] = []
-            var scratch: [Int32] = []
             if part < nodeParts {
                 for i in (part * chunk)..<Swift.min(y.count, (part + 1) * chunk) {
                     let node = Int32(i), low = nodeLow[i], high = nodeHigh[i]
-                    triangleGrid.visit((low, high), scratch: &scratch) { t in
-                        let tri = triangles[Int(t)]
-                        guard overlap(low, high, triangleLow[Int(t)], triangleHigh[Int(t)]), !model.selfNear(node: node, tri) else { return }
+                    triangleBVH.visit(low: low - grow, high: high + grow) { t in
+                        let ti = Int(t), tri = triangles[ti]
+                        guard !model.selfNear(node: node, tri) else { return }
                         let r = rest[i]
-                        guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
-                                >= ShellDent.selfRest else { return }
+                        if simd_reduce_max(restTriLow[ti] - ShellDent.selfRest - r) <= 0
+                            && simd_reduce_max(r - restTriHigh[ti] - ShellDent.selfRest) <= 0 {
+                            guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
+                                    >= ShellDent.selfRest else { return }
+                        }
                         pairs.append(SelfCandidates.Pair(nodes: SIMD4(node, tri.x, tri.y, tri.z), edges: false))
                         let most = Swift.max(closing(node, tri.x), closing(node, tri.y), closing(node, tri.z))
                         guard most > 0 else { return }
@@ -2373,12 +2363,15 @@ private struct DentContext {
                 let first = (part - nodeParts) * chunk
                 for e in first..<Swift.min(edges.count, first + chunk) {
                     let me = edges[e], low = edgeLow[e], high = edgeHigh[e]
-                    edgeGrid.visit((low, high), scratch: &scratch) { f in
-                        guard Int(f) > e, overlap(low, high, edgeLow[Int(f)], edgeHigh[Int(f)]) else { return }
-                        let other = edges[Int(f)]
-                        guard !model.selfNear(edge: me, other),
-                              gap(rest[Int(me.x)], rest[Int(me.y)], rest[Int(other.x)], rest[Int(other.y)]) >= ShellDent.selfRest
-                        else { return }
+                    edgeBVH.visit(low: low - grow, high: high + grow) { f in
+                        let fi = Int(f)
+                        guard fi > e else { return }
+                        let other = edges[fi]
+                        guard !model.selfNear(edge: me, other) else { return }
+                        if simd_reduce_max(restEdgeLow[e] - ShellDent.selfRest - restEdgeHigh[fi]) <= 0
+                            && simd_reduce_max(restEdgeLow[fi] - ShellDent.selfRest - restEdgeHigh[e]) <= 0 {
+                            guard gap(rest[Int(me.x)], rest[Int(me.y)], rest[Int(other.x)], rest[Int(other.y)]) >= ShellDent.selfRest else { return }
+                        }
                         pairs.append(SelfCandidates.Pair(nodes: SIMD4(me.x, me.y, other.x, other.y), edges: true))
                         let most = Swift.max(Swift.max(closing(me.x, other.x), closing(me.x, other.y)),
                                              Swift.max(closing(me.y, other.x), closing(me.y, other.y)))
@@ -2404,20 +2397,16 @@ private struct DentContext {
     }
 
     /// Every node–triangle and edge–edge pair of the wall at `y` within `radius`, but the incident ones and those the
-    /// undented wall has nearer than `ShellDent.selfRest`, from a grid of the primitives' boxes grown by `radius`, queried in
-    /// parallel.
+    /// undented wall has nearer than `ShellDent.selfRest`, from a bounding volume hierarchy of the primitives' boxes
+    /// queried grown by `radius`, in parallel.
     private func buildSelfCandidates(_ y: [SIMD3<Double>], radius: Double) -> [SelfCandidates.Pair] {
-        let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn
-        var longest = 0.0
-        for e in edges { longest = Swift.max(longest, simd_distance(y[Int(e.x)], y[Int(e.y)])) }
-        let cell = Swift.max(longest + 2 * radius, 1e-4)
-        let triangleGrid = SelfCandidates.Grid(count: triangles.count, cell: cell, grow: radius) { t in
-            let tri = triangles[t], a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
-            return (simd_min(a, simd_min(b, c)), simd_max(a, simd_max(b, c)))
-        }
-        let edgeGrid = SelfCandidates.Grid(count: edges.count, cell: cell, grow: radius) { e in
-            (simd_min(y[Int(edges[e].x)], y[Int(edges[e].y)]), simd_max(y[Int(edges[e].x)], y[Int(edges[e].y)]))
-        }
+        let triangles = model.shell.triangles, edges = model.edges, rest = base.drawn, model = model
+        let (triLow, triHigh) = SelfCandidates.triangleBoxes(y, triangles: triangles)
+        let (edgeLow, edgeHigh) = SelfCandidates.edgeBoxes(y, edges: edges)
+        let (restTriLow, restTriHigh) = SelfCandidates.triangleBoxes(rest, triangles: triangles)
+        let (restEdgeLow, restEdgeHigh) = SelfCandidates.edgeBoxes(rest, edges: edges)
+        let triangleBVH = SelfCandidates.BVH(low: triLow, high: triHigh)
+        let edgeBVH = SelfCandidates.BVH(low: edgeLow, high: edgeHigh)
         let chunk = 256, nodeParts = (y.count + chunk - 1) / chunk, edgeParts = (edges.count + chunk - 1) / chunk
         let found = UnsafeMutableBufferPointer<[SelfCandidates.Pair]>.allocate(capacity: nodeParts + edgeParts)
         found.initialize(repeating: [])
@@ -2425,18 +2414,20 @@ private struct DentContext {
         let out = UncheckedSendableBuffer(found)
         DispatchQueue.concurrentPerform(iterations: nodeParts + edgeParts) { part in
             var pairs: [SelfCandidates.Pair] = []
-            var scratch: [Int32] = []
             if part < nodeParts {
                 for i in (part * chunk)..<Swift.min(y.count, (part + 1) * chunk) {
                     let p = y[i], node = Int32(i)
-                    triangleGrid.visit((p, p), scratch: &scratch) { t in
-                        let tri = triangles[Int(t)]
+                    triangleBVH.visit(low: p - radius, high: p + radius) { t in
+                        let ti = Int(t), tri = triangles[ti]
                         guard !model.selfNear(node: node, tri) else { return }
                         let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
                         guard simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point) < radius else { return }
                         let r = rest[i]
-                        guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
-                                >= ShellDent.selfRest else { return }
+                        if simd_reduce_max(restTriLow[ti] - ShellDent.selfRest - r) <= 0
+                            && simd_reduce_max(r - restTriHigh[ti] - ShellDent.selfRest) <= 0 {
+                            guard simd_distance(r, ShellDent.closestOnTriangle(r, rest[Int(tri.x)], rest[Int(tri.y)], rest[Int(tri.z)]).point)
+                                    >= ShellDent.selfRest else { return }
+                        }
                         pairs.append(SelfCandidates.Pair(nodes: SIMD4(node, tri.x, tri.y, tri.z), edges: false))
                     }
                 }
@@ -2444,16 +2435,20 @@ private struct DentContext {
                 let first = (part - nodeParts) * chunk
                 for e in first..<Swift.min(edges.count, first + chunk) {
                     let me = edges[e], p0 = y[Int(me.x)], p1 = y[Int(me.y)]
-                    edgeGrid.visit((simd_min(p0, p1), simd_max(p0, p1)), scratch: &scratch) { f in
-                        guard Int(f) > e else { return }
-                        let other = edges[Int(f)]
+                    edgeBVH.visit(low: edgeLow[e] - radius, high: edgeHigh[e] + radius) { f in
+                        let fi = Int(f)
+                        guard fi > e else { return }
+                        let other = edges[fi]
                         guard !model.selfNear(edge: me, other) else { return }
                         let q0 = y[Int(other.x)], q1 = y[Int(other.y)]
                         let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
                         guard simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0)) < radius else { return }
-                        let r0 = rest[Int(me.x)], r1 = rest[Int(me.y)], s0 = rest[Int(other.x)], s1 = rest[Int(other.y)]
-                        let (rs, ru) = ShellDent.closestOnSegments(r0, r1, s0, s1)
-                        guard simd_distance(r0 + rs * (r1 - r0), s0 + ru * (s1 - s0)) >= ShellDent.selfRest else { return }
+                        if simd_reduce_max(restEdgeLow[e] - ShellDent.selfRest - restEdgeHigh[fi]) <= 0
+                            && simd_reduce_max(restEdgeLow[fi] - ShellDent.selfRest - restEdgeHigh[e]) <= 0 {
+                            let r0 = rest[Int(me.x)], r1 = rest[Int(me.y)], s0 = rest[Int(other.x)], s1 = rest[Int(other.y)]
+                            let (rs, ru) = ShellDent.closestOnSegments(r0, r1, s0, s1)
+                            guard simd_distance(r0 + rs * (r1 - r0), s0 + ru * (s1 - s0)) >= ShellDent.selfRest else { return }
+                        }
                         pairs.append(SelfCandidates.Pair(nodes: SIMD4(me.x, me.y, other.x, other.y), edges: true))
                     }
                 }
@@ -3320,68 +3315,153 @@ final class SelfCandidates: @unchecked Sendable {
         var edges: Bool
     }
 
-    /// Primitives' boxes grown by `grow` in a uniform grid of cells `cell` wide, hashed into buckets by counting sort, as
-    /// spatial hashing for collision detection keeps them (Teschner et al. 2003).
-    struct Grid {
-        private let cell: Double
-        private let starts: [Int32]
-        private let items: [Int32]
-        private static let buckets = 1 << 16
+    static func triangleBoxes(_ y: [SIMD3<Double>], triangles: [SIMD3<Int32>]) -> (low: [SIMD3<Double>], high: [SIMD3<Double>]) {
+        var low: [SIMD3<Double>] = []
+        var high: [SIMD3<Double>] = []
+        low.reserveCapacity(triangles.count)
+        high.reserveCapacity(triangles.count)
+        for tri in triangles {
+            let a = y[Int(tri.x)], b = y[Int(tri.y)], c = y[Int(tri.z)]
+            low.append(simd_min(a, simd_min(b, c)))
+            high.append(simd_max(a, simd_max(b, c)))
+        }
+        return (low, high)
+    }
 
-        private static func index(_ p: SIMD3<Double>, _ cell: Double) -> SIMD3<Int32> { SIMD3<Int32>((p / cell).rounded(.down)) }
-        private static func bucket(_ c: SIMD3<Int32>) -> Int {
-            (Int(c.x) &* 73_856_093 ^ Int(c.y) &* 19_349_663 ^ Int(c.z) &* 83_492_791) & (buckets - 1)
+    static func edgeBoxes(_ y: [SIMD3<Double>], edges: [SIMD2<Int32>]) -> (low: [SIMD3<Double>], high: [SIMD3<Double>]) {
+        var low: [SIMD3<Double>] = []
+        var high: [SIMD3<Double>] = []
+        low.reserveCapacity(edges.count)
+        high.reserveCapacity(edges.count)
+        for edge in edges {
+            let a = y[Int(edge.x)], b = y[Int(edge.y)]
+            low.append(simd_min(a, b))
+            high.append(simd_max(a, b))
+        }
+        return (low, high)
+    }
+
+    /// Flat bounding volume hierarchy over primitive AABBs, built top-down by splitting along the longest centroid axis.
+    struct BVH: Sendable {
+        struct Node: Sendable {
+            var low: SIMD3<Double>
+            var high: SIMD3<Double>
+            var first: Int32
+            var count: Int32
         }
 
-        init(count: Int, cell: Double, grow: Double, box: (Int) -> (SIMD3<Double>, SIMD3<Double>)) {
-            self.cell = cell
-            // Each primitive's buckets, once each even where two of its cells share one, so a query meets it once per bucket.
-            var lists: [Int32] = [], ends: [Int] = []
-            ends.reserveCapacity(count)
-            var starts = [Int32](repeating: 0, count: Self.buckets + 1)
-            for e in 0..<count {
-                let (lo, hi) = box(e)
-                let a = Self.index(lo - grow, cell), b = Self.index(hi + grow, cell), first = lists.count
-                for k in a.z...b.z { for j in a.y...b.y { for i in a.x...b.x {
-                    let at = Int32(Self.bucket(SIMD3(i, j, k)))
-                    if !lists[first...].contains(at) { lists.append(at); starts[Int(at) + 1] += 1 }
-                } } }
-                ends.append(lists.count)
-            }
-            for k in 0..<Self.buckets { starts[k + 1] += starts[k] }
-            var fill = Array(starts.dropLast())
-            var items = [Int32](repeating: 0, count: Int(starts[Self.buckets]))
-            var from = 0
-            for e in 0..<count {
-                for at in lists[from..<ends[e]].map(Int.init) {
-                    items[Int(fill[at])] = Int32(e)
-                    fill[at] += 1
-                }
-                from = ends[e]
-            }
-            self.starts = starts
-            self.items = items
-        }
+        let nodes: [Node]
+        let order: [Int32]
+        let primLow: [SIMD3<Double>]
+        let primHigh: [SIMD3<Double>]
 
-        /// Calls `body` once for each primitive sharing a bucket with a cell the box `lo…hi` meets. A box over several cells
-        /// gathers their buckets' primitives in `scratch`, kept by the caller to be reused, and calls each once.
-        func visit(_ box: (SIMD3<Double>, SIMD3<Double>), scratch: inout [Int32], _ body: (Int32) -> Void) {
-            let a = Self.index(box.0, cell), b = Self.index(box.1, cell)
-            if a == b {
-                let at = Self.bucket(a)
-                for slot in Int(starts[at])..<Int(starts[at + 1]) { body(items[slot]) }
+        init(low: [SIMD3<Double>], high: [SIMD3<Double>]) {
+            self.primLow = low
+            self.primHigh = high
+            guard !low.isEmpty else {
+                self.nodes = []
+                self.order = []
                 return
             }
-            scratch.removeAll(keepingCapacity: true)
-            for k in a.z...b.z { for j in a.y...b.y { for i in a.x...b.x {
-                let at = Self.bucket(SIMD3(i, j, k))
-                for slot in Int(starts[at])..<Int(starts[at + 1]) { scratch.append(items[slot]) }
-            } } }
-            scratch.sort()
-            var last: Int32 = -1
-            for item in scratch where item != last {
-                last = item
-                body(item)
+            let n = low.count
+            var order = [Int32](unsafeUninitializedCapacity: n) { buf, count in
+                for i in 0..<n { buf[i] = Int32(i) }
+                count = n
+            }
+            let centers = [SIMD3<Double>](unsafeUninitializedCapacity: n) { buf, count in
+                for i in 0..<n { buf[i] = 0.5 * (low[i] + high[i]) }
+                count = n
+            }
+            var nodes: [Node] = []
+            nodes.reserveCapacity(Swift.max(1, n / 2))
+            nodes.append(Node(low: .zero, high: .zero, first: 0, count: 0))
+
+            func build(_ nodeIndex: Int, _ start: Int, _ end: Int) {
+                let p0 = Int(order[start])
+                var aLow = low[p0], aHigh = high[p0]
+                var cLow = centers[p0], cHigh = centers[p0]
+                for slot in (start + 1)..<end {
+                    let p = Int(order[slot])
+                    aLow = simd_min(aLow, low[p])
+                    aHigh = simd_max(aHigh, high[p])
+                    let c = centers[p]
+                    cLow = simd_min(cLow, c)
+                    cHigh = simd_max(cHigh, c)
+                }
+                if end - start <= 8 {
+                    nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: Int32(start), count: Int32(end - start))
+                    return
+                }
+                let extent = cHigh - cLow
+                var axis = 0
+                if extent.y > extent.x { axis = 1 }
+                if extent.z > extent[axis] { axis = 2 }
+                let split = 0.5 * (cLow[axis] + cHigh[axis])
+                var i = start, j = end
+                while i < j {
+                    if centers[Int(order[i])][axis] < split {
+                        i += 1
+                    } else {
+                        j -= 1
+                        order.swapAt(i, j)
+                    }
+                }
+                var mid = i
+                if mid == start || mid == end {
+                    mid = (start + end) / 2
+                }
+                let left = Int32(nodes.count)
+                nodes.append(Node(low: .zero, high: .zero, first: 0, count: 0))
+                nodes.append(Node(low: .zero, high: .zero, first: 0, count: 0))
+                nodes[nodeIndex] = Node(low: aLow, high: aHigh, first: left, count: 0)
+                build(Int(left), start, mid)
+                build(Int(left) + 1, mid, end)
+            }
+            build(0, 0, n)
+            self.nodes = nodes
+            self.order = order
+        }
+
+        func visit(low qLow: SIMD3<Double>, high qHigh: SIMD3<Double>, _ body: (Int32) -> Void) {
+            guard !nodes.isEmpty else { return }
+            withUnsafeTemporaryAllocation(of: Int32.self, capacity: 128) { stack in
+                stack[0] = 0
+                var sp = 1
+                var heap: [Int32] = []
+                while true {
+                    let idx: Int
+                    if !heap.isEmpty {
+                        idx = Int(heap.removeLast())
+                    } else if sp > 0 {
+                        sp -= 1
+                        idx = Int(stack[sp])
+                    } else {
+                        break
+                    }
+                    let node = nodes[idx]
+                    guard simd_reduce_max(node.low - qHigh) <= 0 && simd_reduce_max(qLow - node.high) <= 0 else { continue }
+                    if node.count > 0 {
+                        let first = Int(node.first), end = first + Int(node.count)
+                        for slot in first..<end {
+                            let p = order[slot]
+                            let pi = Int(p)
+                            if simd_reduce_max(primLow[pi] - qHigh) <= 0 && simd_reduce_max(qLow - primHigh[pi]) <= 0 {
+                                body(p)
+                            }
+                        }
+                    } else {
+                        let left = node.first
+                        let right = left + 1
+                        if heap.isEmpty && sp + 2 <= 128 {
+                            stack[sp] = right
+                            stack[sp + 1] = left
+                            sp += 2
+                        } else {
+                            heap.append(right)
+                            heap.append(left)
+                        }
+                    }
+                }
             }
         }
     }
