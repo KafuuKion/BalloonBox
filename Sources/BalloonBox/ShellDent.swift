@@ -723,25 +723,103 @@ struct ShellDent: Sendable {
 
     /// How far along its load a free prop the drawn wall crosses may be lifted clear of it for `keepsSides`, metres.
     static let settleReach = 0.03
+    /// How far inward a wrapped free prop may be shifted to clear the drawn wall as the gas rises (BX-50), metres.
+    static let unwrapReach = 0.05
 
     /// Whether the wall drawn at `drawn` keeps each prop on the side `wall` has it and crosses none (BB-D52): a wall
     /// around props inside it then need not hold them, as the gas comes back. A free prop it crosses that is clear of it
-    /// lifted against its load by at most `settleReach` (one sunk in its weight's dent) counts as kept: a solve from the
-    /// drawn wall backs it out that way and lets it settle, on the same side. The side counts where it is lifted to: a
-    /// wall drawn near empty, smaller than a box inside it, is cleared by lifting the box out of it (BX-50).
+    /// lifted or shifted inward by at most `unwrapReach` counts as kept: a solve from the drawn wall backs it out that
+    /// way or `SceneState` places it clear on the undented wall, on the same side.
     func keepsSides(_ obstacles: [Obstacle], of wall: [SIMD3<Double>], drawn: [SIMD3<Double>]) -> Bool {
+        unwrapShifts(obstacles, of: wall, drawn: drawn) != nil
+    }
+
+    /// Per prop, the shift (membrane frame, with safety margin) that clears `drawn` on the same side as `wall`, or nil if
+    /// any prop cannot be cleared cleanly within `unwrapReach`.
+    func unwrapShifts(_ obstacles: [Obstacle], of wall: [SIMD3<Double>], drawn: [SIMD3<Double>]) -> [SIMD3<Double>]? {
         let sides = enclosed(obstacles, by: wall)
-        guard enclosed(obstacles, by: drawn) == sides else { return false }
-        return obstacles.indices.allSatisfy { o in
+        var shifts = [SIMD3<Double>](repeating: .zero, count: obstacles.count)
+        let cardinals: [SIMD3<Double>] = [
+            [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+            [1, 1, 0], [1, -1, 0], [-1, 1, 0], [-1, -1, 0],
+            [1, 0, 1], [1, 0, -1], [-1, 0, 1], [-1, 0, -1],
+            [0, 1, 1], [0, 1, -1], [0, -1, 1], [0, -1, -1]
+        ].map(simd_normalize)
+        for o in obstacles.indices {
             let obstacle = obstacles[o]
-            guard !crossingNodes(drawn, obstacles: [obstacle]).isEmpty else { return true }
-            guard obstacle.load != .zero, obstacle.body == nil else { return false }
+            let alreadyInside = enclosed([obstacle], by: drawn) == [sides[o]]
+            let crossed = crossingNodes(drawn, obstacles: [obstacle])
+            if alreadyInside && crossed.isEmpty {
+                continue
+            }
+            guard obstacle.load != .zero, obstacle.body == nil else { return nil }
             let up = -simd_normalize(obstacle.load)
-            return [0.002, 0.005, 0.01, 0.02, Self.settleReach].contains { lift in
-                let lifted = obstacle.placed(Placement(shift: up * lift))
+            var crossInward = SIMD3<Double>.zero
+            var bestDistSq = Double.infinity
+            var nearestPoint = SIMD3<Double>.zero
+            var nearestInward = SIMD3<Double>.zero
+            for t in shell.triangles {
+                let i0 = Int(t.x), i1 = Int(t.y), i2 = Int(t.z)
+                let a = drawn[i0], b = drawn[i1], c = drawn[i2]
+                let inwardNormal = -simd_cross(b - a, c - a)
+                if crossed.contains(i0) || crossed.contains(i1) || crossed.contains(i2) {
+                    crossInward += inwardNormal
+                }
+                let closest = Self.closestOnTriangle(obstacle.probe, a, b, c).point
+                let distSq = simd_length_squared(closest - obstacle.probe)
+                if distSq < bestDistSq {
+                    bestDistSq = distSq
+                    nearestPoint = closest
+                    nearestInward = inwardNormal
+                }
+            }
+            var directions: [SIMD3<Double>] = []
+            func appendDirection(_ raw: SIMD3<Double>) {
+                let len = simd_length(raw)
+                guard len > 1e-9 else { return }
+                let unit = raw / len
+                guard !directions.contains(where: { simd_dot($0, unit) > 0.98 }) else { return }
+                directions.append(unit)
+            }
+            appendDirection(up)
+            let unitCrossInward = simd_length_squared(crossInward) > 0 ? simd_normalize(crossInward) : .zero
+            let unitNearestInward = simd_length_squared(nearestInward) > 0 ? simd_normalize(nearestInward) : .zero
+            if unitCrossInward != .zero { appendDirection(unitCrossInward) }
+            if unitNearestInward != .zero { appendDirection(unitNearestInward) }
+            if !enclosed([obstacle], by: drawn)[0], simd_length(nearestPoint - obstacle.probe) > 1e-6 {
+                appendDirection(nearestPoint - obstacle.probe)
+            }
+            if unitCrossInward != .zero, simd_length(up + unitCrossInward) > 0.1 {
+                appendDirection(up + unitCrossInward)
+            }
+            if unitNearestInward != .zero, simd_length(up + unitNearestInward) > 0.1 {
+                appendDirection(up + unitNearestInward)
+            }
+            for fallback in cardinals where simd_dot(fallback, up) >= -0.1 { appendDirection(fallback) }
+
+            func isClear(_ shift: SIMD3<Double>) -> Bool {
+                let lifted = obstacle.placed(Placement(shift: shift))
                 return crossingNodes(drawn, obstacles: [lifted]).isEmpty && enclosed([lifted], by: drawn) == [sides[o]]
             }
+
+            let distances = [0.002, 0.005, 0.01, 0.02, Self.settleReach, 0.04, Self.unwrapReach]
+            var foundShift: SIMD3<Double>?
+            search: for lift in distances {
+                for direction in directions where isClear(direction * lift) {
+                    if isClear(direction * (lift + 0.002)) {
+                        foundShift = direction * (lift + 0.001)
+                        break search
+                    }
+                    if isClear(direction * (lift + 0.001)) {
+                        foundShift = direction * (lift + 0.0005)
+                        break search
+                    }
+                }
+            }
+            guard let foundShift else { return nil }
+            shifts[o] = foundShift
         }
+        return shifts
     }
 
     /// A wall clear of `obstacles` as a dent to start a later solve from (BX-50), its nodes moved by `displacement` from

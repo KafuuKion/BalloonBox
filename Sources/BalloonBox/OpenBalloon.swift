@@ -289,18 +289,18 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         case dent(Dent)
         /// The props are clear of the undented wall: nothing to press. `dropped`: the free props were left out, the wall
         /// giving way under them, and nothing else pressed it.
-        case clear(air: Double, key: [Double], dropped: Bool = false)
+        case clear(air: Double, key: [Double], dropped: Bool = false, shifts: [SIMD3<Double>] = [])
         /// The balloon at this gas could not be built (no pose or no mesh for it); props never cause it (BX-49).
         case failed(air: Double, key: [Double])
 
         var key: [Double] {
-            switch self { case .dent(let d): d.key; case .clear(_, let key, _), .failed(_, let key): key }
+            switch self { case .dent(let d): d.key; case .clear(_, let key, _, _), .failed(_, let key): key }
         }
 
         /// The gas the wall shown with it stands for: the gas asked for, or one the pump has not left yet while the wall
         /// catches up with it (`solveDent`). The scene publishes this gas with it.
         var air: Double {
-            switch self { case .dent(let d): d.air; case .clear(let air, _, _), .failed(let air, _): air }
+            switch self { case .dent(let d): d.air; case .clear(let air, _, _, _), .failed(let air, _): air }
         }
     }
 
@@ -389,7 +389,7 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
                 shownDent = dent
                 shownKey = dent.key
                 dentRevision &+= 1
-            case .clear(_, let key, _):
+            case .clear(_, let key, _, _):
                 if shownDent != nil { dentRevision &+= 1 }
                 shownDent = nil
                 shownKey = key
@@ -525,20 +525,16 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
         // A wall around a prop (BX-50) the solve cannot follow, the gas going out faster than it finds the wall wrapping
         // it, is draped on it from the wall last shown instead, as when slack: the prop stays inside, and the next solve
         // starts from the drape. So too a wall last shown around a free prop inside it (BB-D52), before any solve wrapped it.
-        var wrap = lock.withLock { lastWrap } ?? start.flatMap { dentModel.enclosed(obstacles, by: $0.wall).contains(true) ? $0 : nil }
+        let wrap = lock.withLock { lastWrap } ?? start.flatMap { dentModel.enclosed(obstacles, by: $0.wall).contains(true) ? $0 : nil }
         // As the gas comes back, a wall around props inside it lets go of them once the wall the gas draws keeps each on
         // its side without crossing it (BB-D52), as the undented wall lets go of a fixed prop it clears: the solve starts
         // afresh from that wall, and where it finds no dent, a free prop rests on it in the rigid step. As the gas goes
         // out, the wall closing on them keeps holding them (BB-D47).
         let rising = lock.withLock { shownDent.map { air > $0.air } ?? false }
-        if rising, let around = wrap, dentModel.keepsSides(obstacles, of: around.wall, drawn: base.drawn) {
-            wrap = nil
+        let unwrapShifts = rising ? wrap.flatMap { dentModel.unwrapShifts(obstacles, of: $0.wall, drawn: base.drawn) } : nil
+        let unwrapped = unwrapShifts != nil
+        if unwrapped {
             start = nil
-            lock.withLock {
-                lastDent = nil
-                lastWrap = nil
-                lastResting = nil
-            }
         }
         func draped() -> DentOutcome? {
             guard let wrap else { return nil }
@@ -552,20 +548,35 @@ final class OpenBalloon: Equatable, @unchecked Sendable {
             result = try dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: start, budget: budget,
                                          driving: Self.dentBudget, stop: superseded)
         } catch {
-            if let outcome = draped() { return outcome }
-            // A free prop the wall does not hold up is left to the rigid step; the held props still press.
-            let held = obstacles.filter(\.isHeld)
-            guard held.count < obstacles.count, !held.isEmpty else {
-                lock.withLock { lastDent = nil }
-                return .clear(air: air, key: key, dropped: held.count < asked)
-            }
-            obstacles = held
-            do {
-                result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: budget,
-                                             driving: Self.dentBudget, stop: superseded)
-            } catch {
-                lock.withLock { lastDent = nil }
-                return .clear(air: air, key: key, dropped: true)
+            if let shifts = unwrapShifts, obstacles.allSatisfy({ !$0.isHeld }) {
+                let shifted = obstacles.indices.map { obstacles[$0].placed(.init(shift: shifts[$0])) }
+                let resting = dentModel.resting(wall: base.drawn, obstacles: shifted)
+                lock.withLock {
+                    lastDent = nil
+                    lastResting = resting
+                    lastWrap = nil
+                }
+                return .clear(air: air, key: key, dropped: false, shifts: shifts)
+            } else if unwrapped, let around = wrap,
+                      let continued = try? dentModel.solve(base: base, obstacles: obstacles, floor: floor, start: around,
+                                                             budget: budget, driving: Self.dentBudget, stop: superseded) {
+                result = continued
+            } else {
+                if let outcome = draped() { return outcome }
+                // A free prop the wall does not hold up is left to the rigid step; the held props still press.
+                let held = obstacles.filter(\.isHeld)
+                guard held.count < obstacles.count, !held.isEmpty else {
+                    lock.withLock { lastDent = nil }
+                    return .clear(air: air, key: key, dropped: held.count < asked)
+                }
+                obstacles = held
+                do {
+                    result = try dentModel.solve(base: base, obstacles: held, floor: floor, start: start, budget: budget,
+                                                 driving: Self.dentBudget, stop: superseded)
+                } catch {
+                    lock.withLock { lastDent = nil }
+                    return .clear(air: air, key: key, dropped: true)
+                }
             }
         }
         guard let result else {

@@ -1027,9 +1027,39 @@ final class SceneState {
                 if case .failed = outcome { balloon.show(.clear(air: outcome.air, key: key)) } else { balloon.show(outcome) }
                 guard step.pendingProps.contains(where: { $0.mode == .inside || $0.mode == .wrapped }),
                       let surface = balloon.contactSurface(air: outcome.air) else { break }
-                let lifts = [0, 0.002, 0.005, 0.01, 0.02, ShellDent.settleReach].map { SIMD3<Double>(0, $0, 0) }
+                let unwrapShifts: [SIMD3<Double>]
+                if case .clear(_, _, _, let shifts) = outcome { unwrapShifts = shifts } else { unwrapShifts = [] }
+                let distances = [0, 0.002, 0.005, 0.01, 0.02, ShellDent.settleReach]
                 guard let places = placesInside(on: surface, of: balloon, draped: false, keepsClear: true, asked: step.pendingProps,
-                                                frame: frame, in: objects, tries: { _ in lifts }) else {
+                                                frame: frame, in: objects, tries: { o in
+                    var candidates: [SIMD3<Double>] = []
+                    if o < unwrapShifts.count, simd_length_squared(unwrapShifts[o]) > 0 {
+                        let preferred = frame.rotation.act(OpenBalloon.objectDirection(unwrapShifts[o]))
+                        let len = simd_length(preferred)
+                        if len > 0 {
+                            let unit = preferred / len
+                            candidates.append(preferred)
+                            candidates.append(preferred + unit * 0.001)
+                            candidates.append(preferred + unit * 0.003)
+                            candidates.append(preferred + unit * 0.006)
+                        }
+                    }
+                    candidates.append(contentsOf: distances.map { SIMD3<Double>(0, $0, 0) })
+                    if let hit = surface.nearestFace(to: frame.local(step.pendingProps[o].pose.origin), limit: 0.15) {
+                        let inward = -frame.rotation.act(hit.normal)
+                        if simd_length_squared(inward) > 0 {
+                            let unitInward = simd_normalize(inward)
+                            for d in distances.dropFirst() { candidates.append(unitInward * d) }
+                            let combined = unitInward + SIMD3<Double>(0, 1, 0)
+                            if simd_length(combined) > 0.1 {
+                                let unitCombined = simd_normalize(combined)
+                                for d in distances.dropFirst() { candidates.append(unitCombined * d) }
+                            }
+                            for d in distances.dropFirst() { candidates.append(-unitInward * d) }
+                        }
+                    }
+                    return candidates
+                }) else {
                     balloon.restore(before)
                     break publishing
                 }
@@ -1039,7 +1069,7 @@ final class SceneState {
             for (o, request) in step.pendingProps.enumerated() where request.mode == .body {
                 switch outcome {
                 case .dent(let dent) where o < dent.motions.count && dent.motions[o] == nil: uncarried[request.id] = id
-                case .clear(_, _, true), .failed: uncarried[request.id] = id
+                case .clear(_, _, true, _), .failed: uncarried[request.id] = id
                 default: break
                 }
             }
