@@ -1645,7 +1645,7 @@ private final class Topology: @unchecked Sendable {
     /// analysis is redone; a fresh ordering costs about a factorization (BB-D57). Where the kept order fills the factor
     /// more than a fifth past what the last fresh ordering gave (a fold pressed together couples nodes far apart in it,
     /// up to 1.8 times the mesh's fill), the pattern is ordered afresh, as the contact set moves on.
-    func coupling(for terms: [SelfTerm]) -> Coupling? {
+    func coupling(for terms: [SelfTerm], hint: () -> Set<UInt64> = { [] }) -> Coupling? {
         guard !terms.isEmpty else { return nil }
         couplingLock.lock()
         defer { couplingLock.unlock() }
@@ -1665,8 +1665,15 @@ private final class Topology: @unchecked Sendable {
         }
         if let coupling, links(missingFrom: coupling).isEmpty { return coupling }
         let needed = links(missingFrom: nil)
+        let extras = hint().filter {
+            let k = Int($0 >> 32), j = Int($0 & 0xFFFF_FFFF)
+            return k > j && !pattern.joins(k, j)
+        }
         let kept = coupling.map { $0.links.union(needed) } ?? needed
-        let links = kept.count > 2 * needed.count + 64 ? needed : kept
+        var links = kept.count > 2 * needed.count + 64 ? needed : kept
+        if extras.count <= 2 * needed.count + 256 {
+            links.formUnion(extras)
+        }
         var made = profiled("couple") {
             Coupling(topology: self, neighbours: neighbours, blocks: blocks, links: links, order: coupling?.factorizer.order ?? factorizer.order)
         }
@@ -3052,7 +3059,43 @@ private struct DentContext {
                 var regularized = matrix
                 if d > 0 { for slot in pattern.diagonal { regularized[slot] += d * diagonal } }
                 // The wall's contact with itself couples nodes the mesh does not join (BB-D66).
-                let coupling = profiled("couple") { topology.coupling(for: system.selfTerms) }
+                let coupling = profiled("couple") {
+                    topology.coupling(for: system.selfTerms) {
+                        let (_, y) = context.positions(state)
+                        let nearLimit = 2.0 * ShellDent.reach
+                        let held = prepared.held
+                        var found = Set<UInt64>()
+                        for pair in selfCandidates.cachedList() {
+                            let n = pair.nodes
+                            if pair.edges {
+                                let p0 = y[Int(n.x)], p1 = y[Int(n.y)], q0 = y[Int(n.z)], q1 = y[Int(n.w)]
+                                guard simd_reduce_max(simd_min(q0, q1) - nearLimit - simd_max(p0, p1)) <= 0,
+                                      simd_reduce_max(simd_min(p0, p1) - nearLimit - simd_max(q0, q1)) <= 0 else { continue }
+                                let (s, u) = ShellDent.closestOnSegments(p0, p1, q0, q1)
+                                guard simd_distance(p0 + s * (p1 - p0), q0 + u * (q1 - q0)) < nearLimit else { continue }
+                            } else {
+                                let p = y[Int(n.x)], a = y[Int(n.y)], b = y[Int(n.z)], c = y[Int(n.w)]
+                                guard simd_reduce_max(simd_min(a, simd_min(b, c)) - nearLimit - p) <= 0,
+                                      simd_reduce_max(p - simd_max(a, simd_max(b, c)) - nearLimit) <= 0 else { continue }
+                                guard simd_distance(p, ShellDent.closestOnTriangle(p, a, b, c).point) < nearLimit else { continue }
+                            }
+                            var locals = SIMD4<Int32>(repeating: -1)
+                            for idx in 0..<4 {
+                                let k = Int(local[Int(n[idx])])
+                                if k >= 0 && !held[k] { locals[idx] = Int32(k) }
+                            }
+                            for a in 0..<4 where locals[a] >= 0 {
+                                let k = Int(locals[a])
+                                for b in 0..<4 where locals[b] >= 0 && Int(locals[b]) < k {
+                                    let j = Int(locals[b])
+                                    guard !pattern.joins(k, j) else { continue }
+                                    found.insert(UInt64(k) << 32 | UInt64(j))
+                                }
+                            }
+                        }
+                        return found
+                    }
+                }
                 whole = coupling != nil || system.selfTerms.isEmpty
                 guard let step = profiled("factor", {
                     if let coupling {
@@ -3562,6 +3605,8 @@ final class SelfCandidates: @unchecked Sendable {
         for i in y.indices where simd_distance_squared(y[i], step.from[i] + t * step.moved[i]) > 1e-18 { return false }
         return true
     }
+
+    func cachedList() -> [Pair] { lock.withLock { list } }
 
     func pairs(for y: [SIMD3<Double>], limit: Double, build: (Double) -> [Pair]) -> [Pair] {
         lock.lock()
