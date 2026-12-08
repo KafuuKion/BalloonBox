@@ -222,37 +222,36 @@ enum PhotoPSD {
         let components = channels.map { $0 >= 0 ? Int($0) : ($0 == -1 ? 3 : 4) }
         let count = channels.count
         let sampler = ReadOnlySampler(sample: sample)
+        try Task.checkCancellation()
         var pieces = [Result<(Data, UInt), Error>](repeating: .failure(CancellationError()), count: bands * count)
-        withUnsafeCurrentTask { task in
-            pieces.withUnsafeMutableBufferPointer { results in
-                let results = UncheckedSendableBuffer(results)
-                DispatchQueue.concurrentPerform(iterations: bands) { band in
-                    let top = bounds.top + band * rows, bottom = min(bounds.bottom, top + rows)
-                    let plane = (bottom - top) * width
-                    var planes = [UInt32](repeating: 0, count: plane * count)
-                    let sampled: Result<Void, Error> = planes.withUnsafeMutableBufferPointer { planes in
-                        for y in top..<bottom {
-                            if task?.isCancelled ?? false { return .failure(CancellationError()) }
-                            let row = (y - top) * width
-                            for x in bounds.left..<bounds.right {
-                                let (color, mask) = sampler.sample(x, y)
-                                let values = SIMD8<Float>(color.x, color.y, color.z, color.w, mask, 0, 0, 0)
-                                let pixel = row + x - bounds.left
-                                for (index, component) in components.enumerated() {
-                                    planes[index * plane + pixel] = values[component].bitPattern.bigEndian
-                                }
+        pieces.withUnsafeMutableBufferPointer { results in
+            let results = UncheckedSendableBuffer(results)
+            DispatchQueue.concurrentPerform(iterations: bands) { band in
+                let top = bounds.top + band * rows, bottom = min(bounds.bottom, top + rows)
+                let plane = (bottom - top) * width
+                var planes = [UInt32](repeating: 0, count: plane * count)
+                let sampled: Result<Void, Error> = planes.withUnsafeMutableBufferPointer { planes in
+                    for y in top..<bottom {
+                        if Task.isCancelled { return .failure(CancellationError()) }
+                        let row = (y - top) * width
+                        for x in bounds.left..<bounds.right {
+                            let (color, mask) = sampler.sample(x, y)
+                            let values = SIMD8<Float>(color.x, color.y, color.z, color.w, mask, 0, 0, 0)
+                            let pixel = row + x - bounds.left
+                            for (index, component) in components.enumerated() {
+                                planes[index * plane + pixel] = values[component].bitPattern.bigEndian
                             }
                         }
-                        return .success(())
                     }
-                    planes.withUnsafeBytes { bytes in
-                        for index in 0..<count {
-                            let last = band == bands - 1 && (separate || index == count - 1)
-                            let start = index * plane * 4
-                            results.buffer[band * count + index] = sampled.flatMap { _ in
-                                Result { try DeflatePiece.compress(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + plane * 4)]),
-                                                                   level: Z_BEST_SPEED, final: last) }
-                            }
+                    return .success(())
+                }
+                planes.withUnsafeBytes { bytes in
+                    for index in 0..<count {
+                        let last = band == bands - 1 && (separate || index == count - 1)
+                        let start = index * plane * 4
+                        results.buffer[band * count + index] = sampled.flatMap { _ in
+                            Result { try DeflatePiece.compress(UnsafeRawBufferPointer(rebasing: bytes[start..<(start + plane * 4)]),
+                                                               level: Z_BEST_SPEED, final: last) }
                         }
                     }
                 }
