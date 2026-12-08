@@ -2,6 +2,141 @@ import AppKit
 import Metal
 import QuartzCore
 import SwiftUI
+import Synchronization
+
+/// Triple-buffer ring for presentation staging buffers (`MTLBuffer`s of `SIMD4<Float16>` pixels,
+/// matching `CAMetalLayer.maximumDrawableCount`). A slot stays reserved while held by a `PhotoFrameImage`
+/// on the CPU or referenced by any in-flight presentation `MTLCommandBuffer` on the GPU, and returns
+/// to the free pool once both are done. Exhaustion or differing buffer sizes fall back cleanly to
+/// unpooled allocations without blocking.
+final class PhotoFrameBufferRing: @unchecked Sendable {
+    static let capacity = 3
+    private static let maxTotalBytes = 384 << 20
+
+    fileprivate final class Slot: @unchecked Sendable {
+        let buffer: MTLBuffer
+        let length: Int
+        var cpuHeld = true
+        var gpuInFlight = 0
+
+        init(buffer: MTLBuffer, length: Int) {
+            self.buffer = buffer
+            self.length = length
+        }
+    }
+
+    final class Lease: @unchecked Sendable {
+        private let ring: PhotoFrameBufferRing
+        private let slot: Slot
+
+        fileprivate init(ring: PhotoFrameBufferRing, slot: Slot) {
+            self.ring = ring
+            self.slot = slot
+        }
+
+        func retainGPU(on commands: MTLCommandBuffer) {
+            ring.retainGPU(slot, on: commands)
+        }
+
+        deinit {
+            ring.releaseCPU(slot)
+        }
+    }
+
+    private struct State: @unchecked Sendable {
+        var slots: [Slot] = []
+        var pendingLength: Int?
+    }
+
+    let device: MTLDevice
+    private let state = Mutex(State())
+
+    init(device: MTLDevice) {
+        self.device = device
+    }
+
+    /// Acquires a shared buffer of `length` bytes, reusing an idle ring slot when available or
+    /// falling back to a one-off unpooled allocation when the ring is exhausted or sized differently.
+    func acquire(length: Int) -> (buffer: MTLBuffer, lease: Lease?)? {
+        guard length > 0 else { return nil }
+        enum Plan {
+            case reuse(Slot)
+            case allocate(pool: Bool)
+        }
+        let plan: Plan = state.withLock { state in
+            if let index = state.slots.firstIndex(where: { !$0.cpuHeld && $0.gpuInFlight == 0 && $0.length == length }) {
+                let slot = state.slots.remove(at: index)
+                slot.cpuHeld = true
+                state.slots.append(slot)
+                state.pendingLength = nil
+                return .reuse(slot)
+            }
+            let fitsSingle = length <= Self.maxTotalBytes / Self.capacity
+            if state.slots.count < Self.capacity && fitsSingle {
+                state.pendingLength = nil
+                return .allocate(pool: true)
+            }
+            if fitsSingle, state.pendingLength == length,
+               state.slots.contains(where: { !$0.cpuHeld && $0.gpuInFlight == 0 }) {
+                return .allocate(pool: true)
+            }
+            if state.slots.contains(where: { !$0.cpuHeld && $0.gpuInFlight == 0 }) {
+                state.pendingLength = length
+            }
+            return .allocate(pool: false)
+        }
+        switch plan {
+        case .reuse(let slot):
+            return (slot.buffer, Lease(ring: self, slot: slot))
+        case .allocate(let pool):
+            guard let buffer = device.makeBuffer(length: length, options: .storageModeShared) else { return nil }
+            guard pool else { return (buffer, nil) }
+            let lease: Lease? = state.withLock { state in
+                let totalBytes = state.slots.reduce(0) { $0 + $1.length }
+                if state.slots.count < Self.capacity && totalBytes + length <= Self.maxTotalBytes {
+                    let slot = Slot(buffer: buffer, length: length)
+                    state.slots.append(slot)
+                    state.pendingLength = nil
+                    return Lease(ring: self, slot: slot)
+                }
+                if state.pendingLength == length,
+                   let evictIndex = state.slots.firstIndex(where: { !$0.cpuHeld && $0.gpuInFlight == 0 && $0.length != length }),
+                   totalBytes - state.slots[evictIndex].length + length <= Self.maxTotalBytes {
+                    state.slots.remove(at: evictIndex)
+                    let slot = Slot(buffer: buffer, length: length)
+                    state.slots.append(slot)
+                    if !state.slots.contains(where: { !$0.cpuHeld && $0.gpuInFlight == 0 && $0.length != length }) {
+                        state.pendingLength = nil
+                    }
+                    return Lease(ring: self, slot: slot)
+                }
+                return nil
+            }
+            return (buffer, lease)
+        }
+    }
+
+    fileprivate func retainGPU(_ slot: Slot, on commands: MTLCommandBuffer) {
+        state.withLock { _ in
+            slot.gpuInFlight += 1
+        }
+        commands.addCompletedHandler { [self, slot] _ in
+            releaseGPU(slot)
+        }
+    }
+
+    private func releaseGPU(_ slot: Slot) {
+        state.withLock { _ in
+            slot.gpuInFlight -= 1
+        }
+    }
+
+    private func releaseCPU(_ slot: Slot) {
+        state.withLock { _ in
+            slot.cpuHeld = false
+        }
+    }
+}
 
 /// Draws a rendered photography frame from its Metal buffer into a drawable (BX-41 stage 4, BB-D28).
 ///
@@ -76,6 +211,9 @@ final class PhotoFramePresenter: @unchecked Sendable {
         }
     }()
 
+    /// Shared triple-buffer ring for presentation staging buffers, independent of shader compilation.
+    static let bufferRing: PhotoFrameBufferRing? = PhotoFrameImage.device.map(PhotoFrameBufferRing.init)
+
     static func prewarm() {
         Task.detached(priority: .utility) { _ = shared }
     }
@@ -114,6 +252,7 @@ final class PhotoFramePresenter: @unchecked Sendable {
         encoder.setFragmentBuffer(curve ?? placeholder, offset: 0, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        frame.retainForGPU(commands)
     }
 
     private static let source = """

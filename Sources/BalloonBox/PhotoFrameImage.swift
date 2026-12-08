@@ -22,6 +22,7 @@ final class PhotoFrameImage: @unchecked Sendable {
     /// The untagged extended-linear image the master is made from, as the renderer made it.
     private let linear: @Sendable () throws -> CGImage
     private let sdrIsMaster: Bool
+    private let bufferLease: PhotoFrameBufferRing.Lease?
     private let derived = Mutex<Derived>(Derived())
 
     private struct Derived: @unchecked Sendable {
@@ -30,13 +31,18 @@ final class PhotoFrameImage: @unchecked Sendable {
     }
 
     private init(width: Int, height: Int, pixels: MTLBuffer?, headroom: Float, sdrIsMaster: Bool = false,
-                 linear: @escaping @Sendable () throws -> CGImage) {
+                 bufferLease: PhotoFrameBufferRing.Lease? = nil, linear: @escaping @Sendable () throws -> CGImage) {
         self.width = width
         self.height = height
         self.pixels = pixels
         self.headroom = headroom
         self.sdrIsMaster = sdrIsMaster
+        self.bufferLease = bufferLease
         self.linear = linear
+    }
+
+    func retainForGPU(_ commands: MTLCommandBuffer) {
+        bufferLease?.retainGPU(on: commands)
     }
 
     /// The device frames are presented on. The preview renderer's buffers come from the same system device.
@@ -56,10 +62,11 @@ final class PhotoFrameImage: @unchecked Sendable {
     static func display(_ image: LinearPhotoImage) throws -> PhotoFrameImage {
         let (width, height) = (image.width, image.height)
         let count = width * height
-        guard count > 0, let device, let buffer = device.makeBuffer(length: count * 8, options: .storageModeShared) else {
+        guard count > 0, let acquired = PhotoFramePresenter.bufferRing?.acquire(length: count * 8) else {
             let headroom = image.withUnsafeStorage { Self.headroom(of: $0, width: width, height: height) }
             return PhotoFrameImage(width: width, height: height, pixels: nil, headroom: headroom) { try image.cgImage() }
         }
+        let buffer = acquired.buffer
         let target = buffer.contents()
         let headroom = image.withUnsafeStorage { stored -> Float in
             precondition(stored.count == count)
@@ -69,7 +76,7 @@ final class PhotoFrameImage: @unchecked Sendable {
                 (target + start).copyMemory(from: source + start, byteCount: rows.count * width * 8)
             }
         }
-        return presented(buffer: buffer, width: width, height: height, headroom: headroom)
+        return presented(buffer: buffer, lease: acquired.lease, width: width, height: height, headroom: headroom)
     }
 
     /// A frame to present from a shared buffer that already holds its stored pixels, such as the GPU preview's
@@ -78,13 +85,15 @@ final class PhotoFrameImage: @unchecked Sendable {
         let count = width * height
         precondition(buffer.length >= count * 8)
         let stored = UnsafeBufferPointer(start: buffer.contents().bindMemory(to: SIMD4<Float16>.self, capacity: count), count: count)
-        return presented(buffer: buffer, width: width, height: height, headroom: Self.headroom(of: stored, width: width, height: height))
+        return presented(buffer: buffer, lease: nil, width: width, height: height,
+                         headroom: Self.headroom(of: stored, width: width, height: height))
     }
 
-    private static func presented(buffer: MTLBuffer, width: Int, height: Int, headroom: Float) -> PhotoFrameImage {
+    private static func presented(buffer: MTLBuffer, lease: PhotoFrameBufferRing.Lease?,
+                                  width: Int, height: Int, headroom: Float) -> PhotoFrameImage {
         let count = width * height
         let held = UncheckedSendable(buffer)
-        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom) {
+        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom, bufferLease: lease) {
             // The same image `LinearPhotoImage.cgImage()` makes from these pixels.
             try LinearPhotoImage.cgImage(width: width, height: height,
                                          copying: UnsafeRawBufferPointer(start: held.value.contents(), count: count * 8))
@@ -99,13 +108,15 @@ final class PhotoFrameImage: @unchecked Sendable {
             linear.bitmapInfo.contains(.floatComponents) && linear.alphaInfo == .premultipliedLast &&
             linear.byteOrderInfo == .order32Little && linear.colorSpace?.name == CGColorSpace.extendedLinearDisplayP3
         let data = floats ? linear.dataProvider?.data : nil
-        guard let device, let data, CFDataGetLength(data) >= width * height * 16,
-              let buffer = device.makeBuffer(length: width * height * 8, options: .storageModeShared) else {
+        guard let data, CFDataGetLength(data) >= width * height * 16,
+              let acquired = PhotoFramePresenter.bufferRing?.acquire(length: width * height * 8) else {
             // Any other layout converts as the renderer's own raster conversion does.
             let image = try LinearPhotoImage(linear)
             let frame = try display(image)
-            return PhotoFrameImage(width: width, height: height, pixels: frame.pixels, headroom: frame.headroom) { linear }
+            return PhotoFrameImage(width: width, height: height, pixels: frame.pixels, headroom: frame.headroom,
+                                   bufferLease: frame.bufferLease) { linear }
         }
+        let buffer = acquired.buffer
         let count = width * height
         let source = UnsafeBufferPointer(start: UnsafeRawPointer(CFDataGetBytePtr(data)!).bindMemory(to: SIMD4<Float>.self, capacity: count),
                                          count: count)
@@ -116,7 +127,8 @@ final class PhotoFrameImage: @unchecked Sendable {
                 target.buffer[index] = LinearPhotoImage.stored(source[index])
             }
         }
-        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom) { linear }
+        return PhotoFrameImage(width: width, height: height, pixels: buffer, headroom: headroom,
+                               bufferLease: acquired.lease) { linear }
     }
 
     /// The HDR master, tagged with its headroom: what saves, exports and checks read.

@@ -261,7 +261,7 @@ struct SceneDocument: Codable, Equatable, Sendable {
                   (lighting == nil && receiver == nil && depthEdits == nil && referenceDepth == nil) || resource.sha256 != nil,
                   (occlusionMasks ?? []).allSatisfy(\.isValid),
                   Set((occlusionMasks ?? []).map(\.objectID)).count == (occlusionMasks ?? []).count,
-                  occlusionBlur.map { $0.isFinite && PhotoOcclusionSettings.strengthRange.contains($0) } != false
+                  occlusionBlur.map({ $0.isFinite && PhotoOcclusionSettings.strengthRange.contains($0) }) != false
             else { return false }
             if let referencePoint {
                 guard (0..<1).contains(referencePoint.x), (0..<1).contains(referencePoint.y) else { return false }
