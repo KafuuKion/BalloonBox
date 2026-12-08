@@ -556,7 +556,9 @@ struct VRMAvatar: Sendable {
             for primitive in document.meshes[mesh] {
                 var material = primitive.material ?? (primitive.vertexColors == nil ? nil : PhotoMaterial())
                 if let source = material, source.baseColorTexture == nil, source.toon == nil, source.alphaMode == .opaque,
-                   source.doubleSided, source.normalMap == nil, primitive.vertexColors == nil { material = nil }
+                   source.doubleSided, source.normalMap == nil, source.emission == nil, primitive.vertexColors == nil {
+                    material = nil
+                }
                 let posed = try deform(primitive, weights: weights, joints: joints, transform: transform, normals: material != nil)
                 var mesh = PhotoMesh(positions: posed.positions, indices: primitive.indices)
                 mesh.normals = posed.normals
