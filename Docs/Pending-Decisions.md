@@ -93,6 +93,7 @@
    - 若某项不对，请说明是哪一项、哪一步。
    - （2026-12-07 清理注）上面的「已知边界」按 `ea2f7e7` 写。其后已提交、不在这一版里的改动：Treble 顶着方块也不再旋转，在颈部倒开并收敛（BB-D65）；带自由道具的凹陷求解改法（BB-D66）；写实摄影里的 VRM 法线贴图；景深画布装饰图标对 VoiceOver 隐藏。都还没有新构建，见开发进展当前接续的对应条目。
    - （2026-12-08 更新）`claude/audit-and-dev` 至 `2326dfc` 已合入：BVH 凹陷自接触与耦合模式预填充提速（Round/Donut/Treble 凹陷更新约 6–8 Hz）；腔内网格刚性步跨子步缓存与体外球跳过提速（Donut/Round 配 `torus.usdz` 刚性步主线程均耗时 1.7–4.3 ms）；BX-50 Donut/Treble 腔内被包自由道具再充气放开修正（`unwrapShifts` 与 `.clear` 退回内腔）；VRM 0.x `_MainTex_ST`、普通 PBR 自发光与 3D 工作区法线贴图（3D 工作区法线贴图视觉效果待用户上屏看）。
+   - （2026-12-08 Milestone 2 更新，`d490f51` + docs）已合入：BX-41 呈现三缓冲环（`PhotoFrameBufferRing`，容量 3、`384 MiB` 上限）与零 Swift 编译警告；BX-07 × BX-05 VRM MToon 间接光均衡（1.0 `giEqualizationFactor`、0.x `_IndirectLightIntensity`）与 0.x 直射光色衰减（`_LightColorAttenuation`）（BB-D73）；BX-34 凹陷求解严格保真热路径提速（`DentContext.RunScratch`、增量 `Pattern`、`Coupling.writeValues` 原地写入、`Factorizer.solveInto` 等，Round/Donut/Treble 凹陷更新约 7.4–8.5 Hz，BB-D74）。仍需用户上屏／真机／宿主程序核对的余项：Photoshop 打开分层 PSD、iPhone 景深锁屏与 HDR 屏幕观感、实机 VoiceOver 朗读树、3D 工作区 VRM 法线贴图观感，以及 MToon 间接光均衡与 0.x 光色衰减在真实 VRM 模型上的视觉效果。
 
 ## 需要素材或授权
 
