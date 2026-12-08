@@ -736,45 +736,9 @@ extension PhotoGPUPreview {
             if let material = object.material {
                 flags |= 4
                 materialIndex = UInt32(materials.count)
-                var m = GPUMaterialRecord()
-                m.baseColorFactor = material.baseColorFactor
-                var bits: UInt32 = 0
-                if material.doubleSided { bits |= 1 << 0 }
-                if let toon = material.toon {
-                    bits |= 1 << 1
-                    m.shade = SIMD4(toon.shadeColorFactor, toon.toony)
-                    if toon.writesTransparentDepth { bits |= 1 << 3 }
-                }
-                if material.isOutlineHull { bits |= 1 << 2 }
-                if let outline = material.outline {
-                    bits |= 1 << 4
-                    m.outline = SIMD4(outline.color, outline.lightingMix)
-                }
-                if let emission = material.emission {
-                    bits |= 1 << 6
-                    m.emission = SIMD4(emission.factor, 0)
-                }
-                m.params = SIMD4(material.alphaCutoff, material.toon?.shift ?? 0, 0, 0)
-                m.textures = SIMD4(try slot(material.baseColorTexture), try slot(material.toon?.shadeTexture),
-                                   try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
-                m.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
-                               UInt32(material.emission?.texture?.texCoord ?? 0), 0)
-                bits |= try m.setRim(of: material) { try slot($0) }
-                if let map = material.normalMap, geometry.tangents != nil {
-                    m.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
-                    m.normalMap = SIMD4(map.scale, 0, 0, 0)
-                }
-                if let map = material.toon?.shiftTexture {
-                    m.shiftTextures = SIMD4(try slot(map, data: true), Int32(map.texCoord), 0, 0)
-                    m.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
-                }
-                m.modes.x = bits
-                m.modes.y = switch material.alphaMode {
-                case .opaque: 0
-                case .mask: 1
-                case .blend: 2
-                }
-                materials.append(m)
+                materials.append(try GPUMaterialRecord.make(from: material, hasTangents: geometry.tangents != nil) {
+                    try slot($0, data: $1)
+                })
             }
             record.info = SIMD4(flags, materialIndex, UInt32(geometry.faceCount), UInt32(object.mesh.positions.count))
             objectRecords.append(GPUObjectRecord(

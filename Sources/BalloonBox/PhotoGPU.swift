@@ -242,6 +242,7 @@ struct GPUMaterialRecord {
     var shade: SIMD4<Float> = .zero
     var emission: SIMD4<Float> = .zero
     var outline: SIMD4<Float> = .zero
+    /// alphaCutoff, MToon shading shift, GI equalization factor, light colour attenuation.
     var params: SIMD4<Float> = .zero
     var textures = SIMD4<Int32>(repeating: -1)
     var sets: SIMD4<UInt32> = .zero
@@ -262,9 +263,61 @@ struct GPUMaterialRecord {
     /// The shader's `MaterialRecord` is sixteen 16-byte fields in this order; a record that has drifted from it would be
     /// read at the wrong offsets, so the frame goes to the CPU instead.
     static func checkLayout() throws {
-        guard MemoryLayout<Self>.stride == 256, MemoryLayout<Self>.offset(of: \.shiftScale) == 240 else {
+        guard MemoryLayout<Self>.stride == 256,
+              MemoryLayout<Self>.offset(of: \.params) == 64,
+              MemoryLayout<Self>.offset(of: \.shiftScale) == 240 else {
             throw PhotoGPUError("材质记录布局与着色器不一致")
         }
+    }
+
+    /// Encodes a `PhotoMaterial` into the shared Metal `MaterialRecord` layout for photoreal and preview pipelines.
+    static func make(from material: PhotoMaterial, hasTangents: Bool,
+                     slot: (PhotoTexture?, Bool) throws -> Int32) rethrows -> Self {
+        var record = Self()
+        record.baseColorFactor = material.baseColorFactor
+        var flags: UInt32 = 0
+        if material.doubleSided { flags |= 1 << 0 }
+        if let toon = material.toon {
+            flags |= 1 << 1
+            record.shade = SIMD4(toon.shadeColorFactor, toon.toony)
+            if toon.writesTransparentDepth { flags |= 1 << 3 }
+        }
+        if material.isOutlineHull { flags |= 1 << 2 }
+        if let outline = material.outline {
+            flags |= 1 << 4
+            record.outline = SIMD4(outline.color, outline.lightingMix)
+        }
+        if let queue = material.authorTransparentDepthQueue {
+            flags |= 1 << 5
+            record.modes.z = UInt32(bitPattern: Int32(clamping: queue))
+        }
+        if let emission = material.emission {
+            flags |= 1 << 6
+            record.emission = SIMD4(emission.factor, 0)
+        }
+        record.params = SIMD4(material.alphaCutoff, material.toon?.shift ?? 0,
+                              material.toon?.giEqualization ?? 0.9, material.toon?.lightColorAttenuation ?? 0)
+        record.textures = SIMD4(try slot(material.baseColorTexture, false), try slot(material.toon?.shadeTexture, false),
+                                try slot(material.emission?.texture, false), try slot(material.toon?.matcap?.texture, false))
+        record.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0),
+                            UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
+                            UInt32(material.emission?.texture?.texCoord ?? 0), 0)
+        flags |= try record.setRim(of: material) { try slot($0, false) }
+        if let map = material.normalMap, hasTangents {
+            record.normalTextures = SIMD4(try slot(map.texture, true), Int32(map.texture.texCoord), 0, 0)
+            record.normalMap = SIMD4(map.scale, 0, 0, 0)
+        }
+        if let map = material.toon?.shiftTexture {
+            record.shiftTextures = SIMD4(try slot(map, true), Int32(map.texCoord), 0, 0)
+            record.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
+        }
+        record.modes.x = flags
+        record.modes.y = switch material.alphaMode {
+        case .opaque: 0
+        case .mask: 1
+        case .blend: 2
+        }
+        return record
     }
 
     /// Fills the MatCap and rim fields and returns the rim flag bit (1 << 7), or 0 without a rim.
@@ -707,49 +760,9 @@ extension PhotoGPU {
             } else if let material = object.material {
                 surface.kind = 1
                 surface.material = UInt32(materials.count)
-                var record = GPUMaterialRecord()
-                record.baseColorFactor = material.baseColorFactor
-                var flags: UInt32 = 0
-                if material.doubleSided { flags |= 1 << 0 }
-                if let toon = material.toon {
-                    flags |= 1 << 1
-                    record.shade = SIMD4(toon.shadeColorFactor, toon.toony)
-                    if toon.writesTransparentDepth { flags |= 1 << 3 }
-                }
-                if material.isOutlineHull { flags |= 1 << 2 }
-                if let outline = material.outline {
-                    flags |= 1 << 4
-                    record.outline = SIMD4(outline.color, outline.lightingMix)
-                }
-                if let queue = material.authorTransparentDepthQueue {
-                    flags |= 1 << 5
-                    record.modes.z = UInt32(bitPattern: Int32(clamping: queue))
-                }
-                if let emission = material.emission {
-                    flags |= 1 << 6
-                    record.emission = SIMD4(emission.factor, 0)
-                }
-                record.params = SIMD4(material.alphaCutoff, material.toon?.shift ?? 0, 0, 0)
-                record.textures = SIMD4(try slot(material.baseColorTexture), try slot(material.toon?.shadeTexture),
-                                        try slot(material.emission?.texture), try slot(material.toon?.matcap?.texture))
-                record.sets = SIMD4(UInt32(material.baseColorTexture?.texCoord ?? 0), UInt32(material.toon?.shadeTexture?.texCoord ?? 0),
-                                    UInt32(material.emission?.texture?.texCoord ?? 0), 0)
-                flags |= try record.setRim(of: material) { try slot($0) }
-                if let map = material.normalMap, geometry.tangents != nil {
-                    record.normalTextures = SIMD4(try slot(map.texture, data: true), Int32(map.texture.texCoord), 0, 0)
-                    record.normalMap = SIMD4(map.scale, 0, 0, 0)
-                }
-                if let map = material.toon?.shiftTexture {
-                    record.shiftTextures = SIMD4(try slot(map, data: true), Int32(map.texCoord), 0, 0)
-                    record.shiftScale = SIMD4(material.toon?.shiftScale ?? 1, 0, 0, 0)
-                }
-                record.modes.x = flags
-                switch material.alphaMode {
-                case .opaque: record.modes.y = 0
-                case .mask: record.modes.y = 1
-                case .blend: record.modes.y = 2
-                }
-                materials.append(record)
+                materials.append(try GPUMaterialRecord.make(from: material, hasTangents: geometry.tangents != nil) {
+                    try slot($0, data: $1)
+                })
             }
             let mainSurface = UInt32(surfaces.count)
             surfaces.append(surface)

@@ -294,6 +294,10 @@ struct PhotoMaterial: Equatable, Sendable {
         var shiftTexture: PhotoTexture? = nil
         var shiftScale: Float = 1
         var toony: Float = 0.9
+        /// VRM 1.0 `giEqualizationFactor` (default 0.9), or `clamp(1 - _IndirectLightIntensity, 0, 1)` for 0.x.
+        var giEqualization: Float = 0.9
+        /// VRM 0.x `_LightColorAttenuation` (default 0), desaturating light colour toward luminance.
+        var lightColorAttenuation: Float = 0
         var matcap: MatCap? = nil
         var rim: Rim? = nil
         var writesTransparentDepth = false
@@ -416,6 +420,13 @@ struct PhotoMaterial: Equatable, Sendable {
     }
 
     func sample(attributes: Attributes, illumination: Float, brightness: Float) -> SIMD4<Float>? {
+        sampleSurface(attributes: attributes, illumination: illumination, brightness: brightness)?.color
+    }
+
+    /// Evaluates the surface colour (`mix(shade, litColor, amount)` for MToon) together with its unshaded `baseRGB`
+    /// (`litColor`), which MToon indirect GI multiplies.
+    func sampleSurface(attributes: Attributes, illumination: Float, brightness: Float)
+        -> (color: SIMD4<Float>, baseRGB: SIMD3<Float>)? {
         let baseTexel = texel(baseColorTexture, attributes)
         let base = baseColor(baseTexel, attributes: attributes)
         let opacity: Float
@@ -429,7 +440,7 @@ struct PhotoMaterial: Equatable, Sendable {
             opacity = min(1, base.w)
         }
         let litColor = SIMD3(base.x, base.y, base.z)
-        guard let toon else { return SIMD4(litColor * brightness, opacity) }
+        guard let toon else { return (SIMD4(litColor * brightness, opacity), litColor) }
         let shadeSample = toon.shadeTexture == baseColorTexture && toon.shadeTexture != nil ? baseTexel : texel(toon.shadeTexture, attributes)
         let shade = SIMD3(shadeSample.x, shadeSample.y, shadeSample.z) * toon.shadeColorFactor
         let feather = 1 - toon.toony
@@ -438,7 +449,7 @@ struct PhotoMaterial: Equatable, Sendable {
             shifted += map.sampleData(uv).x * toon.shiftScale
         }
         let amount = feather > 0 ? min(1, max(0, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1 : 0)
-        return SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity)
+        return (SIMD4(simd_mix(shade, litColor, .init(repeating: amount)), opacity), litColor)
     }
 
     func emittedRadiance(at attributes: Attributes) -> SIMD3<Float> {

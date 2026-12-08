@@ -269,7 +269,18 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
     if (!all(isfinite(sampled))) return false;
-    float3 lit = shaded ? previewLit(f, emitters, sampled.xyz, normal, in.view) : sampled.xyz;
+    float3 lit;
+    float3 mtoonLight = float3(1);
+    if (!shaded) {
+        lit = sampled.xyz;
+    } else if ((flags & MAT_TOON) == 0) {
+        lit = previewLit(f, emitters, sampled.xyz, normal, in.view);
+    } else {
+        float3 added = f.counts.x > 0 ? unshadowedEmitters(emitters, f.counts.x, normal, in.view) : float3(0);
+        lit = mtoonShade(sampled.xyz, litColor, normal, f.right.xyz, f.up.xyz, f.forward.xyz,
+                         f.keyView.xyz, f.keyWorld.w, f.key.xyz, f.fill.xyz, added,
+                         m.params.z, m.params.w, mtoonLight);
+    }
     float3 rgb;
     if (hull && (flags & MAT_OUTLINE) != 0) {
         rgb = m.outline.xyz * mix(float3(1), lit, m.outline.w);
@@ -294,7 +305,7 @@ inline bool previewMaterialSample(thread const PreviewVertexOut& in, constant Pr
         float2 offset = float2(t.x * relative.x + t.z * relative.y, t.y * relative.x + t.w * relative.y);
         float3 towardsEye = float3(-offset.x, offset.y, -1);
         // The rim lighting mix uses the light this pass multiplies into the surface colour.
-        float3 light = ((flags & MAT_RIM) != 0 && shaded) ? previewLit(f, emitters, float3(1), normal, in.view) : float3(1);
+        float3 light = ((flags & MAT_RIM) != 0 && shaded) ? ((flags & MAT_TOON) != 0 ? mtoonLight : previewLit(f, emitters, float3(1), normal, in.view)) : float3(1);
         rgb += mtoonRim(s, m, o, idx, w, normal, towardsEye, light);
     }
     linearSRGB = float4(rgb, sampled.w);

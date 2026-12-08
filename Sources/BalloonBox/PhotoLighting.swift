@@ -183,6 +183,7 @@ struct PhotoLighting: Equatable, Sendable {
     struct Shading: Sendable {
         let direction: SIMD3<Double>
         let worldDirection: SIMD3<Double>
+        let viewUp: SIMD3<Double>
         private let key: SIMD3<Double>
         private let fill: SIMD3<Double>
         /// Enabled user lights. Empty keeps the key and fill arithmetic unchanged.
@@ -202,6 +203,7 @@ struct PhotoLighting: Equatable, Sendable {
                 direction = estimated
                 worldDirection = world
             }
+            viewUp = camera.viewPoint(SIMD3(0, 1, 0))
             key = settings.keyEnabled
                 ? Self.tint(settings.keyColor, amount: 0.52) * ((1 - settings.fillFraction) * settings.keyExposure) : .zero
             fill = settings.fillEnabled ? Self.tint(settings.fillColor, amount: 0.22) * settings.fillFraction * settings.fillGain : .zero
@@ -230,6 +232,31 @@ struct PhotoLighting: Equatable, Sendable {
                 light += emitterIrradiance(facing: normal, at: viewPoint, transmissions: transmissions)
             }
             return albedo * light
+        }
+
+        /// Desaturates a light colour toward its Rec. 709 luminance by `attenuation` in `[0, 1]` (MToon 0.x
+        /// `_LightColorAttenuation`).
+        static func attenuate(_ color: SIMD3<Double>, by attenuation: Double) -> SIMD3<Double> {
+            guard attenuation > 0 else { return color }
+            let lum = simd_dot(color, PhotoLighting.luminance)
+            return simd_mix(color, SIMD3(repeating: lum), SIMD3(repeating: attenuation))
+        }
+
+        /// MToon direct and indirect GI lighting (`VRMC_materials_mtoon` `giEqualizationFactor` & MToon 0.x
+        /// `_IndirectLightIntensity` / `_LightColorAttenuation`). `sampled` is `mix(shade, litColor, amount)`;
+        /// `base` is `litColor`, which GI multiplies directly. Returns the lit colour and total light for rim mix.
+        func mtoonColor(sampled: SIMD3<Double>, base: SIMD3<Double>, facing normal: SIMD3<Double>,
+                        at viewPoint: SIMD3<Double>?, giEqualization: Double,
+                        lightColorAttenuation: Double) -> (color: SIMD3<Double>, light: SIMD3<Double>) {
+            let giAxis = hasKeyLight ? simd_normalize(direction + 0.5 * viewUp) : simd_normalize(viewUp)
+            let rawGi = fill * (1 + 0.85 * simd_dot(normal, giAxis))
+            let uniformedGi = 0.5 * (fill * (1 + 0.85 * simd_dot(viewUp, giAxis))
+                + fill * (1 + 0.85 * simd_dot(-viewUp, giAxis)))
+            let gi = simd_mix(rawGi, uniformedGi, SIMD3(repeating: giEqualization))
+            let added = emitters.isEmpty ? .zero : emitterIrradiance(facing: normal, at: viewPoint)
+            let direct = Self.attenuate(key, by: lightColorAttenuation) + Self.attenuate(added, by: lightColorAttenuation)
+            let indirect = Self.attenuate(gi, by: lightColorAttenuation)
+            return (sampled * direct + base * indirect, direct + indirect)
         }
 
         /// The added lights' illuminance at a view point. Without a point only directional lights contribute.

@@ -79,7 +79,7 @@ struct MaterialRecord {
     float4 shade;
     float4 emission;
     float4 outline;
-    float4 params;
+    float4 params;       // alphaCutoff, shadingShift, giEqualization, lightColorAttenuation
     int4 textures;
     uint4 sets;
     uint4 modes;
@@ -1003,8 +1003,45 @@ inline float3 mappedNormal(thread const Scene& s, device const MaterialRecord& m
     return mappedNormalAlong(s, m, o, idx, w, normal, along);
 }
 
+/// Desaturates a light colour toward its Rec. 709 luminance by `attenuation` in `[0, 1]` (MToon 0.x
+/// `_LightColorAttenuation`).
+inline float3 attenuateLightColor(float3 color, float attenuation) {
+    if (!(attenuation > 0)) return color;
+    float lum = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
+    return mix(color, float3(lum), attenuation);
+}
+
+/// Unshadowed irradiance of all added emitters at a view-space point and normal.
+inline float3 unshadowedEmitters(device const EmitterRecord* emitters, uint count, float3 viewNormal, float3 viewPt) {
+    float3 added = float3(0);
+    for (uint i = 0; i < count; i++) {
+        Incidence inc = incidence(emitters[i], viewPt, true);
+        float cosine = max(0.0f, dot(viewNormal, inc.direction));
+        if (!(cosine > 0) || !(inc.scale > 0)) continue;
+        added += emitters[i].radiance.xyz * (inc.scale * cosine);
+    }
+    return added;
+}
+
+/// MToon direct and indirect GI lighting shared by photoreal and preview shaders (`VRMC_materials_mtoon`
+/// `giEqualizationFactor` & MToon 0.x `_IndirectLightIntensity` / `_LightColorAttenuation`).
+inline float3 mtoonShade(float3 sampled, float3 baseRGB, float3 normal, float3 right, float3 up, float3 forward,
+                         float3 keyView, float hasKeyLight, float3 keyColor, float3 fillColor, float3 emitterIrradiance,
+                         float giEqualization, float lightAttenuation, thread float3& totalLight) {
+    float3 viewUp = float3(right.y, up.y, forward.y);
+    float3 giAxis = hasKeyLight != 0 ? normalize(keyView + 0.5f * viewUp) : normalize(viewUp);
+    float3 rawGi = fillColor * (1.0f + 0.85f * dot(normal, giAxis));
+    float3 uniformedGi = 0.5f * (fillColor * (1.0f + 0.85f * dot(viewUp, giAxis)) +
+                                 fillColor * (1.0f + 0.85f * dot(-viewUp, giAxis)));
+    float3 gi = mix(rawGi, uniformedGi, giEqualization);
+    float3 direct = attenuateLightColor(keyColor, lightAttenuation) + attenuateLightColor(emitterIrradiance, lightAttenuation);
+    float3 indirect = attenuateLightColor(gi, lightAttenuation);
+    totalLight = direct + indirect;
+    return sampled * direct + baseRGB * indirect;
+}
+
 /// `PhotoMaterial.rimRadiance`: MToon MatCap and rim in view space. `light` is what this pass multiplied into the
-/// surface colour (white in the still, which leaves MToon colours unlit).
+/// surface colour (white where unlit).
 inline float3 mtoonRim(thread const Scene& s, device const MaterialRecord& m, device const ObjectRecord& o, uint3 idx,
                        float3 w, float3 normal, float3 towardsEye, float3 light) {
     float3 matcap = float3(0);
@@ -1081,8 +1118,17 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
         float amount = feather > 0 ? min(1.0f, max(0.0f, (shifted + feather) / (2 * feather))) : (shifted >= 0 ? 1.0f : 0.0f);
         sampled = float4(mix(shade, litColor, amount), opacity);
     }
-    if (lit && !toon) {
-        sampled.xyz = linearColor(accel, s, sampled.xyz, view, viewPoint(s, point - f.eye.xyz), ctx);
+    float3 mtoonLight = float3(1);
+    if (lit) {
+        float3 viewPt = viewPoint(s, point - f.eye.xyz);
+        if (!toon) {
+            sampled.xyz = linearColor(accel, s, sampled.xyz, view, viewPt, ctx);
+        } else {
+            float3 added = f.counts.x > 0 ? unshadowedEmitters(s.emitters, f.counts.x, view, viewPt) : float3(0);
+            sampled.xyz = mtoonShade(sampled.xyz, litColor, view, f.right.xyz, f.up.xyz, f.forward.xyz,
+                                     f.keyView.xyz, f.keyWorld.w, f.key.xyz, f.fill.xyz, added,
+                                     m.params.z, m.params.w, mtoonLight);
+        }
     }
     if (hull && (flags & MAT_OUTLINE) != 0) {
         result.valid = true;
@@ -1102,7 +1148,8 @@ NOINLINE Sampled materialSample(instance_acceleration_structure accel, thread co
         sampled.xyz += emission;
     }
     if (m.textures.w >= 0 || (flags & MAT_RIM) != 0) {
-        sampled.xyz += mtoonRim(s, m, o, t.idx, w, view, viewPoint(s, f.eye.xyz - point), float3(1));
+        sampled.xyz += mtoonRim(s, m, o, t.idx, w, view, viewPoint(s, f.eye.xyz - point),
+                                (flags & MAT_RIM) != 0 ? mtoonLight : float3(1));
     }
     result.valid = true;
     result.color = sampled;
