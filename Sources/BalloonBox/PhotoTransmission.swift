@@ -1091,12 +1091,26 @@ private struct PhotoRayTracer: Sendable {
         let view = camera.viewPoint(surfaceNormal)
         let illumination = Float(simd_dot(view, lighting?.direction ?? Self.light))
         let brightness: Float = lighting == nil ? 0.58 + 0.42 * max(0, illumination) : 1
-        guard var sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness) else { return nil }
-        if let lighting, material.toon == nil {
-            let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
-                                           facing: view, keyTransmission: shadows?.key?.transmission ?? .one,
-                                           at: camera.viewPoint(point - camera.eye), transmissions: shadows?.emitters)
-            sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
+        guard let result = material.sampleSurface(attributes: attributes, illumination: illumination, brightness: brightness) else {
+            return nil
+        }
+        var sampled = result.color
+        var rimLight = SIMD3<Float>(repeating: 1)
+        if let lighting {
+            if let toon = material.toon {
+                let mtoon = lighting.mtoonColor(sampled: SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
+                                                base: SIMD3<Double>(result.baseRGB), facing: view,
+                                                at: camera.viewPoint(point - camera.eye),
+                                                giEqualization: Double(toon.giEqualization),
+                                                lightColorAttenuation: Double(toon.lightColorAttenuation))
+                sampled = SIMD4(SIMD3<Float>(mtoon.color), sampled.w)
+                rimLight = SIMD3<Float>(mtoon.light)
+            } else {
+                let lit = lighting.linearColor(SIMD3(Double(sampled.x), Double(sampled.y), Double(sampled.z)),
+                                               facing: view, keyTransmission: shadows?.key?.transmission ?? .one,
+                                               at: camera.viewPoint(point - camera.eye), transmissions: shadows?.emitters)
+                sampled = SIMD4(SIMD3<Float>(lit), sampled.w)
+            }
         }
         if material.isOutlineHull, let outline = material.outline {
             return SIMD4(outline.radiance(lit: SIMD3(sampled.x, sampled.y, sampled.z)), sampled.w)
@@ -1104,9 +1118,8 @@ private struct PhotoRayTracer: Sendable {
         let emission = material.emittedRadiance(at: attributes)
         sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + emission, sampled.w)
         if let toon = material.toon, toon.matcap != nil || toon.rim != nil {
-            // The still does not light the MToon colour above, so the rim lighting mix has white to mix in.
             let radiance = material.rimRadiance(at: attributes, normal: view, towardsEye: camera.viewPoint(camera.eye - point),
-                                                light: SIMD3<Float>(repeating: 1))
+                                                light: toon.rim == nil ? SIMD3<Float>(repeating: 1) : rimLight)
             sampled = SIMD4(SIMD3(sampled.x, sampled.y, sampled.z) + radiance, sampled.w)
         }
         return sampled

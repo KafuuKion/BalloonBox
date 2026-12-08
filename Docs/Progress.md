@@ -1604,6 +1604,15 @@
     - 现象：Donut 在 `inside, free` 放空＋横拖 20 mm＋重开后，由于盒体侧贴环面弯曲壁，仅沿 `-load`（`+Y`）或 `box ± 0.03` 总法向无法判清/退回内腔，致充回 Normal（`8.890 L`）时仍留披覆（`draped yes`）。
     - 做法：`ShellDent.swift` 新增 `unwrapShifts`（用穿透三角形加权内法向及最近点三角内法向，无向下兜底方向，含安全裕量，扩展至 `unwrapReach = 0.05` m）；`OpenBalloon.solveDent` 在上升期 `dentModel.solve(start: around)` 不可解时对全自由道具返回 `.clear(..., shifts:)` 并由 `SceneState.placesInside` 沿膜→物→场景坐标优先尝试移回内腔；同时清理 `OpenBalloon.swift` 的 `let wrap` 编译警告。
     - `2326dfc` 完整低负载回归（release 诊断版，负载 3.27–10.11）：Treble 两轮（结束负载 4.73 / 5.60）、Donut + `torus.usdz` 两轮（结束负载 4.46 / 5.85）、Round + `torus.usdz`（负载 5.70→4.50）全部 `Result: pass`；`--offscreen-prop-rigid-interaction-check`（Round）、`--offscreen-action-history-check`（`torus.usdz` + `depth.heic`）、`--offscreen-check`、`--offscreen-layout-check`（负载 3.27→3.44）及 VRM 摄影/GPU 检查全数通过。
+- 2026-12-09（`subagent-MToon-GI-Engineer-self-e9bc7684`，BX-07 × BX-05）：
+  - **VRM MToon GI 均衡与 0.x 直射光色衰减（取舍见 B 区 BB-D73）**：
+    - 解码（`VRMDocument.swift`、`PhotoMaterial.swift`）：VRM 1.0 读取 `VRMC_materials_mtoon.giEqualizationFactor`（缺省 `0.9`，限 `[0, 1]`）；VRM 0.x 读取 `_IndirectLightIntensity`（缺省 `0.1`，按 `clamp(1 - _IndirectLightIntensity, 0, 1)` 映射到 `giEqualization`）与 `_LightColorAttenuation`（缺省 `0.0`，限 `[0, 1]`）。
+    - 着色（`PhotoLighting.swift`、`PhotoTransmission.swift`、`PhotoProjection.swift`、`PhotoGPUShader.swift`、`PhotoGPUPreviewShader.swift`）：`lighting == nil` 时保持原样；`lighting != nil` 时，四条路径统一按 `sampled * direct + baseRGB * indirect` 计算 MToon 受光（`rawGi(n) = fill * (1 + 0.85 * dot(n, giAxis))`、`uniformedGi = fill`、按 `giEqualization` 混合，光色按 `_LightColorAttenuation` 向 Rec. 709 亮度去饱和），并同步传入边缘光 `rimRadiance`/`mtoonRim`。`GPUMaterialRecord.params.zw` 承载两系数，`GPUMaterialRecord.make` 共用于写实与预览，`checkLayout()` 校验 `stride == 256`、`offset(of: \.params) == 64`、`offset(of: \.shiftScale) == 240`。
+    - 夹具与核对（`Experiments/VRMProbe/make_mtoon_gi_fixtures.py` 写出 `gi-0/1`、`gi-legacy-0/1`、`atten-0/1`，release 诊断构建）：
+      - `--self-check` 通过；`--offscreen-vrm-photo-check`（`photo-fx`、`nm-fx/pose-emissive`、含 `depth.heic`）全部通过，可见像素与遮挡同基线（110 / 144 target pixels）。
+      - `--offscreen-photo-gpu-check`（写实 `--only vrm- --previews-only` 与轻量 `--lightweight --only preview-vrm- --previews-only`，加 `BBOX_PHOTO_GPU_LOG=1`）对 6 个新夹具及 `tt-fx/transform-legacy-st.vrm`、`nm-fx/plain-emissive.vrm`、`nm-fx/bump-mtoon.vrm`、`nm-fx/bump-legacy.vrm` 共 20 轮 60 帧：全部三档 `p99 = [0, 0, 0]`、`depthMismatch = 0.0000%`、写实 `>8/255 = 0.0000%`（max ≤5）、轻量 `>8/255 = 0.0000%`（四位小数；边缘像素 0.0005% 同基线），0 次 GPU→CPU 回退。
+      - 图像对比（16 位 PNG `standard-gpu`）：`gi-0` vs `gi-legacy-0`、`gi-1` vs `gi-legacy-1` 写实与轻量均 0 像素差；`gi-0` vs `gi-1` 变 57,600（写实）/ 55,176（轻量）像素（max ~16–18）；`atten-0` vs `atten-1` 变 45,280（写实，均色度 12.28→3.94）/ 43,131（轻量，均色度 9.03→0.14）像素。
+      - 未测：`Docs/BalloonBox-Test-VRM-Handoff/` 不在本机，未跑 `--offscreen-vrm-limb-history-check`（Alicia / Twist）。
 
 ## 接手前的记录（GPT 时期，2026-12-02 之前）
 

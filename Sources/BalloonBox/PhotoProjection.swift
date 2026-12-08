@@ -733,12 +733,30 @@ private func rasterizePhotoObjects(
                 let normal = material.isOutlineHull ? -simd_normalize(localNormal) : simd_normalize(localNormal)
                 let illumination = Float(simd_dot(normal, light))
                 let brightness: Float = shading == nil ? 0.58 + 0.42 * max(0, illumination) : 1
-                guard let sampled = material.sample(attributes: attributes, illumination: illumination, brightness: brightness),
-                      sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
+                guard let result = material.sampleSurface(attributes: attributes, illumination: illumination, brightness: brightness) else {
+                    continue
+                }
+                let sampled = result.color
+                guard sampled.x.isFinite, sampled.y.isFinite, sampled.z.isFinite, sampled.w.isFinite else { continue }
                 let albedo = SIMD3<Double>(Double(sampled.x), Double(sampled.y), Double(sampled.z))
                 let viewPoint = (a * (screenWeights.x * reciprocalZ.x) + b * (screenWeights.y * reciprocalZ.y) +
                                  c * (screenWeights.z * reciprocalZ.z)) / reciprocalDepth
-                let lit = shading?.linearColor(albedo, facing: normal, at: viewPoint) ?? albedo
+                let lit: SIMD3<Double>
+                var rimLight = SIMD3<Float>(repeating: 1)
+                if let shading {
+                    if let toon = material.toon {
+                        let mtoon = shading.mtoonColor(sampled: albedo, base: SIMD3<Double>(result.baseRGB),
+                                                       facing: normal, at: viewPoint,
+                                                       giEqualization: Double(toon.giEqualization),
+                                                       lightColorAttenuation: Double(toon.lightColorAttenuation))
+                        lit = mtoon.color
+                        rimLight = SIMD3<Float>(mtoon.light)
+                    } else {
+                        lit = shading.linearColor(albedo, facing: normal, at: viewPoint)
+                    }
+                } else {
+                    lit = albedo
+                }
                 var linearRGB: SIMD3<Float>
                 if material.isOutlineHull, let outline = material.outline {
                     linearRGB = outline.radiance(lit: SIMD3<Float>(lit))
@@ -749,8 +767,7 @@ private func rasterizePhotoObjects(
                     let offset = frame.cameraOffset(for: sample)
                     let towardsEye = SIMD3(-offset.x, offset.y, -1)
                     // The rim lighting mix uses the light this pass multiplies into the surface colour.
-                    let light = toon.rim == nil ? SIMD3<Float>(repeating: 1)
-                        : SIMD3<Float>(shading?.linearColor(.one, facing: normal, at: viewPoint) ?? .one)
+                    let light = toon.rim == nil ? SIMD3<Float>(repeating: 1) : rimLight
                     linearRGB += material.rimRadiance(at: attributes, normal: normal, towardsEye: towardsEye, light: light)
                 }
                 let linearSRGB = SIMD4(linearRGB, sampled.w)

@@ -653,6 +653,7 @@ private struct VRMSource: Decodable {
                 let parametricRimLiftFactor: Float?
                 let rimMultiplyTexture: TextureReference?
                 let rimLightingMixFactor: Float?
+                let giEqualizationFactor: Float?
                 let transparentWithZWrite: Bool?
                 let renderQueueOffsetNumber: Int?
 
@@ -661,7 +662,7 @@ private struct VRMSource: Decodable {
                     case outlineWidthMode, outlineWidthFactor, outlineWidthMultiplyTexture, outlineColorFactor
                     case outlineLightingMixFactor
                     case matcapFactor, matcapTexture, parametricRimColorFactor, parametricRimFresnelPowerFactor
-                    case parametricRimLiftFactor, rimMultiplyTexture, rimLightingMixFactor
+                    case parametricRimLiftFactor, rimMultiplyTexture, rimLightingMixFactor, giEqualizationFactor
                     case transparentWithZWrite, renderQueueOffsetNumber
                 }
 
@@ -679,7 +680,7 @@ private struct VRMSource: Decodable {
                     outlineWidthMultiplyTexture = try? c.decode(TextureReference.self, forKey: .outlineWidthMultiplyTexture)
                     outlineColorFactor = try? c.decode([Float].self, forKey: .outlineColorFactor)
                     outlineLightingMixFactor = try? c.decode(Float.self, forKey: .outlineLightingMixFactor)
-                    // So do a malformed MatCap, rim or depth-write order.
+                    // So do a malformed MatCap, rim, GI equalization or depth-write order.
                     matcapFactor = try? c.decode([Float].self, forKey: .matcapFactor)
                     matcapTexture = try? c.decode(TextureReference.self, forKey: .matcapTexture)
                     parametricRimColorFactor = try? c.decode([Float].self, forKey: .parametricRimColorFactor)
@@ -687,6 +688,7 @@ private struct VRMSource: Decodable {
                     parametricRimLiftFactor = try? c.decode(Float.self, forKey: .parametricRimLiftFactor)
                     rimMultiplyTexture = try? c.decode(TextureReference.self, forKey: .rimMultiplyTexture)
                     rimLightingMixFactor = try? c.decode(Float.self, forKey: .rimLightingMixFactor)
+                    giEqualizationFactor = try? c.decode(Float.self, forKey: .giEqualizationFactor)
                     transparentWithZWrite = try? c.decode(Bool.self, forKey: .transparentWithZWrite)
                     renderQueueOffsetNumber = try? c.decode(Int.self, forKey: .renderQueueOffsetNumber)
                 }
@@ -1333,8 +1335,10 @@ private struct VRMGeometryReader {
                   (-1...1).contains(shift), (0...1).contains(toony) else {
                 throw VRMDecodeError.malformed("MToon明暗颜色或参数")
             }
+            let giEqualization = properties.giEqualizationFactor.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil } ?? 0.9
             var toon = try PhotoMaterial.Toon(shadeColorFactor: SIMD3(shade[0], shade[1], shade[2]),
-                                              shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony)
+                                              shadeTexture: texture(properties.shadeMultiplyTexture), shift: shift, toony: toony,
+                                              giEqualization: giEqualization)
             if let reference = properties.shadingShiftTexture, (reference.scale ?? 1).isFinite,
                let map = try? texture(.init(index: reference.index, texCoord: reference.texCoord, extensions: reference.extensions)) {
                 toon.shiftTexture = map
@@ -1541,10 +1545,16 @@ private struct VRMGeometryReader {
         let shadeTexture = applyingLegacyTransform(try? texture(shadeIndex.map { .init(index: $0, texCoord: 0) }), uvTransform)
         let sphereIndex = properties.textureProperties?["_SphereAdd"]
         let sphereTexture = try? texture(sphereIndex.map { .init(index: $0, texCoord: 0) })
-        let writesDepth = alphaMode == .blend && properties.floatProperties?["_BlendMode"] == 3
-            && properties.floatProperties?["_ZWrite"] == 1
+        let floats = properties.floatProperties ?? [:]
+        let indirectIntensity = floats["_IndirectLightIntensity"] ?? 0.1
+        let giEqualization = indirectIntensity.isFinite ? min(1, max(0, 1 - indirectIntensity)) : 0.9
+        let rawAttenuation = floats["_LightColorAttenuation"] ?? 0
+        let lightColorAttenuation = rawAttenuation.isFinite ? min(1, max(0, rawAttenuation)) : 0
+        let writesDepth = alphaMode == .blend && floats["_BlendMode"] == 3
+            && floats["_ZWrite"] == 1
         return PhotoMaterial.Toon(shadeColorFactor: tint, shadeTexture: shadeTexture ?? baseTexture,
                                   shift: -(shadeLimit + litLimit) / 2, toony: 1 - (litLimit - shadeLimit) / 2,
+                                  giEqualization: giEqualization, lightColorAttenuation: lightColorAttenuation,
                                   matcap: sphereTexture.map { .init(texture: $0) },
                                   rim: legacyRim(properties, uvTransform: uvTransform),
                                   writesTransparentDepth: writesDepth,
