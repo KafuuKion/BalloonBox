@@ -1586,6 +1586,25 @@
   - 未完（额度收尾时停下）：同一捷径也丢自发光。改法与发光夹具已写好，在分支 `claude/normal-map-checks` 的 `c3cb306`（WIP，未构建、未核对、未合入）；下一步构建后跑 `--offscreen-vrm-photo-check <夹具>/pose-emissive`，与改前构建比，并确认无发光夹具逐字节不变。
   - 同时停下的：凹陷请求未计时部分的剖析（子任务，构建已完成、三族未跑完，无结果）；补丁存项目外 `prof2-out/patch.diff`，下次可直接套用再跑。
 
+- 2026-12-08（`claude/audit-and-dev` 至 `2326dfc`，Milestone 1 四条线收尾及回归）：
+  - **VRM 纯色自发光收尾与过期分支清理（`1febd35`、`8751246`，BX-07）**：
+    - 合入 `claude/normal-map-checks`（`c3cb306`，`VRMAvatar.swift` 自发光跳过纯色捷径），并补齐 `VRMDocument.swift` 使 VRM 0.x/1.0 内普通 glTF PBR 材质读取 `emissiveFactor` 与 `emissiveTexture`；`Experiments/VRMProbe/make_normal_map_fixtures.py` 的 `emissive_pose_fixture` 改为 SDR 范围 `[0.5, 0.2, 0.0]` 并新增 `plain-emissive.vrm`。删除已合并/过时本地与远端分支（`claude/normal-map-checks`、`claude/floor-keep-wip`、`claude/present-bands-wip`、`claude/depth-calibration-wip`、`claude/side-carry-wip`）。
+    - 实测核对（`2326dfc` 诊断构建再复验，`${TMPDIR}/bb-verify.CXpxfie2`）：`--offscreen-vrm-photo-check`（`photo-fx` 与 `nm-fx/pose-emissive`）两处 110 target pixels 遮挡通过；`--offscreen-photo-gpu-check` 测 `nm-fx/plain-emissive.vrm` 写实四档（CPU 181–976 ms vs GPU 28–78 ms，p99 `[0, 0, 0]`，>8/255 `0.0000%`）及 `--lightweight --previews-only` 三档（CPU 17–35 ms vs GPU 5–6 ms，p99 `[0, 0, 0]`，>8/255 `0.0005%`）均通过。
+  - **VRM 0.x `_MainTex_ST` 与 3D 工作区法线贴图（`31efa73`，合入 `59c9a26`，BX-07 × BB-D69）**：
+    - `VRMDocument.swift` 增加 `legacyTextureTransform`（`offset = (st[2], 1 - st[3] - st[1])`, `scale = (st[0], st[1])`, `rotation = 0`）用于 MToon 0.x UV 贴图（`_MainTex`、`_ShadeTexture`、`_EmissionMap`、`_BumpMap`/回退、`_OutlineWidthTexture`、`_RimTexture`，不套用于 `_SphereAdd`）；`Experiments/VRMProbe/make_texture_transform_fixtures.py` 新增 `transform-legacy-st.vrm`。
+    - `VRMWorkspaceEntity.swift` 给顶点与 `LowLevelMesh` 加入 `.tangent`/`.bitangent`、`tangentFrame` 及 `normalImage(from:scale:)`，接上 `material.normal = .init(texture:)`。
+    - 实测核对：`31efa73` 上 `--offscreen-vrm-limb-history-check`（Alicia 0.51 与 Twist 1.0）通过；`2326dfc` 诊断构建上 `--offscreen-photo-gpu-check` 测 `tt-fx/transform-legacy-st.vrm` 写实四档（CPU 189–963 ms vs GPU 27–74 ms，p99 `[0, 0, 0]`，>8/255 `0.0000%`）及 `--lightweight --previews-only` 三档（CPU 36–49 ms vs GPU 6–8 ms，p99 `[0, 0, 0]`，>8/255 `0.0011%`）均通过。3D 工作区法线贴图视觉效果待用户上屏看（记入待决 #22）。
+  - **凹陷自接触与耦合模式预填充提速（`fd62a02`、`5300b3d`，合入 `0f03c25`，BX-34）**：
+    - `ShellDent.swift` 用扁平 AABB `SelfCandidates.BVH`（叶阈值 8、128 项栈缓冲）替代均匀栅格，加入 `rest` AABB 早退、可复用 `SelfCandidates.cachedList()`，以及 `Topology.coupling(for:hint:)` 未命中时以 `2.0 * ShellDent.reach` 预填邻对（限 `extras.count <= 2 * needed.count + 256`）。同时验证并舍弃了 `Dent.filtered` 热启动方案（实测 Round 充气退化 153→162 ms、自由方块 1058→1165 ms 且失败）。
+    - `2326dfc` 前置合入后（`0f03c25` 阶段低负载约 4.0–4.7 实测）：Round 拖动 145 ms（6.4 Hz）、充顶 142 ms（6.1 Hz）通过；Donut 拖动 121 ms（7.8 Hz）、充顶 125 ms（7.2 Hz）、自由方块 942 ms 通过；Treble 拖动 113 ms（8.1 Hz）、充顶 120 ms（6.2 Hz）通过。
+  - **腔内网格刚性步提速（`aa1f6b0`，合入 `4c39d0d`，BX-50）**：
+    - `ImportedRigidContact.swift` 与 `PropRigidDynamics.swift` 引入 `cacheToken`、确定性 `(squared, face)` 平手判定、`hintFace` 启动的 `nearest`/`nearestFace`/`hasFace`、可复用 `RayScratch`/`vertexIndices`/`crossings`、`insideMeshCacheStore` 跨子步缓存与已知体外球 `wallOutsideBound`/`wallOutsideStamp` 快速跳过奇偶射线检测。
+    - 核对（`2326dfc`，低负载 4.46–5.85）：Round `--offscreen-round-open-check` + `torus.usdz` 通过，腔内自由网格 `pumped back to Normal` 主线程帧均 4.29 ms（8.64 ms 95%，49.18 ms worst）；Donut 两轮 `--offscreen-shell-open-check` + `torus.usdz` 均通过，腔内自由网格 `pumped back to Normal` 主线程帧均 1.67–2.82 ms（95% 3.18–7.97 ms）。
+  - **BX-50 腔内被包自由道具再充气放开修正（`2326dfc`）**：
+    - 现象：Donut 在 `inside, free` 放空＋横拖 20 mm＋重开后，由于盒体侧贴环面弯曲壁，仅沿 `-load`（`+Y`）或 `box ± 0.03` 总法向无法判清/退回内腔，致充回 Normal（`8.890 L`）时仍留披覆（`draped yes`）。
+    - 做法：`ShellDent.swift` 新增 `unwrapShifts`（用穿透三角形加权内法向及最近点三角内法向，无向下兜底方向，含安全裕量，扩展至 `unwrapReach = 0.05` m）；`OpenBalloon.solveDent` 在上升期 `dentModel.solve(start: around)` 不可解时对全自由道具返回 `.clear(..., shifts:)` 并由 `SceneState.placesInside` 沿膜→物→场景坐标优先尝试移回内腔；同时清理 `OpenBalloon.swift` 的 `let wrap` 编译警告。
+    - `2326dfc` 完整低负载回归（release 诊断版，负载 3.27–10.11）：Treble 两轮（结束负载 4.73 / 5.60）、Donut + `torus.usdz` 两轮（结束负载 4.46 / 5.85）、Round + `torus.usdz`（负载 5.70→4.50）全部 `Result: pass`；`--offscreen-prop-rigid-interaction-check`（Round）、`--offscreen-action-history-check`（`torus.usdz` + `depth.heic`）、`--offscreen-check`、`--offscreen-layout-check`（负载 3.27→3.44）及 VRM 摄影/GPU 检查全数通过。
+
 ## 接手前的记录（GPT 时期，2026-12-02 之前）
 
 （2026-12-07 清理：加这个标题。以下各节都写于 2026-12-02 接手之前；前两节原在「当前接续」标题之下，容易被当成接手后的记录。）
