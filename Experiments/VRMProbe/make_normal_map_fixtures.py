@@ -194,9 +194,19 @@ def emissive_pose_fixture(version):
     material and nothing else: the kind of material the photo path once drew as a plain colour, dropping the glow."""
     document, binary = photo_geometry()
     mesh = document["meshes"][0]
-    document["materials"][mesh["primitives"][0]["material"]]["emissiveFactor"] = [1.0, 0.4, 0.0]
+    document["materials"][mesh["primitives"][0]["material"]]["emissiveFactor"] = [0.5, 0.2, 0.0]
     if version == 0:
         set_legacy_extension(document)
+    return document, binary
+
+
+def plain_emissive_panel():
+    """A plain opaque double-sided panel with only `emissiveFactor` and no normal map or textures."""
+    document, binary = panel()
+    material = document["materials"][0]
+    material.pop("normalTexture")
+    material["doubleSided"] = True
+    material["emissiveFactor"] = [0.5, 0.2, 0.0]
     return document, binary
 
 
@@ -215,7 +225,8 @@ def main():
     for version in (1, 0):
         (output / "pose-emissive" / f"pose-{version}.vrm").write_bytes(encode(*emissive_pose_fixture(version)))
     variants = (("bump", panel()), ("bump-tangent", panel(with_tangents=True)), ("bump-mtoon", panel(toon=True)),
-                ("bump-legacy", legacy_panel()), ("bump-transform", panel(transform=True)))
+                ("bump-legacy", legacy_panel()), ("bump-transform", panel(transform=True)),
+                ("plain-emissive", plain_emissive_panel()))
     for name, content in variants:
         data = encode(*content)
         path = output / f"{name}.vrm"
